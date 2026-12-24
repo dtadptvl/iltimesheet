@@ -3,7 +3,7 @@
 Last updated: 2026-12-24 (Asia/Ho_Chi_Minh)
 
 ## 1. Current Implementation Status
-- **Phase**: M9 — Active Session Semantics Correction & Local Xcode First Workflow (**v1.0.0 Build 5**) — **COMPLETED, BUILT LOCALLY WITH XCODE 26.3 & READY FOR TELEGRAM DELIVERY**.
+- **Phase**: M9 — Active Session Semantics Correction & Local Xcode First Workflow (**v1.0.0 Build 5**) — **COMPLETED, BUILT LOCALLY WITH XCODE 26.3 & DELIVERED VIA TELEGRAM**.
 - **Completed & Verified in M9**:
   - **Live Production Data Correction (Non-Sensitive Summary)**:
     - Pre-change HMAC-SHA256 R2 backup (`20261224T085031Z`) and post-change backup (`20261224T085042Z`) verified `ok: true`.
@@ -17,6 +17,8 @@ Last updated: 2026-12-24 (Asia/Ho_Chi_Minh)
     - Updated `scripts/build_unsigned_ipa.sh` for incremental builds with persistent `build/DerivedData` (and `--clean` option), bumped `CURRENT_PROJECT_VERSION = 5`, and built verified Build `5` unsigned ARM64 IPA locally.
 
 ## 2. Repositories, Commits & Build Provenance
+- **Application & Backend Repo (`dtadptvl/iltimesheet`, `main`)**:
+  - Build 5 implementation commit: `b110367635d1cfb6f48257c948abfe8ab6ae3321`
 - **Local Xcode 26.3 Build 5 Unsigned ARM64 IPA**:
   - Local path: `dist/ILTimesheet-unsigned.ipa`
   - Toolchain: `Xcode 26.3 (17C529)`, `iphoneos26.2` SDK, persistent incremental `build/DerivedData`
@@ -26,6 +28,7 @@ Last updated: 2026-12-24 (Asia/Ho_Chi_Minh)
   - Architecture: `Mach-O 64-bit executable arm64` (non-fat) | Signing: unsigned (`code object is not signed at all`)
   - File size: `1,406,116 bytes` (`1.34 MiB`)
   - SHA-256: `ae4925af97accb0a2840ce6a3d539826d348abff1daaafdf5b4f4b0a59fcd921`
+- **Telegram Delivery**: **SUCCESS** (`ok: true`, `message_id: 85`, `file_name: ILTimesheet-unsigned.ipa`, `file_size: 1406116`).
 - **MiniPC Infrastructure Repo (`dtadptvl/minipc`, `main`)**: Unchanged at `30ef8398f5bd4a4734336428aeb93ee09d21b519`.
 
 ## 3. Actual Test Results
