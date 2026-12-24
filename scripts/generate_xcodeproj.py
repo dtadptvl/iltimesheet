@@ -17,7 +17,7 @@ def uid(seed: str) -> str:
 
 SWIFT_FILES = [
     ("App/ILTimesheet/ILTimesheetApp.swift", "ILTimesheetApp.swift"),
-    ("App/ILTimesheet/Auth/GoogleOAuthManager.swift", "GoogleOAuthManager.swift"),
+    ("App/ILTimesheet/Auth/SelfHostedAuthManager.swift", "SelfHostedAuthManager.swift"),
     ("App/ILTimesheet/State/AppStore.swift", "AppStore.swift"),
     ("App/ILTimesheet/Views/MainTabView.swift", "MainTabView.swift"),
     ("App/ILTimesheet/Views/AttendanceTabView.swift", "AttendanceTabView.swift"),

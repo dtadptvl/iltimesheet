@@ -3,7 +3,6 @@ import ILTimesheetCore
 
 struct ReportsTabView: View {
     @EnvironmentObject private var store: AppStore
-    @Environment(\.openURL) private var openURL
     let onOpenSettings: () -> Void
 
     @State private var periodKind: ReportPeriodKind = .week
@@ -14,7 +13,6 @@ struct ReportsTabView: View {
     @State private var filterSiteId: UUID? = nil
 
     @State private var shareItems: [Any]? = nil
-    @State private var isCreatingGoogleReport = false
 
     private var query: ReportQuery {
         switch periodKind {
@@ -116,7 +114,7 @@ struct ReportsTabView: View {
                     if report.isSiteAllocated {
                         Text("Lưu ý: Mốc 8h/ngày vẫn được tính trên tổng giờ cả ngày của nhân công trước khi phân bổ lương theo công trình.")
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color.secondary)
                     }
                 }
 
@@ -133,16 +131,16 @@ struct ReportsTabView: View {
 
                 // Incomplete Attendance Warnings
                 if !report.incompleteWarnings.isEmpty {
-                    Section("Cảnh báo thiếu giờ (\(report.incompleteWarnings.count))") {
+                    Section("Cảnh báo thiếu giờ / mã máy (\(report.incompleteWarnings.count))") {
                         ForEach(report.incompleteWarnings.prefix(15)) { w in
                             HStack(alignment: .top, spacing: 8) {
-                                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.orange)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text("\(w.workerDisplayName) · \(w.workDate.displayDDMMYYYY)")
                                         .font(.subheadline.weight(.semibold))
                                     Text(w.message)
                                         .font(.caption)
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(Color.secondary)
                                 }
                             }
                         }
@@ -161,7 +159,7 @@ struct ReportsTabView: View {
                                         Spacer()
                                         Text("\(MinuteFormatter.formatDurationCompact(bucket.totalMinutes)) · \(CurrencyFormatter.formatVND(bucket.totalPayrollVND))")
                                             .font(.caption)
-                                            .foregroundStyle(.secondary)
+                                            .foregroundStyle(Color.secondary)
                                     }
                                     GeometryReader { geo in
                                         let ratio = CGFloat(bucket.totalPayrollVND) / CGFloat(maxPayroll)
@@ -181,7 +179,7 @@ struct ReportsTabView: View {
                 Section("Chi tiết theo nhân công (\(report.workerRows.count))") {
                     if report.workerRows.isEmpty {
                         Text("Không có dữ liệu trong khoảng thời gian này.")
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Color.secondary)
                     } else {
                         ForEach(report.workerRows) { row in
                             HStack {
@@ -190,11 +188,16 @@ struct ReportsTabView: View {
                                         .font(.subheadline.weight(.semibold))
                                     Text("\(row.attendanceDayCount) ngày · \(MinuteFormatter.formatDurationCompact(row.totalMinutes))")
                                         .font(.caption)
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(Color.secondary)
+                                    if !row.equipmentCodes.isEmpty {
+                                        Text("Máy: \(row.equipmentCodes.joined(separator: ", "))")
+                                            .font(.caption2)
+                                            .foregroundStyle(Color.blue)
+                                    }
                                     if !row.siteNames.isEmpty {
                                         Text(row.siteNames.joined(separator: ", "))
                                             .font(.caption2)
-                                            .foregroundStyle(.secondary)
+                                            .foregroundStyle(Color.secondary)
                                     }
                                 }
                                 Spacer()
@@ -205,11 +208,11 @@ struct ReportsTabView: View {
                                     if row.outstandingVND > 0 {
                                         Text("Nợ: \(CurrencyFormatter.formatVND(row.outstandingVND))")
                                             .font(.caption2)
-                                            .foregroundStyle(.orange)
+                                            .foregroundStyle(Color.orange)
                                     } else {
                                         Text("Đã đủ")
                                             .font(.caption2)
-                                            .foregroundStyle(.green)
+                                            .foregroundStyle(Color.green)
                                     }
                                 }
                             }
@@ -217,7 +220,7 @@ struct ReportsTabView: View {
                     }
                 }
 
-                // Export & Share Section
+                // Export & Share Section (Excel & CSV via iOS Share Sheet — openable in Google Sheets / Excel)
                 Section("Xuất & Chia sẻ báo cáo") {
                     Button {
                         exportXLSX()
@@ -231,32 +234,9 @@ struct ReportsTabView: View {
                         Label("Xuất tệp CSV (.csv)", systemImage: "doc.text")
                     }
 
-                    if let url = store.masterSpreadsheetURL {
-                        Button {
-                            openURL(url)
-                        } label: {
-                            Label("Mở bảng Google Sheets chính", systemImage: "safari")
-                        }
-                    }
-
-                    Button {
-                        Task {
-                            isCreatingGoogleReport = true
-                            defer { isCreatingGoogleReport = false }
-                            if let reportURL = await store.createShareableGoogleReport(weekStart: query.startDate) {
-                                shareItems = [reportURL]
-                            }
-                        }
-                    } label: {
-                        HStack {
-                            Label("Tạo & chia sẻ bản báo cáo Google Sheets chỉ đọc", systemImage: "square.and.arrow.up")
-                            if isCreatingGoogleReport {
-                                Spacer()
-                                ProgressView()
-                            }
-                        }
-                    }
-                    .disabled(isCreatingGoogleReport || !store.canSync)
+                    Text("Tệp Excel/CSV xuất ra có thể chia sẻ trực tiếp qua Zalo, Telegram, Mail hoặc mở bằng Google Sheets.")
+                        .font(.caption2)
+                        .foregroundStyle(Color.secondary)
                 }
             }
             .navigationTitle("Báo cáo")
@@ -362,7 +342,7 @@ private struct ReportKPICard: View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title)
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.secondary)
             Text(value)
                 .font(.headline.bold())
                 .foregroundStyle(color)
@@ -370,7 +350,7 @@ private struct ReportKPICard: View {
                 .minimumScaleFactor(0.75)
             Text(subtitle)
                 .font(.caption2)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.secondary)
                 .lineLimit(1)
         }
         .frame(maxWidth: .infinity, alignment: .leading)

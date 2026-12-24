@@ -18,7 +18,6 @@ public final class LocalDatabaseStore: Sendable {
                 let data = try Data(contentsOf: primaryURL)
                 return try decodeAndMigrate(data)
             } catch {
-                // Attempt automatic recovery from rolling backup if primary was interrupted
                 if fm.fileExists(atPath: backupURL.path) {
                     let backupData = try Data(contentsOf: backupURL)
                     return try decodeAndMigrate(backupData)
@@ -36,12 +35,9 @@ public final class LocalDatabaseStore: Sendable {
             try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         }
 
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        encoder.outputFormatting = [.sortedKeys]
+        let encoder = SelfHostedJSONCodec.makeEncoder()
         let data = try encoder.encode(snapshot)
 
-        // Preserve previous healthy version as rolling backup before atomic replace
         if fm.fileExists(atPath: primaryURL.path) {
             try? fm.removeItem(at: backupURL)
             try? fm.copyItem(at: primaryURL, to: backupURL)
@@ -51,8 +47,7 @@ public final class LocalDatabaseStore: Sendable {
     }
 
     private func decodeAndMigrate(_ data: Data) throws -> DatabaseSnapshot {
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
+        let decoder = SelfHostedJSONCodec.makeDecoder()
         var snapshot = try decoder.decode(DatabaseSnapshot.self, from: data)
         if snapshot.payrollRules.isEmpty {
             snapshot.payrollRules = [.v1Default]

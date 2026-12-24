@@ -88,7 +88,11 @@ struct SyncToolbarButton: View {
     var body: some View {
         HStack(spacing: 10) {
             Button {
-                Task { await store.syncNow() }
+                if store.auth.isPaired {
+                    Task { await store.syncNow() }
+                } else {
+                    onOpenSettings()
+                }
             } label: {
                 HStack(spacing: 4) {
                     if store.isSyncing {
@@ -115,7 +119,7 @@ struct SyncToolbarButton: View {
                     }
                 }
             }
-            .accessibilityLabel("Đồng bộ Google Sheets")
+            .accessibilityLabel("Đồng bộ máy chủ")
 
             Button(action: onOpenSettings) {
                 Image(systemName: "gearshape")
@@ -127,7 +131,7 @@ struct SyncToolbarButton: View {
     private var syncIconName: String {
         if !store.isOnline { return "wifi.slash" }
         if store.unresolvedConflictsCount > 0 { return "exclamationmark.triangle.fill" }
-        if !store.auth.isSignedIn || store.spreadsheetId.isEmpty { return "icloud.slash" }
+        if !store.auth.isPaired { return "server.rack" }
         if store.pendingChangesCount > 0 { return "arrow.triangle.2.circlepath.circle.fill" }
         return "checkmark.icloud.fill"
     }
@@ -135,7 +139,7 @@ struct SyncToolbarButton: View {
     private var syncColor: Color {
         if !store.isOnline { return .secondary }
         if store.unresolvedConflictsCount > 0 { return .red }
-        if !store.auth.isSignedIn || store.spreadsheetId.isEmpty { return .secondary }
+        if !store.auth.isPaired { return .secondary }
         if store.pendingChangesCount > 0 { return .orange }
         return .green
     }

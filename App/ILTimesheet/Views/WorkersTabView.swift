@@ -25,7 +25,7 @@ struct WorkersTabView: View {
         VietnameseSearch.searchWorkers(query: searchText, in: store.db.workers, includeInactive: showInactiveWorkers)
     }
 
-    private var equipmentStatus: (available: [Equipment], occupied: [(equipment: Equipment, holder: Worker, assignment: EquipmentAssignment)]) {
+    private var equipmentStatus: (available: [Equipment], occupied: [(equipment: Equipment, holder: Worker, session: AttendanceSession, assignment: EquipmentAssignment?)]) {
         AttendanceService.equipmentAvailability(in: store.db)
     }
 
@@ -78,7 +78,7 @@ struct WorkersTabView: View {
                     .environmentObject(store)
             }
             .alert("Thêm mã máy", isPresented: $showAddEquipment) {
-                TextField("Mã máy (VD: M01, XE-02)", text: $newEquipmentCode)
+                TextField("Mã máy (VD: IL-001, M01)", text: $newEquipmentCode)
                 Button("Lưu") {
                     _ = store.findOrCreateEquipment(code: newEquipmentCode)
                     newEquipmentCode = ""
@@ -133,16 +133,15 @@ struct WorkersTabView: View {
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(worker.displayNameWithBirthYear)
                                         .font(.headline)
-                                    let held = AttendanceService.activeAssignments(forWorker: worker.id, in: store.db)
-                                        .compactMap { store.equipment(by: $0.equipmentId)?.code }
-                                    if !held.isEmpty {
-                                        Text("Đang giữ máy: \(held.joined(separator: ", "))")
+                                    if let activeSession = store.db.sessions.first(where: { !$0.isDeleted && $0.workerId == worker.id && $0.state == .active }) {
+                                        let eqCode = store.equipment(by: activeSession.equipmentId)?.code ?? "Chưa có mã máy"
+                                        Text("Đang làm · máy \(eqCode)")
                                             .font(.caption)
-                                            .foregroundStyle(.blue)
+                                            .foregroundStyle(Color.green)
                                     } else if !worker.notes.isEmpty {
                                         Text(worker.notes)
                                             .font(.caption)
-                                            .foregroundStyle(.secondary)
+                                            .foregroundStyle(Color.secondary)
                                             .lineLimit(1)
                                     }
                                 }
@@ -166,10 +165,10 @@ struct WorkersTabView: View {
         let filteredAvailable = VietnameseSearch.searchEquipment(query: searchText, in: equipmentStatus.available)
 
         return List {
-            Section("Đang được giữ (\(filteredOccupied.count))") {
+            Section("Đang sử dụng trong ca (\(filteredOccupied.count))") {
                 if filteredOccupied.isEmpty {
-                    Text("Không có máy nào đang được gán.")
-                        .foregroundStyle(.secondary)
+                    Text("Không có máy nào đang bận.")
+                        .foregroundStyle(Color.secondary)
                         .font(.subheadline)
                 } else {
                     ForEach(filteredOccupied, id: \.equipment.id) { item in
@@ -177,25 +176,26 @@ struct WorkersTabView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(item.equipment.code)
                                     .font(.headline)
-                                Text("Đang giữ: \(item.holder.displayNameWithBirthYear)")
+                                Text("\(item.holder.displayNameWithBirthYear) · \(item.session.formattedRangeVietnamese)")
                                     .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(Color.secondary)
                             }
                             Spacer()
-                            Button("Thu hồi") {
-                                store.returnEquipment(equipmentId: item.equipment.id)
+                            Button("Kết thúc & trả máy") {
+                                _ = store.endSession(sessionId: item.session.id)
                             }
                             .buttonStyle(.bordered)
+                            .tint(.red)
                             .controlSize(.small)
                         }
                     }
                 }
             }
 
-            Section("Sẵn sàng (\(filteredAvailable.count))") {
+            Section("Sẵn sàng giao máy (\(filteredAvailable.count))") {
                 if filteredAvailable.isEmpty {
                     Text("Chưa có mã máy sẵn sàng. Nhấn + để thêm.")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.secondary)
                         .font(.subheadline)
                 } else {
                     ForEach(filteredAvailable) { eq in
@@ -384,7 +384,7 @@ struct WorkerDetailView: View {
         Section("Lịch sử chấm công (\(workerSessionsByDate.count) ngày)") {
             if items.isEmpty {
                 Text("Chưa có dữ liệu chấm công.")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.secondary)
             } else {
                 ForEach(items, id: \.date) { item in
                     HStack {
@@ -393,7 +393,13 @@ struct WorkerDetailView: View {
                                 .font(.subheadline.weight(.semibold))
                             Text(SessionTextParser.formatSessions(item.summary.sessions))
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(Color.secondary)
+                            let eqCodes = Array(Set(item.summary.sessions.compactMap { store.equipment(by: $0.equipmentId)?.code })).sorted()
+                            if !eqCodes.isEmpty {
+                                Text("Máy: \(eqCodes.joined(separator: ", "))")
+                                    .font(.caption2)
+                                    .foregroundStyle(Color.blue)
+                            }
                         }
                         Spacer()
                         VStack(alignment: .trailing, spacing: 2) {
@@ -412,10 +418,10 @@ struct WorkerDetailView: View {
     @ViewBuilder
     private var equipmentHistorySection: some View {
         let items = Array(equipmentHistory.prefix(20))
-        Section("Lịch sử sử dụng máy (\(equipmentHistory.count))") {
+        Section("Lịch sử nhận/trả máy (\(equipmentHistory.count))") {
             if items.isEmpty {
-                Text("Chưa gán máy.")
-                    .foregroundStyle(.secondary)
+                Text("Chưa có lịch sử nhận máy.")
+                    .foregroundStyle(Color.secondary)
             } else {
                 ForEach(items) { a in
                     HStack {
@@ -424,20 +430,12 @@ struct WorkerDetailView: View {
                                 .font(.subheadline.weight(.semibold))
                             Text("Ngày \(a.workDate.displayDDMMYYYY)")
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(Color.secondary)
                         }
                         Spacer()
-                        if a.isActiveCustody {
-                            Button("Thu hồi") {
-                                store.returnEquipment(equipmentId: a.equipmentId)
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                        } else {
-                            Text("Đã trả")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
+                        Text(a.isActiveCustody ? "Đang dùng" : "Đã trả")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(a.isActiveCustody ? Color.green : Color.secondary)
                     }
                 }
             }
@@ -450,7 +448,7 @@ struct WorkerDetailView: View {
         Section("Lịch sử trả lương (\(paymentHistory.count))") {
             if items.isEmpty {
                 Text("Chưa có bản ghi thanh toán.")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.secondary)
             } else {
                 ForEach(items) { p in
                     paymentRow(p)
@@ -467,9 +465,9 @@ struct WorkerDetailView: View {
                     .font(.subheadline.weight(.semibold))
                 Text(p.paidAt.formatted(date: .numeric, time: .shortened))
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.secondary)
                 if !p.note.isEmpty {
-                    Text(p.note).font(.caption2).foregroundStyle(.secondary)
+                    Text(p.note).font(.caption2).foregroundStyle(Color.secondary)
                 }
             }
             Spacer()
@@ -479,7 +477,7 @@ struct WorkerDetailView: View {
                     .strikethrough(p.isVoided)
                     .foregroundStyle(p.isVoided ? Color.secondary : Color.green)
                 if p.isVoided {
-                    Text("Đã hủy").font(.caption2).foregroundStyle(.red)
+                    Text("Đã hủy").font(.caption2).foregroundStyle(Color.red)
                 }
             }
         }

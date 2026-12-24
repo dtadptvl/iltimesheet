@@ -150,6 +150,9 @@ public enum PayrollEngine {
                 hasIncomplete = true
                 warnings.append(session.validationIssue ?? "Thiếu giờ vào hoặc giờ ra (\(session.formattedRangeVietnamese))")
             }
+            if session.equipmentId == nil && session.source == .xlsxImport {
+                warnings.append("Thiếu mã máy (dữ liệu nhập \(session.formattedRangeVietnamese))")
+            }
         }
 
         // Verify no overlaps among completed sessions on the same day

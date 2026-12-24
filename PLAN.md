@@ -1,68 +1,31 @@
-# PLAN.md — IL Timesheet V1 Implementation Plan
+# PLAN.md — IL Timesheet Self-Hosted Migration, Integrity Repairs & Equipment Handover Plan
 
 ## 1. Objective & Scope
-Deliver a production-usable native iOS SwiftUI attendance, equipment assignment, payroll, and reporting application (**IL Timesheet**) for a single operator (product owner), backed by a private Google Sheets workbook with offline-first bidirectional sync, plus an unsigned ARM64 `.ipa` deliverable.
+Migrate IL Timesheet V1 from Google Sheets to a self-hosted **MiniPC Docker + SQLite** backend exposed via **Cloudflare Tunnel (`https://il.esma.eu.org`)**, close all independent review P0/P1 findings, and update the attendance/equipment workflow to mandatory per-session equipment handover — while preserving all working Vietnamese SwiftUI views, exact integer payroll engine, reporting, Excel/CSV exports, backup/restore, CI ARM64 IPA packaging, and Telegram delivery.
 
-### Core V1 Feature Set
-1. **Four Primary Tabs (Vietnamese UI, Light/Dark Mode, Blue Accent)**:
-   - `Chấm công` (Daily attendance: real-time check-in/out, bulk check-in/out, manual text entry + structured editor, equipment assignment/return/change, work-site selection, incomplete warnings, daily totals & pay).
-   - `Nhân công` (Worker directory: `Họ và tên · Năm sinh`, UUID primary key, diacritic-insensitive search, duplicate warning without hard block, inline add/edit, worker attendance/equipment/payroll history, reusable equipment & site directories).
-   - `Trả lương` (Weekly Mon–Sun payroll review, paid/unpaid/partial payments, bulk pay, duplicate-payment protection, incomplete attendance warnings, post-payment correction adjustments without mutating historical payment records).
-   - `Báo cáo` (Weekly, Monthly, Quarterly, Annual, Custom range reports; worker & site filters; unique workers, total duration, attendance days, total payroll, paid, outstanding, incomplete warnings, time-series breakdowns; Google Sheets report link; native iOS Share Sheet; CSV and XLSX export).
-2. **Mandatory Payroll Rules (`Asia/Ho_Chi_Minh`)**:
-   - Independent daily calculation per worker, aggregating all sessions across equipment & sites on that calendar day before choosing the rate tier.
-   - `< 480` minutes (`< 8h`): `25,000 VND/hour`.
-   - `>= 480` minutes (`>= 8h`): `30,000 VND/hour` for the entire day.
-   - Always round daily wage **upward** to nearest multiple of `5,000 VND` using exact integer arithmetic: `ceil(minutes * rate / (60 * 5000)) * 5000` (with `0 min -> 0 VND`).
-   - Weekly wage = sum of rounded daily wages (Mon–Sun). Never apply daily 8h threshold to weekly hours; never round individual sessions.
-   - Versioned payroll rules (`PayrollRule`) so future rate changes preserve historical calculations.
-3. **Google Sheets Backend & Bidirectional Sync**:
-   - Private Google Spreadsheet owned by the user (no VPS/server).
-   - OAuth 2.0 PKCE (`ASWebAuthenticationSession` + `CryptoKit` + iOS Keychain) using Google Sheets API v4 & Google Drive API v3 (for read-only report snapshot sharing).
-   - Durable local persistence (atomic SQLite/JSON journal + pending mutation queue + local backup/restore).
-   - Human-readable editable `Chấm công tuần` tab + `Báo cáo tuần` tab + protected structured tabs (`_Workers`, `_Equipment`, `_Sites`, `_Sessions`, `_Payments`, `_Settings`, `_AuditLog`).
-   - Bidirectional sync with validation of spreadsheet edits, explicit conflict resolution UI (never silent overwrite of unsynced edits), idempotent retries, and reinstall recovery.
-4. **Data Protection, Backup & Optional Import**:
-   - Private runtime importer for the owner's existing weekly `.xlsx` attendance file (never committed to Git), preserving incomplete sessions.
-   - Local JSON backup/restore (including unsynced offline changes) via iOS Files / Share Sheet.
-5. **Out of Scope for V1**:
-   - Worker-facing app, multi-operator accounts, GPS/FaceID/QR attendance, subscriptions, ads, App Store publication.
+### Superseded Scope (Removed in this Migration)
+- Google Sheets backend, bidirectional sheet editing, Google OAuth (`ASWebAuthenticationSession`), and Google Sheets/Drive API dependencies.
+- Retaining equipment across breaks / optional equipment return on check-out.
+- Tailscale Serve for iPhone application connectivity (replaced by Cloudflare Tunnel `https://il.esma.eu.org` so the iPhone app works on Wi-Fi/4G/5G without VPN/Tailscale; Tailscale retained for SSH/infra admin only).
 
-## 2. Technical Approach & Toolchain
-- **Host Build Machine**: Intel MacBook Pro (Core i7-8750H, 16 GB RAM, 185 GiB free), macOS 15.7.9 Sequoia (x86_64).
-- **Target Device**: iPhone 16 Pro Max, iOS 27.0 (ARM64).
-- **Selected Xcode Toolchain**: **Xcode 26.3** (latest universal x86_64/arm64 Xcode officially supporting macOS Sequoia 15.6–15.7.9, carrying iOS 26 SDK) or **Xcode 16.4** (iOS 18.5 SDK fallback). Deployment target: **iOS 17.0** (runs forward-compatibly on iOS 18, 26, and 27.0 while ensuring full SwiftUI stability and compatibility with either Xcode 16.4 or 26.3).
-- **Project Structure**:
-  - `Packages/ILTimesheetCore/` — Pure Swift 6 package (models, exact integer payroll engine, session text parser, Vietnamese diacritic search, overlap/equipment validators, reporting & reconciliation engine, sync/conflict engine, Google Sheets API v4 client, CSV/XLSX exporter, private XLSX importer, backup/restore).
-  - `App/ILTimesheet/` — Native SwiftUI iOS application, asset catalog (deep navy + white clock/checkmark icon), Keychain OAuth PKCE manager, durable local store, 4-tab UI, sync & conflict resolution UI, settings & backup UI.
-  - `ILTimesheet.xcodeproj` — Reproducible Xcode project referencing `ILTimesheetCore` and `App/ILTimesheet`.
-  - `backend/google-sheets/` — Sheet schema specification, provisioning & live verification scripts, optional Apps Script helper, setup/recovery docs (zero secrets).
-  - `scripts/` — Reproducible `build_unsigned_ipa.sh` and verification scripts.
-  - `docs/` — Concise owner-facing usage, sideloading, and recovery guide (in Vietnamese & English).
+## 2. Architecture & Target Environment
+- **Server (`minipc`)**: Intel Core i3-7100, 7.7 GiB RAM, Debian 13, existing Docker stack (`minipc-server-monitor`, `minipc-reunion-prod`, `minipc-reunion`, `cloudflared`, `minipc-cloudflare-ddns`).
+- **Backend Service (`backend/server/` in `dtadptvl/iltimesheet`)**:
+  - Node.js 22 LTS + Fastify + `better-sqlite3` (`WAL`, `synchronous=FULL`, `foreign_keys=ON`, `busy_timeout=5000`).
+  - Independent Docker container `minipc-il-timesheet` bound strictly to `127.0.0.1:3002`, persistent SQLite volume at `/srv/minipc/il-timesheet/data/il_timesheet.db`, non-root `node` user, `no-new-privileges`, `cpus: 0.5`, `mem_limit: 192m`, bounded `json-file` logging (`10m x 3`), healthcheck (`/health/ready`).
+  - Public HTTPS via existing **Cloudflare Tunnel** (`5f46d0a2-573b-486f-8fe0-baea46333811`) at **`https://il.esma.eu.org`**.
+  - Auth: Single-operator revocable per-device bearer tokens (SHA-256 hashed in SQLite, stored in iOS Keychain) paired via single-use short-lived pairing codes generated on the server CLI.
+  - Sync Protocol: Transactional per-operation idempotent outbox (`POST /api/v1/sync/push` + `GET /api/v1/sync/pull?since=<seq>`) with `applied_operations(operation_id)` deduplication, optimistic `baseRevision` conflict detection, and SQLite partial unique indexes preventing active equipment or active worker double-booking.
+- **Infrastructure (`dtadptvl/minipc`)**:
+  - `il-timesheet/compose.prod.yaml`, `il-timesheet/README.md`, `scripts/r2-s3-client.py`, `scripts/backup-il-timesheet.sh`, `scripts/restore-il-timesheet.sh`, `systemd/il-timesheet-backup.{service,timer}`, AES-256-CBC encrypted **Cloudflare R2** (`il-timesheet-backups`) replication with bucket-scoped credentials, and additive monitoring in `scripts/collect-host-metrics.py`.
+- **iOS Application (`Packages/ILTimesheetCore` + `App/ILTimesheet`)**:
+  - Removed `GoogleOAuthManager` & `GoogleSheetsSyncEngine`; added `SelfHostedAuthManager` (Keychain) and `SelfHostedSyncEngine` (non-destructive 3-phase outbox sync preserving concurrent local edits made during in-flight sync and flushing rapid consecutive edits).
+  - Updated `AttendanceService`, `AttendanceTabView`, `WorkersTabView`, `ReportsTabView`, and `SettingsAndSyncSheet` for mandatory per-session equipment handover and self-hosted pairing/sync.
 
-## 3. Implementation Milestones
-- **M0 — Environment Discovery, Preflight Checklist & Project Memory** *(Done)*
-- **M1 — Core Domain & Business Rules (`ILTimesheetCore`)** *(Done & Verified — 15/15 tests passing)*
-- **M2 — Persistence, Offline Queue & Google Sheets Bidirectional Sync Engine** *(Done & Verified — unit tests + live private sheet checks passing)*
-- **M3 — App Icon & Native SwiftUI iOS Application** *(Done & Verified — visually inspected Light & Dark Mode Simulator screenshots across all 4 tabs)*
-- **M4 — Google Backend Provisioning & Live Verification** *(Provisioned & Verified; owner-only OAuth dropdown click remaining for iOS Client ID)*
-- **M5 — Xcode Build, Simulator UI Verification & Unsigned ARM64 IPA Packaging** *(Done & Verified via reproducible `macos-15` Xcode 16.4 pipeline; `dist/ILTimesheet-unsigned.ipa` inspected locally)*
-- **M6 — Documentation, Git Push & Final Report** *(Done)*
-
-## 4. Acceptance Criteria
-- All 11 daily payroll examples + weekly example pass with exact integer math.
-- Parser accurately parses `6h-9h30, 10h-11h, 11h30-12h15` → 3 sessions, `5h15`, and flags invalid/incomplete times without inventing times.
-- Duplicate worker names distinguished via `Họ và tên · Năm sinh` and UUID primary keys; diacritic-insensitive search works.
-- Equipment assignment prevents concurrent active conflicts, supports temporary breaks while retaining equipment, and preserves history.
-- Post-payment attendance corrections preserve historical payment records and display exact adjustments/balances.
-- Multi-site same-day attendance aggregates before applying the 8h threshold; report totals reconcile with underlying records.
-- Live private Google Sheets backend supports offline capture, automatic/manual sync, bidirectional spreadsheet editing, protected computed/ledger fields, conflict UI, idempotent retries, unauthorized access rejection, and reinstall recovery.
-- Unsigned ARM64 `.ipa` builds reproducibly, verified for display name (`IL Timesheet`), architecture (`arm64`), version, bundle ID, and unsigned state.
-- Zero real personal data or secrets in Git, docs, logs, or IPA.
-
-## 5. Verification Strategy
-1. Automated `swift test` suite covering every business rule, edge case, sync conflict scenario, and 300-worker performance workload.
-2. Live Google Sheets API integration verification against the owner's private spreadsheet (and negative auth tests).
-3. Xcode build + iOS Simulator launch & screenshot/UI inspection in Light & Dark modes.
-4. IPA inspection (`unzip`, `plutil`, `lipo -info` / `file`, `codesign -dv`).
-5. Explicit owner-executable physical-device checklist for iPhone 16 Pro Max (iOS 27.0) signing, sideloading, and on-device OAuth verification.
+## 3. Milestones & Completion Status
+- **M0 — Discovery, SSH & Cloudflare CLI Auth, Project Memory**: **Completed & Verified**.
+- **M1 — Revised Equipment Workflow & Outbox Sync Engine (`Packages/ILTimesheetCore`)**: **Completed & Verified** (19/19 Swift Testing tests passing, including shared payroll parity fixture, Worker A handover acceptance scenario, concurrent delayed-sync test, lost-response idempotency test, P1-1 conflict skip test, reinstall recovery, 401 revocation, and 300-worker scale).
+- **M2 — Self-Hosted MiniPC Backend (`backend/server/`)**: **Completed & Verified** (3/3 Node/Fastify + SQLite integration suites passing with 0 vulnerabilities).
+- **M3 — Native SwiftUI App Updates (`App/ILTimesheet/`)**: **Completed & Verified** (zero Google OAuth/Sheets or break-retention references remaining; `ILTimesheet.xcodeproj` regenerated and linted).
+- **M4 — MiniPC Production Deployment, Cloudflare Tunnel, R2 Encrypted Backups & Live Verification**: **Completed & Verified** (9/9 live HTTPS E2E checks against `https://il.esma.eu.org`, live hourly encrypted R2 backup & isolated R2 restore verified, clean production DB initialized, Server Monitor collector updated, pre/post regression checks green across all existing services).
+- **M5 — Git Push Both Repos, Final CI ARM64 IPA Build & Telegram Delivery**: **In Progress**.

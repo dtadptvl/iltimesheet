@@ -17,9 +17,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0.0</string>
+	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
-	<string>1</string>
+	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>UIApplicationSceneManifest</key>
@@ -38,9 +38,7 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
-	<key>ILGoogleOAuthClientID</key>
-	<string>$(IL_GOOGLE_OAUTH_CLIENT_ID)</string>
-	<key>ILDefaultSpreadsheetID</key>
-	<string>$(IL_DEFAULT_SPREADSHEET_ID)</string>
+	<key>ILServerBaseURL</key>
+	<string>$(IL_SERVER_BASE_URL)</string>
 </dict>
 </plist>

@@ -1,0 +1,35 @@
+{
+  "rule": {
+    "thresholdMinutes": 480,
+    "rateBelowThresholdVND": 25000,
+    "rateAtOrAboveThresholdVND": 30000,
+    "roundingStepVND": 5000
+  },
+  "dailyCases": [
+    { "label": "0h00", "minutes": 0, "expectedRateVND": 25000, "expectedWageVND": 0 },
+    { "label": "1h30", "minutes": 90, "expectedRateVND": 25000, "expectedWageVND": 40000 },
+    { "label": "3h15", "minutes": 195, "expectedRateVND": 25000, "expectedWageVND": 85000 },
+    { "label": "3h30", "minutes": 210, "expectedRateVND": 25000, "expectedWageVND": 90000 },
+    { "label": "4h00", "minutes": 240, "expectedRateVND": 25000, "expectedWageVND": 100000 },
+    { "label": "4h10", "minutes": 250, "expectedRateVND": 25000, "expectedWageVND": 105000 },
+    { "label": "5h15", "minutes": 315, "expectedRateVND": 25000, "expectedWageVND": 135000 },
+    { "label": "7h59", "minutes": 479, "expectedRateVND": 25000, "expectedWageVND": 200000 },
+    { "label": "8h00", "minutes": 480, "expectedRateVND": 30000, "expectedWageVND": 240000 },
+    { "label": "8h01", "minutes": 481, "expectedRateVND": 30000, "expectedWageVND": 245000 },
+    { "label": "9h00", "minutes": 540, "expectedRateVND": 30000, "expectedWageVND": 270000 }
+  ],
+  "weeklyCases": [
+    {
+      "label": "Monday 9h + Tuesday 4h",
+      "dailyMinutes": [540, 240, 0, 0, 0, 0, 0],
+      "expectedTotalMinutes": 780,
+      "expectedWeeklyWageVND": 370000
+    },
+    {
+      "label": "Handover scenario 3 sessions 315m",
+      "dailyMinutes": [315, 0, 0, 0, 0, 0, 0],
+      "expectedTotalMinutes": 315,
+      "expectedWeeklyWageVND": 135000
+    }
+  ]
+}

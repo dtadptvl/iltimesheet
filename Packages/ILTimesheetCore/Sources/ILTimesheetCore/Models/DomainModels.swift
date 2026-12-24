@@ -2,8 +2,10 @@ import Foundation
 
 public enum RecordSource: String, Codable, Sendable, Equatable {
     case iosApp = "ios_app"
-    case googleSheets = "google_sheets"
+    case server = "server"
     case xlsxImport = "xlsx_import"
+    /// Retained only for decoding legacy snapshots/audit events prior to self-hosted migration.
+    case googleSheets = "google_sheets"
 }
 
 public struct Worker: Identifiable, Codable, Sendable, Equatable {
@@ -105,8 +107,10 @@ public struct EquipmentAssignment: Identifiable, Codable, Sendable, Equatable {
     public var equipmentId: UUID
     public var workerId: UUID
     public var workDate: WorkDate
+    /// Links this equipment handover strictly to its work session.
+    public var sessionId: UUID?
     public var assignedAt: Date
-    /// nil means the worker currently holds the equipment (including during temporary breaks).
+    /// nil only while the linked work session is actively running. Returned immediately when the session ends.
     public var returnedAt: Date?
     public var siteId: UUID?
     public var notes: String
@@ -119,6 +123,7 @@ public struct EquipmentAssignment: Identifiable, Codable, Sendable, Equatable {
         equipmentId: UUID,
         workerId: UUID,
         workDate: WorkDate,
+        sessionId: UUID? = nil,
         assignedAt: Date = Date(),
         returnedAt: Date? = nil,
         siteId: UUID? = nil,
@@ -131,6 +136,7 @@ public struct EquipmentAssignment: Identifiable, Codable, Sendable, Equatable {
         self.equipmentId = equipmentId
         self.workerId = workerId
         self.workDate = workDate
+        self.sessionId = sessionId
         self.assignedAt = assignedAt
         self.returnedAt = returnedAt
         self.siteId = siteId
@@ -415,7 +421,7 @@ public struct AuditEvent: Identifiable, Codable, Sendable, Equatable {
     }
 }
 
-public enum SyncMutationEntity: String, Codable, Sendable, Equatable {
+public enum SyncMutationEntity: String, Codable, Sendable, Equatable, CaseIterable {
     case worker
     case equipment
     case equipmentAssignment
@@ -425,8 +431,13 @@ public enum SyncMutationEntity: String, Codable, Sendable, Equatable {
     case payrollRule
 }
 
+/// Outbox entry for a local change awaiting transactional commit to the self-hosted server.
+/// Every local write generates a fresh `operationId` while preserving the original `baseRevision`
+/// from the last server-acknowledged state so retries are idempotent AND concurrent in-flight edits
+/// are never dropped when an older operation completes.
 public struct PendingMutation: Identifiable, Codable, Sendable, Equatable {
     public let id: UUID
+    public var operationId: UUID
     public var entity: SyncMutationEntity
     public var entityId: UUID
     public var baseRevision: Int
@@ -436,6 +447,7 @@ public struct PendingMutation: Identifiable, Codable, Sendable, Equatable {
 
     public init(
         id: UUID = UUID(),
+        operationId: UUID = UUID(),
         entity: SyncMutationEntity,
         entityId: UUID,
         baseRevision: Int,
@@ -444,12 +456,30 @@ public struct PendingMutation: Identifiable, Codable, Sendable, Equatable {
         workerId: UUID? = nil
     ) {
         self.id = id
+        self.operationId = operationId
         self.entity = entity
         self.entityId = entityId
         self.baseRevision = baseRevision
         self.localUpdatedAt = localUpdatedAt
         self.workDate = workDate
         self.workerId = workerId
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, operationId, entity, entityId, baseRevision, localUpdatedAt, workDate, workerId
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let id = try c.decode(UUID.self, forKey: .id)
+        self.id = id
+        self.operationId = try c.decodeIfPresent(UUID.self, forKey: .operationId) ?? id
+        self.entity = try c.decode(SyncMutationEntity.self, forKey: .entity)
+        self.entityId = try c.decode(UUID.self, forKey: .entityId)
+        self.baseRevision = try c.decode(Int.self, forKey: .baseRevision)
+        self.localUpdatedAt = try c.decode(Date.self, forKey: .localUpdatedAt)
+        self.workDate = try c.decodeIfPresent(WorkDate.self, forKey: .workDate)
+        self.workerId = try c.decodeIfPresent(UUID.self, forKey: .workerId)
     }
 }
 
@@ -459,6 +489,7 @@ public struct SyncConflict: Identifiable, Codable, Sendable, Equatable {
     public var entityId: UUID
     public var workerId: UUID?
     public var workDate: WorkDate?
+    public var serverRevision: Int
     public var title: String
     public var localDescription: String
     public var remoteDescription: String
@@ -472,6 +503,7 @@ public struct SyncConflict: Identifiable, Codable, Sendable, Equatable {
         entityId: UUID,
         workerId: UUID? = nil,
         workDate: WorkDate? = nil,
+        serverRevision: Int = 1,
         title: String,
         localDescription: String,
         remoteDescription: String,
@@ -484,6 +516,7 @@ public struct SyncConflict: Identifiable, Codable, Sendable, Equatable {
         self.entityId = entityId
         self.workerId = workerId
         self.workDate = workDate
+        self.serverRevision = serverRevision
         self.title = title
         self.localDescription = localDescription
         self.remoteDescription = remoteDescription
@@ -491,30 +524,65 @@ public struct SyncConflict: Identifiable, Codable, Sendable, Equatable {
         self.remotePayloadJSON = remotePayloadJSON
         self.detectedAt = detectedAt
     }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, entity, entityId, workerId, workDate, serverRevision, title, localDescription, remoteDescription, localPayloadJSON, remotePayloadJSON, detectedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(UUID.self, forKey: .id)
+        self.entity = try c.decode(SyncMutationEntity.self, forKey: .entity)
+        self.entityId = try c.decode(UUID.self, forKey: .entityId)
+        self.workerId = try c.decodeIfPresent(UUID.self, forKey: .workerId)
+        self.workDate = try c.decodeIfPresent(WorkDate.self, forKey: .workDate)
+        self.serverRevision = try c.decodeIfPresent(Int.self, forKey: .serverRevision) ?? 1
+        self.title = try c.decode(String.self, forKey: .title)
+        self.localDescription = try c.decode(String.self, forKey: .localDescription)
+        self.remoteDescription = try c.decode(String.self, forKey: .remoteDescription)
+        self.localPayloadJSON = try c.decode(String.self, forKey: .localPayloadJSON)
+        self.remotePayloadJSON = try c.decode(String.self, forKey: .remotePayloadJSON)
+        self.detectedAt = try c.decode(Date.self, forKey: .detectedAt)
+    }
 }
 
 public struct SyncMetadata: Codable, Sendable, Equatable {
-    public var spreadsheetId: String?
+    public var serverBaseURL: String?
+    public var deviceId: String?
+    public var lastSyncSeq: Int64
     public var lastSyncedAt: Date?
     public var lastError: String?
-    /// Maps "workerUUID|YYYY-MM-DD" to the last-synced canonical text on `Chấm công tuần`.
-    public var syncedSheetDaySnapshots: [String: String]
 
     public init(
-        spreadsheetId: String? = nil,
+        serverBaseURL: String? = nil,
+        deviceId: String? = nil,
+        lastSyncSeq: Int64 = 0,
         lastSyncedAt: Date? = nil,
-        lastError: String? = nil,
-        syncedSheetDaySnapshots: [String: String] = [:]
+        lastError: String? = nil
     ) {
-        self.spreadsheetId = spreadsheetId
+        self.serverBaseURL = serverBaseURL
+        self.deviceId = deviceId
+        self.lastSyncSeq = lastSyncSeq
         self.lastSyncedAt = lastSyncedAt
         self.lastError = lastError
-        self.syncedSheetDaySnapshots = syncedSheetDaySnapshots
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case serverBaseURL, deviceId, lastSyncSeq, lastSyncedAt, lastError
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.serverBaseURL = try c.decodeIfPresent(String.self, forKey: .serverBaseURL)
+        self.deviceId = try c.decodeIfPresent(String.self, forKey: .deviceId)
+        self.lastSyncSeq = try c.decodeIfPresent(Int64.self, forKey: .lastSyncSeq) ?? 0
+        self.lastSyncedAt = try c.decodeIfPresent(Date.self, forKey: .lastSyncedAt)
+        self.lastError = try c.decodeIfPresent(String.self, forKey: .lastError)
     }
 }
 
 public struct DatabaseSnapshot: Codable, Sendable, Equatable {
-    public static let currentSchemaVersion = 1
+    public static let currentSchemaVersion = 2
 
     public var schemaVersion: Int
     public var workers: [Worker]

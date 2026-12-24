@@ -1,68 +1,76 @@
 # DECISION.md — Architecture & Product Decision Log
 
-This log distinguishes **Owner-Approved Requirements** from **Engineering Decisions** and **Assumptions**.
+This log distinguishes **Owner-Approved Requirements**, **Engineering Decisions**, and **Superseded Decisions**.
 
 ---
 
-## D001 — Confirmed Product Requirements (Owner-Approved)
-- **Date**: 2026-12-23
-- **Source**: Owner specification
+## D001 — Confirmed Core Product Requirements (Owner-Approved)
+- **Date**: 2026-12-23 (reaffirmed 2026-12-24)
 - **Summary**:
-  - App name: `IL Timesheet`, Vietnamese UI, native iOS SwiftUI, Light & Dark Mode, blue accent, flat minimal deep-navy icon with white clock + checkmark (no text).
+  - App name: `IL Timesheet`, bundle ID `com.dtadptvl.iltimesheet`, Vietnamese UI, native iOS SwiftUI, Light & Dark Mode, blue accent, flat minimal deep-navy icon with white clock + checkmark (no text).
   - Single operator (owner); 4 tabs: `Chấm công`, `Nhân công`, `Trả lương`, `Báo cáo`.
   - Weekly payroll (Monday–Sunday), `Asia/Ho_Chi_Minh` timezone, daily independent calculation: `<8h -> 25,000 VND/h`, `>=8h -> 30,000 VND/h` for full day, always round daily wage UP to nearest `5,000 VND`. Weekly total = sum of rounded daily wages.
-  - Private Google Sheets backend with offline-first bidirectional editing, no VPS/server.
-  - Deliverable: unsigned ARM64 `.ipa` for owner signing/sideloading on iPhone 16 Pro Max (iOS 27.0); no App Store publication.
+  - CSV and XLSX exports via native iOS Share Sheet (for sharing/opening in Excel or Google Sheets).
+  - Deliverable: unsigned ARM64 `.ipa` for owner signing/sideloading on iPhone 16 Pro Max (iOS 27.0), delivered via Telegram (`telegram.env`).
 
-## D002 — Compatible Xcode Toolchain for Intel Mac + macOS 15.7.9 Sequoia (Engineering Decision)
-- **Date**: 2026-12-23
-- **Decision**: Target **Xcode 26.3** (universal x86_64/arm64 binary, iOS 26 SDK) as primary toolchain, with **Xcode 16.4** (iOS 18.5 SDK) as a verified fallback. Set iOS deployment target to **iOS 17.0**.
-- **Evidence**:
-  - Verified host is Intel Core i7-8750H (`x86_64`) running macOS 15.7.9 Sequoia.
-  - Verified Xcode 27+ drops Intel Macs and requires macOS Tahoe 26.6+; Xcode 26.4+ requires macOS Tahoe 26.2+.
-  - Verified Mac App Store on Sequoia pushes Xcode 27, so manual download of Xcode 26.3 (or 16.4) from Apple Developer Downloads is required.
-  - An ARM64 binary compiled with iOS 18.5 SDK or iOS 26 SDK and deployment target iOS 17.0 runs forward-compatibly on iPhone 16 Pro Max running iOS 27.0 without upgrading macOS.
-- **Rejected Alternatives**:
-  - Upgrading macOS to Tahoe: unsupported on Intel hardware and explicitly prohibited without authorization.
-  - Building with Command Line Tools alone: CLT lacks the iOS SDK (`iphoneos`/`iphonesimulator`), `xcodebuild`, and `simctl`.
+## D002 — Compatible Xcode Toolchain & CI Packaging (Engineering Decision)
+- **Date**: 2026-12-23 (updated 2026-12-24)
+- **Decision**: Build unsigned ARM64 `.ipa` with deployment target **iOS 17.0** using reproducible `scripts/generate_xcodeproj.py` + `scripts/build_unsigned_ipa.sh` on GitHub Actions macOS Xcode 16.4 (`iphoneos18.5` SDK), verified forward-compatible with iOS 27.0 and reproducible locally if Xcode 16.4 or 26.3 is installed on this Intel Sequoia Mac.
 
-## D003 — Google Backend Architecture: Direct Google Sheets API v4 + OAuth 2.0 PKCE (Engineering Decision)
-- **Date**: 2026-12-23
-- **Decision**: Connect the iOS app directly to **Google Sheets API v4** (and **Google Drive API v3** for read-only report snapshot creation/sharing) using native **OAuth 2.0 PKCE** (`ASWebAuthenticationSession` + `CryptoKit` + iOS Keychain) with zero external third-party SDKs.
-- **Reasons & Tradeoffs**:
-  - **Security**: No VPS, no anonymous write endpoint, no embedded client secret or privileged service-account key in the IPA or public Git repo. The spreadsheet stays strictly private to the owner's Google account; unauthorized requests fail with HTTP 401/403 from Google.
-  - **Simplicity & Maintainability**: Native `URLSession` + `ASWebAuthenticationSession` avoids Cocoapods/SPM bloat (GoogleSignIn/AppAuth) and works reliably on both Xcode 16.4 and Xcode 26.3.
-  - **Spreadsheet Usability**: Combine human-friendly formatted tabs (`Chấm công tuần` editable attendance sheet with native formulas matching the owner's existing workflow, and `Báo cáo tuần` printable/shareable weekly payroll report) with range-protected structured ledger tabs (`_Workers`, `_Equipment`, `_Sites`, `_Sessions`, `_Payments`, `_Settings`, `_AuditLog`) for deterministic sync, conflict detection, audit history, and reinstall recovery.
-- **Rejected Alternatives**:
-  - Publicly deployed Google Apps Script Web App with "Anyone" access: violates privacy/security requirement against anonymous write endpoints or shared static API keys embedded in the IPA.
-  - Service account JSON key embedded in IPA: violates security requirement against embedding long-lived privileged credentials in the IPA.
+## D003 — Google Sheets Backend & OAuth PKCE *(SUPERSEDED by D008)*
+- **Original Date**: 2026-12-23
+- **Superseded Date**: 2026-12-24
+- **Superseded Items**:
+  - Google Sheets as the authoritative backend.
+  - Bidirectional Google Sheets editing.
+  - Google OAuth and Google Sheets / Drive API integration in the iOS app.
+- **Reason**: Independent review identified P0/P1 risks (non-transactional clear-then-write, sheet summary parsing hazards, fragile OAuth setup), and the owner confirmed a self-hosted MiniPC SQLite backend with all edits performed inside the iPhone app.
 
 ## D004 — Exact Integer-Minute Payroll Arithmetic (Engineering Decision)
-- **Date**: 2026-12-23
-- **Decision**: Represent all session start/end times and daily durations as exact integer minutes (`Int`), and compute daily wages via integer ceiling division:
-  - If `minutes == 0`: `0`
-  - `rate = (minutes >= thresholdMinutes) ? rateAtOrAboveVND : rateBelowVND`
-  - `denominator = 60 * roundingStepVND` (default `300_000`)
-  - `wageVND = ((minutes * rate + denominator - 1) / denominator) * roundingStepVND`
-- **Evidence**: Verified against all 11 owner acceptance examples (`0h00` through `9h00`) and matches the owner's existing spreadsheet formula `ROUNDUP(minutes * rate / 300000, 0) * 5000` with zero floating-point drift.
+- **Date**: 2026-12-23 (preserved)
+- **Decision**: Represent all session start/end times and daily durations as exact integer minutes (`Int`), computing daily wage via exact integer ceiling division `((minutes * rate + (60 * step) - 1) / (60 * step)) * step` (`0 min -> 0 VND`). Shared JSON acceptance fixtures verify 100% parity between Swift (`ILTimesheetCore`) and backend (`backend/server`).
 
 ## D005 — Midnight-Crossing Attendance Session Policy (Engineering Decision)
-- **Date**: 2026-12-23
-- **Decision**: Attendance sessions are anchored to their calendar work date in `Asia/Ho_Chi_Minh`.
-  - When a session crosses midnight (e.g., `22:00` to `02:00` next day, either recorded in real-time or entered manually as `22h-2h` / `22:00-02:00+1`), the system **automatically splits it at `24:00` (`00:00` `Asia/Ho_Chi_Minh`) into two linked day-bounded sessions**: `22:00–24:00` on Day 1 and `00:00–02:00` on Day 2 (sharing a `splitGroupId` for audit traceability).
-  - For manual single-day text entry inside a single date cell (e.g., `17h-15h` where end < start without explicit overnight indicator), treat it as an **invalid time error** rather than silently guessing overnight, preventing typos from inflating hours to 22h! Overnight sessions can be entered explicitly via structured editor (selecting next-day end date) or explicit `+1` / `24h` notation, or created automatically when a real-time timer spans midnight.
-- **Tradeoffs**: Splitting at midnight guarantees clean daily calendar boundaries for the `8h/day` threshold, daily rounding, and weekly Mon–Sun cutoffs (especially Sunday night into Monday morning), while preventing accidental end-before-start typos from silently counting as overnight shifts.
+- **Date**: 2026-12-23 (preserved)
+- **Decision**: Sessions crossing `24:00` in `Asia/Ho_Chi_Minh` split automatically into linked day-bounded sessions (`splitGroupId`) at `24:00` / `00:00`. Manual single-day text entries with `end <= start` without explicit `+1` are rejected as validation errors rather than guessed overnight.
 
 ## D006 — Modular Swift Package Core (`ILTimesheetCore`) (Engineering Decision)
-- **Date**: 2026-12-23
-- **Decision**: Place all platform-independent business logic, models, parsers, payroll engine, reporting/reconciliation, exporters, importers, and Google Sheets sync engine inside a Swift Package (`Packages/ILTimesheetCore`) imported by the iOS SwiftUI app target.
-- **Reasons**: Allows immediate, fast, deterministic `swift test` verification on macOS CLT (even before Xcode finishes downloading) and ensures 100% shared logic between automated tests and the iOS app.
+- **Date**: 2026-12-23 (preserved)
+- **Decision**: Keep all domain logic, payroll, parser, validators, reporting, export/import, persistence, and sync protocol in `Packages/ILTimesheetCore` for fast `swift test` verification and shared app usage.
 
-## D007 — Reproducible Xcode 16.4 CI Build & Simulator Verification Alongside Local Build Script (Engineering Decision)
+## D007 — Reproducible CI IPA & Simulator Pipeline (Engineering Decision)
+- **Date**: 2026-12-24 (preserved)
+- **Decision**: Use `.github/workflows/ios-build.yml` on macOS Xcode runner executing `swift test`, iOS Simulator build + Light/Dark screenshot capture, and `scripts/build_unsigned_ipa.sh` from the exact final commit.
+
+## D008 — Self-Hosted MiniPC Backend (Node.js/Fastify + SQLite WAL + Docker + Cloudflare Tunnel) (Owner-Approved + Engineering Decision)
 - **Date**: 2026-12-24
-- **Decision**: Provide `.github/workflows/ios-build.yml` on GitHub Actions `macos-15` (Xcode 16.4, iOS 18.5 SDK, deployment target iOS 17.0) invoking the exact same `scripts/generate_xcodeproj.py` and `scripts/build_unsigned_ipa.sh` used locally.
-- **Reasons**:
-  - The host Intel MacBook Pro currently has only Command Line Tools 16.4 (no `Xcode.app` installed, and downloading Xcode requires owner Apple Account sign-in + `sudo`).
-  - Running the reproducible build on `macos-15` delivers a real, verified, unsigned ARM64 `.ipa` (`dist/ILTimesheet-unsigned.ipa`) and real iOS Simulator Light/Dark screenshots immediately, with zero secrets in Git or CI (runtime OAuth Client ID and Spreadsheet ID are configured inside the app or via untracked local `Config/Local.xcconfig`).
-- **Tradeoffs**: The CI-built IPA ships with blank default OAuth Client ID and Spreadsheet ID (entered once in-app under **Cài đặt & Đồng bộ**); local builds with `Config/Local.xcconfig` can pre-populate them if desired.
+- **Supersedes**: D003 (Google Sheets backend, bidirectional sheet editing, Google OAuth/API) and the earlier Tailscale Serve connectivity proposal.
+- **Decision**:
+  - Run an isolated Docker container `minipc-il-timesheet` (Node.js 22 LTS + Fastify + `better-sqlite3` in WAL mode with `synchronous=FULL`, `foreign_keys=ON`) bound strictly to `127.0.0.1:3002`, matching the MiniPC's existing Reunion Fund & Server Monitor conventions (`non-root`, `no-new-privileges`, bounded JSON logs, healthcheck, resource limits, persistent `/srv/minipc/il-timesheet/data`).
+  - Expose exclusively via the existing **Cloudflare Tunnel** (`5f46d0a2-573b-486f-8fe0-baea46333811`) at **`https://il.esma.eu.org`** with zero open router ports and private loopback origin — so the iPhone works natively over ordinary Wi-Fi, 4G, and 5G without Tailscale/VPN. Retain Tailscale for SSH & infrastructure administration only.
+  - Authenticate every sensitive API endpoint with **revocable per-device bearer tokens** (`Authorization: Bearer <token>`, stored in iOS Keychain, only SHA-256 hash persisted in SQLite `device_tokens` table) paired via short-lived one-time pairing codes generated via CLI on the MiniPC (with rate limiting on pairing attempts and instant server-side revocation).
+- **Tradeoffs**: Single-file SQLite WAL is fast, zero-maintenance, fits comfortably within the MiniPC's 7.7 GiB RAM (5.4 GiB free), and supports consistent online backups via `better-sqlite3` `db.backup()`. Public HTTPS ingress via Cloudflare Tunnel eliminates VPN friction on iPhone while relying on strong revocable bearer auth + rate limiting + HTTPS TLS.
 
+## D009 — Per-Session Equipment Handover Workflow (Owner-Approved)
+- **Date**: 2026-12-24
+- **Supersedes**: Previous V1 workflow allowing workers to retain equipment during temporary breaks and optionally keep equipment when ending a work session.
+- **Decision**:
+  - Every normal work session **requires** selecting an available equipment code (or creating a new code on the spot) when starting work, and **always returns that equipment immediately** when the session ends.
+  - Workers are never permanently bound to an equipment code; returning to work creates a new independent session where any available equipment code can be chosen (the worker's previous code may be suggested only when currently available).
+  - Historical equipment assignment is stored directly on each `AttendanceSession` (`equipmentId: UUID?`, with `equipmentAssignments` history derived/recorded cleanly per session). Legacy/imported records missing equipment remain explicitly marked `incomplete` without fabricating codes.
+  - Temporal overlap validation prevents (a) two active or overlapping sessions for the same worker, and (b) two active or overlapping sessions using the same equipment code, while ensuring editing an old session never releases equipment actively assigned to another session.
+
+## D010 — Transactional Idempotent Outbox Sync & Non-Destructive Merge (Engineering Decision)
+- **Date**: 2026-12-24
+- **Closes**: Review findings P0-1 (destructive remote clear-then-write), P0-2 (local edits lost during in-flight sync), P1-1 (conflicting records overwritten), P1-2 (phantom equipment/site creation).
+- **Decision**:
+  - Replace full-sheet wipe/rewrite with a **transactional operation outbox + monotonic server change-feed protocol**:
+    - `POST /api/v1/sync/push`: submits an ordered batch of typed entity mutations, each carrying a deterministic `operationId` (UUID), `entityType`, `entityId`, `baseRevision`, and `payload`. The server executes each operation inside a SQLite transaction, deduplicates replays via `applied_operations(operation_id PRIMARY KEY)` (so lost HTTP responses or retries NEVER create duplicates!), checks optimistic concurrency (`server.revision != baseRevision` → returns explicit `conflict` result without mutating server data!), and returns per-op receipts (`applied`, `duplicate`, `conflict`, `rejected`).
+    - `GET /api/v1/sync/pull?since=<seq>`: returns all committed server changes after `seq` (and `since=0` performs clean full reinstall recovery!).
+  - On iOS (`AppStore`), synchronization **never** copies `db` before `await` and replaces `db` afterward. Instead, it snapshots only the outbound `pendingOperations` to push, awaits the network response while the user can keep recording attendance offline/online freely, and then merges ONLY the receipts + remote deltas onto the **live** `db`, preserving any new local mutations created while sync was in flight and automatically scheduling a follow-up sync pass!
+  - Conflicting operations remain unresolved in `db.conflicts` (and are skipped from subsequent automatic pushes until the owner resolves `.keepLocal` or `.keepRemote`), guaranteeing zero silent overwrites.
+
+## D011 — Hourly SQLite-Consistent Backups & Encrypted Cloudflare R2 Replication (Owner-Approved + Engineering Decision)
+- **Date**: 2026-12-24
+- **Decision**: Run an hourly `systemd` timer (`il-timesheet-backup.timer`) on the MiniPC executing an online `better-sqlite3` `Database.backup()` snapshot + `PRAGMA integrity_check` + SHA-256 manifest, storing local copies under `/mnt/data/minipc-backups/il-timesheet/automated/` with hourly/daily/weekly retention and `status.json` integrated into Server Monitor, encrypting each archive with AES-256-GCM / OpenSSL PBKDF2 (`aes-256-cbc -pbkdf2`) using a host-local passphrase secret, and uploading encrypted archives to a dedicated private **Cloudflare R2** bucket (`il-timesheet-backups`) using scoped R2 S3 credentials, with automated R2 retention and tested isolated restoration (`scripts/restore-il-timesheet.sh`).
+- **Existing Data Policy**: Start with a clean production SQLite database (previous Google Sheet confirmed empty: 0 workers, 0 sessions). Preserve `~/Downloads/Cham_cong_tuan_21-27-12-2026_lam_tron_len.xlsx` untouched and keep the private in-app `.xlsx` importer available.

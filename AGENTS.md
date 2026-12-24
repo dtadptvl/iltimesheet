@@ -1,50 +1,50 @@
 # AGENTS.md — Working Contract for IL Timesheet
 
 ## 1. Product Context
-- **Application**: **IL Timesheet** (V1) — native iOS SwiftUI application for single-operator workforce attendance, equipment assignment, weekly payroll, and reporting.
+- **Application**: **IL Timesheet** (V1) — native iOS SwiftUI application for single-operator workforce attendance, per-session equipment handover, weekly payroll, and reporting.
 - **Language & Appearance**: Vietnamese UI throughout (`Asia/Ho_Chi_Minh` timezone), native Light Mode and Dark Mode, blue primary accent, flat minimal deep-navy app icon with a white clock + checkmark (no text).
-- **Operator Model**: Single operator (the product owner). Workers do not install or log into the app.
-- **Target Delivery**: Unsigned ARM64 `.ipa` built on the owner's Intel MacBook Pro (macOS 15.7.9 Sequoia) for subsequent owner signing/sideloading onto iPhone 16 Pro Max (iOS 27.0). No App Store publication required.
-- **Backend**: Private Google Sheets spreadsheet (no separate VPS/server), accessed via Google Sheets API v4 (and Drive API v3 for read-only report sharing) using OAuth 2.0 PKCE (`ASWebAuthenticationSession` + iOS Keychain). Offline-first with bidirectional sync.
+- **Operator Model**: Single operator (the product owner). Workers do not install or log into the app. All attendance edits occur inside the iPhone app.
+- **Backend**: Independent Dockerized **self-hosted backend on the owner's MiniPC** (`Node.js 22 / Fastify + better-sqlite3 WAL` as the authoritative database on `127.0.0.1:3002`), exposed via the existing **Cloudflare Tunnel** at **`https://il.esma.eu.org`** (works over ordinary Wi-Fi/4G/5G with no VPN/Tailscale needed on iPhone; Tailscale retained for SSH/infra admin only), with **revocable per-device bearer token authentication** stored in iOS Keychain. Zero Google Sheets / Google OAuth / Google Drive API runtime dependencies. CSV and XLSX exports remain available via iOS Share Sheet.
+- **Off-Site Backups**: Hourly SQLite-consistent online backups (`better-sqlite3` `db.backup()`) stored locally under `/mnt/data/minipc-backups/il-timesheet/automated/` and encrypted before upload to a dedicated private **Cloudflare R2** bucket (`il-timesheet-backups`) using scoped R2 credentials.
+- **Equipment Workflow**: Every normal work session assigns an available equipment code on start and **immediately returns it** when the session ends so another worker can use it right away. Workers do NOT retain equipment during breaks and are NOT permanently tied to one equipment code.
+- **Target Delivery**: Unsigned ARM64 `.ipa` built via verified GitHub Actions macOS Xcode pipeline (and reproducible locally via `scripts/build_unsigned_ipa.sh`) for owner signing/sideloading onto iPhone 16 Pro Max (iOS 27.0), delivered directly to the owner's Telegram chat via `telegram.env`.
 
 ## 2. Mandatory Startup Protocol (Read Before Substantive Work)
-Before making any substantive code, backend, or documentation changes in a fresh session, every agent MUST read:
+Before making any substantive code, backend, infrastructure, or documentation changes in a fresh session, every agent MUST read:
 1. `PLAN.md` — scope, architecture, milestones, acceptance criteria, and remaining work.
-2. `STATE.md` — verified status, test results, current branch/commits, blockers, and exact next steps.
-3. `DECISION.md` — confirmed product rules, material technical decisions, and tradeoffs.
+2. `STATE.md` — verified status, test results, current branch/commits, MiniPC deployment state, blockers, and exact next steps.
+3. `DECISION.md` — confirmed product rules, material technical decisions, and superseded decisions.
 
 ## 3. Repository & Git Workflow
-- Repository: `https://github.com/dtadptvl/iltimesheet` (public, default branch `main`).
+- Application & backend repository: `https://github.com/dtadptvl/iltimesheet` (PUBLIC, default branch `main`).
+- MiniPC infrastructure repository: `https://github.com/dtadptvl/minipc` (PRIVATE, default branch `main`, cloned locally at `/Users/thienmacgaming/Documents/work/minipc`).
+- Keep app & backend source in `dtadptvl/iltimesheet`; keep MiniPC deployment compose, systemd backup units, monitoring hooks, and server ops docs in `dtadptvl/minipc`.
 - Make clean, atomic, meaningful commits. Never force-push or overwrite unrelated history.
 - Update `STATE.md` after meaningful milestones and before ending or handing off a session.
-- Update `PLAN.md` and `DECISION.md` whenever discoveries or architecture changes materially affect the plan or recorded decisions.
 - Never mark unverified work as complete in `STATE.md`.
 
 ## 4. Security, Privacy & Data Protection Constraints
-- **This repository is PUBLIC.**
+- **`dtadptvl/iltimesheet` is PUBLIC.**
 - **NEVER commit**:
   - Real worker names, birth years, attendance records, equipment logs, or payroll data.
-  - Real Google Spreadsheet IDs, OAuth client secrets, access/refresh tokens, Keychain exports, `.xlsx`/`.csv` production files, or `Config/Local.xcconfig`.
-  - Signing certificates, provisioning profiles, or personal Apple IDs.
-- Use **synthetic Vietnamese fixtures only** for automated tests, sample data, previews, and screenshots.
-- Private configuration (`Config/Local.xcconfig`, local spreadsheet imports, backups) must stay strictly outside Git (enforced by `.gitignore`).
-- Keep the Google Sheets backend strictly private to the owner's Google account. Never enable anonymous write access or embed privileged credentials in the IPA.
+  - API tokens, pairing secrets, backup encryption passphrases, `telegram.env`, `Config/Local.xcconfig`, `.xlsx`/`.csv` production files, or SQLite `.db` backups.
+  - Signing certificates, provisioning profiles, SSH private keys, or personal Apple IDs.
+- Use **synthetic Vietnamese fixtures only** for automated tests, CI, previews, and screenshots.
+- Never embed privileged backend credentials in the IPA or print `telegram.env` / API tokens in logs or reports.
+- Never send unencrypted payroll databases through Telegram.
 
 ## 5. Architecture & Engineering Standards
-- Keep core business logic (payroll engine, session parser, Vietnamese diacritic-insensitive search, equipment/session validators, sync & conflict engine, reporting reconciliation, CSV/XLSX export, backup/restore) inside a pure Swift package (`ILTimesheetCore`) so it can be exhaustively unit-tested with `swift test` and shared cleanly with the iOS SwiftUI app target.
-- Use **exact integer-minute arithmetic** for all duration and payroll calculations. Never use floating-point math for wages or rounding.
-- Prefer Apple-native frameworks (`SwiftUI`, `SwiftData`/SQLite/JSON durable store, `AuthenticationServices`, `CryptoKit`, `Security` Keychain, `Network` `NWPathMonitor`, `UniformTypeIdentifiers`) with zero unnecessary third-party dependencies.
-- Support hundreds of workers smoothly (lazy lists, indexed lookups, fast bulk actions, clean SwiftUI state).
+- Keep core business logic inside `Packages/ILTimesheetCore` (exact integer-minute payroll, session parser, Vietnamese diacritic-insensitive search, per-session equipment handover & temporal conflict validators, delta/outbox sync & conflict engine, reporting reconciliation, CSV/XLSX export, private XLSX importer, SHA-256 backup/restore).
+- Keep the self-hosted MiniPC backend in `backend/server/` (Node.js + Fastify + `better-sqlite3` with WAL, `FOREIGN KEY` enforcement, transactional per-operation idempotent mutation log, SHA-256 hashed revocable device tokens, and parity-tested payroll/validation fixtures).
+- Never use destructive clear-then-write sync or overwrite in-flight local edits during sync.
 
 ## 6. Build & Verification Expectations
-- Core logic tests: `swift test` (in `Packages/ILTimesheetCore`) — must pass 100%, including all payroll boundary examples, parser cases, overlap detection, conflict handling, and 300-worker scale benchmarks.
-- iOS app build & simulator tests: `xcodebuild` for iOS Simulator and generic iOS ARM64 (`CODE_SIGNING_ALLOWED=NO`).
-- Visual inspection: launch and inspect rendered Vietnamese UI (Light & Dark modes) on an iOS Simulator.
-- Backend verification: verify live Google Sheets provisioning, protected ranges, offline-to-online sync, bidirectional sheet-to-app editing, conflict handling, unauthorized access rejection (HTTP 401/403), and reinstall recovery.
-- Final IPA verification: verify reproducible unsigned ARM64 IPA script, inspect `Info.plist` (`CFBundleDisplayName`, `CFBundleIdentifier`, version), binary architecture (`lipo -info` / `file` showing `arm64`), and unsigned status (`codesign`).
+- Core Swift tests: `swift test` in `Packages/ILTimesheetCore` (100% pass, including concurrent sync mutations, lost-response retries, equipment handover & reuse, payroll boundaries, and 300-worker scale).
+- Backend tests: automated Node/Fastify + SQLite integration tests (transactional durability, idempotency, conflict 409, token revocation, equipment double-assignment prevention, payroll fixture parity).
+- Live MiniPC verification: health checks, real API communication from Mac to MiniPC over HTTPS, unauthorized & revoked token rejection, SQLite online backup + encrypted off-site copy + isolated restore verification, and pre/post regression checks on existing MiniPC services (Reunion Fund, Server Monitor, `cloudflared`, DDNS, Tailscale, SSH).
+- iOS CI & IPA verification: clean GitHub Actions Xcode build from the final commit, Simulator Light/Dark verification, IPA metadata/architecture/unsigned/SHA-256 inspection, and verified Telegram document delivery.
 
 ## 7. Resuming Work in a Fresh Session
 1. Run `git status`, `git log -n 5`, and read `STATE.md`, `PLAN.md`, `DECISION.md`.
-2. Verify toolchain readiness (`xcode-select -p`, `xcodebuild -version`, `swift --version`, auth status).
-3. Check the **Blockers & Pending Human Actions** and **Exact Next Steps** sections of `STATE.md`.
-4. Continue autonomous execution on unblocked milestones while keeping `STATE.md` accurate.
+2. Check MiniPC SSH connectivity (`ssh minipc`), existing service health, and `dtadptvl/minipc` status.
+3. Review **Blockers & Pending Human Actions** and **Exact Next Steps** in `STATE.md` and continue autonomously.

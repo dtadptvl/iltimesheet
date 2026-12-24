@@ -8,7 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		186C5E3D97891D0423BA9FF3 /* ILTimesheetApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 79EF47379651FE9AB28CCB25 /* ILTimesheetApp.swift */; };
-		0F5D845C42E19F6552A8E74A /* GoogleOAuthManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2306F5F2657E4B313FBA1B40 /* GoogleOAuthManager.swift */; };
+		9BB6DAC356B06852F9493C39 /* SelfHostedAuthManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F8ABD0548526B45345FB436 /* SelfHostedAuthManager.swift */; };
 		A20DFA75DB08E5CBE9CC2ED6 /* AppStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 42FC92CA7F4AB254589ED696 /* AppStore.swift */; };
 		2C4982D3CD1AC6EB51863BA0 /* MainTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A95DF216044A9144A6C6C9AD /* MainTabView.swift */; };
 		227908C0866F2EECDDB9F809 /* AttendanceTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B6F1406AD699D05874F918D /* AttendanceTabView.swift */; };
@@ -22,7 +22,7 @@
 
 /* Begin PBXFileReference section */
 		79EF47379651FE9AB28CCB25 /* ILTimesheetApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ILTimesheetApp.swift"; path = "App/ILTimesheet/ILTimesheetApp.swift"; sourceTree = SOURCE_ROOT; };
-		2306F5F2657E4B313FBA1B40 /* GoogleOAuthManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "GoogleOAuthManager.swift"; path = "App/ILTimesheet/Auth/GoogleOAuthManager.swift"; sourceTree = SOURCE_ROOT; };
+		5F8ABD0548526B45345FB436 /* SelfHostedAuthManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SelfHostedAuthManager.swift"; path = "App/ILTimesheet/Auth/SelfHostedAuthManager.swift"; sourceTree = SOURCE_ROOT; };
 		42FC92CA7F4AB254589ED696 /* AppStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AppStore.swift"; path = "App/ILTimesheet/State/AppStore.swift"; sourceTree = SOURCE_ROOT; };
 		A95DF216044A9144A6C6C9AD /* MainTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MainTabView.swift"; path = "App/ILTimesheet/Views/MainTabView.swift"; sourceTree = SOURCE_ROOT; };
 		7B6F1406AD699D05874F918D /* AttendanceTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AttendanceTabView.swift"; path = "App/ILTimesheet/Views/AttendanceTabView.swift"; sourceTree = SOURCE_ROOT; };
@@ -63,7 +63,7 @@
 				9F342964DDA437CFDB2DC364,
 				721A9129E5361D39FCF6C12F,
 				79EF47379651FE9AB28CCB25,
-				2306F5F2657E4B313FBA1B40,
+				5F8ABD0548526B45345FB436,
 				42FC92CA7F4AB254589ED696,
 				A95DF216044A9144A6C6C9AD,
 				7B6F1406AD699D05874F918D,
@@ -167,7 +167,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				186C5E3D97891D0423BA9FF3 /* ILTimesheetApp.swift in Sources */,
-				0F5D845C42E19F6552A8E74A /* GoogleOAuthManager.swift in Sources */,
+				9BB6DAC356B06852F9493C39 /* SelfHostedAuthManager.swift in Sources */,
 				A20DFA75DB08E5CBE9CC2ED6 /* AppStore.swift in Sources */,
 				2C4982D3CD1AC6EB51863BA0 /* MainTabView.swift in Sources */,
 				227908C0866F2EECDDB9F809 /* AttendanceTabView.swift in Sources */,

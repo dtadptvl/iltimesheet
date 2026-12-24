@@ -4,8 +4,8 @@ import Foundation
 
 @Suite("Payroll & Parser Rules")
 struct PayrollAndParserTests {
-    @Test("All 11 required daily payroll boundary examples")
-    func allRequiredDailyPayrollAcceptanceExamples() {
+    @Test("All 11 required daily payroll boundary examples + shared fixture parity")
+    func allRequiredDailyPayrollAcceptanceExamples() throws {
         let cases: [(minutes: Int, expectedVND: Int, label: String)] = [
             (0, 0, "0h00"),
             (90, 40_000, "1h30"),
@@ -23,6 +23,46 @@ struct PayrollAndParserTests {
         for c in cases {
             let actual = PayrollEngine.dailyWageVND(totalMinutes: c.minutes, rule: .v1Default)
             #expect(actual == c.expectedVND, "Failed for \(c.label) (\(c.minutes) min)")
+        }
+
+        // Also verify shared parity fixture file used by Node backend
+        struct SharedFixtures: Decodable {
+            struct DailyCase: Decodable {
+                let label: String
+                let minutes: Int
+                let expectedRateVND: Int
+                let expectedWageVND: Int
+            }
+            struct WeeklyCase: Decodable {
+                let label: String
+                let dailyMinutes: [Int]
+                let expectedTotalMinutes: Int
+                let expectedWeeklyWageVND: Int
+            }
+            let dailyCases: [DailyCase]
+            let weeklyCases: [WeeklyCase]
+        }
+
+        let fixtureURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // ILTimesheetCoreTests
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // ILTimesheetCore
+            .deletingLastPathComponent() // Packages
+            .deletingLastPathComponent() // repo root
+            .appendingPathComponent("backend/shared/payroll_fixtures.json")
+
+        let data = try Data(contentsOf: fixtureURL)
+        let fixtures = try JSONDecoder().decode(SharedFixtures.self, from: data)
+        #expect(fixtures.dailyCases.count == 11)
+        for c in fixtures.dailyCases {
+            #expect(PayrollEngine.dailyWageVND(totalMinutes: c.minutes, rule: .v1Default) == c.expectedWageVND)
+            #expect(PayrollEngine.hourlyRateVND(totalMinutes: c.minutes, rule: .v1Default) == c.expectedRateVND)
+        }
+        for w in fixtures.weeklyCases {
+            let totalMin = w.dailyMinutes.reduce(0, +)
+            let weeklySum = w.dailyMinutes.reduce(0) { $0 + PayrollEngine.dailyWageVND(totalMinutes: $1, rule: .v1Default) }
+            #expect(totalMin == w.expectedTotalMinutes)
+            #expect(weeklySum == w.expectedWeeklyWageVND)
         }
     }
 

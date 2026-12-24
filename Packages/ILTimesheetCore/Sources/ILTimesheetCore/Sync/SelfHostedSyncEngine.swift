@@ -1,0 +1,816 @@
+import Foundation
+
+// MARK: - Transport & Auth Protocols
+
+public struct HTTPResponse: Sendable {
+    public let statusCode: Int
+    public let body: Data
+
+    public init(statusCode: Int, body: Data) {
+        self.statusCode = statusCode
+        self.body = body
+    }
+}
+
+public protocol HTTPTransport: Sendable {
+    func send(_ request: URLRequest) async throws -> HTTPResponse
+}
+
+public final class URLSessionTransport: HTTPTransport {
+    private let session: URLSession
+
+    public init(session: URLSession = .shared) {
+        self.session = session
+    }
+
+    public func send(_ request: URLRequest) async throws -> HTTPResponse {
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw SyncError.invalidResponse("Phản hồi HTTP không hợp lệ.")
+        }
+        return HTTPResponse(statusCode: http.statusCode, body: data)
+    }
+}
+
+public protocol BearerTokenProvider: Sendable {
+    func currentBearerToken() async throws -> String
+}
+
+// MARK: - Sync Errors & Outcomes
+
+public enum SyncError: LocalizedError, Sendable, Equatable {
+    case notAuthenticated
+    case unauthorized(String)
+    case invalidServerURL(String)
+    case networkFailure(String)
+    case httpError(statusCode: Int, message: String)
+    case invalidResponse(String)
+    case conflictNotFound
+
+    public var errorDescription: String? {
+        switch self {
+        case .notAuthenticated:
+            return "Thiết bị chưa được ghép nối với máy chủ IL Timesheet."
+        case .unauthorized(let msg):
+            return msg.isEmpty ? "Phiên thiết bị hết hạn hoặc đã bị thu hồi. Vui lòng ghép nối lại." : msg
+        case .invalidServerURL(let url):
+            return "Địa chỉ máy chủ không hợp lệ: \(url)"
+        case .networkFailure(let msg):
+            return "Không thể kết nối máy chủ: \(msg)"
+        case .httpError(let code, let msg):
+            return "Lỗi máy chủ (\(code)): \(msg)"
+        case .invalidResponse(let msg):
+            return "Dữ liệu máy chủ không hợp lệ: \(msg)"
+        case .conflictNotFound:
+            return "Không tìm thấy xung đột cần xử lý."
+        }
+    }
+}
+
+public enum ConflictResolutionChoice: Sendable {
+    case keepLocal
+    case keepRemote
+}
+
+// MARK: - Wire Protocol Models
+
+public enum SelfHostedJSONCodec {
+    public static func makeEncoder() -> JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        encoder.dateEncodingStrategy = .custom { date, encoder in
+            var container = encoder.singleValueContainer()
+            let fmt = ISO8601DateFormatter()
+            fmt.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            try container.encode(fmt.string(from: date))
+        }
+        return encoder
+    }
+
+    public static func makeDecoder() -> JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .custom { decoder in
+            let container = try decoder.singleValueContainer()
+            let raw = try container.decode(String.self)
+            let frac = ISO8601DateFormatter()
+            frac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            if let d = frac.date(from: raw) { return d }
+            let plain = ISO8601DateFormatter()
+            plain.formatOptions = [.withInternetDateTime]
+            if let d = plain.date(from: raw) { return d }
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Invalid ISO8601 date: \(raw)")
+        }
+        return decoder
+    }
+}
+
+public struct PairDeviceRequest: Codable, Sendable {
+    public let pairingCode: String
+    public let deviceName: String
+
+    public init(pairingCode: String, deviceName: String) {
+        self.pairingCode = pairingCode
+        self.deviceName = deviceName
+    }
+}
+
+public struct PairDeviceResponse: Codable, Sendable, Equatable {
+    public let deviceId: String
+    public let deviceName: String
+    public let token: String
+    public let createdAt: Date
+}
+
+public struct DeviceIdentityResponse: Codable, Sendable, Equatable {
+    public let deviceId: String
+    public let deviceName: String
+    public let createdAt: Date
+    public let lastSeenAt: Date?
+}
+
+public struct HealthStatusResponse: Codable, Sendable, Equatable {
+    public let ok: Bool
+    public let db: String?
+    public let service: String?
+    public let version: String?
+}
+
+public struct WireEntityPayload: Codable, Sendable, Equatable {
+    public var worker: Worker?
+    public var equipment: Equipment?
+    public var equipmentAssignment: EquipmentAssignment?
+    public var workSite: WorkSite?
+    public var session: AttendanceSession?
+    public var payment: PaymentRecord?
+    public var payrollRule: PayrollRule?
+
+    public init(
+        worker: Worker? = nil,
+        equipment: Equipment? = nil,
+        equipmentAssignment: EquipmentAssignment? = nil,
+        workSite: WorkSite? = nil,
+        session: AttendanceSession? = nil,
+        payment: PaymentRecord? = nil,
+        payrollRule: PayrollRule? = nil
+    ) {
+        self.worker = worker
+        self.equipment = equipment
+        self.equipmentAssignment = equipmentAssignment
+        self.workSite = workSite
+        self.session = session
+        self.payment = payment
+        self.payrollRule = payrollRule
+    }
+}
+
+public struct SyncPushOperation: Codable, Sendable, Equatable {
+    public let operationId: UUID
+    public let entity: SyncMutationEntity
+    public let entityId: UUID
+    public let baseRevision: Int
+    public let payload: WireEntityPayload
+
+    public init(
+        operationId: UUID,
+        entity: SyncMutationEntity,
+        entityId: UUID,
+        baseRevision: Int,
+        payload: WireEntityPayload
+    ) {
+        self.operationId = operationId
+        self.entity = entity
+        self.entityId = entityId
+        self.baseRevision = baseRevision
+        self.payload = payload
+    }
+}
+
+public struct SyncPushRequest: Codable, Sendable {
+    public let deviceId: String
+    public let operations: [SyncPushOperation]
+
+    public init(deviceId: String, operations: [SyncPushOperation]) {
+        self.deviceId = deviceId
+        self.operations = operations
+    }
+}
+
+public enum SyncPushOperationStatus: String, Codable, Sendable, Equatable {
+    case applied
+    case duplicate
+    case conflict
+}
+
+public struct SyncPushOperationResult: Codable, Sendable, Equatable {
+    public let operationId: UUID
+    public let entity: SyncMutationEntity
+    public let entityId: UUID
+    public let status: SyncPushOperationStatus
+    public let serverRevision: Int
+    public let seq: Int64?
+    public let reason: String?
+    public let serverPayload: WireEntityPayload?
+}
+
+public struct SyncPushResponse: Codable, Sendable, Equatable {
+    public let results: [SyncPushOperationResult]
+    public let latestSeq: Int64
+    public let serverTime: Date
+}
+
+public struct SyncChangeEntry: Codable, Sendable, Equatable {
+    public let seq: Int64
+    public let entity: SyncMutationEntity
+    public let entityId: UUID
+    public let revision: Int
+    public let payload: WireEntityPayload
+}
+
+public struct SyncFullSnapshotPayload: Codable, Sendable, Equatable {
+    public let workers: [Worker]
+    public let equipment: [Equipment]
+    public let equipmentAssignments: [EquipmentAssignment]
+    public let sites: [WorkSite]
+    public let sessions: [AttendanceSession]
+    public let payments: [PaymentRecord]
+    public let payrollRules: [PayrollRule]
+}
+
+public struct SyncPullResponse: Codable, Sendable, Equatable {
+    public let fullSnapshot: Bool
+    public let snapshot: SyncFullSnapshotPayload?
+    public let changes: [SyncChangeEntry]
+    public let latestSeq: Int64
+    public let serverTime: Date
+}
+
+public struct PreparedSyncBatch: Sendable {
+    public let deviceId: String
+    public let sinceSeq: Int64
+    public let operations: [SyncPushOperation]
+    public let skippedConflictCount: Int
+}
+
+public struct SyncRunOutcome: Sendable, Equatable {
+    public let pushedApplied: Int
+    public let pushedDuplicates: Int
+    public let conflictsDetected: Int
+    public let pulledChanges: Int
+    public let latestSeq: Int64
+    public let hasRemainingPendingMutations: Bool
+}
+
+// MARK: - Self-Hosted API Client
+
+public final class SelfHostedAPIClient: Sendable {
+    public let baseURL: URL
+    private let transport: HTTPTransport
+    private let tokenProvider: BearerTokenProvider?
+
+    public init(baseURL: URL, transport: HTTPTransport = URLSessionTransport(), tokenProvider: BearerTokenProvider? = nil) {
+        self.baseURL = baseURL
+        self.transport = transport
+        self.tokenProvider = tokenProvider
+    }
+
+    public func checkReady() async throws -> HealthStatusResponse {
+        let req = makeRequest(path: "/health/ready", method: "GET")
+        let resp = try await sendAndValidate(req)
+        return try SelfHostedJSONCodec.makeDecoder().decode(HealthStatusResponse.self, from: resp.body)
+    }
+
+    public func pairDevice(pairingCode: String, deviceName: String) async throws -> PairDeviceResponse {
+        var req = makeRequest(path: "/api/v1/auth/pair", method: "POST")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try SelfHostedJSONCodec.makeEncoder().encode(
+            PairDeviceRequest(pairingCode: pairingCode.trimmingCharacters(in: .whitespacesAndNewlines), deviceName: deviceName)
+        )
+        let resp = try await sendAndValidate(req)
+        return try SelfHostedJSONCodec.makeDecoder().decode(PairDeviceResponse.self, from: resp.body)
+    }
+
+    public func fetchMe() async throws -> DeviceIdentityResponse {
+        let req = try await makeAuthorizedRequest(path: "/api/v1/auth/me", method: "GET")
+        let resp = try await sendAndValidate(req)
+        return try SelfHostedJSONCodec.makeDecoder().decode(DeviceIdentityResponse.self, from: resp.body)
+    }
+
+    public func revokeCurrentDevice(deviceId: String? = nil) async throws {
+        var req = try await makeAuthorizedRequest(path: "/api/v1/auth/revoke", method: "POST")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        struct RevokeBody: Encodable { let deviceId: String? }
+        req.httpBody = try SelfHostedJSONCodec.makeEncoder().encode(RevokeBody(deviceId: deviceId))
+        _ = try await sendAndValidate(req)
+    }
+
+    public func push(_ requestBody: SyncPushRequest) async throws -> SyncPushResponse {
+        var req = try await makeAuthorizedRequest(path: "/api/v1/sync/push", method: "POST")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try SelfHostedJSONCodec.makeEncoder().encode(requestBody)
+        let resp = try await sendAndValidate(req)
+        return try SelfHostedJSONCodec.makeDecoder().decode(SyncPushResponse.self, from: resp.body)
+    }
+
+    public func pull(since seq: Int64) async throws -> SyncPullResponse {
+        let req = try await makeAuthorizedRequest(path: "/api/v1/sync/pull?since=\(max(0, seq))", method: "GET")
+        let resp = try await sendAndValidate(req)
+        return try SelfHostedJSONCodec.makeDecoder().decode(SyncPullResponse.self, from: resp.body)
+    }
+
+    private func makeRequest(path: String, method: String) -> URLRequest {
+        let baseStr = baseURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let fullURL = URL(string: baseStr + path) ?? baseURL
+        var req = URLRequest(url: fullURL)
+        req.httpMethod = method
+        req.timeoutInterval = 25
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        return req
+    }
+
+    private func makeAuthorizedRequest(path: String, method: String) async throws -> URLRequest {
+        guard let provider = tokenProvider else {
+            throw SyncError.notAuthenticated
+        }
+        let token = try await provider.currentBearerToken()
+        guard !token.isEmpty else { throw SyncError.notAuthenticated }
+        var req = makeRequest(path: path, method: method)
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        return req
+    }
+
+    private func sendAndValidate(_ request: URLRequest) async throws -> HTTPResponse {
+        let response: HTTPResponse
+        do {
+            response = try await transport.send(request)
+        } catch let err as SyncError {
+            throw err
+        } catch {
+            throw SyncError.networkFailure(error.localizedDescription)
+        }
+
+        if (200...299).contains(response.statusCode) {
+            return response
+        }
+
+        let serverMessage = extractServerMessage(from: response.body)
+        if response.statusCode == 401 || response.statusCode == 403 {
+            throw SyncError.unauthorized(serverMessage)
+        }
+        throw SyncError.httpError(statusCode: response.statusCode, message: serverMessage)
+    }
+
+    private func extractServerMessage(from data: Data) -> String {
+        struct ErrPayload: Decodable { let message: String?; let error: String? }
+        if let decoded = try? JSONDecoder().decode(ErrPayload.self, from: data) {
+            return decoded.message ?? decoded.error ?? "Lỗi không xác định"
+        }
+        return String(data: data, encoding: .utf8) ?? "Lỗi không xác định"
+    }
+}
+
+// MARK: - Non-Destructive Transactional Outbox Sync Engine
+
+public final class SelfHostedSyncEngine: Sendable {
+    public let api: SelfHostedAPIClient
+
+    public init(api: SelfHostedAPIClient) {
+        self.api = api
+    }
+
+    /// Phase 1 (Synchronous on live DB): Prepares a deterministic outbox batch to push.
+    /// - Skips any entity currently in `db.conflicts` so conflicting records are NEVER silently overwritten (P1-1).
+    /// - Orders parent entities before children (`worker`, `equipment`, `workSite`, `payrollRule`, `session`, `equipmentAssignment`, `payment`)
+    ///   to satisfy SQLite FOREIGN KEY constraints cleanly.
+    public static func prepareSyncBatch(from db: DatabaseSnapshot, deviceId: String) -> PreparedSyncBatch {
+        let conflictedKeys = Set(db.conflicts.map { entityKey($0.entity, $0.entityId) })
+        var skipped = 0
+        var ops: [SyncPushOperation] = []
+
+        let orderedMutations = db.pendingMutations.sorted { lhs, rhs in
+            let lo = entityOrder(lhs.entity)
+            let ro = entityOrder(rhs.entity)
+            if lo != ro { return lo < ro }
+            return lhs.localUpdatedAt < rhs.localUpdatedAt
+        }
+
+        for m in orderedMutations {
+            if conflictedKeys.contains(entityKey(m.entity, m.entityId)) {
+                skipped += 1
+                continue
+            }
+            guard let payload = extractPayload(entity: m.entity, entityId: m.entityId, from: db) else {
+                continue
+            }
+            ops.append(SyncPushOperation(
+                operationId: m.operationId,
+                entity: m.entity,
+                entityId: m.entityId,
+                baseRevision: m.baseRevision,
+                payload: payload
+            ))
+        }
+
+        return PreparedSyncBatch(
+            deviceId: deviceId,
+            sinceSeq: db.syncMetadata.lastSyncSeq,
+            operations: ops,
+            skippedConflictCount: skipped
+        )
+    }
+
+    /// Phase 2 (Async off-MainActor): Executes network push (if non-empty) and delta/full pull.
+    /// Never mutates local state directly — caller merges results into live DB in Phase 3.
+    public func executeNetworkRoundTrip(
+        batch: PreparedSyncBatch
+    ) async throws -> (pushResponse: SyncPushResponse?, pullResponse: SyncPullResponse) {
+        var pushResp: SyncPushResponse? = nil
+        if !batch.operations.isEmpty {
+            pushResp = try await api.push(SyncPushRequest(deviceId: batch.deviceId, operations: batch.operations))
+        }
+        let pullResp = try await api.pull(since: batch.sinceSeq)
+        return (pushResp, pullResp)
+    }
+
+    /// Phase 3 (Synchronous on LIVE DB): Non-destructively merges server push/pull results into live local state.
+    /// - **Closes P0-2**: Any local edits made while Phase 2 was in flight have a NEW `operationId` (or new entityId).
+    ///   We ONLY dequeue a pending mutation if its `operationId` matches the exact operation acknowledged by the server!
+    ///   If the user edited the same entity again during sync, we KEEP their newer edit and advance its `baseRevision`
+    ///   to `serverRevision` so the follow-up sync commits it cleanly without conflict or data loss!
+    /// - **Closes P1-1**: Conflicts returned by the server are recorded in `liveDB.conflicts` without overwriting local changes.
+    public static func mergeSyncResults(
+        into liveDB: inout DatabaseSnapshot,
+        batch: PreparedSyncBatch,
+        pushResponse: SyncPushResponse?,
+        pullResponse: SyncPullResponse,
+        now: Date = Date()
+    ) -> SyncRunOutcome {
+        var appliedCount = 0
+        var duplicateCount = 0
+        var conflictsDetected = 0
+        let encoder = SelfHostedJSONCodec.makeEncoder()
+
+        let sentOpsById = Dictionary(uniqueKeysWithValues: batch.operations.map { ($0.operationId, $0) })
+        var serverAcknowledgedKeys = Set<String>()
+
+        if let pushResponse {
+            for res in pushResponse.results {
+                let key = entityKey(res.entity, res.entityId)
+                switch res.status {
+                case .applied, .duplicate:
+                    if res.status == .applied { appliedCount += 1 } else { duplicateCount += 1 }
+                    serverAcknowledgedKeys.insert(key)
+
+                    if let mIdx = liveDB.pendingMutations.firstIndex(where: { $0.entity == res.entity && $0.entityId == res.entityId }) {
+                        if liveDB.pendingMutations[mIdx].operationId == res.operationId {
+                            // Exact operation acknowledged; no newer concurrent local edit occurred during sync
+                            liveDB.pendingMutations.remove(at: mIdx)
+                            updateLocalRevision(in: &liveDB, entity: res.entity, entityId: res.entityId, serverRevision: res.serverRevision)
+                        } else {
+                            // Concurrent local edit arrived while sync was in flight!
+                            // Preserve the newer edit and advance its baseRevision to the committed server revision!
+                            liveDB.pendingMutations[mIdx].baseRevision = res.serverRevision
+                        }
+                    } else {
+                        updateLocalRevision(in: &liveDB, entity: res.entity, entityId: res.entityId, serverRevision: res.serverRevision)
+                    }
+
+                case .conflict:
+                    conflictsDetected += 1
+                    let localPayload = sentOpsById[res.operationId]?.payload ?? extractPayload(entity: res.entity, entityId: res.entityId, from: liveDB)
+                    let localJSON = (try? encoder.encode(localPayload)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+                    let remoteJSON = (try? encoder.encode(res.serverPayload)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+
+                    let conflict = SyncConflict(
+                        entity: res.entity,
+                        entityId: res.entityId,
+                        workerId: workerIdFromPayload(localPayload) ?? workerIdFromPayload(res.serverPayload),
+                        workDate: workDateFromPayload(localPayload) ?? workDateFromPayload(res.serverPayload),
+                        serverRevision: res.serverRevision,
+                        title: conflictTitle(entity: res.entity, reason: res.reason),
+                        localDescription: describePayload(entity: res.entity, payload: localPayload, in: liveDB),
+                        remoteDescription: describePayload(entity: res.entity, payload: res.serverPayload, in: liveDB),
+                        localPayloadJSON: localJSON,
+                        remotePayloadJSON: remoteJSON,
+                        detectedAt: now
+                    )
+                    if let existingIdx = liveDB.conflicts.firstIndex(where: { $0.entity == res.entity && $0.entityId == res.entityId }) {
+                        liveDB.conflicts[existingIdx] = conflict
+                    } else {
+                        liveDB.conflicts.append(conflict)
+                    }
+                }
+            }
+        }
+
+        // Apply pulled remote state non-destructively
+        var pulledCount = 0
+        let pendingKeysNow = Set(liveDB.pendingMutations.map { entityKey($0.entity, $0.entityId) })
+        let conflictedKeysNow = Set(liveDB.conflicts.map { entityKey($0.entity, $0.entityId) })
+
+        if pullResponse.fullSnapshot, let snap = pullResponse.snapshot {
+            pulledCount += applyFullSnapshotNonDestructively(
+                snap,
+                into: &liveDB,
+                protectedKeys: pendingKeysNow.union(conflictedKeysNow)
+            )
+        } else {
+            for change in pullResponse.changes {
+                let key = entityKey(change.entity, change.entityId)
+                if conflictedKeysNow.contains(key) {
+                    continue
+                }
+                if let pending = liveDB.pendingMutations.first(where: { $0.entity == change.entity && $0.entityId == change.entityId }) {
+                    // Do NOT silently overwrite an unsynced local edit!
+                    if change.revision > pending.baseRevision && !serverAcknowledgedKeys.contains(key) {
+                        conflictsDetected += 1
+                        let localPayload = extractPayload(entity: change.entity, entityId: change.entityId, from: liveDB)
+                        let localJSON = (try? encoder.encode(localPayload)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+                        let remoteJSON = (try? encoder.encode(change.payload)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+                        let conflict = SyncConflict(
+                            entity: change.entity,
+                            entityId: change.entityId,
+                            workerId: workerIdFromPayload(localPayload) ?? workerIdFromPayload(change.payload),
+                            workDate: workDateFromPayload(localPayload) ?? workDateFromPayload(change.payload),
+                            serverRevision: change.revision,
+                            title: conflictTitle(entity: change.entity, reason: "Dữ liệu máy chủ đã thay đổi song song"),
+                            localDescription: describePayload(entity: change.entity, payload: localPayload, in: liveDB),
+                            remoteDescription: describePayload(entity: change.entity, payload: change.payload, in: liveDB),
+                            localPayloadJSON: localJSON,
+                            remotePayloadJSON: remoteJSON,
+                            detectedAt: now
+                        )
+                        if let existingIdx = liveDB.conflicts.firstIndex(where: { $0.entity == change.entity && $0.entityId == change.entityId }) {
+                            liveDB.conflicts[existingIdx] = conflict
+                        } else {
+                            liveDB.conflicts.append(conflict)
+                        }
+                    }
+                    continue
+                }
+
+                applyRemotePayload(entity: change.entity, payload: change.payload, into: &liveDB)
+                pulledCount += 1
+            }
+        }
+
+        let newLatestSeq = max(liveDB.syncMetadata.lastSyncSeq, max(pushResponse?.latestSeq ?? 0, pullResponse.latestSeq))
+        liveDB.syncMetadata.lastSyncSeq = newLatestSeq
+        liveDB.syncMetadata.lastSyncedAt = now
+        liveDB.syncMetadata.lastError = nil
+
+        if liveDB.payrollRules.isEmpty {
+            liveDB.payrollRules = [.v1Default]
+        }
+
+        let updatedConflictKeys = Set(liveDB.conflicts.map { entityKey($0.entity, $0.entityId) })
+        let remainingSyncable = liveDB.pendingMutations.filter { !updatedConflictKeys.contains(entityKey($0.entity, $0.entityId)) }
+
+        return SyncRunOutcome(
+            pushedApplied: appliedCount,
+            pushedDuplicates: duplicateCount,
+            conflictsDetected: conflictsDetected,
+            pulledChanges: pulledCount,
+            latestSeq: newLatestSeq,
+            hasRemainingPendingMutations: !remainingSyncable.isEmpty
+        )
+    }
+
+    /// Convenience single-call sync for tests and background helpers when caller owns `db`.
+    public func synchronize(db: inout DatabaseSnapshot, deviceId: String, now: Date = Date()) async throws -> SyncRunOutcome {
+        let batch = Self.prepareSyncBatch(from: db, deviceId: deviceId)
+        let (pushResp, pullResp) = try await executeNetworkRoundTrip(batch: batch)
+        return Self.mergeSyncResults(into: &db, batch: batch, pushResponse: pushResp, pullResponse: pullResp, now: now)
+    }
+
+    /// Resolves an explicit conflict safely according to the owner's choice.
+    public static func resolveConflict(
+        in db: inout DatabaseSnapshot,
+        conflictId: UUID,
+        choice: ConflictResolutionChoice,
+        now: Date = Date()
+    ) throws {
+        guard let idx = db.conflicts.firstIndex(where: { $0.id == conflictId }) else {
+            throw SyncError.conflictNotFound
+        }
+        let conflict = db.conflicts[idx]
+        let decoder = SelfHostedJSONCodec.makeDecoder()
+
+        switch choice {
+        case .keepLocal:
+            // Advance baseRevision to the latest serverRevision and mint a new operationId so next sync commits cleanly
+            if let mIdx = db.pendingMutations.firstIndex(where: { $0.entity == conflict.entity && $0.entityId == conflict.entityId }) {
+                db.pendingMutations[mIdx].baseRevision = conflict.serverRevision
+                db.pendingMutations[mIdx].operationId = UUID()
+                db.pendingMutations[mIdx].localUpdatedAt = now
+            } else {
+                db.pendingMutations.append(PendingMutation(
+                    operationId: UUID(),
+                    entity: conflict.entity,
+                    entityId: conflict.entityId,
+                    baseRevision: conflict.serverRevision,
+                    localUpdatedAt: now,
+                    workDate: conflict.workDate,
+                    workerId: conflict.workerId
+                ))
+            }
+            db.auditLog.append(AuditEvent(
+                entityType: "sync_conflict",
+                entityId: conflict.entityId.uuidString,
+                action: "resolve_keep_local",
+                timestamp: now,
+                source: .iosApp,
+                summary: "Giữ bản trên iPhone cho: \(conflict.title)"
+            ))
+
+        case .keepRemote:
+            if let data = conflict.remotePayloadJSON.data(using: .utf8),
+               let remotePayload = try? decoder.decode(WireEntityPayload.self, from: data) {
+                applyRemotePayload(entity: conflict.entity, payload: remotePayload, into: &db)
+            }
+            db.pendingMutations.removeAll { $0.entity == conflict.entity && $0.entityId == conflict.entityId }
+            db.auditLog.append(AuditEvent(
+                entityType: "sync_conflict",
+                entityId: conflict.entityId.uuidString,
+                action: "resolve_keep_remote",
+                timestamp: now,
+                source: .server,
+                summary: "Áp dụng bản máy chủ cho: \(conflict.title)"
+            ))
+        }
+
+        db.conflicts.remove(at: idx)
+    }
+
+    // MARK: - Private Merge & Extraction Helpers
+
+    private static func entityKey(_ entity: SyncMutationEntity, _ id: UUID) -> String {
+        "\(entity.rawValue)|\(id.uuidString)"
+    }
+
+    private static func entityOrder(_ entity: SyncMutationEntity) -> Int {
+        switch entity {
+        case .worker: return 1
+        case .equipment: return 2
+        case .workSite: return 3
+        case .payrollRule: return 4
+        case .session: return 5
+        case .equipmentAssignment: return 6
+        case .payment: return 7
+        }
+    }
+
+    private static func extractPayload(entity: SyncMutationEntity, entityId: UUID, from db: DatabaseSnapshot) -> WireEntityPayload? {
+        switch entity {
+        case .worker:
+            return db.workers.first(where: { $0.id == entityId }).map { WireEntityPayload(worker: $0) }
+        case .equipment:
+            return db.equipment.first(where: { $0.id == entityId }).map { WireEntityPayload(equipment: $0) }
+        case .equipmentAssignment:
+            return db.equipmentAssignments.first(where: { $0.id == entityId }).map { WireEntityPayload(equipmentAssignment: $0) }
+        case .workSite:
+            return db.sites.first(where: { $0.id == entityId }).map { WireEntityPayload(workSite: $0) }
+        case .session:
+            return db.sessions.first(where: { $0.id == entityId }).map { WireEntityPayload(session: $0) }
+        case .payment:
+            return db.payments.first(where: { $0.id == entityId }).map { WireEntityPayload(payment: $0) }
+        case .payrollRule:
+            return db.payrollRules.first(where: { $0.id == entityId }).map { WireEntityPayload(payrollRule: $0) }
+        }
+    }
+
+    private static func updateLocalRevision(in db: inout DatabaseSnapshot, entity: SyncMutationEntity, entityId: UUID, serverRevision: Int) {
+        switch entity {
+        case .worker:
+            if let i = db.workers.firstIndex(where: { $0.id == entityId }) { db.workers[i].revision = serverRevision }
+        case .equipment:
+            if let i = db.equipment.firstIndex(where: { $0.id == entityId }) { db.equipment[i].revision = serverRevision }
+        case .equipmentAssignment:
+            if let i = db.equipmentAssignments.firstIndex(where: { $0.id == entityId }) { db.equipmentAssignments[i].revision = serverRevision }
+        case .workSite:
+            if let i = db.sites.firstIndex(where: { $0.id == entityId }) { db.sites[i].revision = serverRevision }
+        case .session:
+            if let i = db.sessions.firstIndex(where: { $0.id == entityId }) { db.sessions[i].revision = serverRevision }
+        case .payment:
+            if let i = db.payments.firstIndex(where: { $0.id == entityId }) { db.payments[i].revision = serverRevision }
+        case .payrollRule:
+            if let i = db.payrollRules.firstIndex(where: { $0.id == entityId }) { db.payrollRules[i].revision = serverRevision }
+        }
+    }
+
+    private static func applyFullSnapshotNonDestructively(
+        _ snap: SyncFullSnapshotPayload,
+        into db: inout DatabaseSnapshot,
+        protectedKeys: Set<String>
+    ) -> Int {
+        var count = 0
+        for item in snap.workers where !protectedKeys.contains(entityKey(.worker, item.id)) {
+            upsert(item, into: &db.workers); count += 1
+        }
+        for item in snap.equipment where !protectedKeys.contains(entityKey(.equipment, item.id)) {
+            upsert(item, into: &db.equipment); count += 1
+        }
+        for item in snap.sites where !protectedKeys.contains(entityKey(.workSite, item.id)) {
+            upsert(item, into: &db.sites); count += 1
+        }
+        for item in snap.payrollRules where !protectedKeys.contains(entityKey(.payrollRule, item.id)) {
+            upsert(item, into: &db.payrollRules); count += 1
+        }
+        for item in snap.sessions where !protectedKeys.contains(entityKey(.session, item.id)) {
+            upsert(item, into: &db.sessions); count += 1
+        }
+        for item in snap.equipmentAssignments where !protectedKeys.contains(entityKey(.equipmentAssignment, item.id)) {
+            upsert(item, into: &db.equipmentAssignments); count += 1
+        }
+        for item in snap.payments where !protectedKeys.contains(entityKey(.payment, item.id)) {
+            upsert(item, into: &db.payments); count += 1
+        }
+        return count
+    }
+
+    private static func applyRemotePayload(entity: SyncMutationEntity, payload: WireEntityPayload, into db: inout DatabaseSnapshot) {
+        switch entity {
+        case .worker:
+            if let v = payload.worker { upsert(v, into: &db.workers) }
+        case .equipment:
+            if let v = payload.equipment { upsert(v, into: &db.equipment) }
+        case .equipmentAssignment:
+            if let v = payload.equipmentAssignment { upsert(v, into: &db.equipmentAssignments) }
+        case .workSite:
+            if let v = payload.workSite { upsert(v, into: &db.sites) }
+        case .session:
+            if let v = payload.session { upsert(v, into: &db.sessions) }
+        case .payment:
+            if let v = payload.payment { upsert(v, into: &db.payments) }
+        case .payrollRule:
+            if let v = payload.payrollRule { upsert(v, into: &db.payrollRules) }
+        }
+    }
+
+    private static func upsert<T: Identifiable>(_ item: T, into array: inout [T]) {
+        if let idx = array.firstIndex(where: { $0.id == item.id }) {
+            array[idx] = item
+        } else {
+            array.append(item)
+        }
+    }
+
+    private static func workerIdFromPayload(_ payload: WireEntityPayload?) -> UUID? {
+        payload?.worker?.id ?? payload?.session?.workerId ?? payload?.equipmentAssignment?.workerId ?? payload?.payment?.workerId
+    }
+
+    private static func workDateFromPayload(_ payload: WireEntityPayload?) -> WorkDate? {
+        payload?.session?.workDate ?? payload?.equipmentAssignment?.workDate ?? payload?.payment?.weekStart
+    }
+
+    private static func conflictTitle(entity: SyncMutationEntity, reason: String?) -> String {
+        let label: String
+        switch entity {
+        case .worker: label = "Nhân công"
+        case .equipment: label = "Mã máy"
+        case .equipmentAssignment: label = "Giao/trả máy"
+        case .workSite: label = "Công trình"
+        case .session: label = "Phiên chấm công"
+        case .payment: label = "Thanh toán lương"
+        case .payrollRule: label = "Quy tắc lương"
+        }
+        if let reason, !reason.isEmpty {
+            return "Xung đột \(label): \(reason)"
+        }
+        return "Xung đột dữ liệu \(label)"
+    }
+
+    private static func describePayload(entity: SyncMutationEntity, payload: WireEntityPayload?, in db: DatabaseSnapshot) -> String {
+        guard let payload else { return "(Không có dữ liệu)" }
+        switch entity {
+        case .worker:
+            return payload.worker?.displayNameWithBirthYear ?? "?"
+        case .equipment:
+            return payload.equipment?.code ?? "?"
+        case .workSite:
+            return payload.workSite?.name ?? "?"
+        case .session:
+            if let s = payload.session {
+                let eqCode = s.equipmentId.flatMap { id in db.equipment.first(where: { $0.id == id })?.code }
+                let eqStr = eqCode.map { " · máy \($0)" } ?? ""
+                return "\(s.workDate.displayDDMM): \(s.formattedRangeVietnamese)\(eqStr) (rev \(s.revision))"
+            }
+            return "?"
+        case .equipmentAssignment:
+            if let a = payload.equipmentAssignment {
+                let eqCode = db.equipment.first(where: { $0.id == a.equipmentId })?.code ?? a.equipmentId.uuidString.prefix(6).description
+                return "Máy \(eqCode) · \(a.returnedAt == nil ? "đang giữ" : "đã trả") (rev \(a.revision))"
+            }
+            return "?"
+        case .payment:
+            if let p = payload.payment {
+                return "Tuần \(p.weekStart.displayDDMM): \(CurrencyFormatter.formatVND(p.amountVND))\(p.isVoided ? " (đã hủy)" : "")"
+            }
+            return "?"
+        case .payrollRule:
+            if let r = payload.payrollRule {
+                return "Từ \(r.effectiveFrom.displayDDMMYYYY): \(r.rateBelowThresholdVND)/\(r.rateAtOrAboveThresholdVND)"
+            }
+            return "?"
+        }
+    }
+}

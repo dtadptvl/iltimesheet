@@ -4,9 +4,11 @@ public enum DomainError: LocalizedError, Sendable, Equatable {
     case invalidInput(String)
     case workerNotFound(UUID)
     case equipmentNotFound(UUID)
+    case equipmentRequired
     case sessionNotFound(UUID)
     case paymentNotFound(UUID)
     case equipmentOccupied(equipmentCode: String, holderName: String)
+    case equipmentTimeConflict(equipmentCode: String, holderName: String, existingRange: String)
     case overlappingSession(existingRange: String)
     case activeSessionAlreadyExists(workerName: String)
     case duplicatePaymentBlocked(String)
@@ -17,10 +19,13 @@ public enum DomainError: LocalizedError, Sendable, Equatable {
         case .invalidInput(let msg): return msg
         case .workerNotFound: return "Không tìm thấy nhân công."
         case .equipmentNotFound: return "Không tìm thấy mã máy."
+        case .equipmentRequired: return "Vui lòng chọn mã máy trước khi bắt đầu phiên làm việc."
         case .sessionNotFound: return "Không tìm thấy phiên chấm công."
         case .paymentNotFound: return "Không tìm thấy bản ghi thanh toán."
         case .equipmentOccupied(let code, let holder):
-            return "Mã máy \(code) hiện đang được \(holder) giữ. Hãy thu hồi máy trước khi gán cho người khác."
+            return "Mã máy \(code) đang được \(holder) sử dụng trong phiên hiện tại. Hãy kết thúc phiên đó để trả máy trước."
+        case .equipmentTimeConflict(let code, let holder, let existingRange):
+            return "Mã máy \(code) bị trùng giờ với \(holder) (\(existingRange))."
         case .overlappingSession(let existing):
             return "Phiên làm việc bị chồng lấn với phiên đã có (\(existing))."
         case .activeSessionAlreadyExists(let name):
@@ -50,7 +55,8 @@ public struct BulkOperationResult: Sendable, Equatable {
 }
 
 /// Pure domain state coordinator operating on `DatabaseSnapshot`.
-/// Records audit events and pending sync mutations on every write.
+/// Enforces mandatory per-session equipment handover (assign on start, return on end),
+/// temporal & equipment conflict validation, audit logging, and deterministic outbox recording.
 public enum AttendanceService {
     // MARK: - Workers
 
@@ -158,7 +164,11 @@ public enum AttendanceService {
         now: Date = Date(),
         source: RecordSource = .iosApp
     ) throws -> Equipment {
-        let normalized = Equipment.normalize(code)
+        let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.contains(","), !trimmed.contains(";") else {
+            throw DomainError.invalidInput("Mã máy không được chứa dấu phẩy hoặc chấm phẩy (chỉ nhập một mã máy cho mỗi phiên).")
+        }
+        let normalized = Equipment.normalize(trimmed)
         guard !normalized.isEmpty else {
             throw DomainError.invalidInput("Mã máy không được để trống.")
         }
@@ -169,7 +179,7 @@ public enum AttendanceService {
         }
 
         let eq = Equipment(
-            code: code.trimmingCharacters(in: .whitespacesAndNewlines),
+            code: trimmed,
             isActive: true,
             lastUsedAt: now,
             createdAt: now,
@@ -200,6 +210,9 @@ public enum AttendanceService {
         source: RecordSource = .iosApp
     ) throws -> WorkSite {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.contains(","), !trimmed.contains(";") else {
+            throw DomainError.invalidInput("Tên công trình không được chứa dấu phẩy hoặc chấm phẩy.")
+        }
         let normalized = VietnameseSearch.fold(trimmed)
         guard !normalized.isEmpty else {
             throw DomainError.invalidInput("Tên khu vực / công trình không được để trống.")
@@ -234,29 +247,54 @@ public enum AttendanceService {
         return site
     }
 
-    // MARK: - Equipment Custody & Conflict Prevention
+    // MARK: - Per-Session Equipment Availability & Conflict Prevention
 
+    /// Returns the currently active session holding `equipmentId`, if any.
+    public static func activeSession(forEquipment equipmentId: UUID, in db: DatabaseSnapshot) -> AttendanceSession? {
+        db.sessions.first { !$0.isDeleted && $0.state == .active && $0.equipmentId == equipmentId }
+    }
+
+    /// Returns the active unreturned `EquipmentAssignment` for `equipmentId` (if tied to an active session or active custody).
     public static func activeAssignment(forEquipment equipmentId: UUID, in db: DatabaseSnapshot) -> EquipmentAssignment? {
-        db.equipmentAssignments.first { $0.isActiveCustody && $0.equipmentId == equipmentId }
+        let activeSessionIds = Set(db.sessions.filter { !$0.isDeleted && $0.state == .active }.map(\.id))
+        return db.equipmentAssignments.first { a in
+            guard a.isActiveCustody && a.equipmentId == equipmentId else { return false }
+            if let sid = a.sessionId {
+                return activeSessionIds.contains(sid)
+            }
+            return db.sessions.contains { !$0.isDeleted && $0.state == .active && $0.workerId == a.workerId && $0.equipmentId == equipmentId }
+        }
     }
 
-    public static func activeAssignments(forWorker workerId: UUID, in db: DatabaseSnapshot) -> [EquipmentAssignment] {
-        db.equipmentAssignments.filter { $0.isActiveCustody && $0.workerId == workerId }
-    }
-
-    public static func equipmentAvailability(in db: DatabaseSnapshot) -> (available: [Equipment], occupied: [(equipment: Equipment, holder: Worker, assignment: EquipmentAssignment)]) {
+    /// Returns all currently available equipment and all equipment actively occupied by a running work session.
+    public static func equipmentAvailability(
+        in db: DatabaseSnapshot
+    ) -> (available: [Equipment], occupied: [(equipment: Equipment, holder: Worker, session: AttendanceSession, assignment: EquipmentAssignment?)]) {
         let workersById = Dictionary(uniqueKeysWithValues: db.workers.map { ($0.id, $0) })
-        let activeByEq = Dictionary(
-            db.equipmentAssignments.filter(\.isActiveCustody).map { ($0.equipmentId, $0) },
+        let activeSessionsByEq = Dictionary(
+            db.sessions.filter { !$0.isDeleted && $0.state == .active && $0.equipmentId != nil }
+                .compactMap { s -> (UUID, AttendanceSession)? in
+                    guard let eqId = s.equipmentId else { return nil }
+                    return (eqId, s)
+                },
+            uniquingKeysWith: { first, second in first.updatedAt >= second.updatedAt ? first : second }
+        )
+        let activeAssignBySession = Dictionary(
+            db.equipmentAssignments.filter { $0.isActiveCustody && $0.sessionId != nil }
+                .compactMap { a -> (UUID, EquipmentAssignment)? in
+                    guard let sid = a.sessionId else { return nil }
+                    return (sid, a)
+                },
             uniquingKeysWith: { first, second in first.assignedAt >= second.assignedAt ? first : second }
         )
 
         var available: [Equipment] = []
-        var occupied: [(Equipment, Worker, EquipmentAssignment)] = []
+        var occupied: [(Equipment, Worker, AttendanceSession, EquipmentAssignment?)] = []
 
         for eq in db.equipment where !eq.isDeleted && eq.isActive {
-            if let assignment = activeByEq[eq.id], let holder = workersById[assignment.workerId] {
-                occupied.append((eq, holder, assignment))
+            if let session = activeSessionsByEq[eq.id], let holder = workersById[session.workerId] {
+                let assignment = activeAssignBySession[session.id] ?? activeAssignment(forEquipment: eq.id, in: db)
+                occupied.append((eq, holder, session, assignment))
             } else {
                 available.append(eq)
             }
@@ -264,132 +302,69 @@ public enum AttendanceService {
         return (available, occupied)
     }
 
-    /// Assigns equipment to a worker. Prevents conflicting active assignments to another worker.
-    /// If `returnPreviousEquipment` is true, any other equipment currently held by the same worker is returned first.
-    @discardableResult
-    public static func assignEquipment(
-        in db: inout DatabaseSnapshot,
-        equipmentId: UUID,
-        to workerId: UUID,
-        workDate: WorkDate = .today(),
-        siteId: UUID? = nil,
-        returnPreviousEquipment: Bool = true,
-        now: Date = Date(),
-        source: RecordSource = .iosApp
-    ) throws -> EquipmentAssignment {
-        guard let eqIdx = db.equipment.firstIndex(where: { $0.id == equipmentId && !$0.isDeleted }) else {
-            throw DomainError.equipmentNotFound(equipmentId)
-        }
-        guard db.workers.contains(where: { $0.id == workerId && !$0.isDeleted }) else {
-            throw DomainError.workerNotFound(workerId)
-        }
-
-        // Check active custody conflict
-        if let existing = activeAssignment(forEquipment: equipmentId, in: db) {
-            if existing.workerId == workerId {
-                // Worker already holds this equipment (e.g., resuming after a break)
-                return existing
-            }
-            let holderName = db.workers.first(where: { $0.id == existing.workerId })?.displayNameWithBirthYear ?? "Nhân công khác"
-            throw DomainError.equipmentOccupied(equipmentCode: db.equipment[eqIdx].code, holderName: holderName)
-        }
-
-        if returnPreviousEquipment {
-            for idx in db.equipmentAssignments.indices {
-                if db.equipmentAssignments[idx].isActiveCustody &&
-                    db.equipmentAssignments[idx].workerId == workerId &&
-                    db.equipmentAssignments[idx].equipmentId != equipmentId {
-                    let prev = db.equipmentAssignments[idx]
-                    db.equipmentAssignments[idx].returnedAt = now
-                    db.equipmentAssignments[idx].updatedAt = now
-                    db.equipmentAssignments[idx].revision += 1
-                    recordMutation(in: &db, entity: .equipmentAssignment, entityId: prev.id, baseRevision: prev.revision, now: now, workDate: prev.workDate, workerId: workerId)
-                }
-            }
-        }
-
-        let assignment = EquipmentAssignment(
-            equipmentId: equipmentId,
-            workerId: workerId,
-            workDate: workDate,
-            assignedAt: now,
-            returnedAt: nil,
-            siteId: siteId,
-            updatedAt: now,
-            revision: 1
-        )
-        db.equipmentAssignments.append(assignment)
-        db.equipment[eqIdx].lastUsedAt = now
-        recordMutation(in: &db, entity: .equipmentAssignment, entityId: assignment.id, baseRevision: 0, now: now, workDate: workDate, workerId: workerId)
-        recordAudit(
-            in: &db,
-            entityType: "equipment_assignment",
-            entityId: assignment.id.uuidString,
-            action: "assign",
-            now: now,
-            source: source,
-            summary: "Gán mã máy \(db.equipment[eqIdx].code)",
-            before: Optional<EquipmentAssignment>.none,
-            after: assignment
-        )
-        return assignment
+    public static func isEquipmentAvailable(_ equipmentId: UUID, in db: DatabaseSnapshot) -> Bool {
+        activeSession(forEquipment: equipmentId, in: db) == nil
     }
 
-    public static func returnEquipment(
-        in db: inout DatabaseSnapshot,
-        equipmentId: UUID,
-        now: Date = Date(),
-        source: RecordSource = .iosApp
-    ) {
-        for idx in db.equipmentAssignments.indices {
-            if db.equipmentAssignments[idx].isActiveCustody && db.equipmentAssignments[idx].equipmentId == equipmentId {
-                let before = db.equipmentAssignments[idx]
-                db.equipmentAssignments[idx].returnedAt = now
-                db.equipmentAssignments[idx].updatedAt = now
-                db.equipmentAssignments[idx].revision += 1
-                let after = db.equipmentAssignments[idx]
-                recordMutation(in: &db, entity: .equipmentAssignment, entityId: after.id, baseRevision: before.revision, now: now, workDate: after.workDate, workerId: after.workerId)
-                recordAudit(
-                    in: &db,
-                    entityType: "equipment_assignment",
-                    entityId: after.id.uuidString,
-                    action: "return",
-                    now: now,
-                    source: source,
-                    summary: "Thu hồi mã máy",
-                    before: before,
-                    after: after
-                )
-            }
-        }
-    }
-
-    /// Returns the most recently used equipment IDs for a specific worker.
+    /// Suggests previously used equipment IDs for a specific worker **only when currently available**.
+    /// Workers are never permanently bound to one equipment code and previous equipment is never auto-assigned without confirmation.
     public static func preferredEquipmentIds(for workerId: UUID, in db: DatabaseSnapshot) -> [UUID] {
+        let occupiedEqIds = Set(
+            db.sessions
+                .filter { !$0.isDeleted && $0.state == .active }
+                .compactMap(\.equipmentId)
+        )
         var ordered: [UUID] = []
-        // First any currently held equipment
-        for a in activeAssignments(forWorker: workerId, in: db) {
-            if !ordered.contains(a.equipmentId) { ordered.append(a.equipmentId) }
-        }
-        // Then recent sessions
         let recent = db.sessions
             .filter { !$0.isDeleted && $0.workerId == workerId && $0.equipmentId != nil }
             .sorted { $0.updatedAt > $1.updatedAt }
         for s in recent {
-            if let eq = s.equipmentId, !ordered.contains(eq) {
+            if let eq = s.equipmentId, !occupiedEqIds.contains(eq), !ordered.contains(eq) {
                 ordered.append(eq)
             }
         }
         return ordered
     }
 
-    // MARK: - Real-time Attendance
+    /// Validates whether `equipmentId` has any temporal overlap with another session on `workDate`.
+    public static func findEquipmentTimeConflict(
+        equipmentId: UUID,
+        workDate: WorkDate,
+        startMinute: Int,
+        endMinute: Int,
+        in db: DatabaseSnapshot,
+        excludingSessionId: UUID? = nil
+    ) -> AttendanceSession? {
+        for session in db.sessions where !session.isDeleted && session.id != excludingSessionId && session.workDate == workDate && session.equipmentId == equipmentId {
+            switch session.state {
+            case .completed:
+                guard let es = session.startMinute, let ee = session.endMinute, ee > es else { continue }
+                if startMinute < ee && endMinute > es {
+                    return session
+                }
+            case .active:
+                guard let es = session.startMinute else { continue }
+                // An active session occupies the equipment from es onward on workDate
+                if endMinute > es {
+                    return session
+                }
+            case .incomplete:
+                continue
+            }
+        }
+        return nil
+    }
 
+    // MARK: - Real-time Attendance (Mandatory Equipment Handover Per Session)
+
+    /// Starts a new real-time work session.
+    /// - REQUIRES an explicit, currently available `equipmentId`.
+    /// - Assigns the equipment to this worker and session atomically.
     @discardableResult
     public static func startRealTimeSession(
         in db: inout DatabaseSnapshot,
         workerId: UUID,
-        equipmentId: UUID? = nil,
+        equipmentId: UUID?,
         siteId: UUID? = nil,
         notes: String = "",
         now: Date = Date(),
@@ -398,17 +373,30 @@ public enum AttendanceService {
         guard let workerIdx = db.workers.firstIndex(where: { $0.id == workerId && !$0.isDeleted }) else {
             throw DomainError.workerNotFound(workerId)
         }
+        guard let eqId = equipmentId else {
+            throw DomainError.equipmentRequired
+        }
+        guard let eqIdx = db.equipment.firstIndex(where: { $0.id == eqId && !$0.isDeleted }) else {
+            throw DomainError.equipmentNotFound(eqId)
+        }
         let worker = db.workers[workerIdx]
+        let eq = db.equipment[eqIdx]
 
-        // Prevent starting a second active session simultaneously
+        // 1. Worker cannot have multiple simultaneous active sessions
         if db.sessions.contains(where: { !$0.isDeleted && $0.workerId == workerId && $0.state == .active }) {
             throw DomainError.activeSessionAlreadyExists(workerName: worker.displayNameWithBirthYear)
+        }
+
+        // 2. Equipment cannot be actively assigned to any other running session
+        if let occupyingSession = activeSession(forEquipment: eqId, in: db) {
+            let holderName = db.workers.first(where: { $0.id == occupyingSession.workerId })?.displayNameWithBirthYear ?? "Nhân công khác"
+            throw DomainError.equipmentOccupied(equipmentCode: eq.code, holderName: holderName)
         }
 
         let workDate = WorkDate(date: now)
         let startMinute = MinuteFormatter.minuteOfDay(from: now)
 
-        // Check overlap with already-completed sessions on the same day
+        // 3. Worker cannot overlap already-completed sessions on the same day
         let todayCompleted = db.sessions.filter { !$0.isDeleted && $0.workerId == workerId && $0.workDate == workDate && $0.state == .completed }
         if let conflicting = todayCompleted.first(where: { s in
             guard let st = s.startMinute, let en = s.endMinute else { return false }
@@ -417,25 +405,24 @@ public enum AttendanceService {
             throw DomainError.overlappingSession(existingRange: conflicting.formattedRangeVietnamese)
         }
 
-        // Resolve equipment: use explicit equipmentId, or retain currently held equipment if none passed
-        let effectiveEquipmentId = equipmentId ?? activeAssignments(forWorker: workerId, in: db).first?.equipmentId
-        if let eqId = effectiveEquipmentId {
-            _ = try assignEquipment(
-                in: &db,
-                equipmentId: eqId,
-                to: workerId,
-                workDate: workDate,
-                siteId: siteId,
-                returnPreviousEquipment: true,
-                now: now,
-                source: source
+        // 4. Equipment cannot overlap an already-recorded interval at startMinute on workDate
+        if let eqConflict = findEquipmentTimeConflict(
+            equipmentId: eqId,
+            workDate: workDate,
+            startMinute: startMinute,
+            endMinute: min(startMinute + 1, 1440),
+            in: db
+        ) {
+            let holderName = db.workers.first(where: { $0.id == eqConflict.workerId })?.displayNameWithBirthYear ?? "Nhân công khác"
+            throw DomainError.equipmentTimeConflict(
+                equipmentCode: eq.code,
+                holderName: holderName,
+                existingRange: eqConflict.formattedRangeVietnamese
             )
         }
 
-        if let siteId, let siteIdx = db.sites.firstIndex(where: { $0.id == siteId }) {
-            db.sites[siteIdx].lastUsedAt = now
-        }
-        db.workers[workerIdx].lastUsedAt = now
+        // Close any stale legacy unreturned assignment for this equipment (not attached to an active session)
+        closeStaleAssignments(in: &db, equipmentId: eqId, now: now)
 
         let session = AttendanceSession(
             workerId: workerId,
@@ -443,7 +430,7 @@ public enum AttendanceService {
             startMinute: startMinute,
             endMinute: nil,
             state: .active,
-            equipmentId: effectiveEquipmentId,
+            equipmentId: eqId,
             siteId: siteId,
             source: source,
             notes: notes,
@@ -451,8 +438,28 @@ public enum AttendanceService {
             updatedAt: now,
             revision: 1
         )
+        let assignment = EquipmentAssignment(
+            equipmentId: eqId,
+            workerId: workerId,
+            workDate: workDate,
+            sessionId: session.id,
+            assignedAt: now,
+            returnedAt: nil,
+            siteId: siteId,
+            updatedAt: now,
+            revision: 1
+        )
+
         db.sessions.append(session)
+        db.equipmentAssignments.append(assignment)
+        db.equipment[eqIdx].lastUsedAt = now
+        if let siteId, let siteIdx = db.sites.firstIndex(where: { $0.id == siteId }) {
+            db.sites[siteIdx].lastUsedAt = now
+        }
+        db.workers[workerIdx].lastUsedAt = now
+
         recordMutation(in: &db, entity: .session, entityId: session.id, baseRevision: 0, now: now, workDate: workDate, workerId: workerId)
+        recordMutation(in: &db, entity: .equipmentAssignment, entityId: assignment.id, baseRevision: 0, now: now, workDate: workDate, workerId: workerId)
         recordAudit(
             in: &db,
             entityType: "session",
@@ -460,21 +467,20 @@ public enum AttendanceService {
             action: "check_in",
             now: now,
             source: source,
-            summary: "Bắt đầu làm \(worker.displayNameWithBirthYear) lúc \(MinuteFormatter.formatClockVietnamese(startMinute))",
+            summary: "Bắt đầu làm \(worker.displayNameWithBirthYear) · máy \(eq.code) lúc \(MinuteFormatter.formatClockVietnamese(startMinute))",
             before: Optional<AttendanceSession>.none,
             after: session
         )
         return session
     }
 
-    /// Ends an active session using `now`.
-    /// - If `returnEquipment` is false (default for breaks), the worker retains custody of their equipment!
-    /// - If the session crosses midnight in `Asia/Ho_Chi_Minh`, automatically splits at `24:00` into linked day-bounded sessions.
+    /// Ends an active session using `now` and **ALWAYS returns the assigned equipment immediately**
+    /// so another worker can receive that equipment right away.
+    /// If the session crosses midnight in `Asia/Ho_Chi_Minh`, automatically splits at `24:00` into linked day-bounded sessions.
     @discardableResult
     public static func endRealTimeSession(
         in db: inout DatabaseSnapshot,
         sessionId: UUID,
-        returnEquipment shouldReturnEquipment: Bool = false,
         now: Date = Date(),
         source: RecordSource = .iosApp
     ) throws -> [AttendanceSession] {
@@ -493,7 +499,6 @@ public enum AttendanceService {
         var resultingSessions: [AttendanceSession] = []
 
         if endDate == before.workDate {
-            // Same calendar day
             guard endMinute > startMinute else {
                 throw DomainError.invalidInput("Thời gian kết thúc phải lớn hơn thời gian bắt đầu (ít nhất 1 phút).")
             }
@@ -506,6 +511,19 @@ public enum AttendanceService {
             ) {
                 throw DomainError.overlappingSession(existingRange: overlap.formattedRangeVietnamese)
             }
+            if let eqId = before.equipmentId,
+               let eqConflict = findEquipmentTimeConflict(
+                equipmentId: eqId,
+                workDate: before.workDate,
+                startMinute: startMinute,
+                endMinute: endMinute,
+                in: db,
+                excludingSessionId: before.id
+               ) {
+                let code = db.equipment.first(where: { $0.id == eqId })?.code ?? "?"
+                let holder = db.workers.first(where: { $0.id == eqConflict.workerId })?.displayNameWithBirthYear ?? "Nhân công khác"
+                throw DomainError.equipmentTimeConflict(equipmentCode: code, holderName: holder, existingRange: eqConflict.formattedRangeVietnamese)
+            }
 
             var updated = before
             updated.endMinute = endMinute
@@ -516,6 +534,7 @@ public enum AttendanceService {
             resultingSessions.append(updated)
 
             recordMutation(in: &db, entity: .session, entityId: updated.id, baseRevision: before.revision, now: now, workDate: updated.workDate, workerId: updated.workerId)
+            let eqLabel = updated.equipmentId.flatMap { id in db.equipment.first(where: { $0.id == id })?.code }.map { " · trả máy \($0)" } ?? ""
             recordAudit(
                 in: &db,
                 entityType: "session",
@@ -523,7 +542,7 @@ public enum AttendanceService {
                 action: "check_out",
                 now: now,
                 source: source,
-                summary: "Kết thúc phiên \(updated.formattedRangeVietnamese)",
+                summary: "Kết thúc phiên \(updated.formattedRangeVietnamese)\(eqLabel)",
                 before: before,
                 after: updated
             )
@@ -591,7 +610,7 @@ public enum AttendanceService {
                 action: "check_out_midnight_split",
                 now: now,
                 source: source,
-                summary: "Kết thúc phiên qua đêm (tách ngày tại 24h00)",
+                summary: "Kết thúc phiên qua đêm (tách ngày tại 24h00) & trả máy",
                 before: before,
                 after: firstDay
             )
@@ -599,18 +618,27 @@ public enum AttendanceService {
             throw DomainError.invalidInput("Thời gian kết thúc không được trước ngày bắt đầu.")
         }
 
-        if shouldReturnEquipment, let eqId = before.equipmentId {
-            returnEquipment(in: &db, equipmentId: eqId, now: now, source: source)
-        }
+        // Mandatory immediate equipment return on session end!
+        returnEquipmentForSession(
+            in: &db,
+            sessionId: before.id,
+            equipmentId: before.equipmentId,
+            workerId: before.workerId,
+            now: now,
+            source: source
+        )
 
         return resultingSessions
     }
 
+    /// Bulk check-in with explicit per-worker equipment assignments.
+    /// Prevents missing equipment and duplicate equipment assignments across workers.
+    /// Reports every partial failure explicitly in `BulkOperationResult`.
     public static func bulkCheckIn(
         in db: inout DatabaseSnapshot,
         workerIds: [UUID],
+        equipmentByWorker: [UUID: UUID],
         siteId: UUID? = nil,
-        equipmentByWorker: [UUID: UUID] = [:],
         now: Date = Date(),
         source: RecordSource = .iosApp
     ) -> BulkOperationResult {
@@ -619,10 +647,13 @@ public enum AttendanceService {
 
         for workerId in workerIds {
             do {
+                guard let eqId = equipmentByWorker[workerId] else {
+                    throw DomainError.equipmentRequired
+                }
                 _ = try startRealTimeSession(
                     in: &db,
                     workerId: workerId,
-                    equipmentId: equipmentByWorker[workerId],
+                    equipmentId: eqId,
                     siteId: siteId,
                     now: now,
                     source: source
@@ -635,10 +666,10 @@ public enum AttendanceService {
         return BulkOperationResult(succeededWorkerIds: succeeded, failures: failures)
     }
 
+    /// Bulk check-out: ends each selected worker's active session AND returns its assigned equipment immediately.
     public static func bulkCheckOut(
         in db: inout DatabaseSnapshot,
         workerIds: [UUID],
-        returnEquipment: Bool = false,
         now: Date = Date(),
         source: RecordSource = .iosApp
     ) -> BulkOperationResult {
@@ -654,7 +685,6 @@ public enum AttendanceService {
                 _ = try endRealTimeSession(
                     in: &db,
                     sessionId: activeSession.id,
-                    returnEquipment: returnEquipment,
                     now: now,
                     source: source
                 )
@@ -670,6 +700,7 @@ public enum AttendanceService {
 
     /// Replaces a worker's sessions for a specific calendar date from flexible text input
     /// (e.g. "6h-9h30, 10h-11h, 11h30-12h15"). Preserves incomplete sessions if `allowIncomplete` is true.
+    /// Validates worker overlaps AND historical equipment overlaps before mutating state.
     @discardableResult
     public static func saveDaySessionsFromText(
         in db: inout DatabaseSnapshot,
@@ -694,10 +725,59 @@ public enum AttendanceService {
             throw DomainError.invalidInput(parsed.warnings.joined(separator: "\n"))
         }
 
-        // Soft-delete existing sessions for this worker & date
+        // Pre-validate next-day worker overlaps and historical equipment conflicts BEFORE mutating anything
         let previousSessions = db.sessions.filter { !$0.isDeleted && $0.workerId == workerId && $0.workDate == workDate }
+        let previousIds = Set(previousSessions.map(\.id))
+
+        for token in parsed.tokens where !token.isIncomplete {
+            guard let s = token.startMinute, let e = token.endMinute else { continue }
+            let day1End = token.crossesMidnight ? 1440 : e
+
+            if let eqId = equipmentId {
+                // Check conflict with OTHER sessions (not the ones being replaced on this worker/day)
+                for other in db.sessions where !other.isDeleted && !previousIds.contains(other.id) && other.workDate == workDate && other.equipmentId == eqId {
+                    if other.state == .completed, let es = other.startMinute, let ee = other.endMinute, ee > es, s < ee && day1End > es {
+                        let code = db.equipment.first(where: { $0.id == eqId })?.code ?? "?"
+                        let holder = db.workers.first(where: { $0.id == other.workerId })?.displayNameWithBirthYear ?? "Nhân công khác"
+                        throw DomainError.equipmentTimeConflict(equipmentCode: code, holderName: holder, existingRange: other.formattedRangeVietnamese)
+                    }
+                    if other.state == .active, let es = other.startMinute, day1End > es {
+                        let code = db.equipment.first(where: { $0.id == eqId })?.code ?? "?"
+                        let holder = db.workers.first(where: { $0.id == other.workerId })?.displayNameWithBirthYear ?? "Nhân công khác"
+                        throw DomainError.equipmentTimeConflict(equipmentCode: code, holderName: holder, existingRange: other.formattedRangeVietnamese)
+                    }
+                }
+            }
+
+            if token.crossesMidnight {
+                let nextDay = workDate.addingDays(1)
+                let nextDayExisting = db.sessions.filter { !$0.isDeleted && $0.workerId == workerId && $0.workDate == nextDay }
+                if let overlap = SessionTextParser.findOverlap(startMinute: 0, endMinute: e, existingSessions: nextDayExisting) {
+                    throw DomainError.overlappingSession(existingRange: "\(nextDay.displayDDMM): \(overlap.formattedRangeVietnamese)")
+                }
+                if let eqId = equipmentId,
+                   let eqConflict = findEquipmentTimeConflict(equipmentId: eqId, workDate: nextDay, startMinute: 0, endMinute: e, in: db) {
+                    let code = db.equipment.first(where: { $0.id == eqId })?.code ?? "?"
+                    let holder = db.workers.first(where: { $0.id == eqConflict.workerId })?.displayNameWithBirthYear ?? "Nhân công khác"
+                    throw DomainError.equipmentTimeConflict(equipmentCode: code, holderName: holder, existingRange: "\(nextDay.displayDDMM): \(eqConflict.formattedRangeVietnamese)")
+                }
+            }
+        }
+
+        // Soft-delete existing sessions for this worker & date (returning equipment if any was active)
         for idx in db.sessions.indices {
             if !db.sessions[idx].isDeleted && db.sessions[idx].workerId == workerId && db.sessions[idx].workDate == workDate {
+                let target = db.sessions[idx]
+                if target.state == .active {
+                    returnEquipmentForSession(
+                        in: &db,
+                        sessionId: target.id,
+                        equipmentId: target.equipmentId,
+                        workerId: target.workerId,
+                        now: now,
+                        source: source
+                    )
+                }
                 let prevRev = db.sessions[idx].revision
                 db.sessions[idx].deletedAt = now
                 db.sessions[idx].updatedAt = now
@@ -758,11 +838,6 @@ public enum AttendanceService {
                     updatedAt: now,
                     revision: 1
                 )
-                // Validate next-day overlap
-                let nextDayExisting = db.sessions.filter { !$0.isDeleted && $0.workerId == workerId && $0.workDate == nextDay }
-                if let overlap = SessionTextParser.findOverlap(startMinute: 0, endMinute: e, existingSessions: nextDayExisting) {
-                    throw DomainError.overlappingSession(existingRange: "\(nextDay.displayDDMM): \(overlap.formattedRangeVietnamese)")
-                }
                 db.sessions.append(part1)
                 db.sessions.append(part2)
                 created.append(part1)
@@ -811,7 +886,8 @@ public enum AttendanceService {
         return created
     }
 
-    /// Adds or updates a single structured session with strict overlap validation.
+    /// Adds or updates a single structured session with strict worker AND equipment temporal overlap validation.
+    /// Editing a historical session NEVER releases equipment actively held by another running session.
     @discardableResult
     public static func upsertStructuredSession(
         in db: inout DatabaseSnapshot,
@@ -854,11 +930,42 @@ public enum AttendanceService {
             throw DomainError.overlappingSession(existingRange: overlap.formattedRangeVietnamese)
         }
 
+        if let eqId = equipmentId {
+            guard db.equipment.contains(where: { $0.id == eqId && !$0.isDeleted }) else {
+                throw DomainError.equipmentNotFound(eqId)
+            }
+            if let eqConflict = findEquipmentTimeConflict(
+                equipmentId: eqId,
+                workDate: workDate,
+                startMinute: startMinute,
+                endMinute: effectiveDay1End,
+                in: db,
+                excludingSessionId: sessionId
+            ) {
+                let code = db.equipment.first(where: { $0.id == eqId })?.code ?? "?"
+                let holder = db.workers.first(where: { $0.id == eqConflict.workerId })?.displayNameWithBirthYear ?? "Nhân công khác"
+                throw DomainError.equipmentTimeConflict(equipmentCode: code, holderName: holder, existingRange: eqConflict.formattedRangeVietnamese)
+            }
+        }
+
         if crossesMidnight {
             let nextDay = workDate.addingDays(1)
             let nextDayExisting = db.sessions.filter { !$0.isDeleted && $0.workerId == workerId && $0.workDate == nextDay }
             if let overlap = SessionTextParser.findOverlap(startMinute: 0, endMinute: endMinute, existingSessions: nextDayExisting) {
                 throw DomainError.overlappingSession(existingRange: "\(nextDay.displayDDMM): \(overlap.formattedRangeVietnamese)")
+            }
+            if let eqId = equipmentId,
+               let eqConflict = findEquipmentTimeConflict(
+                equipmentId: eqId,
+                workDate: nextDay,
+                startMinute: 0,
+                endMinute: endMinute,
+                in: db,
+                excludingSessionId: sessionId
+               ) {
+                let code = db.equipment.first(where: { $0.id == eqId })?.code ?? "?"
+                let holder = db.workers.first(where: { $0.id == eqConflict.workerId })?.displayNameWithBirthYear ?? "Nhân công khác"
+                throw DomainError.equipmentTimeConflict(equipmentCode: code, holderName: holder, existingRange: "\(nextDay.displayDDMM): \(eqConflict.formattedRangeVietnamese)")
             }
         }
 
@@ -874,6 +981,18 @@ public enum AttendanceService {
 
         if let sessionId, let idx = db.sessions.firstIndex(where: { $0.id == sessionId && !$0.isDeleted }) {
             let before = db.sessions[idx]
+            // If converting a previously active session to completed via edit, return only THAT session's assignment!
+            if before.state == .active {
+                returnEquipmentForSession(
+                    in: &db,
+                    sessionId: before.id,
+                    equipmentId: before.equipmentId,
+                    workerId: before.workerId,
+                    now: now,
+                    source: source
+                )
+            }
+
             var updated = before
             updated.workDate = workDate
             updated.startMinute = startMinute
@@ -943,6 +1062,26 @@ public enum AttendanceService {
             db.sessions.append(created)
             recordMutation(in: &db, entity: .session, entityId: created.id, baseRevision: 0, now: now, workDate: workDate, workerId: workerId)
 
+            // Record completed historical equipment assignment (returned immediately, never occupies active custody)
+            if let eqId = equipmentId {
+                let startTime = workDate.toStartOfDayDate().addingTimeInterval(TimeInterval(startMinute * 60))
+                let endTime = workDate.toStartOfDayDate().addingTimeInterval(TimeInterval(effectiveDay1End * 60))
+                let histAssign = EquipmentAssignment(
+                    equipmentId: eqId,
+                    workerId: workerId,
+                    workDate: workDate,
+                    sessionId: created.id,
+                    assignedAt: startTime,
+                    returnedAt: endTime,
+                    siteId: siteId,
+                    notes: notes,
+                    updatedAt: now,
+                    revision: 1
+                )
+                db.equipmentAssignments.append(histAssign)
+                recordMutation(in: &db, entity: .equipmentAssignment, entityId: histAssign.id, baseRevision: 0, now: now, workDate: workDate, workerId: workerId)
+            }
+
             var out = [created]
             if crossesMidnight {
                 let nextDay = workDate.addingDays(1)
@@ -990,6 +1129,16 @@ public enum AttendanceService {
             throw DomainError.sessionNotFound(sessionId)
         }
         let before = db.sessions[idx]
+        if before.state == .active {
+            returnEquipmentForSession(
+                in: &db,
+                sessionId: before.id,
+                equipmentId: before.equipmentId,
+                workerId: before.workerId,
+                now: now,
+                source: source
+            )
+        }
         db.sessions[idx].deletedAt = now
         db.sessions[idx].updatedAt = now
         db.sessions[idx].revision += 1
@@ -1010,8 +1159,6 @@ public enum AttendanceService {
 
     // MARK: - Payments
 
-    /// Records a weekly payment (full or partial) with duplicate protection.
-    /// Historical payments are immutable; post-payment attendance edits create visible adjustments rather than altering paid records.
     @discardableResult
     public static func recordPayment(
         in db: inout DatabaseSnapshot,
@@ -1032,12 +1179,10 @@ public enum AttendanceService {
         }
         let monday = weekStart.weekStartMonday()
 
-        // 1. Idempotency key duplicate guard (safe retry / double tap)
         if let key = idempotencyKey, let existing = db.payments.first(where: { $0.idempotencyKey == key && !$0.isVoided }) {
             return existing
         }
 
-        // 2. Short-window identical payment protection (15 seconds)
         if db.payments.contains(where: {
             !$0.isVoided &&
             $0.workerId == workerId &&
@@ -1048,7 +1193,6 @@ public enum AttendanceService {
             throw DomainError.duplicatePaymentBlocked("Đã ghi nhận khoản thanh toán giống hệt trong vài giây vừa qua. Vui lòng kiểm tra lịch sử trả lương.")
         }
 
-        // 3. Guard against accidentally paying an already fully paid week unless explicitly confirmed
         let payroll = PayrollEngine.weeklyPayroll(
             worker: worker,
             weekStart: monday,
@@ -1159,7 +1303,7 @@ public enum AttendanceService {
         db.payments[idx].revision += 1
         let after = db.payments[idx]
 
-        recordMutation(in: &db, entity: .payment, entityId: after.id, baseRevision: before.revision, now: now, workDate: after.workDateFallback, workerId: after.workerId)
+        recordMutation(in: &db, entity: .payment, entityId: after.id, baseRevision: before.revision, now: now, workDate: after.weekStart, workerId: after.workerId)
         recordAudit(
             in: &db,
             entityType: "payment",
@@ -1217,7 +1361,73 @@ public enum AttendanceService {
 
     // MARK: - Internal Helpers
 
-    private static func recordMutation(
+    private static func returnEquipmentForSession(
+        in db: inout DatabaseSnapshot,
+        sessionId: UUID,
+        equipmentId: UUID?,
+        workerId: UUID,
+        now: Date,
+        source: RecordSource
+    ) {
+        var matchedAny = false
+        for idx in db.equipmentAssignments.indices {
+            if db.equipmentAssignments[idx].isActiveCustody && db.equipmentAssignments[idx].sessionId == sessionId {
+                let before = db.equipmentAssignments[idx]
+                db.equipmentAssignments[idx].returnedAt = now
+                db.equipmentAssignments[idx].updatedAt = now
+                db.equipmentAssignments[idx].revision += 1
+                let after = db.equipmentAssignments[idx]
+                recordMutation(in: &db, entity: .equipmentAssignment, entityId: after.id, baseRevision: before.revision, now: now, workDate: after.workDate, workerId: after.workerId)
+                recordAudit(
+                    in: &db,
+                    entityType: "equipment_assignment",
+                    entityId: after.id.uuidString,
+                    action: "return",
+                    now: now,
+                    source: source,
+                    summary: "Trả mã máy khi kết thúc phiên",
+                    before: before,
+                    after: after
+                )
+                matchedAny = true
+            }
+        }
+        // Fallback for legacy pre-migration assignments that lacked sessionId
+        if !matchedAny, let eqId = equipmentId {
+            for idx in db.equipmentAssignments.indices {
+                if db.equipmentAssignments[idx].isActiveCustody &&
+                    db.equipmentAssignments[idx].sessionId == nil &&
+                    db.equipmentAssignments[idx].equipmentId == eqId &&
+                    db.equipmentAssignments[idx].workerId == workerId {
+                    let before = db.equipmentAssignments[idx]
+                    db.equipmentAssignments[idx].returnedAt = now
+                    db.equipmentAssignments[idx].updatedAt = now
+                    db.equipmentAssignments[idx].revision += 1
+                    let after = db.equipmentAssignments[idx]
+                    recordMutation(in: &db, entity: .equipmentAssignment, entityId: after.id, baseRevision: before.revision, now: now, workDate: after.workDate, workerId: after.workerId)
+                }
+            }
+        }
+    }
+
+    private static func closeStaleAssignments(in db: inout DatabaseSnapshot, equipmentId: UUID, now: Date) {
+        let activeSessionIds = Set(db.sessions.filter { !$0.isDeleted && $0.state == .active }.map(\.id))
+        for idx in db.equipmentAssignments.indices {
+            let a = db.equipmentAssignments[idx]
+            guard a.isActiveCustody && a.equipmentId == equipmentId else { continue }
+            if let sid = a.sessionId, activeSessionIds.contains(sid) { continue }
+            let before = a
+            db.equipmentAssignments[idx].returnedAt = now
+            db.equipmentAssignments[idx].updatedAt = now
+            db.equipmentAssignments[idx].revision += 1
+            recordMutation(in: &db, entity: .equipmentAssignment, entityId: before.id, baseRevision: before.revision, now: now, workDate: before.workDate, workerId: before.workerId)
+        }
+    }
+
+    /// Records or updates a pending outbox operation.
+    /// Always assigns a NEW `operationId` while preserving the original `baseRevision` from the last
+    /// server-acknowledged state, guaranteeing both idempotent retries AND zero lost concurrent edits.
+    static func recordMutation(
         in db: inout DatabaseSnapshot,
         entity: SyncMutationEntity,
         entityId: UUID,
@@ -1227,12 +1437,13 @@ public enum AttendanceService {
         workerId: UUID? = nil
     ) {
         if let existingIdx = db.pendingMutations.firstIndex(where: { $0.entity == entity && $0.entityId == entityId }) {
-            // Keep the original baseRevision so conflict detection compares against last synced revision!
+            db.pendingMutations[existingIdx].operationId = UUID()
             db.pendingMutations[existingIdx].localUpdatedAt = now
             if let workDate { db.pendingMutations[existingIdx].workDate = workDate }
             if let workerId { db.pendingMutations[existingIdx].workerId = workerId }
         } else {
             db.pendingMutations.append(PendingMutation(
+                operationId: UUID(),
                 entity: entity,
                 entityId: entityId,
                 baseRevision: baseRevision,
@@ -1269,8 +1480,4 @@ public enum AttendanceService {
             afterJSON: afterJSON
         ))
     }
-}
-
-private extension PaymentRecord {
-    var workDateFallback: WorkDate { weekStart }
 }

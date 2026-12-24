@@ -29,6 +29,13 @@ jobs:
         working-directory: Packages/ILTimesheetCore
         run: swift test
 
+      - name: Run Self-Hosted Backend Node/SQLite integration tests
+        working-directory: backend/server
+        run: |
+          node --version
+          npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+          npm test
+
       - name: Generate Xcode project and build for iOS Simulator
         run: |
           python3 scripts/generate_xcodeproj.py

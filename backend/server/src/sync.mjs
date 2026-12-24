@@ -1,0 +1,428 @@
+import { getLatestSeq } from './db.mjs';
+
+const ENTITY_CONFIG = Object.freeze({
+  worker: { table: 'workers', payloadField: 'worker' },
+  equipment: { table: 'equipment', payloadField: 'equipment' },
+  equipmentAssignment: { table: 'equipment_assignments', payloadField: 'equipmentAssignment' },
+  workSite: { table: 'work_sites', payloadField: 'workSite' },
+  session: { table: 'attendance_sessions', payloadField: 'session' },
+  payment: { table: 'payments', payloadField: 'payment' },
+  payrollRule: { table: 'payroll_rules', payloadField: 'payrollRule' }
+});
+
+function wrapPayload(entity, record) {
+  const cfg = ENTITY_CONFIG[entity];
+  if (!cfg || !record) return null;
+  return { [cfg.payloadField]: record };
+}
+
+function unwrapPayload(entity, payload) {
+  const cfg = ENTITY_CONFIG[entity];
+  if (!cfg || !payload || typeof payload !== 'object') return null;
+  return payload[cfg.payloadField] ?? null;
+}
+
+function getExistingRow(db, entity, entityId) {
+  const cfg = ENTITY_CONFIG[entity];
+  return db.prepare(`SELECT revision, payload_json FROM ${cfg.table} WHERE id = ?`).get(entityId);
+}
+
+function upsertEntityRow(db, entity, record, serverRevision) {
+  const updated = { ...record, revision: serverRevision };
+  const payloadJson = JSON.stringify(updated);
+  const nowIso = new Date().toISOString();
+
+  switch (entity) {
+    case 'worker':
+      db.prepare(`
+        INSERT INTO workers (id, revision, deleted_at, updated_at, payload_json)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          revision = excluded.revision,
+          deleted_at = excluded.deleted_at,
+          updated_at = excluded.updated_at,
+          payload_json = excluded.payload_json
+      `).run(updated.id, serverRevision, updated.deletedAt ?? null, updated.updatedAt ?? nowIso, payloadJson);
+      break;
+
+    case 'equipment':
+      db.prepare(`
+        INSERT INTO equipment (id, normalized_code, revision, deleted_at, updated_at, payload_json)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          normalized_code = excluded.normalized_code,
+          revision = excluded.revision,
+          deleted_at = excluded.deleted_at,
+          updated_at = excluded.updated_at,
+          payload_json = excluded.payload_json
+      `).run(
+        updated.id,
+        String(updated.normalizedCode || updated.code || '').trim().toUpperCase(),
+        serverRevision,
+        updated.deletedAt ?? null,
+        updated.updatedAt ?? nowIso,
+        payloadJson
+      );
+      break;
+
+    case 'workSite':
+      db.prepare(`
+        INSERT INTO work_sites (id, normalized_name, revision, deleted_at, updated_at, payload_json)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          normalized_name = excluded.normalized_name,
+          revision = excluded.revision,
+          deleted_at = excluded.deleted_at,
+          updated_at = excluded.updated_at,
+          payload_json = excluded.payload_json
+      `).run(
+        updated.id,
+        String(updated.normalizedName || updated.name || '').trim().toLowerCase(),
+        serverRevision,
+        updated.deletedAt ?? null,
+        updated.updatedAt ?? nowIso,
+        payloadJson
+      );
+      break;
+
+    case 'payrollRule':
+      db.prepare(`
+        INSERT INTO payroll_rules (id, effective_from, revision, updated_at, payload_json)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          effective_from = excluded.effective_from,
+          revision = excluded.revision,
+          updated_at = excluded.updated_at,
+          payload_json = excluded.payload_json
+      `).run(
+        updated.id,
+        String(updated.effectiveFrom || '2020-01-01'),
+        serverRevision,
+        updated.updatedAt ?? nowIso,
+        payloadJson
+      );
+      break;
+
+    case 'session':
+      db.prepare(`
+        INSERT INTO attendance_sessions (id, worker_id, work_date, state, equipment_id, site_id, revision, deleted_at, updated_at, payload_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          worker_id = excluded.worker_id,
+          work_date = excluded.work_date,
+          state = excluded.state,
+          equipment_id = excluded.equipment_id,
+          site_id = excluded.site_id,
+          revision = excluded.revision,
+          deleted_at = excluded.deleted_at,
+          updated_at = excluded.updated_at,
+          payload_json = excluded.payload_json
+      `).run(
+        updated.id,
+        updated.workerId,
+        updated.workDate,
+        updated.state,
+        updated.equipmentId ?? null,
+        updated.siteId ?? null,
+        serverRevision,
+        updated.deletedAt ?? null,
+        updated.updatedAt ?? nowIso,
+        payloadJson
+      );
+      break;
+
+    case 'equipmentAssignment':
+      db.prepare(`
+        INSERT INTO equipment_assignments (id, equipment_id, worker_id, session_id, work_date, returned_at, revision, deleted_at, updated_at, payload_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          equipment_id = excluded.equipment_id,
+          worker_id = excluded.worker_id,
+          session_id = excluded.session_id,
+          work_date = excluded.work_date,
+          returned_at = excluded.returned_at,
+          revision = excluded.revision,
+          deleted_at = excluded.deleted_at,
+          updated_at = excluded.updated_at,
+          payload_json = excluded.payload_json
+      `).run(
+        updated.id,
+        updated.equipmentId,
+        updated.workerId,
+        updated.sessionId ?? null,
+        updated.workDate,
+        updated.returnedAt ?? null,
+        serverRevision,
+        updated.deletedAt ?? null,
+        updated.updatedAt ?? nowIso,
+        payloadJson
+      );
+      break;
+
+    case 'payment':
+      db.prepare(`
+        INSERT INTO payments (id, worker_id, week_start, idempotency_key, is_voided, revision, updated_at, payload_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          worker_id = excluded.worker_id,
+          week_start = excluded.week_start,
+          idempotency_key = excluded.idempotency_key,
+          is_voided = excluded.is_voided,
+          revision = excluded.revision,
+          updated_at = excluded.updated_at,
+          payload_json = excluded.payload_json
+      `).run(
+        updated.id,
+        updated.workerId,
+        updated.weekStart,
+        updated.idempotencyKey || updated.id,
+        updated.isVoided ? 1 : 0,
+        serverRevision,
+        updated.updatedAt ?? nowIso,
+        payloadJson
+      );
+      break;
+  }
+
+  return updated;
+}
+
+/**
+ * Applies a batch of client outbox operations with strict per-operation SQLite transactions,
+ * idempotency (`applied_operations`), optimistic revision checks, and equipment/worker invariants.
+ */
+export function applyPushOperations(db, deviceId, operations) {
+  const results = [];
+
+  const applyOneTx = db.transaction((op) => {
+    const { operationId, entity, entityId, baseRevision, payload } = op;
+    if (!operationId || !entity || !ENTITY_CONFIG[entity] || !entityId) {
+      throw new Error(`Invalid sync operation payload for ${entity || 'unknown'}`);
+    }
+
+    // 1. Idempotency check: safe retry on lost HTTP response
+    const alreadyApplied = db.prepare(`
+      SELECT resulting_revision, seq
+      FROM applied_operations
+      WHERE operation_id = ?
+    `).get(operationId);
+
+    if (alreadyApplied) {
+      return {
+        operationId,
+        entity,
+        entityId,
+        status: 'duplicate',
+        serverRevision: Number(alreadyApplied.resulting_revision),
+        seq: Number(alreadyApplied.seq),
+        reason: null,
+        serverPayload: null
+      };
+    }
+
+    const record = unwrapPayload(entity, payload);
+    if (!record || record.id !== entityId) {
+      return {
+        operationId,
+        entity,
+        entityId,
+        status: 'conflict',
+        serverRevision: 0,
+        seq: null,
+        reason: 'Dữ liệu bản ghi không khớp mã định danh',
+        serverPayload: null
+      };
+    }
+
+    // 2. Optimistic concurrency check
+    const existing = getExistingRow(db, entity, entityId);
+    const currentRev = existing ? Number(existing.revision) : 0;
+    const expectedBase = Number(baseRevision ?? 0);
+
+    if (existing && currentRev !== expectedBase) {
+      return {
+        operationId,
+        entity,
+        entityId,
+        status: 'conflict',
+        serverRevision: currentRev,
+        seq: null,
+        reason: 'Bản ghi trên máy chủ đã thay đổi (lệch phiên bản)',
+        serverPayload: wrapPayload(entity, JSON.parse(existing.payload_json))
+      };
+    }
+
+    // 3. Domain invariant checks before commit
+    if (entity === 'session' && record.state === 'active' && !record.deletedAt) {
+      if (record.equipmentId) {
+        const eqHolder = db.prepare(`
+          SELECT id, payload_json
+          FROM attendance_sessions
+          WHERE equipment_id = ? AND state = 'active' AND deleted_at IS NULL AND id != ?
+        `).get(record.equipmentId, entityId);
+        if (eqHolder) {
+          return {
+            operationId,
+            entity,
+            entityId,
+            status: 'conflict',
+            serverRevision: currentRev,
+            seq: null,
+            reason: 'Mã máy đang được nhân công khác sử dụng trong một phiên đang hoạt động',
+            serverPayload: wrapPayload('session', JSON.parse(eqHolder.payload_json))
+          };
+        }
+      }
+
+      const activeWorkerSession = db.prepare(`
+        SELECT id, payload_json
+        FROM attendance_sessions
+        WHERE worker_id = ? AND state = 'active' AND deleted_at IS NULL AND id != ?
+      `).get(record.workerId, entityId);
+      if (activeWorkerSession) {
+        return {
+          operationId,
+          entity,
+          entityId,
+          status: 'conflict',
+          serverRevision: currentRev,
+          seq: null,
+          reason: 'Nhân công đang có phiên làm việc chưa kết thúc trên máy chủ',
+          serverPayload: wrapPayload('session', JSON.parse(activeWorkerSession.payload_json))
+        };
+      }
+    }
+
+    if (entity === 'payment' && record.idempotencyKey) {
+      const dupPayment = db.prepare(`
+        SELECT id, revision, payload_json
+        FROM payments
+        WHERE idempotency_key = ? AND id != ?
+      `).get(record.idempotencyKey, entityId);
+      if (dupPayment) {
+        return {
+          operationId,
+          entity,
+          entityId,
+          status: 'conflict',
+          serverRevision: Number(dupPayment.revision),
+          seq: null,
+          reason: 'Khoản thanh toán này đã được ghi nhận trước đó',
+          serverPayload: wrapPayload('payment', JSON.parse(dupPayment.payload_json))
+        };
+      }
+    }
+
+    // 4. Atomic commit: upsert entity + append change_log + record applied_operations
+    const nextRevision = currentRev + 1;
+    const nowIso = new Date().toISOString();
+    const savedRecord = upsertEntityRow(db, entity, record, nextRevision);
+    const wrapped = wrapPayload(entity, savedRecord);
+
+    const logInfo = db.prepare(`
+      INSERT INTO change_log (entity, entity_id, revision, payload_json, device_id, created_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run(entity, entityId, nextRevision, JSON.stringify(wrapped), deviceId || null, nowIso);
+
+    const seq = Number(logInfo.lastInsertRowid);
+
+    db.prepare(`
+      INSERT INTO applied_operations (operation_id, entity, entity_id, resulting_revision, seq, created_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run(operationId, entity, entityId, nextRevision, seq, nowIso);
+
+    return {
+      operationId,
+      entity,
+      entityId,
+      status: 'applied',
+      serverRevision: nextRevision,
+      seq,
+      reason: null,
+      serverPayload: null
+    };
+  });
+
+  for (const op of operations) {
+    try {
+      results.push(applyOneTx(op));
+    } catch (err) {
+      const code = err?.code || '';
+      if (code.startsWith('SQLITE_CONSTRAINT')) {
+        const existing = op?.entity && ENTITY_CONFIG[op.entity] ? getExistingRow(db, op.entity, op.entityId) : null;
+        results.push({
+          operationId: op.operationId,
+          entity: op.entity,
+          entityId: op.entityId,
+          status: 'conflict',
+          serverRevision: existing ? Number(existing.revision) : 0,
+          seq: null,
+          reason: `Ràng buộc dữ liệu máy chủ (${code})`,
+          serverPayload: existing ? wrapPayload(op.entity, JSON.parse(existing.payload_json)) : null
+        });
+      } else {
+        throw err;
+      }
+    }
+  }
+
+  return {
+    results,
+    latestSeq: getLatestSeq(db),
+    serverTime: new Date().toISOString()
+  };
+}
+
+/**
+ * Returns either a full authoritative snapshot (when `sinceSeq <= 0`, used for fresh installs / reinstall recovery)
+ * or incremental committed changes after `sinceSeq`.
+ */
+export function pullSince(db, sinceSeq) {
+  const parsedSince = Number.isFinite(Number(sinceSeq)) ? Math.max(0, Math.floor(Number(sinceSeq))) : 0;
+  const latestSeq = getLatestSeq(db);
+  const serverTime = new Date().toISOString();
+
+  if (parsedSince === 0) {
+    const readTable = (table) =>
+      db.prepare(`SELECT payload_json FROM ${table}`).all().map((row) => JSON.parse(row.payload_json));
+
+    return {
+      fullSnapshot: true,
+      snapshot: {
+        workers: readTable('workers'),
+        equipment: readTable('equipment'),
+        equipmentAssignments: readTable('equipment_assignments'),
+        sites: readTable('work_sites'),
+        sessions: readTable('attendance_sessions'),
+        payments: readTable('payments'),
+        payrollRules: readTable('payroll_rules')
+      },
+      changes: [],
+      latestSeq,
+      serverTime
+    };
+  }
+
+  const rows = db.prepare(`
+    SELECT seq, entity, entity_id, revision, payload_json
+    FROM change_log
+    WHERE seq > ?
+    ORDER BY seq ASC
+  `).all(parsedSince);
+
+  const changes = rows.map((row) => ({
+    seq: Number(row.seq),
+    entity: row.entity,
+    entityId: row.entity_id,
+    revision: Number(row.revision),
+    payload: JSON.parse(row.payload_json)
+  }));
+
+  return {
+    fullSnapshot: false,
+    snapshot: null,
+    changes,
+    latestSeq,
+    serverTime
+  };
+}

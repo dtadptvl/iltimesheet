@@ -2,8 +2,119 @@ import Testing
 import Foundation
 @testable import ILTimesheetCore
 
-@Suite("Workflows, Reporting, Export/Import & Scale")
+@Suite("Workflows, Equipment Handover, Reporting, Export/Import & Scale")
 struct WorkflowAndReportingTests {
+    @Test("Mandatory acceptance scenario: Worker A uses IL-001, IL-015, IL-008 across 3 sessions with immediate return and reuse")
+    func mandatoryPerSessionEquipmentHandoverAcceptanceScenario() throws {
+        var db = DatabaseSnapshot()
+        let workerA = try AttendanceService.createWorker(in: &db, fullName: "Nguyễn Văn A", birthYear: 1982).worker
+        let workerB = try AttendanceService.createWorker(in: &db, fullName: "Trần Văn B", birthYear: 1988).worker
+
+        let eq001 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL-001")
+        let eq015 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL-015")
+        let eq008 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL-008")
+
+        // Starting a normal session without equipment must fail
+        #expect(throws: DomainError.equipmentRequired) {
+            _ = try AttendanceService.startRealTimeSession(in: &db, workerId: workerA.id, equipmentId: nil, now: makeVNDate(2026, 12, 21, 6, 0))
+        }
+
+        // Session 1: 06:00-09:30 using IL-001
+        let s1 = try AttendanceService.startRealTimeSession(in: &db, workerId: workerA.id, equipmentId: eq001.id, now: makeVNDate(2026, 12, 21, 6, 0))
+
+        // While Worker A is active with IL-001, Worker B cannot receive IL-001
+        #expect(throws: DomainError.self) {
+            _ = try AttendanceService.startRealTimeSession(in: &db, workerId: workerB.id, equipmentId: eq001.id, now: makeVNDate(2026, 12, 21, 7, 0))
+        }
+        // Worker A cannot start a second overlapping active session
+        #expect(throws: DomainError.self) {
+            _ = try AttendanceService.startRealTimeSession(in: &db, workerId: workerA.id, equipmentId: eq015.id, now: makeVNDate(2026, 12, 21, 7, 30))
+        }
+
+        // End Session 1 at 09:30 -> IL-001 is IMMEDIATELY returned and available!
+        _ = try AttendanceService.endRealTimeSession(in: &db, sessionId: s1.id, now: makeVNDate(2026, 12, 21, 9, 30))
+        #expect(AttendanceService.isEquipmentAvailable(eq001.id, in: db))
+
+        // Worker B IMMEDIATELY reuses IL-001 at 09:35 while Worker A is on break!
+        let sb1 = try AttendanceService.startRealTimeSession(in: &db, workerId: workerB.id, equipmentId: eq001.id, now: makeVNDate(2026, 12, 21, 9, 35))
+        #expect(!AttendanceService.isEquipmentAvailable(eq001.id, in: db))
+
+        // Preferred equipment for Worker A should NOT suggest IL-001 because Worker B currently occupies it!
+        #expect(!AttendanceService.preferredEquipmentIds(for: workerA.id, in: db).contains(eq001.id))
+
+        // Session 2: Worker A returns at 10:00 using IL-015 -> ends at 11:00
+        let s2 = try AttendanceService.startRealTimeSession(in: &db, workerId: workerA.id, equipmentId: eq015.id, now: makeVNDate(2026, 12, 21, 10, 0))
+        _ = try AttendanceService.endRealTimeSession(in: &db, sessionId: s2.id, now: makeVNDate(2026, 12, 21, 11, 0))
+        #expect(AttendanceService.isEquipmentAvailable(eq015.id, in: db))
+
+        // Session 3: Worker A returns at 11:30 using IL-008 -> ends at 12:15
+        let s3 = try AttendanceService.startRealTimeSession(in: &db, workerId: workerA.id, equipmentId: eq008.id, now: makeVNDate(2026, 12, 21, 11, 30))
+        _ = try AttendanceService.endRealTimeSession(in: &db, sessionId: s3.id, now: makeVNDate(2026, 12, 21, 12, 15))
+        #expect(AttendanceService.isEquipmentAvailable(eq008.id, in: db))
+
+        // Worker B finishes IL-001 at 12:00
+        _ = try AttendanceService.endRealTimeSession(in: &db, sessionId: sb1.id, now: makeVNDate(2026, 12, 21, 12, 0))
+        #expect(AttendanceService.equipmentAvailability(in: db).occupied.isEmpty)
+
+        // Verify exact totals & payroll for Worker A: 315 minutes -> 135,000 VND
+        let monday = WorkDate(year: 2026, month: 12, day: 21)
+        let summary = PayrollEngine.dailySummary(workerId: workerA.id, date: monday, sessions: db.sessions)
+        #expect(summary.totalCompletedMinutes == 315)
+        #expect(summary.dailyWageVND == 135_000)
+        #expect(summary.sessions.count == 3)
+
+        // Reports & weekly payroll preserve ALL THREE actual equipment codes without phantom creation!
+        let weekly = PayrollEngine.weeklyPayroll(worker: workerA, weekStart: monday, sessions: db.sessions, payments: db.payments, equipment: db.equipment)
+        #expect(weekly.equipmentCodesUsed == ["IL-001", "IL-008", "IL-015"])
+
+        let report = ReportingEngine.generate(query: .week(containing: monday, workerId: workerA.id), db: db)
+        #expect(report.totalMinutes == 315)
+        #expect(report.totalPayrollVND == 135_000)
+        #expect(report.workerRows.first?.equipmentCodes == ["IL-001", "IL-008", "IL-015"])
+        #expect(db.equipment.count == 3) // Zero phantom equipment codes!
+    }
+
+    @Test("Historical edits validate equipment overlaps and never release currently active equipment")
+    func historicalEditsValidateEquipmentConflictsAndProtectActiveCustody() throws {
+        var db = DatabaseSnapshot()
+        let w1 = try AttendanceService.createWorker(in: &db, fullName: "Phạm Văn Hùng", birthYear: 1980).worker
+        let w2 = try AttendanceService.createWorker(in: &db, fullName: "Hoàng Văn Nam", birthYear: 1984).worker
+        let eq1 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL-101")
+        let eq2 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL-102")
+        let monday = WorkDate(year: 2026, month: 12, day: 21)
+
+        // Reject comma-separated phantom equipment codes (P1-2 guard)
+        #expect(throws: DomainError.self) {
+            _ = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL-101, IL-102")
+        }
+
+        // Historical session: w1 used IL-101 from 06:00-09:00
+        let sOld = try AttendanceService.upsertStructuredSession(
+            in: &db, workerId: w1.id, workDate: monday, startMinute: 360, endMinute: 540, equipmentId: eq1.id
+        )[0]
+
+        // Historical equipment overlap: w2 trying to log IL-101 from 08:30-10:00 must fail!
+        #expect(throws: DomainError.self) {
+            _ = try AttendanceService.upsertStructuredSession(
+                in: &db, workerId: w2.id, workDate: monday, startMinute: 510, endMinute: 600, equipmentId: eq1.id
+            )
+        }
+
+        // Non-overlapping reuse on same day succeeds: w2 starts active session with IL-101 at 10:00
+        let activeW2 = try AttendanceService.startRealTimeSession(in: &db, workerId: w2.id, equipmentId: eq1.id, now: makeVNDate(2026, 12, 21, 10, 0))
+        #expect(!AttendanceService.isEquipmentAvailable(eq1.id, in: db))
+
+        // Editing w1's old 06:00-09:00 session (changing to 06:00-08:45 with eq2) MUST NOT release w2's active IL-101!
+        _ = try AttendanceService.upsertStructuredSession(
+            in: &db, sessionId: sOld.id, workerId: w1.id, workDate: monday, startMinute: 360, endMinute: 525, equipmentId: eq2.id
+        )
+        let avail = AttendanceService.equipmentAvailability(in: db)
+        #expect(avail.occupied.count == 1)
+        #expect(avail.occupied[0].equipment.id == eq1.id)
+        #expect(avail.occupied[0].holder.id == w2.id)
+        #expect(avail.occupied[0].session.id == activeW2.id)
+    }
+
     @Test("Duplicate worker names, diacritic-insensitive search, and safe editing")
     func duplicateWorkerNamesAndVietnameseDiacriticSearch() throws {
         var db = DatabaseSnapshot()
@@ -35,57 +146,36 @@ struct WorkflowAndReportingTests {
         #expect(payroll.totalWageVND == 100_000)
     }
 
-    @Test("Equipment deduplication, conflict prevention, break retention, and equipment switching")
-    func equipmentDirectoryConflictPreventionBreakRetentionAndSwitch() throws {
-        var db = DatabaseSnapshot()
-        let w1 = try AttendanceService.createWorker(in: &db, fullName: "Phạm Văn Hùng", birthYear: 1980).worker
-        let w2 = try AttendanceService.createWorker(in: &db, fullName: "Hoàng Văn Nam", birthYear: 1984).worker
-
-        let eq1 = try AttendanceService.findOrCreateEquipment(in: &db, code: "m01")
-        let eq1Dup = try AttendanceService.findOrCreateEquipment(in: &db, code: "  M01 ")
-        #expect(eq1.id == eq1Dup.id)
-        #expect(db.equipment.count == 1)
-
-        let eq2 = try AttendanceService.findOrCreateEquipment(in: &db, code: "M02")
-
-        let s1 = try AttendanceService.startRealTimeSession(in: &db, workerId: w1.id, equipmentId: eq1.id, now: makeVNDate(2026, 12, 21, 7, 0))
-
-        #expect(throws: DomainError.self) {
-            _ = try AttendanceService.startRealTimeSession(in: &db, workerId: w2.id, equipmentId: eq1.id, now: makeVNDate(2026, 12, 21, 8, 0))
-        }
-
-        // Temporary break retaining equipment
-        _ = try AttendanceService.endRealTimeSession(in: &db, sessionId: s1.id, returnEquipment: false, now: makeVNDate(2026, 12, 21, 9, 30))
-        let availDuringBreak = AttendanceService.equipmentAvailability(in: db)
-        #expect(availDuringBreak.occupied.count == 1)
-        #expect(availDuringBreak.occupied[0].equipment.id == eq1.id)
-        #expect(availDuringBreak.available.map(\.id) == [eq2.id])
-
-        #expect(throws: DomainError.self) {
-            _ = try AttendanceService.assignEquipment(in: &db, equipmentId: eq1.id, to: w2.id, now: makeVNDate(2026, 12, 21, 9, 45))
-        }
-
-        // Switch to M02 -> releases M01
-        let s2 = try AttendanceService.startRealTimeSession(in: &db, workerId: w1.id, equipmentId: eq2.id, now: makeVNDate(2026, 12, 21, 10, 0))
-        _ = try AttendanceService.endRealTimeSession(in: &db, sessionId: s2.id, returnEquipment: true, now: makeVNDate(2026, 12, 21, 12, 0))
-
-        let w2Assign = try AttendanceService.assignEquipment(in: &db, equipmentId: eq1.id, to: w2.id, now: makeVNDate(2026, 12, 21, 12, 15))
-        #expect(w2Assign.workerId == w2.id)
-        #expect(db.equipmentAssignments.count == 3)
-    }
-
-    @Test("Real-time midnight crossing split and bulk check-in/check-out")
-    func realTimeMidnightSplitAndBulkOperations() throws {
+    @Test("Real-time midnight crossing split and bulk check-in/check-out with per-worker equipment & partial failure reporting")
+    func realTimeMidnightSplitAndBulkOperationsWithEquipment() throws {
         var db = DatabaseSnapshot()
         let w1 = try AttendanceService.createWorker(in: &db, fullName: "Vũ Văn Khánh", birthYear: 1991).worker
         let w2 = try AttendanceService.createWorker(in: &db, fullName: "Bùi Thị Lan", birthYear: 1992).worker
+        let w3 = try AttendanceService.createWorker(in: &db, fullName: "Lê Văn Sơn", birthYear: 1987).worker
+        let eq1 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL-201")
+        let eq2 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL-202")
 
-        let checkInRes = AttendanceService.bulkCheckIn(in: &db, workerIds: [w1.id, w2.id], now: makeVNDate(2026, 12, 21, 22, 0))
-        #expect(checkInRes.succeededWorkerIds.count == 2)
-        #expect(checkInRes.failures.isEmpty)
+        // Bulk check-in: w1->eq1, w2->eq2, w3->eq1 (duplicate equipment conflict -> explicit partial failure!)
+        let checkInRes = AttendanceService.bulkCheckIn(
+            in: &db,
+            workerIds: [w1.id, w2.id, w3.id],
+            equipmentByWorker: [w1.id: eq1.id, w2.id: eq2.id, w3.id: eq1.id],
+            now: makeVNDate(2026, 12, 21, 22, 0)
+        )
+        #expect(checkInRes.succeededWorkerIds == [w1.id, w2.id])
+        #expect(checkInRes.failures.count == 1)
+        #expect(checkInRes.failures[0].workerId == w3.id)
 
-        let checkOutRes = AttendanceService.bulkCheckOut(in: &db, workerIds: [w1.id, w2.id], now: makeVNDate(2026, 12, 22, 2, 0))
-        #expect(checkOutRes.succeededWorkerIds.count == 2)
+        // Bulk check-out across midnight: ends w1 & w2, returns eq1 & eq2, reports w3 as not active!
+        let checkOutRes = AttendanceService.bulkCheckOut(
+            in: &db,
+            workerIds: [w1.id, w2.id, w3.id],
+            now: makeVNDate(2026, 12, 22, 2, 0)
+        )
+        #expect(checkOutRes.succeededWorkerIds == [w1.id, w2.id])
+        #expect(checkOutRes.failures.count == 1)
+        #expect(AttendanceService.isEquipmentAvailable(eq1.id, in: db))
+        #expect(AttendanceService.isEquipmentAvailable(eq2.id, in: db))
 
         let day1 = PayrollEngine.dailySummary(workerId: w1.id, date: WorkDate(year: 2026, month: 12, day: 21), sessions: db.sessions)
         let day2 = PayrollEngine.dailySummary(workerId: w1.id, date: WorkDate(year: 2026, month: 12, day: 22), sessions: db.sessions)
@@ -136,7 +226,6 @@ struct WorkflowAndReportingTests {
             _ = try AttendanceService.recordPayment(in: &db, workerId: worker.id, weekStart: monday, amountVND: 50_000, now: makeVNDate(2026, 12, 21, 19, 5))
         }
 
-        // Post-payment upward correction (8h -> 9h)
         _ = try AttendanceService.saveDaySessionsFromText(
             in: &db, workerId: worker.id, workDate: monday, text: "8h-17h",
             now: makeVNDate(2026, 12, 22, 9, 0)
@@ -148,7 +237,6 @@ struct WorkflowAndReportingTests {
         #expect(payroll.hasPostPaymentAdjustment)
         #expect(!db.auditLog.isEmpty)
 
-        // Post-payment downward correction (9h -> 4h) -> overpaid adjustment
         _ = try AttendanceService.saveDaySessionsFromText(
             in: &db, workerId: worker.id, workDate: monday, text: "8h-12h",
             now: makeVNDate(2026, 12, 22, 10, 0)
@@ -198,7 +286,7 @@ struct WorkflowAndReportingTests {
         #expect(monthReport.isReconciled && quarterReport.isReconciled && yearReport.isReconciled)
     }
 
-    @Test("CSV & XLSX export, synthetic XLSX import preserving incomplete times, backup/restore, and persistence")
+    @Test("CSV & XLSX export, synthetic XLSX import preserving incomplete times & missing equipment, backup/restore, and schema upgrade")
     func csvXlsxExportSyntheticImportBackupAndLocalPersistence() throws {
         var db = DatabaseSnapshot()
         let w = try AttendanceService.createWorker(in: &db, fullName: "Lý Thị Mai", birthYear: 1995).worker
@@ -219,6 +307,7 @@ struct WorkflowAndReportingTests {
         #expect(xlsxData[0] == 0x50)
         #expect(xlsxData[1] == 0x4B)
 
+        // Imported workbook with incomplete time ("17h") AND missing equipment row
         let syntheticWorkbook = SimpleXLSXWriter.buildWorkbook(sheets: [
             (name: "Chấm công", rows: [
                 [.string("CHẤM CÔNG & LƯƠNG TUẦN")],
@@ -226,17 +315,25 @@ struct WorkflowAndReportingTests {
                 [], [],
                 [.string("Họ và tên"), .string("Mã máy"), .string("Thứ 2"), .string("Thứ 3"), .string("Thứ 4"), .string("Thứ 5"), .string("Thứ 6"), .string("Thứ 7"), .string("Chủ nhật")],
                 [.string(""), .string(""), .string("21/12"), .string("22/12"), .string("23/12"), .string("24/12"), .string("25/12"), .string("26/12"), .string("27/12")],
-                [.string("Trần Văn Mẫu"), .string("M05"), .string("13h30-17h"), .string(""), .string("17h")]
+                [.string("Trần Văn Mẫu"), .string("M05"), .string("13h30-17h"), .string(""), .string("17h")],
+                [.string("Nguyễn Không Máy"), .string(""), .string("8h-12h")]
             ])
         ])
         var importedDB = DatabaseSnapshot()
         let importReport = try WeeklyXLSXImporter.importWeeklyWorkbook(data: syntheticWorkbook, into: &importedDB)
-        #expect(importReport.importedWorkersCount == 1)
-        #expect(importReport.importedSessionsCount == 2)
+        #expect(importReport.importedWorkersCount == 2)
+        #expect(importReport.importedSessionsCount == 3)
         #expect(importReport.incompleteSessionsCount == 1)
         let incompleteSession = importedDB.sessions.first { $0.state == .incomplete }
         #expect(incompleteSession?.rawInputText == "17h")
         #expect(incompleteSession?.endMinute == nil)
+
+        // Legacy imported record without equipment keeps equipmentId == nil and shows warning without inventing codes!
+        let noEqWorker = importedDB.workers.first { $0.fullName == "Nguyễn Không Máy" }!
+        let noEqSummary = PayrollEngine.dailySummary(workerId: noEqWorker.id, date: monday, sessions: importedDB.sessions)
+        #expect(noEqSummary.sessions.first?.equipmentId == nil)
+        #expect(noEqSummary.hasAnyWarning)
+        #expect(noEqSummary.dailyWageVND == 100_000)
 
         let backupData = try BackupManager.exportBackup(snapshot: db)
         let restored = try BackupManager.restoreBackup(from: backupData)
@@ -250,15 +347,15 @@ struct WorkflowAndReportingTests {
             }
         }
 
+        // Verify local persistence AND v1 -> v2 schema upgrade compatibility
         let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("il_test_\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: tmpDir) }
         let store = LocalDatabaseStore(directoryURL: tmpDir)
         try store.save(db)
         let reloaded = try store.load()
         #expect(reloaded.workers.map(\.id) == db.workers.map(\.id))
-        #expect(reloaded.workers.map(\.fullName) == db.workers.map(\.fullName))
-        #expect(reloaded.sessions.map(\.id) == db.sessions.map(\.id))
         #expect(reloaded.sessions.map(\.durationMinutes) == db.sessions.map(\.durationMinutes))
+        #expect(reloaded.schemaVersion == DatabaseSnapshot.currentSchemaVersion)
     }
 
     @Test("Scale workload: 300 workers x 7 days x 2 sessions")

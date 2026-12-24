@@ -1,6 +1,6 @@
 // Copy this file to Config/Local.xcconfig (gitignored — NEVER commit Config/Local.xcconfig).
-// Optional: pre-populates the app's Google OAuth iOS Client ID and private Spreadsheet ID.
-// You can also enter or update both values at runtime inside the app's Settings screen.
+// Optional: override the default self-hosted backend URL.
+// Note: Use `https:/$()/...` syntax in xcconfig because `//` starts a comment in xcconfig!
+// Never store API tokens or pairing secrets here — device pairing happens at runtime into iOS Keychain.
 
-IL_GOOGLE_OAUTH_CLIENT_ID = YOUR_IOS_CLIENT_ID.apps.googleusercontent.com
-IL_DEFAULT_SPREADSHEET_ID = YOUR_PRIVATE_SPREADSHEET_ID
+IL_SERVER_BASE_URL = https:/$()/il.esma.eu.org

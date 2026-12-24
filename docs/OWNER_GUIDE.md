@@ -1,58 +1,61 @@
-# Hướng dẫn sử dụng & khôi phục IL Timesheet (Owner Guide)
+# Hướng dẫn sử dụng & khôi phục — IL Timesheet V1
 
-## 1. Cài đặt file IPA lên iPhone 16 Pro Max (Sideloading)
-1. Lấy tệp unsigned ARM64 IPA tại `dist/ILTimesheet-unsigned.ipa` (tạo từ `scripts/build_unsigned_ipa.sh`).
-2. Dùng công cụ ký & cài đặt bạn chọn (ví dụ: **Sideloadly**, **AltStore**, **SideStore**, hoặc **Xcode**):
-   - Kết nối iPhone 16 Pro Max (iOS 27.0) với Mac.
-   - Kéo tệp `ILTimesheet-unsigned.ipa` vào công cụ ký, đăng nhập Apple Account để ký và cài đặt lên iPhone.
-   - Trên iPhone: vào **Cài đặt → Cài đặt chung → Quản lý VPN & Thiết bị** và chọn **Tin cậy** chứng chỉ nhà phát triển của bạn (nếu được hỏi).
+## 1. Tổng quan kiến trúc (Bản tự lưu trữ)
+- **Ứng dụng iPhone**: Native SwiftUI tiếng Việt, hỗ trợ chế độ Sáng/Tối (Light/Dark Mode), hoạt động **hoàn toàn ngoại tuyến (offline-first)**.
+- **Máy chủ đồng bộ**: Chạy độc lập trong Docker trên MiniPC (`SQLite WAL`), kết nối bảo mật qua **Cloudflare Tunnel HTTPS** tại **`https://il.esma.eu.org`** — hoạt động trực tiếp trên **Wi-Fi, 4G, 5G** mà không cần VPN hay Tailscale trên iPhone.
+- **Bảo mật**: Xác thực bằng mã ghép nối dùng 1 lần để cấp khóa thiết bị riêng lưu trong **iOS Keychain**; có thể thu hồi từ xa bất kỳ lúc nào.
+- **Sao lưu tự động**: Hàng giờ trên MiniPC + mã hóa **AES-256** trước khi tải lên kho riêng tư **Cloudflare R2 (`il-timesheet-backups`)**.
 
-## 2. Kết nối Google Sheets riêng tư (chỉ làm 1 lần)
-1. Mở ứng dụng **IL Timesheet** trên iPhone.
-2. Nhấn biểu tượng **Cài đặt** (bánh răng ở góc trên bên phải).
-3. Kiểm tra hai thông số (đã được điền sẵn nếu bản dựng dùng `Config/Local.xcconfig`, hoặc dán trực tiếp tại đây):
-   - **Google OAuth iOS Client ID**
-   - **Google Spreadsheet ID** (hoặc dán nguyên đường dẫn Google Sheets)
-4. Nhấn **Đăng nhập bằng Google** và đăng nhập tài khoản Google của bạn (tài khoản sở hữu bảng tính riêng tư).
-5. Nhấn **Đồng bộ ngay**. Ứng dụng sẽ đồng bộ hai chiều với Google Sheets; nếu bạn cài lại ứng dụng trên iPhone mới, chỉ cần nhập lại Spreadsheet ID và đăng nhập Google để khôi phục toàn bộ dữ liệu.
+## 2. Ghép nối iPhone lần đầu (1 lần duy nhất)
+1. Cài đặt tệp `ILTimesheet-unsigned.ipa` (đã ký/sideload) lên iPhone 16 Pro Max.
+2. Mở **IL Timesheet** → nhấn biểu tượng bánh răng (**Cài đặt & Đồng bộ**) ở góc trên bên phải.
+3. Địa chỉ máy chủ đã được điền sẵn: **`https://il.esma.eu.org`**.
+4. Nhập **Mã ghép nối 1 lần** (dạng `XXXX-XXXX`) được tạo từ MiniPC:
+   ```bash
+   ssh minipc 'docker exec minipc-il-timesheet node src/cli.mjs pair-code create --ttl-minutes 30 --label "iPhone 16 Pro Max"'
+   ```
+5. Nhấn **Ghép nối thiết bị**. Khóa truy cập được lưu an toàn vào iOS Keychain — không cần đăng nhập lại hàng ngày.
 
-## 3. Thao tác hằng ngày (4 tab chính)
-- **Chấm công**:
-  - Nhấn **Chấm công** để chọn nhiều nhân công (tìm không dấu theo tên hoặc năm sinh), gán mã máy/công trình, hoặc tạo nhân công/mã máy mới ngay trong màn hình chấm công.
-  - Chọn **Bắt đầu ngay** (theo giờ thực tế) hoặc **Nhập giờ** dạng chuỗi như `6h-9h30, 10h-11h, 11h30-12h15`.
-  - Khi kết thúc ca, chọn **Tạm nghỉ (giữ nguyên mã máy)** hoặc **Kết thúc & thu hồi mã máy**.
-  - Dùng **Vào loạt** / **Ra loạt** để thao tác nhanh cho hàng chục đến hàng trăm nhân công.
-  - Phiên làm việc qua nửa đêm (`Asia/Ho_Chi_Minh`) được tự động tách gọn tại `24h00` sang ngày hôm sau.
-- **Nhân công**:
-  - Quản lý danh bạ nhân công (`Họ và tên · Năm sinh`), xem lịch sử chấm công / mã máy / trả lương của từng người.
-  - Chuyển sang mục **Mã máy** để xem máy nào đang được ai giữ và thu hồi nhanh, hoặc mục **Công trình**.
-- **Trả lương**:
-  - Xem bảng lương theo tuần (Thứ 2 – Chủ nhật), ghi nhận thanh toán toàn phần, trả một phần hoặc **Trả lương hàng loạt** (tự động cảnh báo ngày thiếu giờ).
-  - Bản ghi thanh toán cũ không bao giờ bị âm thầm thay đổi khi bạn sửa chấm công về sau — hệ thống sẽ hiện rõ chênh lệch cần điều chỉnh.
-- **Báo cáo**:
-  - Xem báo cáo theo **Tuần / Tháng / Quý / Năm / Tùy chọn**, lọc theo nhân công và công trình (giữ nguyên mốc 8h/ngày khi làm nhiều công trình trong cùng ngày).
-  - Xuất trực tiếp tệp **Excel (.xlsx)** hoặc **CSV (.csv)** qua nút chia sẻ iOS, mở Google Sheets chính, hoặc tạo **bản báo cáo Google Sheets chỉ đọc** để chia sẻ mà không lộ dữ liệu nội bộ hay cấp quyền sửa.
+## 3. Quy trình chấm công & giao/trả mã máy theo từng phiên
+- **Bắt đầu phiên làm việc**: Chọn nhân công (tìm không dấu theo tên hoặc năm sinh, hoặc tạo mới ngay) → **bắt buộc chọn 1 mã máy đang sẵn sàng** (hoặc gõ mã máy mới để tự lưu vào danh bạ).
+- **Kết thúc phiên làm việc**: Nhấn **Trả máy & ra** → giờ ra được ghi nhận ngay và **mã máy lập tức trở về trạng thái sẵn sàng** cho nhân công khác sử dụng.
+- **Nhân công quay lại làm phiên tiếp theo**: Nhấn **Vào phiên mới** → chọn lại 1 mã máy sẵn sàng (có thể chọn máy hoàn toàn khác phiên trước; máy dùng gần nhất chỉ được gợi ý khi đang rảnh).
+- **Vào/Ra hàng loạt**:
+  - *Vào hàng loạt*: chọn nhiều nhân công và gán mã máy riêng cho từng người (ứng dụng tự chặn trùng mã máy).
+  - *Ra hàng loạt*: kết thúc đồng loạt các phiên đang chạy và tự động thu hồi toàn bộ mã máy tương ứng.
+- **Nhập giờ thủ công**: Hỗ trợ nhập nhanh theo chuỗi như `6h-9h30, 10h-11h, 11h30-12h15` hoặc chỉnh sửa có cấu trúc từng phiên + từng mã máy.
 
-## 4. Sao lưu cục bộ, khôi phục & nhập Excel
-- Trong **Cài đặt & Đồng bộ**:
-  - **Sao lưu toàn bộ dữ liệu (.json)**: Lưu trữ cả các thay đổi ngoại tuyến chưa kịp đồng bộ lên Google Sheets kèm mã kiểm tra toàn vẹn SHA-256.
-  - **Khôi phục từ tệp sao lưu (.json)**: Khôi phục an toàn từ tệp `.json` đã lưu trong Tệp (Files).
-  - **Nhập bảng chấm công tuần từ Excel (.xlsx)**: Nhập riêng tư bảng chấm công Excel hiện có vào ứng dụng; các dòng thiếu giờ (như `17h`, `18h50`) được giữ nguyên kèm cảnh báo để bạn bổ sung sau.
+## 4. Quy tắc tính lương tuần (Thứ 2 – Chủ nhật, múi giờ Việt Nam)
+- Tính độc lập theo từng nhân công, từng ngày lịch (cộng gộp tất cả các phiên trong ngày dù đổi máy hay đổi công trình, không tính thời gian nghỉ):
+  - **Dưới 8 giờ/ngày**: `25.000 đ/giờ`
+  - **Từ 8 giờ/ngày trở lên**: `30.000 đ/giờ` cho toàn bộ giờ làm ngày đó
+  - **Luôn làm tròn lên** tới bội số `5.000 đ` gần nhất
+- **Lương tuần** = tổng các ngày đã làm tròn lên.
+- **Lịch sử trả lương bất biến**: Hỗ trợ trả đủ, trả một phần, trả hàng loạt, chặn trả trùng. Nếu sửa chấm công sau khi đã trả lương, ứng dụng giữ nguyên lịch sử cũ và hiển thị rõ khoản chênh lệch cần điều chỉnh.
 
-## 5. Xử lý xung đột khi sửa đồng thời trên iPhone và Google Sheets
-- Bạn có thể chỉnh sửa trực tiếp các ô Thứ 2 – Chủ nhật (cột `E:K`) trên tab **`Chấm công tuần`** trong Google Sheets.
-- Các cột tính giờ, lương và các tab hệ thống ẩn (`_Workers`, `_Sessions`, `_Payments`...) đã được bảo vệ để tránh sửa nhầm.
-- Nếu cả iPhone (khi ngoại tuyến) và Google Sheets cùng sửa một ngày công, ứng dụng **không bao giờ tự ý ghi đè** — xung đột sẽ hiện trong **Cài đặt & Đồng bộ → Xung đột đồng bộ** để bạn chọn **Giữ trên máy** hoặc **Lấy từ Sheets**.
+## 5. Báo cáo, Xuất Excel/CSV & Nhập bảng Excel cũ
+- Tab **Báo cáo** hỗ trợ lọc theo **Tuần / Tháng / Quý / Năm / Tùy chọn**, theo **Nhân công** và **Công trình**.
+- Xuất tệp **Excel (`.xlsx`)** và **CSV (`.csv`)** qua iOS Share Sheet để gửi Zalo/Telegram/Mail hoặc mở trực tiếp trên Google Sheets.
+- Nếu muốn nhập lại bảng chấm công tuần cũ từ Excel (`.xlsx`), mở **Cài đặt & Đồng bộ → Nhập bảng chấm công tuần từ Excel (.xlsx)**. Các dòng thiếu mốc giờ hoặc thiếu mã máy sẽ được giữ nguyên kèm cảnh báo để bổ sung sau.
+
+## 6. Sao lưu & Khôi phục thảm họa
+- **Trên iPhone**: Vào **Cài đặt & Đồng bộ → Sao lưu toàn bộ dữ liệu (.json)** (có mã kiểm tra toàn vẹn SHA-256, bảo toàn cả thay đổi chưa kịp đồng bộ).
+- **Khi cài lại ứng dụng / đổi máy iPhone**: Chỉ cần ghép nối lại với `https://il.esma.eu.org` — ứng dụng tự động tải toàn bộ dữ liệu chuẩn từ máy chủ về máy.
+- **Khi mất máy iPhone**: Thu hồi khóa thiết bị ngay trên MiniPC:
+  ```bash
+  ssh minipc 'docker exec minipc-il-timesheet node src/cli.mjs tokens list'
+  ssh minipc 'docker exec minipc-il-timesheet node src/cli.mjs tokens revoke <deviceId>'
+  ```
+- **Khôi phục máy chủ từ Cloudflare R2**:
+  ```bash
+  ssh minipc 'sudo /srv/minipc/il-timesheet/scripts/restore-il-timesheet.sh --from-r2 latest --target-dir /tmp/il-restore'
+  ```
 
 ---
 
-## 6. Physical Device Acceptance Checklist (iPhone 16 Pro Max — iOS 27.0)
-*(Must be verified by the owner on the physical iPhone after signing and sideloading)*
-
-- [ ] App installs cleanly via sideloading tool and displays name **IL Timesheet** with deep-navy clock + checkmark icon (no text).
-- [ ] Light Mode and Dark Mode render cleanly across all 4 tabs (`Chấm công`, `Nhân công`, `Trả lương`, `Báo cáo`).
-- [ ] Google Sign-In (`ASWebAuthenticationSession` OAuth 2.0 PKCE) succeeds and persists across app restarts (Keychain).
-- [ ] Offline test: enable Airplane Mode, record attendance, kill & reopen app (data persists), disable Airplane Mode, verify sync to private Google Sheet.
-- [ ] Bidirectional edit test: edit a Monday–Sunday cell in Google Sheets `Chấm công tuần`, tap **Đồng bộ ngay** in the app, confirm updated hours & daily wage appear.
-- [ ] Export & Share test: export `.xlsx` and `.csv` from **Báo cáo** via the iOS Share Sheet and verify Vietnamese diacritics display properly.
-- [ ] Backup & Restore test: export `.json` backup to Files and confirm restore integrity.
+## 7. Physical-Device Acceptance Checklist (iPhone 16 Pro Max, iOS 27.0)
+The following on-device checks require the owner's physical iPhone after signing and sideloading `ILTimesheet-unsigned.ipa`:
+1. Install signed IPA on iPhone 16 Pro Max (iOS 27.0) and verify the deep-navy clock+checkmark icon and app launch in both Light Mode and Dark Mode.
+2. Over cellular 4G/5G (with no VPN/Tailscale enabled), open **Cài đặt & Đồng bộ**, enter a pairing code from MiniPC, and verify successful pairing and initial sync against `https://il.esma.eu.org`.
+3. Test offline Airplane Mode attendance (start session with equipment, end session & return equipment, kill & reopen app), then re-enable network and confirm automatic sync completes cleanly.
+4. Test native iOS Share Sheet export of `.xlsx` and `.csv` reports, plus optional runtime `.xlsx` import if desired.
