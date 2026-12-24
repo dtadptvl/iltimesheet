@@ -31,6 +31,7 @@ final class AppStore: ObservableObject {
         self.auth = SelfHostedAuthManager()
 
         var loaded = (try? localStore.load()) ?? DatabaseSnapshot()
+        let migratedPending = !loaded.pendingMutations.isEmpty && loaded.shiftSchedules.contains(where: { !$0.isDeleted })
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--synthetic-demo") && loaded.workers.isEmpty {
             loaded = Self.makeSyntheticDemoSnapshot()
@@ -40,6 +41,9 @@ final class AppStore: ObservableObject {
             loaded.syncMetadata.serverBaseURL = self.auth.serverBaseURLString
         }
         self.db = loaded
+        if migratedPending {
+            try? localStore.save(loaded)
+        }
 
         self.syncCoordinator = SyncCoordinator(
             policy: .production,
@@ -285,7 +289,8 @@ final class AppStore: ObservableObject {
                 endMinute: endMinute
             )
             persist()
-            showToast("Đã đặt Ca tối \(MinuteFormatter.formatClockColon(cfg.eveningStartMinute))–\(MinuteFormatter.formatClockColon(cfg.eveningEndMinute))")
+            scheduleAutoSync()
+            showToast("Đã đặt Ca tối \(cfg.formattedRangeClock)")
             return true
         } catch {
             errorBanner = error.localizedDescription
@@ -605,35 +610,52 @@ final class AppStore: ObservableObject {
     private static func makeSyntheticDemoSnapshot() -> DatabaseSnapshot {
         var demo = DatabaseSnapshot()
         let today = WorkDate.today()
+        let demoNow = today.toStartOfDayDate().addingTimeInterval(23 * 3600 + 30 * 60)
         let monday = today.weekStartMonday()
-        let siteA = (try? AttendanceService.findOrCreateSite(in: &demo, name: "Xưởng A"))?.id
-        let siteB = (try? AttendanceService.findOrCreateSite(in: &demo, name: "Xưởng B"))?.id
-        let eq001 = (try? AttendanceService.findOrCreateEquipment(in: &demo, code: "IL-001"))?.id
-        let eq015 = (try? AttendanceService.findOrCreateEquipment(in: &demo, code: "IL-015"))?.id
-        let eq008 = (try? AttendanceService.findOrCreateEquipment(in: &demo, code: "IL-008"))?.id
-        let eq020 = (try? AttendanceService.findOrCreateEquipment(in: &demo, code: "IL-020"))?.id
+        let siteA = (try? AttendanceService.findOrCreateSite(in: &demo, name: "Xưởng A", now: demoNow))?.id
+        let siteB = (try? AttendanceService.findOrCreateSite(in: &demo, name: "Xưởng B", now: demoNow))?.id
+        let eq001 = (try? AttendanceService.findOrCreateEquipment(in: &demo, code: "IL-001", now: demoNow))?.id
+        let eq015 = (try? AttendanceService.findOrCreateEquipment(in: &demo, code: "IL-015", now: demoNow))?.id
+        let eq008 = (try? AttendanceService.findOrCreateEquipment(in: &demo, code: "IL-008", now: demoNow))?.id
+        let eq020 = (try? AttendanceService.findOrCreateEquipment(in: &demo, code: "IL-020", now: demoNow))?.id
 
-        if let w1 = try? AttendanceService.createWorker(in: &demo, fullName: "Nguyễn Văn A", birthYear: 1966).worker,
-           let w2 = try? AttendanceService.createWorker(in: &demo, fullName: "Nguyễn Văn A", birthYear: 1977).worker,
-           let w3 = try? AttendanceService.createWorker(in: &demo, fullName: "Trần Thị Minh", birthYear: 1984).worker,
-           let w4 = try? AttendanceService.createWorker(in: &demo, fullName: "Lê Văn Đức", birthYear: 1990).worker {
+        if ProcessInfo.processInfo.arguments.contains("--demo-overnight-evening") {
+            _ = try? AttendanceService.setEveningShiftSchedule(in: &demo, workDate: today, startMinute: 20 * 60 + 30, now: demoNow)
+        }
+
+        if let w1 = try? AttendanceService.createWorker(in: &demo, fullName: "Nguyễn Văn A", birthYear: 1966, now: demoNow).worker,
+           let w2 = try? AttendanceService.createWorker(in: &demo, fullName: "Nguyễn Văn A", birthYear: 1977, now: demoNow).worker,
+           let w3 = try? AttendanceService.createWorker(in: &demo, fullName: "Trần Thị Minh", birthYear: 1984, now: demoNow).worker,
+           let w4 = try? AttendanceService.createWorker(in: &demo, fullName: "Lê Văn Đức", birthYear: 1990, now: demoNow).worker {
             // Worker A: 3 sessions with 3 different equipment codes (IL-001, IL-015, IL-008) = 5h15 -> 135,000 VND
-            _ = try? AttendanceService.upsertStructuredSession(in: &demo, workerId: w1.id, workDate: today, startMinute: 360, endMinute: 570, equipmentId: eq001, siteId: siteA)
-            _ = try? AttendanceService.upsertStructuredSession(in: &demo, workerId: w1.id, workDate: today, startMinute: 600, endMinute: 660, equipmentId: eq015, siteId: siteA)
-            _ = try? AttendanceService.upsertStructuredSession(in: &demo, workerId: w1.id, workDate: today, startMinute: 690, endMinute: 735, equipmentId: eq008, siteId: siteA)
+            _ = try? AttendanceService.upsertStructuredSession(in: &demo, workerId: w1.id, workDate: today, startMinute: 360, endMinute: 570, shift: .morning, updateShift: true, equipmentId: eq001, siteId: siteA, now: demoNow)
+            _ = try? AttendanceService.upsertStructuredSession(in: &demo, workerId: w1.id, workDate: today, startMinute: 600, endMinute: 660, shift: .morning, updateShift: true, equipmentId: eq015, siteId: siteA, now: demoNow)
+            _ = try? AttendanceService.upsertStructuredSession(in: &demo, workerId: w1.id, workDate: today, startMinute: 690, endMinute: 735, shift: .morning, updateShift: true, equipmentId: eq008, siteId: siteA, now: demoNow)
 
             // Worker B: 9h day using IL-020 (270,000 VND) + partial payment
-            _ = try? AttendanceService.saveDaySessionsFromText(in: &demo, workerId: w2.id, workDate: today, text: "7h-12h, 13h-17h", equipmentId: eq020, siteId: siteA)
+            _ = try? AttendanceService.saveDaySessionsFromText(in: &demo, workerId: w2.id, workDate: today, text: "7h-12h, 13h-17h", equipmentId: eq020, siteId: siteA, now: demoNow)
             if monday != today {
-                _ = try? AttendanceService.saveDaySessionsFromText(in: &demo, workerId: w2.id, workDate: monday, text: "7h-12h, 13h-17h", equipmentId: eq020, siteId: siteA)
+                _ = try? AttendanceService.saveDaySessionsFromText(in: &demo, workerId: w2.id, workDate: monday, text: "7h-12h, 13h-17h", equipmentId: eq020, siteId: siteA, now: demoNow)
             }
-            _ = try? AttendanceService.recordPayment(in: &demo, workerId: w2.id, weekStart: monday, amountVND: 200_000, note: "Tạm ứng tiền mặt")
+            _ = try? AttendanceService.recordPayment(in: &demo, workerId: w2.id, weekStart: monday, amountVND: 200_000, note: "Tạm ứng tiền mặt", now: demoNow)
 
-            // Worker C: active session reusing IL-001 after Worker A returned it
-            _ = try? AttendanceService.startRealTimeSession(in: &demo, workerId: w3.id, equipmentId: eq001, siteId: siteB)
+            // Worker C: active session reusing IL-001 after Worker A returned it (use evening shift if overnight demo)
+            let activeShift: WorkShift = ProcessInfo.processInfo.arguments.contains("--demo-overnight-evening") ? .evening : .afternoon
+            let activeStart = ProcessInfo.processInfo.arguments.contains("--demo-overnight-evening")
+                ? today.toStartOfDayDate().addingTimeInterval(TimeInterval((20 * 60 + 30) * 60))
+                : today.toStartOfDayDate().addingTimeInterval(TimeInterval((13 * 60) * 60))
+            _ = try? AttendanceService.startRealTimeSession(
+                in: &demo,
+                workerId: w3.id,
+                equipmentId: eq001,
+                siteId: siteB,
+                shift: activeShift,
+                startTime: min(activeStart, Date()),
+                now: Date()
+            )
 
             // Worker D: incomplete legacy record
-            _ = try? AttendanceService.saveDaySessionsFromText(in: &demo, workerId: w4.id, workDate: today, text: "17h", equipmentId: nil, siteId: siteB, allowIncomplete: true)
+            _ = try? AttendanceService.saveDaySessionsFromText(in: &demo, workerId: w4.id, workDate: today, text: "17h-?", equipmentId: nil, siteId: siteB, allowIncomplete: true, treatStartOnlyAsActive: false, now: demoNow)
         }
         return demo
     }

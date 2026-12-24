@@ -662,7 +662,7 @@ test('Schema v1 -> v2 migration preserves valid assignments and safely quarantin
     // Open with openDatabase -> triggers v1 -> v2 migration
     const migrated = openDatabase(dbPath);
     try {
-      assert.equal(migrated.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get().value, '2');
+      assert.equal(migrated.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get().value, String(SCHEMA_VERSION));
       assert.deepEqual(migrated.pragma('foreign_key_check'), []);
       assert.deepEqual(migrated.prepare('SELECT id FROM equipment_assignments').all().map((r) => r.id), ['A_VALID']);
       assert.deepEqual(migrated.prepare('SELECT id FROM orphaned_equipment_assignments_backup').all().map((r) => r.id), ['A_ORPHAN']);
@@ -756,6 +756,224 @@ test('Build 6 P1-2: correcting active session equipment updates assignment in-pl
     assert.equal(snap.snapshot.equipmentAssignments.length, 2);
     assert.equal(snap.snapshot.sessions.find((s) => s.id === sA).equipmentId, eq20);
     assert.equal(snap.snapshot.sessions.find((s) => s.id === sB).equipmentId, eq1);
+  } finally {
+    await app.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Build 9 P1-1 & P1-3: shift_schedules persistence, overnight schedules, conflicts, Build 8 pull compatibility, v2->v3 migration, and backup/restore', async () => {
+  const dir = makeTempDir();
+  const dbPath = path.join(dir, 'shift-schedules.db');
+  const app = buildApp({ dbPath, logger: false });
+
+  try {
+    assert.equal(app.db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get().value, '3');
+
+    const code = generatePairingCode(app.db, { label: 'test-b9', ttlMinutes: 10 });
+    const pair = (await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/pair',
+      payload: { pairingCode: code.pairingCode, deviceName: 'iPhone B9 Test' }
+    })).json();
+    const authHeaders = { authorization: `Bearer ${pair.token}` };
+
+    const now = '2026-12-24T09:00:00.000Z';
+    const sched24 = crypto.randomUUID().toUpperCase();
+    const sched25Overnight = crypto.randomUUID().toUpperCase();
+    const op24 = crypto.randomUUID().toUpperCase();
+    const op25 = crypto.randomUUID().toUpperCase();
+
+    // 1. Push Dec 24 (18:30-22:30) and Dec 25 overnight (20:30-00:30 next day -> 1230..1470)
+    const pushPayload = {
+      deviceId: pair.deviceId,
+      operations: [
+        {
+          operationId: op24,
+          entity: 'shiftSchedule',
+          entityId: sched24,
+          baseRevision: 0,
+          payload: {
+            shiftSchedule: {
+              id: sched24,
+              workDate: '2026-12-24',
+              eveningStartMinute: 1110,
+              eveningEndMinute: 1350,
+              updatedAt: now,
+              revision: 1
+            }
+          }
+        },
+        {
+          operationId: op25,
+          entity: 'shiftSchedule',
+          entityId: sched25Overnight,
+          baseRevision: 0,
+          payload: {
+            shiftSchedule: {
+              id: sched25Overnight,
+              workDate: '2026-12-25',
+              eveningStartMinute: 1230,
+              eveningEndMinute: 1470,
+              updatedAt: now,
+              revision: 1
+            }
+          }
+        }
+      ]
+    };
+
+    const push1 = (await app.inject({ method: 'POST', url: '/api/v1/sync/push', headers: authHeaders, payload: pushPayload })).json();
+    assert.equal(push1.results.length, 2);
+    assert.ok(push1.results.every((r) => r.status === 'applied' && r.serverRevision === 1));
+
+    // 2. Idempotent retry returns duplicate with zero extra rows
+    const retry1 = (await app.inject({ method: 'POST', url: '/api/v1/sync/push', headers: authHeaders, payload: pushPayload })).json();
+    assert.ok(retry1.results.every((r) => r.status === 'duplicate' && r.serverRevision === 1));
+    assert.equal(app.db.prepare('SELECT COUNT(*) AS c FROM shift_schedules').get().c, 2);
+
+    // 3. Same-record revision update (rev 1 -> 2) and stale revision conflict (baseRevision 1 when server is 2)
+    const updRes = (await app.inject({
+      method: 'POST',
+      url: '/api/v1/sync/push',
+      headers: authHeaders,
+      payload: {
+        deviceId: pair.deviceId,
+        operations: [
+          {
+            operationId: crypto.randomUUID().toUpperCase(),
+            entity: 'shiftSchedule',
+            entityId: sched24,
+            baseRevision: 1,
+            payload: {
+              shiftSchedule: {
+                id: sched24,
+                workDate: '2026-12-24',
+                eveningStartMinute: 1140,
+                eveningEndMinute: 1380,
+                updatedAt: '2026-12-24T09:10:00.000Z',
+                revision: 2
+              }
+            }
+          }
+        ]
+      }
+    })).json();
+    assert.equal(updRes.results[0].status, 'applied');
+    assert.equal(updRes.results[0].serverRevision, 2);
+
+    const staleRes = (await app.inject({
+      method: 'POST',
+      url: '/api/v1/sync/push',
+      headers: authHeaders,
+      payload: {
+        deviceId: pair.deviceId,
+        operations: [
+          {
+            operationId: crypto.randomUUID().toUpperCase(),
+            entity: 'shiftSchedule',
+            entityId: sched24,
+            baseRevision: 1,
+            payload: {
+              shiftSchedule: {
+                id: sched24,
+                workDate: '2026-12-24',
+                eveningStartMinute: 1200,
+                eveningEndMinute: 1440,
+                updatedAt: '2026-12-24T09:15:00.000Z',
+                revision: 2
+              }
+            }
+          }
+        ]
+      }
+    })).json();
+    assert.equal(staleRes.results[0].status, 'conflict');
+    assert.equal(staleRes.results[0].conflictKind, 'same_record_revision');
+    assert.equal(staleRes.results[0].serverRevision, 2);
+    assert.equal(staleRes.results[0].serverPayload.shiftSchedule.eveningStartMinute, 1140);
+
+    // 4. Cross-record work_date conflict (different UUID targeting 2026-12-24)
+    const dupDateId = crypto.randomUUID().toUpperCase();
+    const dupDateRes = (await app.inject({
+      method: 'POST',
+      url: '/api/v1/sync/push',
+      headers: authHeaders,
+      payload: {
+        deviceId: pair.deviceId,
+        operations: [
+          {
+            operationId: crypto.randomUUID().toUpperCase(),
+            entity: 'shiftSchedule',
+            entityId: dupDateId,
+            baseRevision: 0,
+            payload: {
+              shiftSchedule: {
+                id: dupDateId,
+                workDate: '2026-12-24',
+                eveningStartMinute: 1230,
+                eveningEndMinute: 1470,
+                updatedAt: now,
+                revision: 1
+              }
+            }
+          }
+        ]
+      }
+    })).json();
+    assert.equal(dupDateRes.results[0].status, 'conflict');
+    assert.equal(dupDateRes.results[0].conflictKind, 'business_rule_cross_record');
+    assert.equal(dupDateRes.results[0].conflictingEntityId, sched24);
+    assert.equal(dupDateRes.results[0].serverRevision, 0);
+    assert.equal(dupDateRes.results[0].conflictingServerRevision, 2);
+
+    // 5. Build 8 compatibility pull (no capability param): delta omits shiftSchedule so Build 8 never crashes!
+    const build8Delta = (await app.inject({
+      method: 'GET',
+      url: '/api/v1/sync/pull?since=1',
+      headers: authHeaders
+    })).json();
+    assert.equal(build8Delta.fullSnapshot, false);
+    assert.equal(build8Delta.changes.length, 0);
+
+    // 6. Build 9 capability pull includes all shiftSchedule delta changes
+    const build9Delta = (await app.inject({
+      method: 'GET',
+      url: '/api/v1/sync/pull?since=1&capabilities=shift_schedules',
+      headers: authHeaders
+    })).json();
+    assert.equal(build9Delta.fullSnapshot, false);
+    assert.equal(build9Delta.changes.length, 2);
+    assert.ok(build9Delta.changes.every((c) => c.entity === 'shiftSchedule'));
+
+    // 7. Fresh-install recovery pull (since=0) restores exact schedules including overnight 1230..1470
+    const fullPull = (await app.inject({
+      method: 'GET',
+      url: '/api/v1/sync/pull?since=0&capabilities=shift_schedules',
+      headers: authHeaders
+    })).json();
+    assert.equal(fullPull.fullSnapshot, true);
+    assert.equal(fullPull.snapshot.shiftSchedules.length, 2);
+    const recovered24 = fullPull.snapshot.shiftSchedules.find((s) => s.workDate === '2026-12-24');
+    const recovered25 = fullPull.snapshot.shiftSchedules.find((s) => s.workDate === '2026-12-25');
+    assert.equal(recovered24.eveningStartMinute, 1140);
+    assert.equal(recovered24.eveningEndMinute, 1380);
+    assert.equal(recovered25.eveningStartMinute, 1230);
+    assert.equal(recovered25.eveningEndMinute, 1470);
+
+    // 8. Online backup + isolated restore preserves shift_schedules intact
+    const backupFile = path.join(dir, 'backup-v3.db');
+    await app.db.backup(backupFile);
+    const restored = new Database(backupFile, { readonly: true });
+    try {
+      assert.equal(restored.pragma('integrity_check', { simple: true }), 'ok');
+      assert.deepEqual(restored.pragma('foreign_key_check'), []);
+      const rows = restored.prepare('SELECT work_date, evening_start_minute, evening_end_minute, revision FROM shift_schedules ORDER BY work_date').all();
+      assert.equal(rows.length, 2);
+      assert.deepEqual(rows[1], { work_date: '2026-12-25', evening_start_minute: 1230, evening_end_minute: 1470, revision: 1 });
+    } finally {
+      restored.close();
+    }
   } finally {
     await app.close();
     fs.rmSync(dir, { recursive: true, force: true });

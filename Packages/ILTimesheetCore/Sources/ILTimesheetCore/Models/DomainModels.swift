@@ -46,15 +46,17 @@ public enum WorkShift: String, Codable, Sendable, Equatable, CaseIterable, Hasha
 }
 
 /// Per-date configurable schedule for the Evening shift (`Ca tối`).
-/// Changing a future date's schedule never reinterprets historical dates or payroll.
+/// Supports overnight standard 4-hour schedules (`eveningEndMinute > 1440`, e.g., 20:30 -> 00:30 (+1 ngày)).
+/// Durable synchronized entity; changing one date never modifies other dates or historical payroll.
 public struct ShiftScheduleConfig: Identifiable, Codable, Sendable, Equatable {
     public let id: UUID
     public var workDate: WorkDate
-    /// Shared evening start minute from 00:00 (default 18:00 = 1080).
+    /// Shared evening start minute from 00:00 on `workDate` (12:00...23:45, default 18:00 = 1080).
     public var eveningStartMinute: Int
-    /// Shared evening standard end minute from 00:00 (default start + 240, capped at 1440).
+    /// Shared evening standard end minute relative to `workDate` 00:00 (default `start + 240`; >1440 means next day).
     public var eveningEndMinute: Int
     public var updatedAt: Date
+    public var deletedAt: Date?
     public var revision: Int
 
     public static let defaultEveningStartMinute = 18 * 60 // 18:00
@@ -66,17 +68,47 @@ public struct ShiftScheduleConfig: Identifiable, Codable, Sendable, Equatable {
         eveningStartMinute: Int = ShiftScheduleConfig.defaultEveningStartMinute,
         eveningEndMinute: Int? = nil,
         updatedAt: Date = Date(),
+        deletedAt: Date? = nil,
         revision: Int = 1
     ) {
         let clampedStart = min(max(eveningStartMinute, 12 * 60), 23 * 60 + 45)
-        let suggestedEnd = min(1440, clampedStart + 240)
-        let resolvedEnd = eveningEndMinute.map { min(1440, max(clampedStart + 15, $0)) } ?? suggestedEnd
+        let suggestedEnd = clampedStart + 240
+        let maxEnd = clampedStart + 12 * 60
+        let resolvedEnd = eveningEndMinute.map { min(maxEnd, max(clampedStart + 15, $0)) } ?? suggestedEnd
         self.id = id
         self.workDate = workDate
         self.eveningStartMinute = clampedStart
         self.eveningEndMinute = resolvedEnd
         self.updatedAt = updatedAt
+        self.deletedAt = deletedAt
         self.revision = revision
+    }
+
+    public var isDeleted: Bool { deletedAt != nil }
+    public var crossesMidnight: Bool { eveningEndMinute > 1440 }
+    public var endMinuteOfDay: Int { eveningEndMinute > 1440 ? eveningEndMinute - 1440 : eveningEndMinute }
+
+    public var formattedRangeClock: String {
+        "\(MinuteFormatter.formatClockColon(eveningStartMinute))–\(MinuteFormatter.formatClockColonWithNextDay(eveningEndMinute))"
+    }
+
+    public var formattedRangeVietnamese: String {
+        "\(MinuteFormatter.formatClockVietnamese(eveningStartMinute))–\(MinuteFormatter.formatClockVietnameseWithNextDay(eveningEndMinute))"
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, workDate, eveningStartMinute, eveningEndMinute, updatedAt, deletedAt, revision
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(UUID.self, forKey: .id)
+        self.workDate = try c.decode(WorkDate.self, forKey: .workDate)
+        self.eveningStartMinute = try c.decode(Int.self, forKey: .eveningStartMinute)
+        self.eveningEndMinute = try c.decode(Int.self, forKey: .eveningEndMinute)
+        self.updatedAt = try c.decode(Date.self, forKey: .updatedAt)
+        self.deletedAt = try c.decodeIfPresent(Date.self, forKey: .deletedAt)
+        self.revision = try c.decodeIfPresent(Int.self, forKey: .revision) ?? 1
     }
 }
 
@@ -282,6 +314,9 @@ public struct AttendanceSession: Identifiable, Codable, Sendable, Equatable {
     /// Explicit shift classification (`Ca sáng`, `Ca chiều`, `Ca tối`).
     /// `nil` for legacy/imported sessions unless explicitly assigned; resolved conservatively by `ShiftEngine`.
     public var shift: WorkShift?
+    /// Operational shift date on which the shift began (distinct from calendar `workDate` for post-midnight segments
+    /// of an overnight evening shift so payroll stays calendar-day bound while shift views keep one operational shift).
+    public var shiftDate: WorkDate?
     public var equipmentId: UUID?
     public var siteId: UUID?
     public var rawInputText: String?
@@ -302,6 +337,7 @@ public struct AttendanceSession: Identifiable, Codable, Sendable, Equatable {
         endMinute: Int?,
         state: SessionState,
         shift: WorkShift? = nil,
+        shiftDate: WorkDate? = nil,
         equipmentId: UUID? = nil,
         siteId: UUID? = nil,
         rawInputText: String? = nil,
@@ -321,6 +357,7 @@ public struct AttendanceSession: Identifiable, Codable, Sendable, Equatable {
         self.endMinute = endMinute
         self.state = state
         self.shift = shift
+        self.shiftDate = shiftDate
         self.equipmentId = equipmentId
         self.siteId = siteId
         self.rawInputText = rawInputText
@@ -335,6 +372,9 @@ public struct AttendanceSession: Identifiable, Codable, Sendable, Equatable {
     }
 
     public var isDeleted: Bool { deletedAt != nil }
+
+    /// Operational shift date (falls back to calendar `workDate` for legacy or non-overnight sessions).
+    public var effectiveShiftDate: WorkDate { shiftDate ?? workDate }
 
     /// Exact duration in minutes only for valid completed sessions.
     public var durationMinutes: Int? {
@@ -537,6 +577,7 @@ public enum SyncMutationEntity: String, Codable, Sendable, Equatable, CaseIterab
     case session
     case payment
     case payrollRule
+    case shiftSchedule
 }
 
 /// Outbox entry for a local change awaiting transactional commit to the self-hosted server.
@@ -751,7 +792,7 @@ public struct SyncMetadata: Codable, Sendable, Equatable {
 }
 
 public struct DatabaseSnapshot: Codable, Sendable, Equatable {
-    public static let currentSchemaVersion = 3
+    public static let currentSchemaVersion = 4
 
     public var schemaVersion: Int
     public var workers: [Worker]

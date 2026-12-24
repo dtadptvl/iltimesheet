@@ -161,6 +161,7 @@ public struct WireEntityPayload: Codable, Sendable, Equatable {
     public var session: AttendanceSession?
     public var payment: PaymentRecord?
     public var payrollRule: PayrollRule?
+    public var shiftSchedule: ShiftScheduleConfig?
 
     public init(
         worker: Worker? = nil,
@@ -169,7 +170,8 @@ public struct WireEntityPayload: Codable, Sendable, Equatable {
         workSite: WorkSite? = nil,
         session: AttendanceSession? = nil,
         payment: PaymentRecord? = nil,
-        payrollRule: PayrollRule? = nil
+        payrollRule: PayrollRule? = nil,
+        shiftSchedule: ShiftScheduleConfig? = nil
     ) {
         self.worker = worker
         self.equipment = equipment
@@ -178,6 +180,7 @@ public struct WireEntityPayload: Codable, Sendable, Equatable {
         self.session = session
         self.payment = payment
         self.payrollRule = payrollRule
+        self.shiftSchedule = shiftSchedule
     }
 
     public func entityId(for entity: SyncMutationEntity) -> UUID? {
@@ -189,6 +192,7 @@ public struct WireEntityPayload: Codable, Sendable, Equatable {
         case .session: return session?.id
         case .payment: return payment?.id
         case .payrollRule: return payrollRule?.id
+        case .shiftSchedule: return shiftSchedule?.id
         }
     }
 }
@@ -293,6 +297,43 @@ public struct SyncFullSnapshotPayload: Codable, Sendable, Equatable {
     public let sessions: [AttendanceSession]
     public let payments: [PaymentRecord]
     public let payrollRules: [PayrollRule]
+    public let shiftSchedules: [ShiftScheduleConfig]
+
+    public init(
+        workers: [Worker] = [],
+        equipment: [Equipment] = [],
+        equipmentAssignments: [EquipmentAssignment] = [],
+        sites: [WorkSite] = [],
+        sessions: [AttendanceSession] = [],
+        payments: [PaymentRecord] = [],
+        payrollRules: [PayrollRule] = [],
+        shiftSchedules: [ShiftScheduleConfig] = []
+    ) {
+        self.workers = workers
+        self.equipment = equipment
+        self.equipmentAssignments = equipmentAssignments
+        self.sites = sites
+        self.sessions = sessions
+        self.payments = payments
+        self.payrollRules = payrollRules
+        self.shiftSchedules = shiftSchedules
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case workers, equipment, equipmentAssignments, sites, sessions, payments, payrollRules, shiftSchedules
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.workers = try c.decodeIfPresent([Worker].self, forKey: .workers) ?? []
+        self.equipment = try c.decodeIfPresent([Equipment].self, forKey: .equipment) ?? []
+        self.equipmentAssignments = try c.decodeIfPresent([EquipmentAssignment].self, forKey: .equipmentAssignments) ?? []
+        self.sites = try c.decodeIfPresent([WorkSite].self, forKey: .sites) ?? []
+        self.sessions = try c.decodeIfPresent([AttendanceSession].self, forKey: .sessions) ?? []
+        self.payments = try c.decodeIfPresent([PaymentRecord].self, forKey: .payments) ?? []
+        self.payrollRules = try c.decodeIfPresent([PayrollRule].self, forKey: .payrollRules) ?? []
+        self.shiftSchedules = try c.decodeIfPresent([ShiftScheduleConfig].self, forKey: .shiftSchedules) ?? []
+    }
 }
 
 public struct SyncPullResponse: Codable, Sendable, Equatable {
@@ -398,7 +439,7 @@ public final class SelfHostedAPIClient: Sendable {
     }
 
     public func pull(since seq: Int64) async throws -> SyncPullResponse {
-        let req = try await makeAuthorizedRequest(path: "/api/v1/sync/pull?since=\(max(0, seq))", method: "GET")
+        let req = try await makeAuthorizedRequest(path: "/api/v1/sync/pull?since=\(max(0, seq))&capabilities=shift_schedules", method: "GET")
         let resp = try await sendAndValidate(req)
         return try SelfHostedJSONCodec.makeDecoder().decode(SyncPullResponse.self, from: resp.body)
     }
@@ -461,6 +502,33 @@ public final class SelfHostedSyncEngine: Sendable {
 
     public init(api: SelfHostedAPIClient) {
         self.api = api
+    }
+
+    /// One-time Build 8 -> Build 9 upgrade migration: enqueues any pre-existing device-local
+    /// `ShiftScheduleConfig` records that were saved before shift schedule synchronization existed.
+    @discardableResult
+    public static func enqueueUnsyncedLocalShiftSchedules(
+        in db: inout DatabaseSnapshot,
+        now: Date = Date()
+    ) -> Int {
+        var added = 0
+        for idx in db.shiftSchedules.indices where !db.shiftSchedules[idx].isDeleted {
+            let sched = db.shiftSchedules[idx]
+            let alreadyQueued = db.pendingMutations.contains { $0.entity == .shiftSchedule && $0.entityId == sched.id }
+            let alreadyConflicted = db.conflicts.contains { $0.entity == .shiftSchedule && $0.entityId == sched.id }
+            if !alreadyQueued && !alreadyConflicted {
+                db.pendingMutations.append(PendingMutation(
+                    operationId: UUID(),
+                    entity: .shiftSchedule,
+                    entityId: sched.id,
+                    baseRevision: 0,
+                    localUpdatedAt: now,
+                    workDate: sched.workDate
+                ))
+                added += 1
+            }
+        }
+        return added
     }
 
     /// Counts pending mutations that are NOT blocked by unresolved conflicts (and therefore eligible to sync).
@@ -912,6 +980,8 @@ public final class SelfHostedSyncEngine: Sendable {
         case .payrollRule:
             db.payrollRules.removeAll { $0.id == entityId }
             if db.payrollRules.isEmpty { db.payrollRules = [.v1Default] }
+        case .shiftSchedule:
+            db.shiftSchedules.removeAll { $0.id == entityId }
         }
         db.pendingMutations.removeAll { $0.entity == entity && $0.entityId == entityId }
     }
@@ -926,6 +996,7 @@ public final class SelfHostedSyncEngine: Sendable {
         case .equipment: return 2
         case .workSite: return 3
         case .payrollRule: return 4
+        case .shiftSchedule: return 4
         case .session: return 5
         case .equipmentAssignment: return 6
         case .payment: return 7
@@ -961,6 +1032,8 @@ public final class SelfHostedSyncEngine: Sendable {
             return db.payments.first(where: { $0.id == entityId }).map { WireEntityPayload(payment: $0) }
         case .payrollRule:
             return db.payrollRules.first(where: { $0.id == entityId }).map { WireEntityPayload(payrollRule: $0) }
+        case .shiftSchedule:
+            return db.shiftSchedules.first(where: { $0.id == entityId }).map { WireEntityPayload(shiftSchedule: $0) }
         }
     }
 
@@ -980,6 +1053,8 @@ public final class SelfHostedSyncEngine: Sendable {
             if let i = db.payments.firstIndex(where: { $0.id == entityId }) { db.payments[i].revision = serverRevision }
         case .payrollRule:
             if let i = db.payrollRules.firstIndex(where: { $0.id == entityId }) { db.payrollRules[i].revision = serverRevision }
+        case .shiftSchedule:
+            if let i = db.shiftSchedules.firstIndex(where: { $0.id == entityId }) { db.shiftSchedules[i].revision = serverRevision }
         }
     }
 
@@ -1000,6 +1075,9 @@ public final class SelfHostedSyncEngine: Sendable {
         }
         for item in snap.payrollRules where !protectedKeys.contains(entityKey(.payrollRule, item.id)) {
             upsert(item, into: &db.payrollRules); count += 1
+        }
+        for item in snap.shiftSchedules where !protectedKeys.contains(entityKey(.shiftSchedule, item.id)) {
+            upsert(item, into: &db.shiftSchedules); count += 1
         }
         for item in snap.sessions where !protectedKeys.contains(entityKey(.session, item.id)) {
             upsert(item, into: &db.sessions); count += 1
@@ -1029,6 +1107,8 @@ public final class SelfHostedSyncEngine: Sendable {
             if let v = payload.payment { upsert(v, into: &db.payments) }
         case .payrollRule:
             if let v = payload.payrollRule { upsert(v, into: &db.payrollRules) }
+        case .shiftSchedule:
+            if let v = payload.shiftSchedule { upsert(v, into: &db.shiftSchedules) }
         }
     }
 
@@ -1045,7 +1125,7 @@ public final class SelfHostedSyncEngine: Sendable {
     }
 
     private static func workDateFromPayload(_ payload: WireEntityPayload?) -> WorkDate? {
-        payload?.session?.workDate ?? payload?.equipmentAssignment?.workDate ?? payload?.payment?.weekStart
+        payload?.session?.workDate ?? payload?.equipmentAssignment?.workDate ?? payload?.payment?.weekStart ?? payload?.shiftSchedule?.workDate
     }
 
     private static func conflictTitle(entity: SyncMutationEntity, kind: SyncConflictKind, reason: String?) -> String {
@@ -1058,6 +1138,7 @@ public final class SelfHostedSyncEngine: Sendable {
         case .session: label = "Phiên chấm công"
         case .payment: label = "Thanh toán lương"
         case .payrollRule: label = "Quy tắc lương"
+        case .shiftSchedule: label = "Lịch Ca tối"
         }
         let kindPrefix: String
         switch kind {
@@ -1102,6 +1183,11 @@ public final class SelfHostedSyncEngine: Sendable {
         case .payrollRule:
             if let r = payload.payrollRule {
                 return "Từ \(r.effectiveFrom.displayDDMMYYYY): \(r.rateBelowThresholdVND)/\(r.rateAtOrAboveThresholdVND)"
+            }
+            return "?"
+        case .shiftSchedule:
+            if let sc = payload.shiftSchedule {
+                return "Ngày \(sc.workDate.displayDDMMYYYY): \(sc.formattedRangeVietnamese) (rev \(sc.revision))"
             }
             return "?"
         }

@@ -135,8 +135,9 @@ struct PayrollAndParserTests {
             roundingStepVND: 5_000
         )
 
-        _ = try AttendanceService.saveDaySessionsFromText(in: &db, workerId: worker.id, workDate: oldDate, text: "8h-12h")
-        _ = try AttendanceService.saveDaySessionsFromText(in: &db, workerId: worker.id, workDate: newDate, text: "8h-12h")
+        let futureNow = WorkDate(year: 2027, month: 1, day: 5).toStartOfDayDate().addingTimeInterval(18 * 3600)
+        _ = try AttendanceService.saveDaySessionsFromText(in: &db, workerId: worker.id, workDate: oldDate, text: "8h-12h", now: futureNow)
+        _ = try AttendanceService.saveDaySessionsFromText(in: &db, workerId: worker.id, workDate: newDate, text: "8h-12h", now: futureNow)
 
         let oldSummary = PayrollEngine.dailySummary(workerId: worker.id, date: oldDate, sessions: db.sessions, rules: db.payrollRules)
         let newSummary = PayrollEngine.dailySummary(workerId: worker.id, date: newDate, sessions: db.sessions, rules: db.payrollRules)

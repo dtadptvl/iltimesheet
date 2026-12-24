@@ -22,12 +22,15 @@ public struct ShiftWindow: Sendable, Equatable {
         self.isCustomEveningSchedule = isCustomEveningSchedule
     }
 
+    public var crossesMidnight: Bool { endMinute > 1440 }
+    public var endMinuteOfDay: Int { endMinute > 1440 ? endMinute - 1440 : endMinute }
+
     public var formattedRangeClock: String {
-        "\(MinuteFormatter.formatClockColon(startMinute))–\(MinuteFormatter.formatClockColon(endMinute))"
+        "\(MinuteFormatter.formatClockColon(startMinute))–\(MinuteFormatter.formatClockColonWithNextDay(endMinute))"
     }
 
     public var formattedRangeVietnamese: String {
-        "\(MinuteFormatter.formatClockVietnamese(startMinute))–\(MinuteFormatter.formatClockVietnamese(endMinute))"
+        "\(MinuteFormatter.formatClockVietnamese(startMinute))–\(MinuteFormatter.formatClockVietnameseWithNextDay(endMinute))"
     }
 
     public func startDate(on date: WorkDate) -> Date {
@@ -158,7 +161,7 @@ public enum ShiftEngine {
                 standardDurationMinutes: 240
             )
         case .evening:
-            if let custom = schedules.first(where: { $0.workDate == date }) {
+            if let custom = schedules.first(where: { !$0.isDeleted && $0.workDate == date }) {
                 return ShiftWindow(
                     shift: .evening,
                     startMinute: custom.eveningStartMinute,
@@ -210,7 +213,7 @@ public enum ShiftEngine {
             return nil
         }
 
-        let eveningWin = window(for: .evening, on: session.workDate, schedules: schedules)
+        let eveningWin = window(for: .evening, on: session.effectiveShiftDate, schedules: schedules)
         let eveningLowerBound = min(17 * 60 + 30, max(afternoonEndMinute + 15, eveningWin.startMinute - 30))
 
         // Unambiguous morning: starts [05:00, 12:00) and (active/open OR ends <= 12:45)
@@ -238,7 +241,8 @@ public enum ShiftEngine {
         return nil
     }
 
-    /// Computes a single worker's summary and adjustments for one shift on one date.
+    /// Computes a single worker's summary and adjustments for one shift on one operational shift date.
+    /// Overnight split segments carry `shiftDate == date` so all segments across midnight aggregate into one shift.
     public static func workerShiftSummary(
         workerId: UUID,
         shift: WorkShift,
@@ -248,13 +252,24 @@ public enum ShiftEngine {
         now: Date = Date()
     ) -> WorkerShiftSummary {
         let win = window(for: shift, on: date, schedules: schedules)
+
+        func relativeStart(_ session: AttendanceSession) -> Int? {
+            guard let s = session.startMinute else { return nil }
+            return s + date.days(until: session.workDate) * 1440
+        }
+
+        func relativeEnd(_ session: AttendanceSession) -> Int? {
+            guard let e = session.endMinute else { return nil }
+            return e + date.days(until: session.workDate) * 1440
+        }
+
         let matching = sessions
-            .filter { !$0.isDeleted && $0.workerId == workerId && $0.workDate == date && resolvedShift(for: $0, schedules: schedules) == shift }
+            .filter { !$0.isDeleted && $0.workerId == workerId && $0.effectiveShiftDate == date && resolvedShift(for: $0, schedules: schedules) == shift }
             .sorted { lhs, rhs in
-                let ls = lhs.startMinute ?? Int.max
-                let rs = rhs.startMinute ?? Int.max
+                let ls = relativeStart(lhs) ?? Int.max
+                let rs = relativeStart(rhs) ?? Int.max
                 if ls != rs { return ls < rs }
-                return (lhs.endMinute ?? Int.max) < (rhs.endMinute ?? Int.max)
+                return (relativeEnd(lhs) ?? Int.max) < (relativeEnd(rhs) ?? Int.max)
             }
 
         guard !matching.isEmpty else {
@@ -294,18 +309,19 @@ public enum ShiftEngine {
             status = .completed
         }
 
-        let actualStart = matching.compactMap(\.startMinute).min()
-        let actualEnd: Int? = (activeSession == nil && !hasIncomplete) ? completedSessions.compactMap(\.endMinute).max() : nil
+        let actualStart = matching.compactMap { relativeStart($0) }.min()
+        let actualEnd: Int? = (activeSession == nil && !hasIncomplete) ? completedSessions.compactMap { relativeEnd($0) }.max() : nil
 
         let arrivalDelta = actualStart.map { win.startMinute - $0 }
         let departureDelta = actualEnd.map { $0 - win.endMinute }
 
         // Sum unpaid breaks strictly between consecutive completed sessions inside this shift
+        // (midnight-split segments with 24:00 -> 00:00 have nextStart == prevEnd == 1440, producing 0 break!)
         var internalBreak = 0
         if completedSessions.count > 1 {
             for i in 1..<completedSessions.count {
-                if let prevEnd = completedSessions[i - 1].endMinute,
-                   let nextStart = completedSessions[i].startMinute,
+                if let prevEnd = relativeEnd(completedSessions[i - 1]),
+                   let nextStart = relativeStart(completedSessions[i]),
                    nextStart > prevEnd {
                     internalBreak += (nextStart - prevEnd)
                 }
@@ -313,8 +329,14 @@ public enum ShiftEngine {
         }
 
         let provisionalElapsed: Int?
-        if let active = activeSession, let st = active.startMinute, date == WorkDate(date: now) {
-            provisionalElapsed = max(0, MinuteFormatter.minuteOfDay(from: now) - st)
+        if let active = activeSession, let st = active.startMinute {
+            let startInstant = active.workDate.toStartOfDayDate().addingTimeInterval(TimeInterval(st * 60))
+            let dayDiff = date.days(until: WorkDate(date: now))
+            if (0...1).contains(dayDiff) && now >= startInstant {
+                provisionalElapsed = max(0, Int(now.timeIntervalSince(startInstant) / 60.0))
+            } else {
+                provisionalElapsed = nil
+            }
         } else {
             provisionalElapsed = nil
         }
@@ -344,7 +366,7 @@ public enum ShiftEngine {
         )
     }
 
-    /// Aggregates operational KPIs for a single shift on a date.
+    /// Aggregates operational KPIs for a single shift on an operational shift date.
     public static func shiftOverview(
         shift: WorkShift,
         date: WorkDate,
@@ -353,9 +375,9 @@ public enum ShiftEngine {
         now: Date = Date()
     ) -> ShiftOverviewMetrics {
         let win = window(for: shift, on: date, schedules: schedules)
-        let daySessions = sessions.filter { !$0.isDeleted && $0.workDate == date }
-        let shiftSessions = daySessions.filter { resolvedShift(for: $0, schedules: schedules) == shift }
-        let unclassifiedCount = daySessions.filter { resolvedShift(for: $0, schedules: schedules) == nil }.count
+        let operationalSessions = sessions.filter { !$0.isDeleted && $0.effectiveShiftDate == date }
+        let shiftSessions = operationalSessions.filter { resolvedShift(for: $0, schedules: schedules) == shift }
+        let unclassifiedCount = operationalSessions.filter { resolvedShift(for: $0, schedules: schedules) == nil }.count
 
         let workerIds = Set(shiftSessions.map(\.workerId))
         var activeCount = 0
@@ -394,34 +416,59 @@ public enum ShiftEngine {
     }
 
     /// Computes a live checkout preview before the operator taps confirm — never mutates state.
+    /// Rejects future checkout timestamps (`proposedEndDate > now` at minute granularity) and supports overnight checkouts.
     public static func checkoutPreview(
         session: AttendanceSession,
-        proposedEndMinute: Int,
+        proposedEndDate: Date,
         allDaySessions: [AttendanceSession],
-        schedules: [ShiftScheduleConfig] = []
+        schedules: [ShiftScheduleConfig] = [],
+        now: Date = Date()
     ) -> CheckoutPreviewSummary {
+        let operationalDate = session.effectiveShiftDate
         let startMin = session.startMinute ?? 0
-        let resolved = resolvedShift(for: session, schedules: schedules)
-        let win = resolved.map { window(for: $0, on: session.workDate, schedules: schedules) }
+        let startOffset = operationalDate.days(until: session.workDate) * 1440
+        let relStart = startMin + startOffset
 
-        guard proposedEndMinute > startMin && proposedEndMinute <= 1440 else {
+        let endDate = WorkDate(date: proposedEndDate)
+        let endMinOfDay = MinuteFormatter.minuteOfDay(from: proposedEndDate)
+        let endOffset = operationalDate.days(until: endDate) * 1440
+        let relEnd = endMinOfDay + endOffset
+
+        let resolved = resolvedShift(for: session, schedules: schedules)
+        let win = resolved.map { window(for: $0, on: operationalDate, schedules: schedules) }
+
+        guard relEnd > relStart else {
             return CheckoutPreviewSummary(
-                startMinute: startMin,
-                endMinute: proposedEndMinute,
+                startMinute: relStart,
+                endMinute: relEnd,
                 sessionDurationMinutes: 0,
                 totalShiftCompletedMinutes: 0,
                 netShiftAdjustmentMinutes: nil,
                 shiftWindow: win,
                 isValid: false,
-                validationMessage: "Giờ ra phải lớn hơn giờ vào (\(MinuteFormatter.formatClockColon(startMin)))."
+                validationMessage: "Giờ ra phải lớn hơn giờ vào (\(MinuteFormatter.formatClockColonWithNextDay(relStart)))."
             )
         }
 
-        let thisDuration = proposedEndMinute - startMin
+        if AttendanceService.isFutureMinute(proposedEndDate, relativeTo: now) {
+            let nowMin = MinuteFormatter.minuteOfDay(from: now)
+            return CheckoutPreviewSummary(
+                startMinute: relStart,
+                endMinute: relEnd,
+                sessionDurationMinutes: 0,
+                totalShiftCompletedMinutes: 0,
+                netShiftAdjustmentMinutes: nil,
+                shiftWindow: win,
+                isValid: false,
+                validationMessage: "Chưa đến giờ ra ca (\(MinuteFormatter.formatClockColonWithNextDay(relEnd))). Hiện tại là \(MinuteFormatter.formatClockColon(nowMin)) — chỉ có thể ghi nhận giờ ra không vượt quá giờ hiện tại."
+            )
+        }
+
+        let thisDuration = relEnd - relStart
         let earlierShiftMinutes: Int
         if let shift = resolved {
             earlierShiftMinutes = allDaySessions
-                .filter { !$0.isDeleted && $0.id != session.id && $0.workerId == session.workerId && $0.workDate == session.workDate && $0.state == .completed && resolvedShift(for: $0, schedules: schedules) == shift }
+                .filter { !$0.isDeleted && $0.id != session.id && $0.workerId == session.workerId && $0.effectiveShiftDate == operationalDate && $0.state == .completed && resolvedShift(for: $0, schedules: schedules) == shift }
                 .compactMap(\.durationMinutes)
                 .reduce(0, +)
         } else {
@@ -432,8 +479,8 @@ public enum ShiftEngine {
         let netAdj = win.map { totalShiftMins - $0.standardDurationMinutes }
 
         return CheckoutPreviewSummary(
-            startMinute: startMin,
-            endMinute: proposedEndMinute,
+            startMinute: relStart,
+            endMinute: relEnd,
             sessionDurationMinutes: thisDuration,
             totalShiftCompletedMinutes: totalShiftMins,
             netShiftAdjustmentMinutes: netAdj,
@@ -441,6 +488,62 @@ public enum ShiftEngine {
             isValid: true,
             validationMessage: nil
         )
+    }
+
+    /// Convenience overload accepting a minute offset relative to `session.effectiveShiftDate` 00:00 (supports `> 1440` for next-day checkout).
+    public static func checkoutPreview(
+        session: AttendanceSession,
+        proposedEndMinute: Int,
+        allDaySessions: [AttendanceSession],
+        schedules: [ShiftScheduleConfig] = [],
+        now: Date = Date()
+    ) -> CheckoutPreviewSummary {
+        let proposedDate = session.effectiveShiftDate.toStartOfDayDate().addingTimeInterval(TimeInterval(proposedEndMinute * 60))
+        return checkoutPreview(
+            session: session,
+            proposedEndDate: proposedDate,
+            allDaySessions: allDaySessions,
+            schedules: schedules,
+            now: now
+        )
+    }
+
+    /// Formats a shift's sessions cleanly for display, merging split midnight segments (`splitGroupId`)
+    /// back into a single human-readable range such as `"20h30–00h30 (+1 ngày)"`.
+    public static func formatShiftSessionsDisplay(_ sessions: [AttendanceSession], operationalDate: WorkDate) -> String {
+        let sorted = sessions.sorted { lhs, rhs in
+            let ls = (lhs.startMinute ?? Int.max) + operationalDate.days(until: lhs.workDate) * 1440
+            let rs = (rhs.startMinute ?? Int.max) + operationalDate.days(until: rhs.workDate) * 1440
+            if ls != rs { return ls < rs }
+            return (lhs.endMinute ?? Int.max) < (rhs.endMinute ?? Int.max)
+        }
+
+        var parts: [String] = []
+        var i = 0
+        while i < sorted.count {
+            let current = sorted[i]
+            if let gid = current.splitGroupId,
+               current.state == .completed,
+               let s1 = current.startMinute {
+                var endRel = (current.endMinute ?? 1440) + operationalDate.days(until: current.workDate) * 1440
+                let startRel = s1 + operationalDate.days(until: current.workDate) * 1440
+                var j = i + 1
+                while j < sorted.count, sorted[j].splitGroupId == gid, sorted[j].state == .completed {
+                    if let ej = sorted[j].endMinute {
+                        endRel = max(endRel, ej + operationalDate.days(until: sorted[j].workDate) * 1440)
+                    }
+                    j += 1
+                }
+                if j > i + 1 {
+                    parts.append("\(MinuteFormatter.formatClockVietnameseWithNextDay(startRel))–\(MinuteFormatter.formatClockVietnameseWithNextDay(endRel))")
+                    i = j
+                    continue
+                }
+            }
+            parts.append(current.formattedRangeVietnamese)
+            i += 1
+        }
+        return parts.joined(separator: ", ")
     }
 
     public static func formatSignedMinutes(_ delta: Int) -> String {

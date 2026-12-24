@@ -11,10 +11,19 @@ struct EveningShiftConfigSheet: View {
     @State private var startTime = Date()
     @State private var endTime = Date()
     @State private var useCustomEnd = false
+    @State private var customEndIsNextDay = false
 
     private var startMinute: Int { MinuteFormatter.minuteOfDay(from: startTime) }
-    private var suggestedEndMinute: Int { min(1440, startMinute + 240) }
-    private var effectiveEndMinute: Int { useCustomEnd ? MinuteFormatter.minuteOfDay(from: endTime) : suggestedEndMinute }
+    private var suggestedEndMinute: Int { startMinute + 240 }
+    private var effectiveEndMinute: Int {
+        if useCustomEnd {
+            let baseMin = MinuteFormatter.minuteOfDay(from: endTime)
+            return customEndIsNextDay ? (1440 + baseMin) : baseMin
+        }
+        return suggestedEndMinute
+    }
+    private var durationMinutes: Int { max(0, effectiveEndMinute - startMinute) }
+    private var isEndValid: Bool { effectiveEndMinute > startMinute && effectiveEndMinute <= startMinute + 12 * 60 }
 
     var body: some View {
         NavigationStack {
@@ -30,9 +39,13 @@ struct EveningShiftConfigSheet: View {
                                     .foregroundStyle(DSColor.inkSecondary)
                             }
 
-                            Text("Giờ bắt đầu chung của Ca tối ngày \(workDate.displayDDMMYYYY)")
-                                .font(.headline)
+                            Text("Ca tối · \(MinuteFormatter.formatClockVietnamese(startMinute))–\(MinuteFormatter.formatClockVietnameseWithNextDay(effectiveEndMinute))")
+                                .font(.title3.weight(.bold).monospacedDigit())
                                 .foregroundStyle(DSColor.inkPrimary)
+
+                            Text("Khung giờ chuẩn \(MinuteFormatter.formatDurationCompact(durationMinutes)) (tự gợi ý +4 giờ, hỗ trợ ca qua nửa đêm).")
+                                .font(.caption)
+                                .foregroundStyle(DSColor.inkSecondary)
 
                             DatePicker(
                                 "Giờ vào chuẩn Ca tối",
@@ -42,7 +55,10 @@ struct EveningShiftConfigSheet: View {
                             .environment(\.locale, Locale(identifier: "vi_VN"))
                             .onChange(of: startTime) { _, _ in
                                 if !useCustomEnd {
-                                    endTime = workDate.toStartOfDayDate().addingTimeInterval(TimeInterval(min(suggestedEndMinute, 23 * 60 + 59) * 60))
+                                    let suggested = startMinute + 240
+                                    customEndIsNextDay = suggested > 1440
+                                    let endClock = suggested > 1440 ? (suggested - 1440) : min(suggested, 23 * 60 + 59)
+                                    endTime = workDate.toStartOfDayDate().addingTimeInterval(TimeInterval(endClock * 60))
                                 }
                             }
 
@@ -58,7 +74,7 @@ struct EveningShiftConfigSheet: View {
                                         .foregroundStyle(DSColor.inkSecondary)
                                 }
                                 Spacer()
-                                Text(MinuteFormatter.formatClockColon(effectiveEndMinute))
+                                Text(MinuteFormatter.formatClockColonWithNextDay(effectiveEndMinute))
                                     .font(.headline.bold().monospacedDigit())
                                     .foregroundStyle(DSColor.evening)
                             }
@@ -73,14 +89,26 @@ struct EveningShiftConfigSheet: View {
                                     displayedComponents: .hourAndMinute
                                 )
                                 .environment(\.locale, Locale(identifier: "vi_VN"))
+
+                                Toggle("Kết thúc sang ngày hôm sau (+1 ngày)", isOn: $customEndIsNextDay)
+                                    .font(.subheadline)
+
+                                if !isEndValid {
+                                    DSBanner(
+                                        icon: "exclamationmark.triangle.fill",
+                                        title: "Giờ kết thúc phải sau giờ bắt đầu",
+                                        message: "Nếu ca kết thúc sau 00:00 (VD: 00:30), hãy bật \"Kết thúc sang ngày hôm sau (+1 ngày)\".",
+                                        tone: .destructive
+                                    )
+                                }
                             }
                         }
                     }
 
                     DSBanner(
-                        icon: "info.circle.fill",
-                        title: "Không ảnh hưởng dữ liệu ngày khác",
-                        message: "Cấu hình này chỉ áp dụng cho Ca tối ngày \(workDate.displayDDMMYYYY). Các ngày trước đó và bảng lương cũ được giữ nguyên.",
+                        icon: "arrow.triangle.2.circlepath.circle.fill",
+                        title: "Đồng bộ an toàn & không ảnh hưởng ngày khác",
+                        message: "Lịch Ca tối ngày \(workDate.displayDDMMYYYY) sẽ tự đồng bộ lên máy chủ. Nếu ca qua 00:00, tiền lương vẫn tính chính xác theo từng ngày lịch (trước 24:00 và sau 00:00).",
                         tone: .completed
                     )
 
@@ -96,6 +124,7 @@ struct EveningShiftConfigSheet: View {
                         }
                     }
                     .buttonStyle(DSActionButtonStyle(variant: .primary))
+                    .disabled(!isEndValid)
                 }
                 .padding(DSSpacing.lg)
             }
@@ -109,8 +138,10 @@ struct EveningShiftConfigSheet: View {
                 let win = store.shiftWindow(for: .evening, on: workDate)
                 let base = workDate.toStartOfDayDate()
                 startTime = base.addingTimeInterval(TimeInterval(win.startMinute * 60))
-                endTime = base.addingTimeInterval(TimeInterval(min(win.endMinute, 23 * 60 + 59) * 60))
-                useCustomEnd = (win.endMinute != min(1440, win.startMinute + 240))
+                customEndIsNextDay = win.endMinute > 1440
+                let displayEndMin = win.endMinute > 1440 ? (win.endMinute - 1440) : min(win.endMinute, 23 * 60 + 59)
+                endTime = base.addingTimeInterval(TimeInterval(displayEndMin * 60))
+                useCustomEnd = (win.endMinute != win.startMinute + 240)
             }
         }
     }
@@ -558,32 +589,46 @@ struct ShiftCheckOutSheet: View {
     @State private var timeChoice: ShiftTimeChoice = .current
     @State private var customTime = Date()
 
+    private var operationalDate: WorkDate {
+        session.effectiveShiftDate
+    }
+
     private var resolvedShift: WorkShift? {
         ShiftEngine.resolvedShift(for: session, schedules: store.db.shiftSchedules)
     }
 
     private var shiftWindow: ShiftWindow? {
-        resolvedShift.map { store.shiftWindow(for: $0, on: session.workDate) }
+        resolvedShift.map { store.shiftWindow(for: $0, on: operationalDate) }
     }
 
     private var standardEndMinute: Int {
-        shiftWindow?.endMinute ?? min(1440, (session.startMinute ?? 450) + 240)
+        shiftWindow?.endMinute ?? ((session.startMinute ?? 450) + 240)
     }
 
-    private var proposedEndMinute: Int {
+    private var proposedEndDate: Date {
         switch timeChoice {
-        case .standard: return standardEndMinute
-        case .current: return MinuteFormatter.minuteOfDay(from: Date())
-        case .custom: return MinuteFormatter.minuteOfDay(from: customTime)
+        case .standard:
+            return operationalDate.toStartOfDayDate().addingTimeInterval(TimeInterval(standardEndMinute * 60))
+        case .current:
+            return Date()
+        case .custom:
+            return resolveShiftDateTime(
+                choice: .custom,
+                standardMinute: standardEndMinute,
+                customTime: customTime,
+                on: operationalDate,
+                allowNextDay: true
+            ) ?? Date()
         }
     }
 
     private var preview: CheckoutPreviewSummary {
         ShiftEngine.checkoutPreview(
             session: session,
-            proposedEndMinute: proposedEndMinute,
+            proposedEndDate: proposedEndDate,
             allDaySessions: store.db.sessions,
-            schedules: store.db.shiftSchedules
+            schedules: store.db.shiftSchedules,
+            now: Date()
         )
     }
 
@@ -627,9 +672,10 @@ struct ShiftCheckOutSheet: View {
                         DSTimeChoiceControl(
                             label: "Chọn giờ ra ca",
                             standardMinute: standardEndMinute,
-                            standardHint: shiftWindow.map { "Giờ kết thúc chuẩn \($0.shift.displayNameVietnamese): \(MinuteFormatter.formatClockColon($0.endMinute))." } ?? "Mốc 4 giờ sau giờ vào.",
-                            allowFuture: true,
-                            workDate: session.workDate,
+                            standardHint: shiftWindow.map { "Giờ kết thúc chuẩn \($0.shift.displayNameVietnamese): \(MinuteFormatter.formatClockColonWithNextDay($0.endMinute))." } ?? "Mốc 4 giờ sau giờ vào.",
+                            allowFuture: false,
+                            allowNextDay: true,
+                            workDate: operationalDate,
                             choice: $timeChoice,
                             customTime: $customTime
                         )
@@ -649,7 +695,7 @@ struct ShiftCheckOutSheet: View {
                                     DSMetricTile(
                                         title: "Giờ phiên này",
                                         value: MinuteFormatter.formatDurationCompact(preview.sessionDurationMinutes),
-                                        subtitle: "\(MinuteFormatter.formatClockColon(preview.startMinute))–\(MinuteFormatter.formatClockColon(preview.endMinute))",
+                                        subtitle: "\(MinuteFormatter.formatClockColonWithNextDay(preview.startMinute))–\(MinuteFormatter.formatClockColonWithNextDay(preview.endMinute))",
                                         tone: .completed
                                     )
                                     DSMetricTile(
@@ -702,24 +748,21 @@ struct ShiftCheckOutSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Hủy") { dismiss() } }
             }
             .onAppear {
-                if session.workDate == .today() {
+                let standardEndDate = operationalDate.toStartOfDayDate().addingTimeInterval(TimeInterval(standardEndMinute * 60))
+                let standardInFuture = AttendanceService.isFutureMinute(standardEndDate, relativeTo: Date())
+                if standardInFuture || operationalDate == .today() {
                     timeChoice = .current
                     customTime = Date()
                 } else {
                     timeChoice = .standard
-                    customTime = session.workDate.toStartOfDayDate().addingTimeInterval(TimeInterval(min(standardEndMinute, 23 * 60 + 59) * 60))
+                    customTime = standardEndDate
                 }
             }
         }
     }
 
     private func confirmCheckout() {
-        let endTime: Date?
-        if timeChoice == .current && session.workDate == .today() {
-            endTime = nil
-        } else {
-            endTime = session.workDate.toStartOfDayDate().addingTimeInterval(TimeInterval(proposedEndMinute * 60))
-        }
+        let endTime: Date? = (timeChoice == .current) ? nil : proposedEndDate
         if store.endSession(sessionId: session.id, endTime: endTime) {
             DSHaptics.success()
             dismiss()
@@ -1046,6 +1089,25 @@ struct BulkShiftCheckOutSheet: View {
         return store.shiftWindow(for: sh, on: workDate).endMinute
     }
 
+    private var hasAnyFutureCheckoutSelection: Bool {
+        let now = Date()
+        if let shared = resolveShiftDateTime(
+            choice: sharedTimeChoice,
+            standardMinute: standardEndMinute,
+            customTime: sharedCustomTime,
+            on: workDate,
+            allowNextDay: true
+        ), AttendanceService.isFutureMinute(shared, relativeTo: now) {
+            return true
+        }
+        for wid in selectedIds {
+            if let dt = customTimeOverrides[wid], AttendanceService.isFutureMinute(dt, relativeTo: now) {
+                return true
+            }
+        }
+        return false
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -1061,8 +1123,9 @@ struct BulkShiftCheckOutSheet: View {
                         DSTimeChoiceControl(
                             label: "Giờ ra chung cho nhóm",
                             standardMinute: standardEndMinute,
-                            standardHint: "Áp dụng giờ ra chuẩn \(MinuteFormatter.formatClockColon(standardEndMinute)) cho các nhân công đã chọn.",
-                            allowFuture: true,
+                            standardHint: "Áp dụng giờ ra chuẩn \(MinuteFormatter.formatClockColonWithNextDay(standardEndMinute)) cho các nhân công đã chọn.",
+                            allowFuture: false,
+                            allowNextDay: true,
                             workDate: workDate,
                             choice: $sharedTimeChoice,
                             customTime: $sharedCustomTime
@@ -1151,13 +1214,17 @@ struct BulkShiftCheckOutSheet: View {
                                             }
 
                                             if hasOverride {
+                                                let itemStart = item.session.workDate.toStartOfDayDate().addingTimeInterval(TimeInterval((item.session.startMinute ?? 0) * 60))
+                                                let now = Date()
+                                                let maxEnd = min(now, item.session.workDate.addingDays(1).toStartOfDayDate().addingTimeInterval(TimeInterval((23 * 60 + 59) * 60)))
                                                 DatePicker(
                                                     "Giờ ra riêng",
                                                     selection: Binding(
-                                                        get: { customTimeOverrides[item.worker.id] ?? Date() },
+                                                        get: { customTimeOverrides[item.worker.id] ?? min(now, maxEnd) },
                                                         set: { customTimeOverrides[item.worker.id] = $0 }
                                                     ),
-                                                    displayedComponents: .hourAndMinute
+                                                    in: min(itemStart, maxEnd)...maxEnd,
+                                                    displayedComponents: item.session.workDate < .today() ? [.date, .hourAndMinute] : [.hourAndMinute]
                                                 )
                                                 .environment(\.locale, Locale(identifier: "vi_VN"))
                                                 .font(.caption)
@@ -1175,7 +1242,7 @@ struct BulkShiftCheckOutSheet: View {
                         Text("Ra ca & trả máy (\(selectedIds.count) nhân công)")
                     }
                     .buttonStyle(DSActionButtonStyle(variant: .destructive))
-                    .disabled(selectedIds.isEmpty)
+                    .disabled(selectedIds.isEmpty || hasAnyFutureCheckoutSelection)
                     .padding(.top, DSSpacing.sm)
                 }
                 .padding(DSSpacing.lg)
@@ -1188,12 +1255,13 @@ struct BulkShiftCheckOutSheet: View {
             }
             .onAppear {
                 selectedIds = Set(activeItems.map(\.worker.id))
-                if workDate == .today() {
+                let standardDate = workDate.toStartOfDayDate().addingTimeInterval(TimeInterval(standardEndMinute * 60))
+                if workDate == .today() || AttendanceService.isFutureMinute(standardDate, relativeTo: Date()) {
                     sharedTimeChoice = .current
                     sharedCustomTime = Date()
                 } else {
                     sharedTimeChoice = .standard
-                    sharedCustomTime = workDate.toStartOfDayDate().addingTimeInterval(TimeInterval(min(standardEndMinute, 23 * 60 + 59) * 60))
+                    sharedCustomTime = standardDate
                 }
             }
         }
@@ -1204,13 +1272,13 @@ struct BulkShiftCheckOutSheet: View {
             choice: sharedTimeChoice,
             standardMinute: standardEndMinute,
             customTime: sharedCustomTime,
-            on: workDate
+            on: workDate,
+            allowNextDay: true
         )
         var anchoredOverrides: [UUID: Date] = [:]
         for item in activeItems where selectedIds.contains(item.worker.id) {
             if let dt = customTimeOverrides[item.worker.id] {
-                let min = MinuteFormatter.minuteOfDay(from: dt)
-                anchoredOverrides[item.worker.id] = item.session.workDate.toStartOfDayDate().addingTimeInterval(TimeInterval(min * 60))
+                anchoredOverrides[item.worker.id] = dt
             }
         }
         let res = store.bulkCheckOut(
@@ -1795,9 +1863,19 @@ struct EditSingleSessionSheet: View {
                         .environment(\.locale, Locale(identifier: "vi_VN"))
 
                     if !isActiveSession {
-                        DatePicker("Giờ ra", selection: $endDate, displayedComponents: .hourAndMinute)
-                            .environment(\.locale, Locale(identifier: "vi_VN"))
+                        if session.workDate == .today() && !crossesMidnight {
+                            DatePicker("Giờ ra", selection: $endDate, in: session.workDate.toStartOfDayDate()...Date(), displayedComponents: .hourAndMinute)
+                                .environment(\.locale, Locale(identifier: "vi_VN"))
+                        } else {
+                            DatePicker("Giờ ra", selection: $endDate, displayedComponents: .hourAndMinute)
+                                .environment(\.locale, Locale(identifier: "vi_VN"))
+                        }
                         Toggle("Làm qua nửa đêm (+1 ngày)", isOn: $crossesMidnight)
+                        if crossesMidnight && session.workDate >= .today() {
+                            Text("Lưu ý: không thể hoàn tất giờ ra sang ngày mai khi chưa đến thời điểm đó.")
+                                .font(.caption)
+                                .foregroundStyle(DSColor.warning)
+                        }
                     } else {
                         Text("Phiên đang làm không yêu cầu giờ ra. Chuyển sang \"Hoàn tất\" khi muốn ghi nhận giờ kết thúc thực tế.")
                             .font(.caption)

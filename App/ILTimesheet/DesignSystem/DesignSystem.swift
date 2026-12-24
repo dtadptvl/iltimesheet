@@ -534,19 +534,51 @@ struct DSTimeChoiceControl: View {
     let standardMinute: Int
     let standardHint: String
     let allowFuture: Bool
+    var allowNextDay: Bool = false
     let workDate: WorkDate
     @Binding var choice: ShiftTimeChoice
     @Binding var customTime: Date
 
+    private var nowDate: Date { Date() }
+
+    private var standardDate: Date {
+        workDate.toStartOfDayDate().addingTimeInterval(TimeInterval(standardMinute * 60))
+    }
+
+    private var isStandardUnavailable: Bool {
+        !allowFuture && AttendanceService.isFutureMinute(standardDate, relativeTo: nowDate)
+    }
+
+    private var isCustomOnNextDay: Bool {
+        WorkDate(date: customTime) > workDate
+    }
+
+    private var canSelectNextDayCustom: Bool {
+        guard allowNextDay else { return false }
+        if allowFuture { return true }
+        return workDate.addingDays(1) <= WorkDate(date: nowDate)
+    }
+
     private var resolvedClockString: String {
         switch choice {
         case .standard:
-            return MinuteFormatter.formatClockColon(standardMinute)
+            return MinuteFormatter.formatClockColonWithNextDay(standardMinute)
         case .current:
-            return MinuteFormatter.formatClockColon(MinuteFormatter.minuteOfDay(from: Date()))
+            return MinuteFormatter.formatClockColon(MinuteFormatter.minuteOfDay(from: nowDate))
         case .custom:
-            return MinuteFormatter.formatClockColon(MinuteFormatter.minuteOfDay(from: customTime))
+            let m = MinuteFormatter.minuteOfDay(from: customTime)
+            return isCustomOnNextDay ? "\(MinuteFormatter.formatClockColon(m)) (+1 ngày)" : MinuteFormatter.formatClockColon(m)
         }
+    }
+
+    private var customDateBounds: ClosedRange<Date> {
+        let day = isCustomOnNextDay ? workDate.addingDays(1) : workDate
+        let startOfDay = day.toStartOfDayDate()
+        let endOfDay = startOfDay.addingTimeInterval(TimeInterval((23 * 60 + 59) * 60))
+        if !allowFuture && day == WorkDate(date: nowDate) {
+            return startOfDay...max(startOfDay, nowDate)
+        }
+        return startOfDay...endOfDay
     }
 
     var body: some View {
@@ -558,43 +590,59 @@ struct DSTimeChoiceControl: View {
                 Spacer()
                 Text(resolvedClockString)
                     .font(.headline.weight(.bold).monospacedDigit())
-                    .foregroundStyle(DSColor.primaryText)
+                    .foregroundStyle(choice == .standard && isStandardUnavailable ? DSColor.destructive : DSColor.primaryText)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 4)
-                    .background(DSColor.primarySoft, in: Capsule())
+                    .background(choice == .standard && isStandardUnavailable ? DSColor.destructiveBg : DSColor.primarySoft, in: Capsule())
             }
 
             HStack(spacing: 6) {
                 ForEach(ShiftTimeChoice.allCases) { option in
                     let isSelected = choice == option
+                    let isDisabled = (option == .standard && isStandardUnavailable)
                     Button {
+                        guard !isDisabled else { return }
                         DSHaptics.selection()
                         choice = option
                         if option == .custom {
-                            let base = workDate.toStartOfDayDate()
-                            let defaultMin = (workDate == .today() && !allowFuture)
-                                ? min(standardMinute, MinuteFormatter.minuteOfDay(from: Date()))
-                                : standardMinute
-                            customTime = base.addingTimeInterval(TimeInterval(defaultMin * 60))
+                            if !allowFuture && AttendanceService.isFutureMinute(standardDate, relativeTo: nowDate) {
+                                customTime = min(nowDate, workDate.toStartOfDayDate().addingTimeInterval(TimeInterval((23 * 60 + 59) * 60)))
+                            } else {
+                                customTime = standardDate
+                            }
                         }
                     } label: {
-                        Text(option.rawValue)
-                            .font(.caption.weight(.semibold))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                            .foregroundStyle(isSelected ? Color.white : DSColor.inkPrimary)
-                            .frame(maxWidth: .infinity)
-                            .frame(minHeight: 38)
-                            .background(
-                                isSelected ? DSColor.primary : DSColor.surfaceMuted,
-                                in: RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            )
+                        HStack(spacing: 3) {
+                            if isDisabled {
+                                Image(systemName: "clock.badge.xmark")
+                                    .font(.caption2)
+                            }
+                            Text(option.rawValue)
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                        }
+                        .foregroundStyle(isDisabled ? DSColor.inkMuted : (isSelected ? Color.white : DSColor.inkPrimary))
+                        .frame(maxWidth: .infinity)
+                        .frame(minHeight: 38)
+                        .background(
+                            isDisabled ? DSColor.surfaceMuted.opacity(0.6) : (isSelected ? DSColor.primary : DSColor.surfaceMuted),
+                            in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        )
                     }
                     .buttonStyle(.plain)
+                    .disabled(isDisabled)
                 }
             }
 
-            if choice == .standard {
+            if isStandardUnavailable {
+                DSBanner(
+                    icon: "clock.badge.exclamationmark",
+                    title: "Chưa đến giờ chuẩn ca (\(MinuteFormatter.formatClockColonWithNextDay(standardMinute)))",
+                    message: "Hiện tại là \(MinuteFormatter.formatClockColon(MinuteFormatter.minuteOfDay(from: nowDate))). Chỉ có thể ghi nhận giờ hiện tại hoặc giờ trước đó.",
+                    tone: .warning
+                )
+            } else if choice == .standard {
                 Text(standardHint)
                     .font(.caption)
                     .foregroundStyle(DSColor.inkSecondary)
@@ -602,34 +650,74 @@ struct DSTimeChoiceControl: View {
                 Text("Sử dụng giờ thực tế ngay khi bấm xác nhận.")
                     .font(.caption)
                     .foregroundStyle(DSColor.inkSecondary)
-            } else {
-                if !allowFuture && workDate == .today() {
-                    DatePicker(
-                        "Chọn giờ thực tế",
-                        selection: $customTime,
-                        in: workDate.toStartOfDayDate()...Date(),
-                        displayedComponents: .hourAndMinute
-                    )
-                    .environment(\.locale, Locale(identifier: "vi_VN"))
-                } else {
-                    DatePicker(
-                        "Chọn giờ thực tế",
-                        selection: $customTime,
-                        displayedComponents: .hourAndMinute
-                    )
-                    .environment(\.locale, Locale(identifier: "vi_VN"))
+            }
+
+            if choice == .custom {
+                if allowNextDay {
+                    HStack(spacing: 6) {
+                        Button {
+                            DSHaptics.selection()
+                            let m = MinuteFormatter.minuteOfDay(from: customTime)
+                            let candidate = workDate.toStartOfDayDate().addingTimeInterval(TimeInterval(m * 60))
+                            customTime = (!allowFuture && AttendanceService.isFutureMinute(candidate, relativeTo: nowDate)) ? nowDate : candidate
+                        } label: {
+                            Text("Ngày \(workDate.displayDDMM)")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(!isCustomOnNextDay ? Color.white : DSColor.inkPrimary)
+                                .frame(maxWidth: .infinity)
+                                .frame(minHeight: 32)
+                                .background(!isCustomOnNextDay ? DSColor.primary : DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 8))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            guard canSelectNextDayCustom else { return }
+                            DSHaptics.selection()
+                            let nextDay = workDate.addingDays(1)
+                            let defaultMin = standardMinute > 1440 ? (standardMinute - 1440) : 30
+                            let candidate = nextDay.toStartOfDayDate().addingTimeInterval(TimeInterval(defaultMin * 60))
+                            customTime = (!allowFuture && AttendanceService.isFutureMinute(candidate, relativeTo: nowDate)) ? nowDate : candidate
+                        } label: {
+                            Text("Hôm sau \(workDate.addingDays(1).displayDDMM) (+1)")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(!canSelectNextDayCustom ? DSColor.inkMuted : (isCustomOnNextDay ? Color.white : DSColor.inkPrimary))
+                                .frame(maxWidth: .infinity)
+                                .frame(minHeight: 32)
+                                .background(
+                                    !canSelectNextDayCustom ? DSColor.surfaceMuted.opacity(0.6) : (isCustomOnNextDay ? DSColor.evening : DSColor.surfaceMuted),
+                                    in: RoundedRectangle(cornerRadius: 8)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!canSelectNextDayCustom)
+                    }
                 }
+
+                DatePicker(
+                    "Chọn giờ thực tế",
+                    selection: $customTime,
+                    in: customDateBounds,
+                    displayedComponents: .hourAndMinute
+                )
+                .environment(\.locale, Locale(identifier: "vi_VN"))
+            }
+        }
+        .onChange(of: standardMinute) { _, _ in
+            if choice == .standard && isStandardUnavailable {
+                choice = .current
             }
         }
     }
 }
 
 /// Helper computing an anchored Vietnam-timezone `Date` for a selected shift time option.
+/// Preserves next-day overnight times when `standardMinute > 1440` or `allowNextDay == true`.
 func resolveShiftDateTime(
     choice: ShiftTimeChoice,
     standardMinute: Int,
     customTime: Date,
-    on workDate: WorkDate
+    on workDate: WorkDate,
+    allowNextDay: Bool = false
 ) -> Date? {
     switch choice {
     case .current:
@@ -638,6 +726,8 @@ func resolveShiftDateTime(
         return workDate.toStartOfDayDate().addingTimeInterval(TimeInterval(standardMinute * 60))
     case .custom:
         let minute = MinuteFormatter.minuteOfDay(from: customTime)
-        return workDate.toStartOfDayDate().addingTimeInterval(TimeInterval(minute * 60))
+        let customDay = WorkDate(date: customTime)
+        let anchoredDay = (allowNextDay && customDay > workDate) ? workDate.addingDays(1) : workDate
+        return anchoredDay.toStartOfDayDate().addingTimeInterval(TimeInterval(minute * 60))
     }
 }

@@ -362,6 +362,19 @@ public enum AttendanceService {
         return nil
     }
 
+    // MARK: - Minute-Level Future Time Guard (Asia/Ho_Chi_Minh)
+
+    /// Returns `true` if `date` falls strictly after `now` at minute granularity in `Asia/Ho_Chi_Minh`.
+    /// Used uniformly across check-in, single/bulk checkout, checkout previews, structured editing, and quick-text completion.
+    public static func isFutureMinute(_ date: Date, relativeTo now: Date) -> Bool {
+        let targetDay = WorkDate(date: date)
+        let today = WorkDate(date: now)
+        if targetDay != today {
+            return targetDay > today
+        }
+        return MinuteFormatter.minuteOfDay(from: date) > MinuteFormatter.minuteOfDay(from: now)
+    }
+
     // MARK: - Real-time Attendance (Mandatory Equipment Handover Per Session)
 
     /// Starts a new real-time work session using either the current time (`startTime == nil`)
@@ -376,6 +389,7 @@ public enum AttendanceService {
         equipmentId: UUID?,
         siteId: UUID? = nil,
         shift: WorkShift? = nil,
+        shiftDate: WorkDate? = nil,
         notes: String = "",
         startTime: Date? = nil,
         now: Date = Date(),
@@ -396,9 +410,7 @@ public enum AttendanceService {
         let effectiveStart = startTime ?? now
         let workDate = WorkDate(date: effectiveStart)
         let startMinute = MinuteFormatter.minuteOfDay(from: effectiveStart)
-        let todayDate = WorkDate(date: now)
-        let nowMinute = MinuteFormatter.minuteOfDay(from: now)
-        if workDate > todayDate || (workDate == todayDate && startMinute > nowMinute) {
+        if isFutureMinute(effectiveStart, relativeTo: now) {
             throw DomainError.invalidInput("Giờ vào không được lớn hơn giờ hiện tại cho phiên đang làm.")
         }
 
@@ -441,6 +453,7 @@ public enum AttendanceService {
         // Close any stale legacy unreturned assignment for this equipment (not attached to an active session)
         closeStaleAssignments(in: &db, equipmentId: eqId, now: now)
 
+        let resolvedShiftDate: WorkDate? = shiftDate ?? (shift != nil ? workDate : nil)
         let session = AttendanceSession(
             workerId: workerId,
             workDate: workDate,
@@ -448,6 +461,7 @@ public enum AttendanceService {
             endMinute: nil,
             state: .active,
             shift: shift,
+            shiftDate: resolvedShiftDate,
             equipmentId: eqId,
             siteId: siteId,
             source: source,
@@ -514,6 +528,10 @@ public enum AttendanceService {
         }
 
         let effectiveEnd = endTime ?? now
+        if isFutureMinute(effectiveEnd, relativeTo: now) {
+            let nowClock = MinuteFormatter.formatClockColon(MinuteFormatter.minuteOfDay(from: now))
+            throw DomainError.invalidInput("Không thể ghi nhận giờ ra ca trong tương lai (hiện tại là \(nowClock)). Hãy chọn giờ hiện tại hoặc giờ trước đó.")
+        }
         let endDate = WorkDate(date: effectiveEnd)
         let endMinute = MinuteFormatter.minuteOfDay(from: effectiveEnd)
 
@@ -568,11 +586,63 @@ public enum AttendanceService {
                 after: updated
             )
         } else if endDate > before.workDate {
-            // Midnight crossing: split cleanly at 24:00 across calendar days in Asia/Ho_Chi_Minh
+            // Midnight crossing: pre-validate overlaps on day 1 and subsequent days BEFORE mutating anything!
+            let sameDay = db.sessions.filter { !$0.isDeleted && $0.workerId == before.workerId && $0.workDate == before.workDate }
+            if let overlap = SessionTextParser.findOverlap(
+                startMinute: startMinute,
+                endMinute: 1440,
+                existingSessions: sameDay,
+                excludingSessionId: before.id
+            ) {
+                throw DomainError.overlappingSession(existingRange: overlap.formattedRangeVietnamese)
+            }
+            if let eqId = before.equipmentId,
+               let eqConflict = findEquipmentTimeConflict(
+                equipmentId: eqId,
+                workDate: before.workDate,
+                startMinute: startMinute,
+                endMinute: 1440,
+                in: db,
+                excludingSessionId: before.id
+               ) {
+                let code = db.equipment.first(where: { $0.id == eqId })?.code ?? "?"
+                let holder = db.workers.first(where: { $0.id == eqConflict.workerId })?.displayNameWithBirthYear ?? "Nhân công khác"
+                throw DomainError.equipmentTimeConflict(equipmentCode: code, holderName: holder, existingRange: eqConflict.formattedRangeVietnamese)
+            }
+
+            if endMinute > 0 {
+                let endDaySessions = db.sessions.filter { !$0.isDeleted && $0.workerId == before.workerId && $0.workDate == endDate }
+                if let overlap = SessionTextParser.findOverlap(
+                    startMinute: 0,
+                    endMinute: endMinute,
+                    existingSessions: endDaySessions,
+                    excludingSessionId: before.id
+                ) {
+                    throw DomainError.overlappingSession(existingRange: "\(endDate.displayDDMM): \(overlap.formattedRangeVietnamese)")
+                }
+                if let eqId = before.equipmentId,
+                   let eqConflict = findEquipmentTimeConflict(
+                    equipmentId: eqId,
+                    workDate: endDate,
+                    startMinute: 0,
+                    endMinute: endMinute,
+                    in: db,
+                    excludingSessionId: before.id
+                   ) {
+                    let code = db.equipment.first(where: { $0.id == eqId })?.code ?? "?"
+                    let holder = db.workers.first(where: { $0.id == eqConflict.workerId })?.displayNameWithBirthYear ?? "Nhân công khác"
+                    throw DomainError.equipmentTimeConflict(equipmentCode: code, holderName: holder, existingRange: "\(endDate.displayDDMM): \(eqConflict.formattedRangeVietnamese)")
+                }
+            }
+
+            // Midnight crossing: split cleanly at 24:00 across calendar days in Asia/Ho_Chi_Minh,
+            // preserving the original shift classification and operational shift date on EVERY segment!
+            let operationalShiftDate = before.effectiveShiftDate
             let splitGroupId = UUID()
             var firstDay = before
             firstDay.endMinute = 1440
             firstDay.state = .completed
+            firstDay.shiftDate = operationalShiftDate
             firstDay.splitGroupId = splitGroupId
             firstDay.updatedAt = now
             firstDay.revision += 1
@@ -588,6 +658,8 @@ public enum AttendanceService {
                     startMinute: 0,
                     endMinute: 1440,
                     state: .completed,
+                    shift: before.shift,
+                    shiftDate: operationalShiftDate,
                     equipmentId: before.equipmentId,
                     siteId: before.siteId,
                     splitGroupId: splitGroupId,
@@ -610,6 +682,8 @@ public enum AttendanceService {
                     startMinute: 0,
                     endMinute: endMinute,
                     state: .completed,
+                    shift: before.shift,
+                    shiftDate: operationalShiftDate,
                     equipmentId: before.equipmentId,
                     siteId: before.siteId,
                     splitGroupId: splitGroupId,
@@ -737,11 +811,11 @@ public enum AttendanceService {
         return BulkOperationResult(succeededWorkerIds: succeeded, failures: failures)
     }
 
-    // MARK: - Evening Shift Schedule Configuration (Per-Date, Non-Retroactive)
+    // MARK: - Evening Shift Schedule Configuration (Per-Date, Non-Retroactive, Overnight & Synchronized)
 
-    /// Persists the shared Evening Shift (`Ca tối`) schedule for `workDate`.
-    /// Automatically suggests an end time 4 hours later if `endMinute` is omitted.
-    /// Does not modify any historical attendance sessions or payroll.
+    /// Persists and enqueues synchronization for the shared Evening Shift (`Ca tối`) schedule on `workDate`.
+    /// Automatically suggests a full 4-hour end time (`startMinute + 240`), supporting overnight shifts crossing midnight
+    /// (e.g., 20:30 -> 00:30 (+1 ngày)). Never modifies other dates or historical payroll.
     @discardableResult
     public static func setEveningShiftSchedule(
         in db: inout DatabaseSnapshot,
@@ -754,28 +828,40 @@ public enum AttendanceService {
         guard (12 * 60...23 * 60 + 45).contains(startMinute) else {
             throw DomainError.invalidInput("Giờ bắt đầu ca tối phải trong khoảng 12:00 đến 23:45.")
         }
-        let suggestedEnd = min(1440, startMinute + 240)
+        let suggestedEnd = startMinute + 240
+        let maxAllowedEnd = startMinute + 12 * 60
         let resolvedEnd = endMinute ?? suggestedEnd
-        guard resolvedEnd > startMinute && resolvedEnd <= 1440 else {
-            throw DomainError.invalidInput("Giờ kết thúc ca tối phải sau giờ bắt đầu và không vượt quá 24:00.")
+        guard resolvedEnd > startMinute && resolvedEnd <= maxAllowedEnd else {
+            throw DomainError.invalidInput("Giờ kết thúc ca tối phải sau giờ bắt đầu và không vượt quá 12 giờ làm việc.")
         }
 
-        if let idx = db.shiftSchedules.firstIndex(where: { $0.workDate == workDate }) {
+        if let idx = db.shiftSchedules.firstIndex(where: { !$0.isDeleted && $0.workDate == workDate }) {
             let before = db.shiftSchedules[idx]
+            if before.eveningStartMinute == startMinute && before.eveningEndMinute == resolvedEnd {
+                return before
+            }
             var updated = before
             updated.eveningStartMinute = startMinute
             updated.eveningEndMinute = resolvedEnd
             updated.updatedAt = now
             updated.revision += 1
             db.shiftSchedules[idx] = updated
+            recordMutation(
+                in: &db,
+                entity: .shiftSchedule,
+                entityId: updated.id,
+                baseRevision: before.revision,
+                now: now,
+                workDate: workDate
+            )
             recordAudit(
                 in: &db,
                 entityType: "shift_schedule",
-                entityId: workDate.isoString,
+                entityId: updated.id.uuidString,
                 action: "update",
                 now: now,
                 source: source,
-                summary: "Cấu hình Ca tối ngày \(workDate.displayDDMMYYYY): \(MinuteFormatter.formatClockColon(startMinute))–\(MinuteFormatter.formatClockColon(resolvedEnd))",
+                summary: "Cấu hình Ca tối ngày \(workDate.displayDDMMYYYY): \(updated.formattedRangeClock)",
                 before: before,
                 after: updated
             )
@@ -789,14 +875,22 @@ public enum AttendanceService {
                 revision: 1
             )
             db.shiftSchedules.append(created)
+            recordMutation(
+                in: &db,
+                entity: .shiftSchedule,
+                entityId: created.id,
+                baseRevision: 0,
+                now: now,
+                workDate: workDate
+            )
             recordAudit(
                 in: &db,
                 entityType: "shift_schedule",
-                entityId: workDate.isoString,
+                entityId: created.id.uuidString,
                 action: "create",
                 now: now,
                 source: source,
-                summary: "Cấu hình Ca tối ngày \(workDate.displayDDMMYYYY): \(MinuteFormatter.formatClockColon(startMinute))–\(MinuteFormatter.formatClockColon(resolvedEnd))",
+                summary: "Cấu hình Ca tối ngày \(workDate.displayDDMMYYYY): \(created.formattedRangeClock)",
                 before: Optional<ShiftScheduleConfig>.none,
                 after: created
             )
@@ -970,6 +1064,14 @@ public enum AttendanceService {
                 continue
             }
             guard !token.isIncomplete, let s = token.startMinute, let e = token.endMinute else { continue }
+            if source != .xlsxImport {
+                let endDay = token.crossesMidnight ? workDate.addingDays(1) : workDate
+                let proposedEndDate = endDay.toStartOfDayDate().addingTimeInterval(TimeInterval(e * 60))
+                if isFutureMinute(proposedEndDate, relativeTo: now) {
+                    let nowClock = MinuteFormatter.formatClockColon(MinuteFormatter.minuteOfDay(from: now))
+                    throw DomainError.invalidInput("Không thể ghi nhận giờ ra ca trong tương lai (\(token.rawText); hiện tại là \(nowClock)).")
+                }
+            }
             let day1End = token.crossesMidnight ? 1440 : e
 
             if let eqId = tokenEqId {
@@ -1134,6 +1236,8 @@ public enum AttendanceService {
                     startMinute: s,
                     endMinute: 1440,
                     state: .completed,
+                    shift: s >= 17 * 60 ? .evening : nil,
+                    shiftDate: workDate,
                     equipmentId: equipmentId,
                     siteId: siteId,
                     splitGroupId: groupId,
@@ -1149,6 +1253,8 @@ public enum AttendanceService {
                     startMinute: 0,
                     endMinute: e,
                     state: .completed,
+                    shift: s >= 17 * 60 ? .evening : nil,
+                    shiftDate: workDate,
                     equipmentId: equipmentId,
                     siteId: siteId,
                     splitGroupId: groupId,
@@ -1386,6 +1492,15 @@ public enum AttendanceService {
             }
         }
 
+        if source != .xlsxImport {
+            let endDay = crossesMidnight ? workDate.addingDays(1) : workDate
+            let proposedEndDate = endDay.toStartOfDayDate().addingTimeInterval(TimeInterval(resolvedEndMinute * 60))
+            if isFutureMinute(proposedEndDate, relativeTo: now) {
+                let nowClock = MinuteFormatter.formatClockColon(MinuteFormatter.minuteOfDay(from: now))
+                throw DomainError.invalidInput("Không thể ghi nhận giờ ra ca trong tương lai (hiện tại là \(nowClock)).")
+            }
+        }
+
         let effectiveDay1End = crossesMidnight ? 1440 : resolvedEndMinute
         let sameDay = db.sessions.filter { !$0.isDeleted && $0.workerId == workerId && $0.workDate == workDate }
         if let overlap = SessionTextParser.findOverlap(
@@ -1453,6 +1568,7 @@ public enum AttendanceService {
         if let sessionId, let idx = db.sessions.firstIndex(where: { $0.id == sessionId && !$0.isDeleted }) {
             let before = db.sessions[idx]
             let targetShift: WorkShift? = updateShift ? shift : (shift ?? before.shift)
+            let operationalDate = before.effectiveShiftDate
 
             var updated = before
             updated.workDate = workDate
@@ -1460,6 +1576,7 @@ public enum AttendanceService {
             updated.endMinute = effectiveDay1End
             updated.state = .completed
             updated.shift = targetShift
+            updated.shiftDate = crossesMidnight ? operationalDate : before.shiftDate
             updated.equipmentId = equipmentId
             updated.siteId = siteId
             updated.rawInputText = nil
@@ -1482,6 +1599,7 @@ public enum AttendanceService {
                     endMinute: resolvedEndMinute,
                     state: .completed,
                     shift: targetShift,
+                    shiftDate: operationalDate,
                     equipmentId: equipmentId,
                     siteId: siteId,
                     splitGroupId: groupId,
@@ -1516,6 +1634,7 @@ public enum AttendanceService {
                 endMinute: effectiveDay1End,
                 state: .completed,
                 shift: shift,
+                shiftDate: crossesMidnight ? workDate : (shift != nil ? workDate : nil),
                 equipmentId: equipmentId,
                 siteId: siteId,
                 splitGroupId: groupId,
@@ -1538,6 +1657,8 @@ public enum AttendanceService {
                     startMinute: 0,
                     endMinute: resolvedEndMinute,
                     state: .completed,
+                    shift: shift,
+                    shiftDate: workDate,
                     equipmentId: equipmentId,
                     siteId: siteId,
                     splitGroupId: groupId,

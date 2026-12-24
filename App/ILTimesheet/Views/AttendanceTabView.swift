@@ -37,9 +37,13 @@ struct AttendanceTabView: View {
         store.db.sessions.filter { !$0.isDeleted && $0.workDate == store.selectedDate }
     }
 
+    private var operationalShiftSessions: [AttendanceSession] {
+        store.db.sessions.filter { !$0.isDeleted && $0.effectiveShiftDate == store.selectedDate }
+    }
+
     private var activeCountsByShift: [WorkShift: Int] {
         var counts: [WorkShift: Int] = [:]
-        for s in daySessions where s.state == .active {
+        for s in operationalShiftSessions where s.state == .active {
             if let sh = ShiftEngine.resolvedShift(for: s, schedules: store.db.shiftSchedules) {
                 counts[sh, default: 0] += 1
             }
@@ -58,7 +62,7 @@ struct AttendanceTabView: View {
         return ShiftEngine.shiftOverview(
             shift: sh,
             date: store.selectedDate,
-            sessions: daySessions,
+            sessions: store.db.sessions,
             schedules: store.db.shiftSchedules
         )
     }
@@ -72,7 +76,7 @@ struct AttendanceTabView: View {
                 workerId: worker.id,
                 shift: sh,
                 date: store.selectedDate,
-                sessions: daySessions,
+                sessions: store.db.sessions,
                 schedules: store.db.shiftSchedules
             )
             guard sum.participated else { continue }
@@ -99,7 +103,7 @@ struct AttendanceTabView: View {
     private var notStartedWorkersInShift: [Worker] {
         guard let sh = scope.shiftValue else { return [] }
         let participatingIds = Set(
-            daySessions
+            operationalShiftSessions
                 .filter { ShiftEngine.resolvedShift(for: $0, schedules: store.db.shiftSchedules) == sh }
                 .map(\.workerId)
         )
@@ -285,6 +289,27 @@ struct AttendanceTabView: View {
                 )
                 .environmentObject(store)
             }
+            #if DEBUG
+            .onAppear {
+                let args = ProcessInfo.processInfo.arguments
+                if args.contains("--demo-overnight-evening") {
+                    scope = .shift(.evening)
+                }
+                if args.contains("--demo-open-evening-config") {
+                    scope = .shift(.evening)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                        showEveningConfig = true
+                    }
+                } else if args.contains("--demo-open-checkout") {
+                    if let active = store.db.sessions.first(where: { !$0.isDeleted && $0.state == .active }),
+                       let w = store.worker(by: active.workerId) {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                            checkoutTarget = (w, active)
+                        }
+                    }
+                }
+            }
+            #endif
         }
     }
 
@@ -360,7 +385,7 @@ struct AttendanceTabView: View {
                             .foregroundStyle(sh == .evening ? DSColor.evening : DSColor.primaryText)
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 1) {
-                            Text("\(sh.displayNameVietnamese) · \(win.formattedRangeClock)")
+                            Text("\(sh.displayNameVietnamese) · \(win.crossesMidnight ? win.formattedRangeVietnamese : win.formattedRangeClock)")
                                 .font(.subheadline.weight(.semibold).monospacedDigit())
                                 .foregroundStyle(DSColor.inkPrimary)
                             Text("Chuẩn 4 giờ · tính lương theo tổng giờ thực tế cả ngày")
@@ -780,7 +805,7 @@ private struct WorkerShiftCard: View {
                 }
 
                 // 4. Actual Check-In / Check-Out Times
-                Text(SessionTextParser.formatSessions(summary.sessions))
+                Text(ShiftEngine.formatShiftSessionsDisplay(summary.sessions, operationalDate: summary.workDate))
                     .font(.subheadline.weight(.medium).monospacedDigit())
                     .foregroundStyle(summary.status == .incomplete ? DSColor.warning : DSColor.inkPrimary)
 

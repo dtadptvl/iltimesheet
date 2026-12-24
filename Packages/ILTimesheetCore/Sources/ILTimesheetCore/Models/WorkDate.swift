@@ -91,6 +91,10 @@ public struct WorkDate: Hashable, Comparable, Codable, Sendable, CustomStringCon
         return WorkDate(date: shifted, calendar: calendar)
     }
 
+    public func days(until other: WorkDate, calendar: Calendar = .vietnam) -> Int {
+        calendar.dateComponents([.day], from: toStartOfDayDate(calendar: calendar), to: other.toStartOfDayDate(calendar: calendar)).day ?? 0
+    }
+
     /// Day of week where Monday = 1 ... Sunday = 7.
     public var isoWeekday: Int {
         let wd = Calendar.vietnam.component(.weekday, from: toStartOfDayDate())
@@ -202,11 +206,31 @@ public enum MinuteFormatter {
         return String(format: "%dh%02d", h, m)
     }
 
+    /// Formats a minute offset relative to operational shift start day, clearly annotating next-day times
+    /// (e.g. `1470` -> `"00h30 (+1 ngày)"`, `1500` -> `"01h00 (+1 ngày)"`).
+    public static func formatClockVietnameseWithNextDay(_ minute: Int) -> String {
+        if minute > 1440 {
+            let rem = minute - 1440
+            let h = rem / 60
+            let m = rem % 60
+            return String(format: "%02dh%02d (+1 ngày)", h, m)
+        }
+        return formatClockVietnamese(minute)
+    }
+
     /// Formats a minute-of-day (0...1440) into "HH:mm".
     public static func formatClockColon(_ minute: Int) -> String {
         let h = minute / 60
         let m = minute % 60
         return String(format: "%02d:%02d", h, m)
+    }
+
+    /// Formats a minute offset relative to operational shift start day into "HH:mm" or "HH:mm (+1 ngày)".
+    public static func formatClockColonWithNextDay(_ minute: Int) -> String {
+        if minute > 1440 {
+            return "\(formatClockColon(minute - 1440)) (+1 ngày)"
+        }
+        return formatClockColon(minute)
     }
 
     /// Formats a total duration in minutes into "5h15" or "0h00" or "8h00".

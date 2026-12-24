@@ -43,6 +43,7 @@ private actor MockSelfHostedServer: HTTPTransport {
         if var a = updatedPayload.equipmentAssignment { a.revision = nextRev; updatedPayload.equipmentAssignment = a }
         if var s = updatedPayload.session { s.revision = nextRev; updatedPayload.session = s }
         if var p = updatedPayload.payment { p.revision = nextRev; updatedPayload.payment = p }
+        if var sc = updatedPayload.shiftSchedule { sc.revision = nextRev; updatedPayload.shiftSchedule = sc }
         store[key] = StoredEntity(entity: entity, entityId: entityId, revision: nextRev, payload: updatedPayload)
         seq += 1
         changeLog.append(SyncChangeEntry(seq: seq, entity: entity, entityId: entityId, revision: nextRev, payload: updatedPayload))
@@ -271,6 +272,27 @@ private actor MockSelfHostedServer: HTTPTransport {
                     continue
                 }
 
+                if op.entity == .shiftSchedule, let sc = op.payload.shiftSchedule,
+                   let dupSched = store.values.first(where: {
+                       $0.entity == .shiftSchedule &&
+                       $0.entityId != op.entityId &&
+                       $0.payload.shiftSchedule?.workDate == sc.workDate
+                   }) {
+                    results.append(SyncPushOperationResult(
+                        operationId: op.operationId,
+                        entity: op.entity,
+                        entityId: op.entityId,
+                        status: .conflict,
+                        conflictKind: .businessRuleCrossRecord,
+                        conflictingEntityId: dupSched.entityId,
+                        serverRevision: currentRev,
+                        conflictingServerRevision: dupSched.revision,
+                        reason: "Ngày \(sc.workDate.isoString) đã có cấu hình Ca tối khác trên máy chủ",
+                        serverPayload: dupSched.payload
+                    ))
+                    continue
+                }
+
                 let newRev = currentRev + 1
                 var savedPayload = op.payload
                 if var w = savedPayload.worker { w.revision = newRev; savedPayload.worker = w }
@@ -280,6 +302,7 @@ private actor MockSelfHostedServer: HTTPTransport {
                 if var s = savedPayload.session { s.revision = newRev; savedPayload.session = s }
                 if var p = savedPayload.payment { p.revision = newRev; savedPayload.payment = p }
                 if var r = savedPayload.payrollRule { r.revision = newRev; savedPayload.payrollRule = r }
+                if var sc = savedPayload.shiftSchedule { sc.revision = newRev; savedPayload.shiftSchedule = sc }
 
                 store[key] = StoredEntity(entity: op.entity, entityId: op.entityId, revision: newRev, payload: savedPayload)
                 seq += 1
@@ -318,7 +341,8 @@ private actor MockSelfHostedServer: HTTPTransport {
                     sites: store.values.compactMap(\.payload.workSite),
                     sessions: store.values.compactMap(\.payload.session),
                     payments: store.values.compactMap(\.payload.payment),
-                    payrollRules: store.values.compactMap(\.payload.payrollRule)
+                    payrollRules: store.values.compactMap(\.payload.payrollRule),
+                    shiftSchedules: store.values.compactMap(\.payload.shiftSchedule)
                 )
                 let resp = SyncPullResponse(fullSnapshot: true, snapshot: snap, changes: [], latestSeq: seq, serverTime: Date())
                 return HTTPResponse(statusCode: 200, body: try encoder.encode(resp))
@@ -832,12 +856,98 @@ struct SyncAndConflictTests {
         #expect(v2Sync.conflictsDetected == 0)
         #expect(device1.pendingMutations.isEmpty)
 
-        var freshV2 = DatabaseSnapshot()
-        _ = try await engine.synchronize(db: &freshV2, deviceId: "live-fresh-v2")
-        let recEvening = freshV2.sessions.first { $0.id == eveningSession.id }!
-        #expect(recEvening.shift == .evening)
-        #expect(recEvening.startMinute == 17 * 60 + 45 && recEvening.endMinute == 22 * 60 + 15)
-        #expect(recEvening.equipmentId == eq20.id)
+        // Build 9 P1-1 & P1-3 Live SQLite E2E: Evening shift schedules (including overnight 20:30->00:30 +1)
+        // AND overnight evening sessions survive real SQLite sync, offline edit, and fresh-install recovery!
+        let dec24 = WorkDate(year: 2026, month: 12, day: 24)
+        let dec25 = WorkDate(year: 2026, month: 12, day: 25)
+        let dec26 = WorkDate(year: 2026, month: 12, day: 26)
+        let sched24 = try AttendanceService.setEveningShiftSchedule(in: &device1, workDate: dec24, startMinute: 18 * 60 + 30)
+        let sched25 = try AttendanceService.setEveningShiftSchedule(in: &device1, workDate: dec25, startMinute: 20 * 60 + 30)
+        #expect(sched24.eveningEndMinute == 22 * 60 + 30)
+        #expect(sched25.eveningEndMinute == 24 * 60 + 30)
+
+        // End sA1 first so wA is free to work overnight evening shift on Dec 25 -> Dec 26
+        _ = try AttendanceService.endRealTimeSession(in: &device1, sessionId: sA1.id, endTime: makeVNDate(2026, 12, 21, 10, 0), now: makeVNDate(2026, 12, 21, 10, 0))
+        let overnightStart = try AttendanceService.startRealTimeSession(
+            in: &device1, workerId: wA.id, equipmentId: eq20.id, shift: .evening,
+            startTime: makeVNDate(2026, 12, 25, 20, 30), now: makeVNDate(2026, 12, 25, 20, 30)
+        )
+        let overnightSegments = try AttendanceService.endRealTimeSession(
+            in: &device1, sessionId: overnightStart.id,
+            endTime: makeVNDate(2026, 12, 26, 0, 30), now: makeVNDate(2026, 12, 26, 0, 30)
+        )
+        #expect(overnightSegments.count == 2)
+
+        let b9Sync1 = try await engine.synchronize(db: &device1, deviceId: "live-dev-1")
+        #expect(b9Sync1.conflictsDetected == 0)
+        #expect(device1.pendingMutations.isEmpty)
+
+        // Offline schedule edit on Dec 24 (18:30 -> 19:00..23:00) then sync
+        _ = try AttendanceService.setEveningShiftSchedule(in: &device1, workDate: dec24, startMinute: 19 * 60)
+        let b9Sync2 = try await engine.synchronize(db: &device1, deviceId: "live-dev-1")
+        #expect(b9Sync2.conflictsDetected == 0 && b9Sync2.pushedApplied == 1)
+
+        // Completely fresh client (no local DB!) recovers BOTH custom schedules + overnight evening segments from REAL SQLite!
+        var freshB9 = DatabaseSnapshot()
+        _ = try await engine.synchronize(db: &freshB9, deviceId: "live-fresh-b9")
+        let recSched24 = freshB9.shiftSchedules.first { $0.workDate == dec24 }
+        let recSched25 = freshB9.shiftSchedules.first { $0.workDate == dec25 }
+        #expect(recSched24?.eveningStartMinute == 19 * 60 && recSched24?.eveningEndMinute == 23 * 60)
+        #expect(recSched25?.eveningStartMinute == 20 * 60 + 30 && recSched25?.eveningEndMinute == 24 * 60 + 30)
+        #expect(freshB9.sessions.first { $0.id == eveningSession.id }?.shift == .evening)
+
+        let recOv25 = ShiftEngine.shiftOverview(shift: .evening, date: dec25, sessions: freshB9.sessions, schedules: freshB9.shiftSchedules)
+        #expect(recOv25.participatingWorkerCount == 1 && recOv25.totalCompletedMinutes == 240)
+        let recSum25 = ShiftEngine.workerShiftSummary(workerId: wA.id, shift: .evening, date: dec25, sessions: freshB9.sessions, schedules: freshB9.shiftSchedules)
+        #expect(recSum25.netAdjustmentMinutes == 0 && recSum25.internalBreakMinutes == 0)
+        #expect(ShiftEngine.shiftOverview(shift: .evening, date: dec26, sessions: freshB9.sessions, schedules: freshB9.shiftSchedules).participatingWorkerCount == 0)
+        #expect(PayrollEngine.dailySummary(workerId: wA.id, date: dec25, sessions: freshB9.sessions).totalCompletedMinutes == 210)
+        #expect(PayrollEngine.dailySummary(workerId: wA.id, date: dec26, sessions: freshB9.sessions).totalCompletedMinutes == 30)
+    }
+
+    @Test("Build 9 P1-1: ShiftScheduleConfig syncs offline edits, retries idempotently, resolves revision & cross-date conflicts, and restores cleanly on fresh install")
+    func build9P1_1_shiftScheduleSyncOfflineConflictsAndFreshRecovery() async throws {
+        let server = MockSelfHostedServer()
+        let api = SelfHostedAPIClient(baseURL: URL(string: "https://il.esma.eu.org")!, transport: server, tokenProvider: StaticTokenProvider(token: "valid-device-token"))
+        let engine = SelfHostedSyncEngine(api: api)
+
+        let dec24 = WorkDate(year: 2026, month: 12, day: 24)
+        let dec25 = WorkDate(year: 2026, month: 12, day: 25)
+
+        var db = DatabaseSnapshot()
+        let sched24 = try AttendanceService.setEveningShiftSchedule(in: &db, workDate: dec24, startMinute: 18 * 60 + 30)
+        let sched25 = try AttendanceService.setEveningShiftSchedule(in: &db, workDate: dec25, startMinute: 20 * 60 + 30)
+
+        // Simulate lost response after server commit -> idempotent retry produces duplicate, zero extra records
+        await server.setDropNextPushResponseAfterCommit(true)
+        do {
+            _ = try await engine.synchronize(db: &db, deviceId: "iphone-1")
+            Issue.record("Expected timeout on dropped response")
+        } catch is SyncError {}
+        let retryOutcome = try await engine.synchronize(db: &db, deviceId: "iphone-1")
+        #expect(retryOutcome.pushedDuplicates == 2 && db.pendingMutations.isEmpty)
+
+        // Same-record revision conflict on dec24 -> keepRemote restores server version cleanly
+        var remote24 = db.shiftSchedules.first { $0.id == sched24.id }!
+        remote24.eveningStartMinute = 19 * 60
+        remote24.eveningEndMinute = 23 * 60
+        await server.injectRemoteUpdate(entity: .shiftSchedule, entityId: sched24.id, payload: WireEntityPayload(shiftSchedule: remote24))
+        _ = try AttendanceService.setEveningShiftSchedule(in: &db, workDate: dec24, startMinute: 19 * 60 + 30)
+
+        let confOut = try await engine.synchronize(db: &db, deviceId: "iphone-1")
+        #expect(confOut.conflictsDetected == 1 && db.conflicts.count == 1)
+        #expect(db.conflicts[0].entity == .shiftSchedule && db.conflicts[0].conflictKind == .sameRecordRevision)
+        try SelfHostedSyncEngine.resolveConflict(in: &db, conflictId: db.conflicts[0].id, choice: .keepRemote)
+        #expect(db.shiftSchedules.first { $0.id == sched24.id }?.eveningStartMinute == 19 * 60)
+
+        // Fresh-install recovery restores BOTH dec24 (19:00-23:00) and dec25 overnight (20:30-00:30 +1)!
+        var fresh = DatabaseSnapshot()
+        _ = try await engine.synchronize(db: &fresh, deviceId: "iphone-fresh")
+        #expect(fresh.shiftSchedules.count == 2)
+        #expect(fresh.shiftSchedules.first { $0.workDate == dec24 }?.eveningStartMinute == 19 * 60)
+        #expect(fresh.shiftSchedules.first { $0.workDate == dec25 }?.eveningStartMinute == 20 * 60 + 30)
+        #expect(fresh.shiftSchedules.first { $0.workDate == dec25 }?.eveningEndMinute == 24 * 60 + 30)
+        #expect(sched25.crossesMidnight == true)
     }
 
     @Test("Lost HTTP response after server commit & retry produces ZERO duplicate records")

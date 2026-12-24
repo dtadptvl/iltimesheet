@@ -53,6 +53,9 @@ public final class LocalDatabaseStore: Sendable {
             snapshot.payrollRules = [.v1Default]
         }
         if snapshot.schemaVersion < DatabaseSnapshot.currentSchemaVersion {
+            if snapshot.schemaVersion < 4 && !snapshot.shiftSchedules.isEmpty {
+                SelfHostedSyncEngine.enqueueUnsyncedLocalShiftSchedules(in: &snapshot)
+            }
             snapshot.schemaVersion = DatabaseSnapshot.currentSchemaVersion
         }
         return snapshot

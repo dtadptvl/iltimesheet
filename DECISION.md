@@ -145,3 +145,20 @@ This log distinguishes **Owner-Approved Requirements**, **Engineering Decisions*
   - **Visual Design System (`ui-ux-pro-max`)**:
     - Persisted `design-system/il-timesheet/MASTER.md` and `tokens.json` via `ui-ux-pro-max` CLI (`--design-system --density 7 --variance 3 --motion 2 --tokens dtcg`) plus SwiftUI & mobile UX queries; adapted to native iOS Light & Dark Mode in `App/ILTimesheet/DesignSystem/DesignSystem.swift` (primary `#2563EB`/`#3B82F6`, calm slate canvas `#F8FAFC`/`#0B1120`, crisp elevated cards `#FFFFFF`/`#151F32`, SF Pro Dynamic Type + `.monospacedDigit()`, 44pt+ touch targets, semantic status pills, plain Vietnamese copy without internal implementation jargon).
   - Release versioned as **`2.0.0`, Build `8`** in `Config/Default.xcconfig`, retaining bundle ID `com.dtadptvl.iltimesheet` and production API `https://il.esma.eu.org`.
+
+## D019 — Build 9 Shift Schedule Persistence, Future Checkout Guard & Full 4-Hour Overnight Evening Shifts (Owner-Approved + Engineering Decision)
+- **Date**: 2026-12-24
+- **Closes**: All three Build 8 independent review P1 findings (local-only `ShiftScheduleConfig`, future checkout acceptance, and midnight truncation / lost shift classification on overnight evening shifts).
+- **Decision**:
+  - **Durable Synchronized `ShiftScheduleConfig` (Backend Schema v3 + Build 8 Compatibility)**:
+    - Added additive SQLite table `shift_schedules` (`SCHEMA_VERSION = 3`) in `backend/server/src/db.mjs` and full transactional push/pull/conflict/idempotency support in `backend/server/src/sync.mjs`.
+    - Guarded incremental `GET /api/v1/sync/pull` with capability negotiation (`?capabilities=shift_schedules` / `X-IL-Capabilities: shift_schedules`) so un-upgraded Build 8 devices (whose `SyncMutationEntity` enum lacks `shiftSchedule`) never encounter JSON `DecodingError` on delta pulls, while `snapshot.shiftSchedules` on `since=0` is ignored safely by Build 8 and restored by Build 9.
+    - Bumped local `DatabaseSnapshot.currentSchemaVersion` to `4` so `LocalDatabaseStore.load()` automatically enqueues any pre-existing Build 8 device-local `shiftSchedules` for upload on first launch after upgrade.
+  - **Minute-Level Future Checkout Rejection**:
+    - Enforced `AttendanceService.isFutureMinute(_:relativeTo:)` (`Asia/Ho_Chi_Minh`) across `endRealTimeSession`, `bulkCheckOut` (partial-failure safe per worker), `upsertStructuredSession`, `saveDaySessionsFromText`, and `ShiftEngine.checkoutPreview`. Rejected checkouts mutate zero sessions, release zero equipment, and enqueue zero sync mutations.
+    - Updated `DSTimeChoiceControl` (`allowFuture: false`), `ShiftCheckOutSheet`, `BulkShiftCheckOutSheet`, and `EditSingleSessionSheet` to disable unavailable future standard checkout times, clamp custom pickers to `...now`, and explain the restriction in plain Vietnamese.
+  - **Full 4-Hour Overnight Evening Shifts (`Operational Shift Date` vs `Calendar Payroll Date`)**:
+    - Removed `min(1440, ...)` truncation in `ShiftScheduleConfig`, `AttendanceService.setEveningShiftSchedule`, and `EveningShiftConfigSheet` so evening shifts starting after 20:00 keep their full 240-minute standard window (`eveningEndMinute > 1440`, displayed clearly as e.g. `Ca tối · 20h30–00h30 (+1 ngày)`).
+    - Added backward-compatible optional `AttendanceSession.shiftDate: WorkDate?` (`effectiveShiftDate = shiftDate ?? workDate`, stored verbatim in SQLite `payload_json`) and propagated both `shift` and `shiftDate` across every midnight-split segment in `endRealTimeSession` and `upsertStructuredSession`.
+    - `ShiftEngine` and `ReportingEngine` aggregate operational shift participation, duration, adjustments, and elapsed time by `effectiveShiftDate` (1 worker, 240m, 0 break across midnight, 0 net adjustment; never double-counted on next day), while `PayrollEngine` strictly continues computing daily wages and weekly Mon–Sun totals by calendar `workDate` (`210m` day 1 + `30m` day 2).
+  - Release versioned as **`2.0.0`, Build `9`** in `Config/Default.xcconfig`, preserving bundle ID `com.dtadptvl.iltimesheet` and production API `https://il.esma.eu.org`.

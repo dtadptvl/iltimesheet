@@ -2,7 +2,7 @@ import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 export function openDatabase(dbPath) {
   const dir = path.dirname(dbPath);
@@ -58,6 +58,17 @@ function migrate(db) {
       id TEXT PRIMARY KEY,
       effective_from TEXT NOT NULL,
       revision INTEGER NOT NULL,
+      updated_at TEXT NOT NULL,
+      payload_json TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS shift_schedules (
+      id TEXT PRIMARY KEY,
+      work_date TEXT NOT NULL UNIQUE,
+      evening_start_minute INTEGER NOT NULL,
+      evening_end_minute INTEGER NOT NULL,
+      revision INTEGER NOT NULL,
+      deleted_at TEXT,
       updated_at TEXT NOT NULL,
       payload_json TEXT NOT NULL
     );
@@ -250,6 +261,9 @@ function migrate(db) {
 
     CREATE INDEX IF NOT EXISTS idx_change_log_seq
       ON change_log(seq);
+
+    CREATE INDEX IF NOT EXISTS idx_shift_schedules_date
+      ON shift_schedules(work_date);
   `);
 
   db.prepare(`INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)`).run(String(SCHEMA_VERSION));

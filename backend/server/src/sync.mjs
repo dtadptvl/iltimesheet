@@ -7,7 +7,8 @@ const ENTITY_CONFIG = Object.freeze({
   workSite: { table: 'work_sites', payloadField: 'workSite' },
   session: { table: 'attendance_sessions', payloadField: 'session' },
   payment: { table: 'payments', payloadField: 'payment' },
-  payrollRule: { table: 'payroll_rules', payloadField: 'payrollRule' }
+  payrollRule: { table: 'payroll_rules', payloadField: 'payrollRule' },
+  shiftSchedule: { table: 'shift_schedules', payloadField: 'shiftSchedule' }
 });
 
 function wrapPayload(entity, record) {
@@ -98,6 +99,30 @@ function upsertEntityRow(db, entity, record, serverRevision) {
         updated.id,
         String(updated.effectiveFrom || '2020-01-01'),
         serverRevision,
+        updated.updatedAt ?? nowIso,
+        payloadJson
+      );
+      break;
+
+    case 'shiftSchedule':
+      db.prepare(`
+        INSERT INTO shift_schedules (id, work_date, evening_start_minute, evening_end_minute, revision, deleted_at, updated_at, payload_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          work_date = excluded.work_date,
+          evening_start_minute = excluded.evening_start_minute,
+          evening_end_minute = excluded.evening_end_minute,
+          revision = excluded.revision,
+          deleted_at = excluded.deleted_at,
+          updated_at = excluded.updated_at,
+          payload_json = excluded.payload_json
+      `).run(
+        updated.id,
+        String(updated.workDate),
+        Number(updated.eveningStartMinute),
+        Number(updated.eveningEndMinute),
+        serverRevision,
+        updated.deletedAt ?? null,
         updated.updatedAt ?? nowIso,
         payloadJson
       );
@@ -442,6 +467,57 @@ export function applyPushOperations(db, deviceId, operations) {
       }
     }
 
+    if (entity === 'shiftSchedule') {
+      const workDate = typeof record.workDate === 'string' ? record.workDate.trim() : '';
+      const startMin = Number(record.eveningStartMinute);
+      const endMin = Number(record.eveningEndMinute);
+      const validDate = /^\d{4}-\d{2}-\d{2}$/.test(workDate);
+      const validRange =
+        Number.isInteger(startMin) &&
+        Number.isInteger(endMin) &&
+        startMin >= 12 * 60 &&
+        startMin <= 23 * 60 + 45 &&
+        endMin > startMin &&
+        endMin <= startMin + 12 * 60;
+
+      if (!validDate || !validRange) {
+        return {
+          operationId,
+          entity,
+          entityId,
+          status: 'conflict',
+          conflictKind: existing ? 'same_record_revision' : 'rejected_local_creation',
+          conflictingEntityId: existing ? entityId : null,
+          serverRevision: currentRev,
+          conflictingServerRevision: existing ? currentRev : null,
+          seq: null,
+          reason: 'Cấu hình giờ Ca tối không hợp lệ',
+          serverPayload: existing ? wrapPayload('shiftSchedule', JSON.parse(existing.payload_json)) : null
+        };
+      }
+
+      const existingByDate = db.prepare(`
+        SELECT id, revision, payload_json
+        FROM shift_schedules
+        WHERE work_date = ? AND id != ?
+      `).get(workDate, entityId);
+      if (existingByDate) {
+        return {
+          operationId,
+          entity,
+          entityId,
+          status: 'conflict',
+          conflictKind: 'business_rule_cross_record',
+          conflictingEntityId: existingByDate.id,
+          serverRevision: currentRev,
+          conflictingServerRevision: Number(existingByDate.revision),
+          seq: null,
+          reason: `Ngày ${workDate} đã có cấu hình Ca tối khác trên máy chủ`,
+          serverPayload: wrapPayload('shiftSchedule', JSON.parse(existingByDate.payload_json))
+        };
+      }
+    }
+
     if (entity === 'payment' && record.idempotencyKey) {
       const dupPayment = db.prepare(`
         SELECT id, revision, payload_json
@@ -534,8 +610,13 @@ export function applyPushOperations(db, deviceId, operations) {
 /**
  * Returns either a full authoritative snapshot (when `sinceSeq <= 0`, used for fresh installs / reinstall recovery)
  * or incremental committed changes after `sinceSeq`.
+ *
+ * Backward compatibility: Build 8 clients decode `changes[].entity` against a closed 7-case enum
+ * without `shiftSchedule`. When `includeShiftSchedules` is false (default for un-upgraded Build 8 HTTP pulls),
+ * `shiftSchedule` entries are omitted from incremental `changes[]` so Build 8 never fails JSON decoding,
+ * while `snapshot.shiftSchedules` is always included on full snapshot pulls (safely ignored by Build 8).
  */
-export function pullSince(db, sinceSeq) {
+export function pullSince(db, sinceSeq, { includeShiftSchedules = true } = {}) {
   const parsedSince = Number.isFinite(Number(sinceSeq)) ? Math.max(0, Math.floor(Number(sinceSeq))) : 0;
   const latestSeq = getLatestSeq(db);
   const serverTime = new Date().toISOString();
@@ -553,7 +634,8 @@ export function pullSince(db, sinceSeq) {
         sites: readTable('work_sites'),
         sessions: readTable('attendance_sessions'),
         payments: readTable('payments'),
-        payrollRules: readTable('payroll_rules')
+        payrollRules: readTable('payroll_rules'),
+        shiftSchedules: readTable('shift_schedules')
       },
       changes: [],
       latestSeq,
@@ -561,12 +643,19 @@ export function pullSince(db, sinceSeq) {
     };
   }
 
-  const rows = db.prepare(`
-    SELECT seq, entity, entity_id, revision, payload_json
-    FROM change_log
-    WHERE seq > ?
-    ORDER BY seq ASC
-  `).all(parsedSince);
+  const rows = includeShiftSchedules
+    ? db.prepare(`
+        SELECT seq, entity, entity_id, revision, payload_json
+        FROM change_log
+        WHERE seq > ?
+        ORDER BY seq ASC
+      `).all(parsedSince)
+    : db.prepare(`
+        SELECT seq, entity, entity_id, revision, payload_json
+        FROM change_log
+        WHERE seq > ? AND entity != 'shiftSchedule'
+        ORDER BY seq ASC
+      `).all(parsedSince);
 
   const changes = rows.map((row) => ({
     seq: Number(row.seq),

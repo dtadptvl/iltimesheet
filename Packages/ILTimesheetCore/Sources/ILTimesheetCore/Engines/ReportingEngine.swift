@@ -426,7 +426,7 @@ public enum ReportingEngine {
         for shift in WorkShift.allCases {
             let shiftSessions = groupedByShift[shift] ?? []
             let byWorkerDay = Dictionary(grouping: shiftSessions) {
-                ShiftDayWorkerKey(workerId: $0.workerId, workDate: $0.workDate, shift: shift)
+                ShiftDayWorkerKey(workerId: $0.workerId, workDate: $0.effectiveShiftDate, shift: shift)
             }
             var totalCompleted = 0
             var totalNetAdj = 0
@@ -461,7 +461,7 @@ public enum ReportingEngine {
 
         if let unclassified = groupedByShift[nil], !unclassified.isEmpty {
             let byWorkerDay = Dictionary(grouping: unclassified) {
-                ShiftDayWorkerKey(workerId: $0.workerId, workDate: $0.workDate, shift: nil)
+                ShiftDayWorkerKey(workerId: $0.workerId, workDate: $0.effectiveShiftDate, shift: nil)
             }
             let totalCompleted = unclassified.compactMap(\.durationMinutes).reduce(0, +)
             let activeCount = unclassified.filter { $0.state == .active }.count

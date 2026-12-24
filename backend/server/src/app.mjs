@@ -158,7 +158,19 @@ export function buildApp({
     if (!device) return;
 
     const since = request.query?.since ?? 0;
-    return pullSince(db, since);
+    const rawCaps = String(request.query?.capabilities || request.headers['x-il-capabilities'] || '');
+    const capSet = new Set(
+      rawCaps
+        .split(',')
+        .map((c) => c.trim().toLowerCase())
+        .filter(Boolean)
+    );
+    const includeShiftSchedules =
+      capSet.has('shift_schedules') ||
+      String(request.query?.includeShiftSchedules || '').toLowerCase() === '1' ||
+      String(request.query?.includeShiftSchedules || '').toLowerCase() === 'true';
+
+    return pullSince(db, since, { includeShiftSchedules });
   });
 
   // Reject any unexpected routes cleanly (no web admin UI)
