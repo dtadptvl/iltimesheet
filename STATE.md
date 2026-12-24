@@ -3,7 +3,7 @@
 Last updated: 2026-12-24 (Asia/Ho_Chi_Minh)
 
 ## 1. Current Implementation Status
-- **Phase**: M8 — Production Data Import & Worker Name Capitalization UX (**v1.0.0 Build 4**) — Production import completed & verified (with zero PII stored in repo), worker name capitalization UX implemented and unit-tested; pushing Build 4 commit to trigger CI IPA build and Telegram delivery.
+- **Phase**: M8 — Production Data Import & Worker Name Capitalization UX (**v1.0.0 Build 4**) — **COMPLETED, VERIFIED & DELIVERED**.
 - **Completed & Verified in M8**:
   - **Production Attendance Import (Private, Non-Sensitive Summary)**:
     - Pre-import HMAC-SHA256 R2 backup (`20261224T073428Z`) and post-import HMAC-SHA256 R2 backup (`20261224T073625Z`) verified `ok: true`.
@@ -14,15 +14,27 @@ Last updated: 2026-12-24 (Asia/Ho_Chi_Minh)
     - Incremented `CURRENT_PROJECT_VERSION` to `4` in `Config/Default.xcconfig` (`MARKETING_VERSION = 1.0.0`, `com.dtadptvl.iltimesheet`).
 
 ## 2. Repositories, Commits & Build Provenance
-- **Previous Build 3 Baseline**: `dtadptvl/iltimesheet@f839d25` (CI Run `51528524630`, Telegram `message_id: 83`), `dtadptvl/minipc@30ef839`.
-- **Build 4 Release Candidate**: Pushing to `dtadptvl/iltimesheet` (`main`) now.
+- **Application & Backend Repo (`dtadptvl/iltimesheet`, `main`)**:
+  - Build 4 implementation commit (built in CI): `6ac4f38393d3946093ac940521c5fc77a32e9536`
+- **MiniPC Infrastructure Repo (`dtadptvl/minipc`, `main`)**:
+  - Unchanged at verified DR commit: `30ef8398f5bd4a4734336428aeb93ee09d21b519`
+- **GitHub Actions CI Run**: `51538195146` (`macos-15`, **SUCCESS** in 8m53s — 26 Swift Core tests, 5 Node/SQLite integration suites, iOS Simulator build & Light/Dark screenshots, unsigned ARM64 IPA packaging).
+- **Verified Build 4 Unsigned ARM64 IPA**:
+  - Local path: `dist/ILTimesheet-unsigned.ipa`
+  - App name: `IL Timesheet` | Bundle ID: `com.dtadptvl.iltimesheet`
+  - Version / Build: `1.0.0` / **`4`** (`MinimumOSVersion = 17.0`)
+  - Default API URL: `https://il.esma.eu.org`
+  - Architecture: `Mach-O 64-bit executable arm64` (non-fat) | Signing: unsigned (`code object is not signed at all`)
+  - File size: `1,325,160 bytes` (`1.26 MiB`)
+  - SHA-256: `50cc6c66ec1f40829ee70261e5ef4c4437c18688e1b5d9b1d38911142f7c0929`
+- **Telegram Delivery**: **SUCCESS** (`ok: true`, `message_id: 84`, `file_name: ILTimesheet-unsigned.ipa`, `file_size: 1325160`).
 
 ## 3. Actual Test Results
-- `npm test` (`backend/server`, real SQLite): **5/5 integration suites PASS** (`659ms`, including Tests A, B, C, D, direct SQLite FK constraint check, and v1→v2 orphan quarantine migration).
-- `swift test` (`Packages/ILTimesheetCore`): **25/25 tests PASS** (`0.603s`, zero warnings).
-- Real Swift `SelfHostedSyncEngine` ↔ Real Node/Fastify/SQLite HTTP E2E (`liveSQLiteAssignmentIntegrityEndToEnd`): **PASS** (`0.104s`, post-test SQLite assertions: `sessionsCount: 1, assignmentsCount: 1, orphanAssignments: 0, fkCheck: [], integrityCheck: ok`).
-- Live MiniPC deployed container Test A/B + HTTPS (`live:200, ready:200, root:404, unauth_pull:401, monitor:200`) + existing services check: **ALL PASS**.
+- `swift test` (`Packages/ILTimesheetCore`): **26/26 tests PASS** (`0.633s`, zero compiler warnings — including synthetic Vietnamese capitalization, paste, IME safety, intentional edit preservation, and search/duplicate regression tests).
+- `npm test` (`backend/server`, real SQLite): **5/5 integration suites PASS** (`728ms`, 0 vulnerabilities).
+- Production incremental sync + Swift `ILTimesheetCore` decode + payroll reconciliation + unresolved-session edit recalculation: **ALL PASS** (`ALL_SWIFT_PRECONDITIONS_PASSED=true`).
+- Public-repo PII & secret audit: **ZERO_PII_OR_SECRET_MATCHES**.
 
-## 4. Remaining Owner-Only Actions (Unverified)
-- Physical iPhone 16 Pro Max (iOS 27.0) signing/sideloading of `ILTimesheet-unsigned.ipa` (v1.0.0 Build 3), initial device pairing over Wi-Fi/4G/5G without VPN/Tailscale, offline edit + automatic sync recovery check, per-session edit UI check, Keychain persistence across restarts, and native Share Sheet CSV/XLSX export.
-- Optional recommended operational hygiene: copy the recovery passphrase from macOS Keychain (`com.dtadptvl.iltimesheet.dr.passphrase`) into a physical offline backup or password manager so disaster recovery also survives simultaneous loss of both the MiniPC and MacBook Pro.
+## 4. Remaining Owner-Only Physical-Device Checks
+- Open IL Timesheet on your already-paired iPhone and allow normal incremental sync (`seq 6 -> 63`) to pull the 16 workers and 42 sessions without reinstalling or re-pairing, then confirm unresolved `13h` sessions on 24/12/2026 are cleanly editable.
+- Sign and install Build 4 (`ILTimesheet-unsigned.ipa`, Telegram message `#84`) over your existing installation and verify native Vietnamese keyboard auto-capitalization (first character, after each space, Telex/VNI IME typing, pasted lowercase names, and intentional edits) on both worker creation/editing and inline worker creation.
