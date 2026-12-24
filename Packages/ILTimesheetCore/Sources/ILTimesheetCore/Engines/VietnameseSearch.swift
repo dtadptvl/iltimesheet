@@ -1,6 +1,73 @@
 import Foundation
 
 public enum VietnameseSearch {
+    private static let vietnameseLocale = Locale(identifier: "vi_VN")
+
+    /// Capitalizes the first letter of each whitespace-delimited word using the Vietnamese locale,
+    /// preserving all Vietnamese diacritics, internal spacing, punctuation, and subsequent character casing
+    /// (e.g. "nguyễn thị ánh" -> "Nguyễn Thị Ánh", "đặng văn ươm" -> "Đặng Văn Ươm", "Nguyễn Văn AB" -> "Nguyễn Văn AB").
+    public static func capitalizeWorkerNameWords(_ input: String) -> String {
+        var result = ""
+        result.reserveCapacity(input.count)
+        var atWordStart = true
+
+        for ch in input {
+            if ch.isWhitespace {
+                result.append(ch)
+                atWordStart = true
+            } else if atWordStart {
+                if ch.isLetter {
+                    result.append(String(ch).uppercased(with: vietnameseLocale))
+                } else {
+                    result.append(ch)
+                }
+                atWordStart = false
+            } else {
+                result.append(ch)
+            }
+        }
+        return result
+    }
+
+    /// Safely normalizes multi-character pasted lowercase worker names without ever interfering with
+    /// single-keystroke typing, cursor position during mid-string edits, or Vietnamese Telex/VNI IME composition.
+    public static func normalizePastedWorkerName(oldValue: String, newValue: String) -> String {
+        guard newValue.count - oldValue.count >= 2 else {
+            return newValue
+        }
+        if oldValue.isEmpty {
+            return capitalizeWorkerNameWords(newValue)
+        }
+        // Only normalize pasted suffixes appended at the end so mid-string edits never jump the cursor.
+        guard newValue.hasPrefix(oldValue) else {
+            return newValue
+        }
+        let suffix = String(newValue.dropFirst(oldValue.count))
+        let startsAfterSpace = oldValue.last?.isWhitespace ?? true
+        if startsAfterSpace {
+            return oldValue + capitalizeWorkerNameWords(suffix)
+        }
+        // If pasted directly onto an existing word fragment, capitalize only words after any space in the pasted chunk.
+        if let firstSpace = suffix.firstIndex(where: \.isWhitespace) {
+            let head = String(suffix[..<firstSpace])
+            let tail = String(suffix[firstSpace...])
+            return oldValue + head + capitalizeWorkerNameWords(tail)
+        }
+        return newValue
+    }
+
+    /// Trims whitespace and capitalizes all-lowercase names on save while preserving intentional mixed-case
+    /// user corrections (e.g. "McDonald", "de Silva", "Nguyễn Văn AB").
+    public static func normalizeWorkerNameOnSave(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let hasLetters = trimmed.contains(where: \.isLetter)
+        if hasLetters && trimmed == trimmed.lowercased(with: vietnameseLocale) {
+            return capitalizeWorkerNameWords(trimmed)
+        }
+        return trimmed
+    }
+
     /// Folds Vietnamese text to lowercase ASCII-equivalent without diacritics,
     /// explicitly converting đ/Đ -> d and collapsing whitespace.
     public static func fold(_ input: String) -> String {

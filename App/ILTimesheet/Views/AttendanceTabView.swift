@@ -815,6 +815,13 @@ struct AddAttendanceSheet: View {
             if showInlineNewWorker {
                 VStack(spacing: 8) {
                     TextField("Họ và tên", text: $newWorkerName)
+                        .textInputAutocapitalization(.words)
+                        .onChange(of: newWorkerName) { oldValue, newValue in
+                            let normalized = VietnameseSearch.normalizePastedWorkerName(oldValue: oldValue, newValue: newValue)
+                            if normalized != newValue {
+                                newWorkerName = normalized
+                            }
+                        }
                     TextField("Năm sinh (VD: 1977)", text: $newWorkerBirthYear)
                         .keyboardType(.numberPad)
                     Button("Lưu & chọn nhân công này") {

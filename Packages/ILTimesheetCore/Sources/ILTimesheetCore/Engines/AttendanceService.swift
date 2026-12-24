@@ -73,7 +73,7 @@ public enum AttendanceService {
         now: Date = Date(),
         source: RecordSource = .iosApp
     ) throws -> WorkerCreationResult {
-        let trimmed = fullName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = VietnameseSearch.normalizeWorkerNameOnSave(fullName)
         guard !trimmed.isEmpty else {
             throw DomainError.invalidInput("Họ và tên không được để trống.")
         }
@@ -126,7 +126,7 @@ public enum AttendanceService {
         guard let idx = db.workers.firstIndex(where: { $0.id == workerId && !$0.isDeleted }) else {
             throw DomainError.workerNotFound(workerId)
         }
-        let trimmed = fullName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = VietnameseSearch.normalizeWorkerNameOnSave(fullName)
         guard !trimmed.isEmpty else {
             throw DomainError.invalidInput("Họ và tên không được để trống.")
         }

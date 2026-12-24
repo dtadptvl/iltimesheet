@@ -239,18 +239,33 @@ struct WorkerEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     let existing: Worker?
-    @State private var fullName = ""
-    @State private var birthYearText = ""
-    @State private var notes = ""
-    @State private var isActive = true
+    @State private var fullName: String
+    @State private var birthYearText: String
+    @State private var notes: String
+    @State private var isActive: Bool
     @State private var duplicateWarnings: [Worker] = []
     @State private var showDuplicateAlert = false
+
+    init(existing: Worker?) {
+        self.existing = existing
+        _fullName = State(initialValue: existing?.fullName ?? "")
+        _birthYearText = State(initialValue: existing?.birthYear.map(String.init) ?? "")
+        _notes = State(initialValue: existing?.notes ?? "")
+        _isActive = State(initialValue: existing?.isActive ?? true)
+    }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section("Thông tin nhân công") {
                     TextField("Họ và tên", text: $fullName)
+                        .textInputAutocapitalization(.words)
+                        .onChange(of: fullName) { oldValue, newValue in
+                            let normalized = VietnameseSearch.normalizePastedWorkerName(oldValue: oldValue, newValue: newValue)
+                            if normalized != newValue {
+                                fullName = normalized
+                            }
+                        }
                     TextField("Năm sinh (VD: 1966)", text: $birthYearText)
                         .keyboardType(.numberPad)
                     TextField("Ghi chú (tùy chọn)", text: $notes)
@@ -265,14 +280,6 @@ struct WorkerEditorSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Lưu") { save(forceDuplicate: false) }
                         .disabled(fullName.trimmingCharacters(in: .whitespaces).isEmpty)
-                }
-            }
-            .onAppear {
-                if let existing {
-                    fullName = existing.fullName
-                    birthYearText = existing.birthYear.map(String.init) ?? ""
-                    notes = existing.notes
-                    isActive = existing.isActive
                 }
             }
             .alert("Cảnh báo có thể trùng hồ sơ", isPresented: $showDuplicateAlert) {

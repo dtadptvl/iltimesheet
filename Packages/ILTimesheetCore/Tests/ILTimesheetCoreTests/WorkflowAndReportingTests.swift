@@ -496,6 +496,57 @@ struct WorkflowAndReportingTests {
         #expect(elapsed < 5.0)
     }
 
+    @Test("Worker name capitalization handles Vietnamese diacritics, pastes, IME typing safety, intentional edits, and search/duplicates")
+    func workerNameCapitalizationAndVietnameseIMESafety() throws {
+        // 1. Word capitalization preserves full Vietnamese diacritics (synthetic names only)
+        #expect(VietnameseSearch.capitalizeWorkerNameWords("nguyễn thị ánh") == "Nguyễn Thị Ánh")
+        #expect(VietnameseSearch.capitalizeWorkerNameWords("đặng văn ươm") == "Đặng Văn Ươm")
+        #expect(VietnameseSearch.capitalizeWorkerNameWords("trịnh hữu lễ") == "Trịnh Hữu Lễ")
+        #expect(VietnameseSearch.capitalizeWorkerNameWords("nguyễn văn AB") == "Nguyễn Văn AB")
+        #expect(VietnameseSearch.capitalizeWorkerNameWords("McDonald") == "McDonald")
+        #expect(VietnameseSearch.capitalizeWorkerNameWords("võ thị ánh (tổ 2)") == "Võ Thị Ánh (tổ 2)")
+
+        // 2. Pasted lowercase text into empty field or appended at end normalizes cleanly
+        #expect(VietnameseSearch.normalizePastedWorkerName(oldValue: "", newValue: "nguyễn thị ánh") == "Nguyễn Thị Ánh")
+        #expect(VietnameseSearch.normalizePastedWorkerName(oldValue: "Nguyễn ", newValue: "Nguyễn thị ánh") == "Nguyễn Thị Ánh")
+        #expect(VietnameseSearch.normalizePastedWorkerName(oldValue: "đặng ", newValue: "đặng văn ươm") == "đặng Văn Ươm")
+
+        // 3. Single-keystroke typing, Vietnamese IME diacritic composition, and mid-string edits are NEVER disrupted
+        #expect(VietnameseSearch.normalizePastedWorkerName(oldValue: "", newValue: "n") == "n")
+        #expect(VietnameseSearch.normalizePastedWorkerName(oldValue: "Nguyê", newValue: "Nguyễn") == "Nguyễn")
+        #expect(VietnameseSearch.normalizePastedWorkerName(oldValue: "Nguyễn ", newValue: "Nguyễn t") == "Nguyễn t")
+        #expect(VietnameseSearch.normalizePastedWorkerName(oldValue: "Nguyễn Ánh", newValue: "Nguyễn thị Ánh") == "Nguyễn thị Ánh")
+
+        // 4. Save normalization capitalizes all-lowercase names while preserving intentional mixed-case edits
+        #expect(VietnameseSearch.normalizeWorkerNameOnSave("  nguyễn thị ánh  ") == "Nguyễn Thị Ánh")
+        #expect(VietnameseSearch.normalizeWorkerNameOnSave("đặng văn ươm") == "Đặng Văn Ươm")
+        #expect(VietnameseSearch.normalizeWorkerNameOnSave("de Silva") == "de Silva")
+        #expect(VietnameseSearch.normalizeWorkerNameOnSave("Nguyễn văn Ánh") == "Nguyễn văn Ánh")
+        #expect(VietnameseSearch.normalizeWorkerNameOnSave("McDonald") == "McDonald")
+
+        // 5. AttendanceService createWorker/updateWorker + diacritic-insensitive search & duplicate detection
+        var db = DatabaseSnapshot()
+        let created = try AttendanceService.createWorker(in: &db, fullName: "đặng thị ươm", birthYear: 1986)
+        #expect(created.worker.fullName == "Đặng Thị Ươm")
+
+        let searchMatches = VietnameseSearch.searchWorkers(query: "dang thi uom", in: db.workers)
+        #expect(searchMatches.map(\.id) == [created.worker.id])
+
+        let dupCheck = VietnameseSearch.potentialDuplicates(fullName: "đặng thị ươm", birthYear: 1986, in: db.workers)
+        #expect(dupCheck.map(\.id) == [created.worker.id])
+
+        // Intentional mixed-case user correction on update is preserved
+        let edited = try AttendanceService.updateWorker(
+            in: &db,
+            workerId: created.worker.id,
+            fullName: "Đặng thị Ươm",
+            birthYear: 1986,
+            notes: "",
+            isActive: true
+        )
+        #expect(edited.fullName == "Đặng thị Ươm")
+    }
+
     private func makeVNDate(_ y: Int, _ m: Int, _ d: Int, _ h: Int, _ min: Int, _ sec: Int = 0) -> Date {
         var c = DateComponents()
         c.year = y; c.month = m; c.day = d; c.hour = h; c.minute = min; c.second = sec
