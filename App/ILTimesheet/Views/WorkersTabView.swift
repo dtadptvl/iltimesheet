@@ -346,104 +346,10 @@ struct WorkerDetailView: View {
     var body: some View {
         List {
             if let worker {
-                Section("Hồ sơ") {
-                    LabeledContent("Họ và tên", value: worker.fullName)
-                    LabeledContent("Năm sinh", value: worker.birthYear.map(String.init) ?? "Chưa nhập")
-                    if !worker.notes.isEmpty {
-                        LabeledContent("Ghi chú", value: worker.notes)
-                    }
-                    LabeledContent("Trạng thái", value: worker.isActive ? "Đang hoạt động" : "Ngừng hoạt động")
-                }
-
-                Section("Lịch sử chấm công (\(workerSessionsByDate.count) ngày)") {
-                    if workerSessionsByDate.isEmpty {
-                        Text("Chưa có dữ liệu chấm công.")
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(workerSessionsByDate.prefix(30), id: \.date) { item in
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("\(item.date.weekdayVietnamese), \(item.date.displayDDMMYYYY)")
-                                        .font(.subheadline.weight(.semibold))
-                                    Text(SessionTextParser.formatSessions(item.summary.sessions))
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                VStack(alignment: .trailing, spacing: 2) {
-                                    Text(MinuteFormatter.formatDurationCompact(item.summary.totalCompletedMinutes))
-                                        .font(.caption.weight(.medium))
-                                    Text(CurrencyFormatter.formatVND(item.summary.dailyWageVND))
-                                        .font(.subheadline.bold())
-                                        .foregroundStyle(Color.accentColor)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Section("Lịch sử sử dụng máy (\(equipmentHistory.count))") {
-                    if equipmentHistory.isEmpty {
-                        Text("Chưa gán máy.")
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(equipmentHistory.prefix(20)) { a in
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(store.equipment(by: a.equipmentId)?.code ?? "Mã máy")
-                                        .font(.subheadline.weight(.semibold))
-                                    Text("Ngày \(a.workDate.displayDDMMYYYY)")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                if a.isActiveCustody {
-                                    Button("Thu hồi") {
-                                        store.returnEquipment(equipmentId: a.equipmentId)
-                                    }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
-                                } else {
-                                    Text("Đã trả")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Section("Lịch sử trả lương (\(paymentHistory.count))") {
-                    if paymentHistory.isEmpty {
-                        Text("Chưa có bản ghi thanh toán.")
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(paymentHistory.prefix(20)) { p in
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Tuần \(p.weekStart.displayDDMMYYYY)")
-                                        .font(.subheadline.weight(.semibold))
-                                    Text(p.paidAt.formatted(date: .numeric, time: .shortened))
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                    if !p.note.isEmpty {
-                                        Text(p.note).font(.caption2).foregroundStyle(.secondary)
-                                    }
-                                }
-                                Spacer()
-                                VStack(alignment: .trailing) {
-                                    Text(CurrencyFormatter.formatVND(p.amountVND))
-                                        .font(.subheadline.bold())
-                                        .strikethrough(p.isVoided)
-                                        .foregroundStyle(p.isVoided ? .secondary : .green)
-                                    if p.isVoided {
-                                        Text("Đã hủy").font(.caption2).foregroundStyle(.red)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                profileSection(worker)
+                attendanceHistorySection
+                equipmentHistorySection
+                paymentHistorySection
             }
         }
         .navigationTitle(worker?.displayNameWithBirthYear ?? "Nhân công")
@@ -456,6 +362,125 @@ struct WorkerDetailView: View {
             if let worker {
                 WorkerEditorSheet(existing: worker)
                     .environmentObject(store)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func profileSection(_ worker: Worker) -> some View {
+        Section("Hồ sơ") {
+            LabeledContent("Họ và tên", value: worker.fullName)
+            LabeledContent("Năm sinh", value: worker.birthYear.map(String.init) ?? "Chưa nhập")
+            if !worker.notes.isEmpty {
+                LabeledContent("Ghi chú", value: worker.notes)
+            }
+            LabeledContent("Trạng thái", value: worker.isActive ? "Đang hoạt động" : "Ngừng hoạt động")
+        }
+    }
+
+    @ViewBuilder
+    private var attendanceHistorySection: some View {
+        let items = Array(workerSessionsByDate.prefix(30))
+        Section("Lịch sử chấm công (\(workerSessionsByDate.count) ngày)") {
+            if items.isEmpty {
+                Text("Chưa có dữ liệu chấm công.")
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(items, id: \.date) { item in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("\(item.date.weekdayVietnamese), \(item.date.displayDDMMYYYY)")
+                                .font(.subheadline.weight(.semibold))
+                            Text(SessionTextParser.formatSessions(item.summary.sessions))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        VStack(alignment: .trailing, spacing: 2) {
+                            Text(MinuteFormatter.formatDurationCompact(item.summary.totalCompletedMinutes))
+                                .font(.caption.weight(.medium))
+                            Text(CurrencyFormatter.formatVND(item.summary.dailyWageVND))
+                                .font(.subheadline.bold())
+                                .foregroundStyle(Color.accentColor)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var equipmentHistorySection: some View {
+        let items = Array(equipmentHistory.prefix(20))
+        Section("Lịch sử sử dụng máy (\(equipmentHistory.count))") {
+            if items.isEmpty {
+                Text("Chưa gán máy.")
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(items) { a in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(store.equipment(by: a.equipmentId)?.code ?? "Mã máy")
+                                .font(.subheadline.weight(.semibold))
+                            Text("Ngày \(a.workDate.displayDDMMYYYY)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if a.isActiveCustody {
+                            Button("Thu hồi") {
+                                store.returnEquipment(equipmentId: a.equipmentId)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        } else {
+                            Text("Đã trả")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var paymentHistorySection: some View {
+        let items = Array(paymentHistory.prefix(20))
+        Section("Lịch sử trả lương (\(paymentHistory.count))") {
+            if items.isEmpty {
+                Text("Chưa có bản ghi thanh toán.")
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(items) { p in
+                    paymentRow(p)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func paymentRow(_ p: PaymentRecord) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Tuần \(p.weekStart.displayDDMMYYYY)")
+                    .font(.subheadline.weight(.semibold))
+                Text(p.paidAt.formatted(date: .numeric, time: .shortened))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if !p.note.isEmpty {
+                    Text(p.note).font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            Spacer()
+            VStack(alignment: .trailing) {
+                Text(CurrencyFormatter.formatVND(p.amountVND))
+                    .font(.subheadline.bold())
+                    .strikethrough(p.isVoided)
+                    .foregroundStyle(p.isVoided ? .secondary : .green)
+                if p.isVoided {
+                    Text("Đã hủy").font(.caption2).foregroundStyle(.red)
+                }
             }
         }
     }
