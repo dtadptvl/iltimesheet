@@ -547,6 +547,114 @@ struct WorkflowAndReportingTests {
         #expect(edited.fullName == "Đặng thị Ươm")
     }
 
+    @Test("Build 5 active session semantics: start-only becomes active, zero missing-time warning, checkout/bulk-checkout completes without equipment, and historical incomplete preserved")
+    func activeSessionSemanticsAndCheckoutWorkflow() throws {
+        var db = DatabaseSnapshot()
+        let w1 = try AttendanceService.createWorker(in: &db, fullName: "Phạm Thị An", birthYear: 1984).worker
+        let w2 = try AttendanceService.createWorker(in: &db, fullName: "Hoàng Văn Bình", birthYear: 1987).worker
+        let w3 = try AttendanceService.createWorker(in: &db, fullName: "Ngô Thị Cúc", birthYear: 1991).worker
+        let eq1 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL-101")
+
+        let today = WorkDate(year: 2026, month: 12, day: 24)
+        let yesterday = WorkDate(year: 2026, month: 12, day: 23)
+        let nowToday15 = makeVNDate(2026, 12, 24, 15, 0)
+        let nowToday1730 = makeVNDate(2026, 12, 24, 17, 30)
+
+        // 1. "7h30–11h30, 13h" entered on today produces 1 completed + 1 active session
+        let sessionsW1 = try AttendanceService.saveDaySessionsFromText(
+            in: &db,
+            workerId: w1.id,
+            workDate: today,
+            text: "7h30–11h30, 13h",
+            now: nowToday15
+        )
+        #expect(sessionsW1.count == 2)
+        let morning = sessionsW1[0]
+        let afternoon = sessionsW1[1]
+        #expect(morning.state == .completed && morning.startMinute == 450 && morning.endMinute == 690)
+        #expect(afternoon.state == .active && afternoon.startMinute == 780 && afternoon.endMinute == nil)
+        #expect(afternoon.validationIssue == nil)
+
+        // 2. Daily & weekly summary treat worker as active ("Đang làm"), NOT "Thiếu giờ" / error warning
+        let activeSummary = PayrollEngine.dailySummary(workerId: w1.id, date: today, sessions: db.sessions)
+        #expect(activeSummary.status == .active)
+        #expect(activeSummary.hasActiveSession == true)
+        #expect(activeSummary.hasIncompleteSession == false)
+        #expect(activeSummary.warnings.isEmpty)
+        #expect(activeSummary.totalCompletedMinutes == 240)
+        #expect(activeSummary.dailyWageVND == 100_000)
+
+        let weekStart = WorkDate(year: 2026, month: 12, day: 21)
+        let weeklyBeforeCheckout = PayrollEngine.weeklyPayroll(worker: w1, weekStart: weekStart, sessions: db.sessions, payments: [])
+        #expect(weeklyBeforeCheckout.hasActiveSession == true)
+        #expect(weeklyBeforeCheckout.hasIncompleteAttendance == false)
+        #expect(weeklyBeforeCheckout.incompleteWarnings.isEmpty)
+
+        // 3. Checkout completes the existing active session in-place (even with unknown equipmentId == nil)
+        // and recalculates the full day's wage at 30,000 VND/h (4h00 + 4h30 = 8h30 = 510m -> 255,000 VND)
+        let closedW1 = try AttendanceService.endRealTimeSession(in: &db, sessionId: afternoon.id, now: nowToday1730)
+        #expect(closedW1.count == 1)
+        #expect(closedW1[0].id == afternoon.id) // Same session completed, NOT a duplicate session!
+        #expect(closedW1[0].state == .completed && closedW1[0].endMinute == 1050)
+        #expect(db.sessions.filter { !$0.isDeleted && $0.workerId == w1.id && $0.workDate == today }.count == 2)
+        #expect(db.equipmentAssignments.isEmpty) // No fabricated assignment!
+
+        let completedSummary = PayrollEngine.dailySummary(workerId: w1.id, date: today, sessions: db.sessions)
+        #expect(completedSummary.status == .completed)
+        #expect(completedSummary.totalCompletedMinutes == 510)
+        #expect(completedSummary.hourlyRateVND == 30_000)
+        #expect(completedSummary.dailyWageVND == 255_000)
+        // Previously completed morning session remained unchanged
+        #expect(db.sessions.first { $0.id == morning.id }?.endMinute == 690)
+
+        // 4. Bulk checkout completes imported active sessions with unknown equipment AND returns assigned equipment when present
+        _ = try AttendanceService.saveDaySessionsFromText(
+            in: &db, workerId: w2.id, workDate: today, text: "7h30-11h30, 13h", now: nowToday15
+        )
+        let sW3 = try AttendanceService.startRealTimeSession(
+            in: &db, workerId: w3.id, equipmentId: eq1.id, now: makeVNDate(2026, 12, 24, 13, 0)
+        )
+        #expect(!AttendanceService.isEquipmentAvailable(eq1.id, in: db))
+
+        let bulkOut = AttendanceService.bulkCheckOut(in: &db, workerIds: [w2.id, w3.id], now: makeVNDate(2026, 12, 24, 16, 30))
+        #expect(bulkOut.failures.isEmpty)
+        #expect(Set(bulkOut.succeededWorkerIds) == Set([w2.id, w3.id]))
+        #expect(AttendanceService.isEquipmentAvailable(eq1.id, in: db)) // Mandatory return preserved for w3!
+        #expect(db.sessions.first { $0.id == sW3.id }?.state == .completed)
+        #expect(PayrollEngine.dailySummary(workerId: w2.id, date: today, sessions: db.sessions).totalCompletedMinutes == 450)
+
+        // 5. Ordinary new real-time check-in STILL strictly requires equipment
+        #expect(throws: DomainError.equipmentRequired) {
+            try AttendanceService.startRealTimeSession(in: &db, workerId: w1.id, equipmentId: nil, now: nowToday1730)
+        }
+
+        // 6. Historical past-date incomplete entry is NOT automatically reinterpreted as active
+        let pastSessions = try AttendanceService.saveDaySessionsFromText(
+            in: &db,
+            workerId: w1.id,
+            workDate: yesterday,
+            text: "17h",
+            allowIncomplete: true,
+            now: nowToday15
+        )
+        #expect(pastSessions.count == 1)
+        #expect(pastSessions[0].state == .incomplete)
+        let pastSummary = PayrollEngine.dailySummary(workerId: w1.id, date: yesterday, sessions: db.sessions)
+        #expect(pastSummary.status == .incomplete && pastSummary.hasIncompleteSession && !pastSummary.warnings.isEmpty)
+
+        // 7. Overlapping active sessions for the same worker are strictly prohibited
+        #expect(throws: DomainError.self) {
+            try AttendanceService.saveDaySessionsFromText(
+                in: &db, workerId: w2.id, workDate: today, text: "13h, 15h", now: nowToday15
+            )
+        }
+        #expect(throws: DomainError.self) {
+            try AttendanceService.saveDaySessionsFromText(
+                in: &db, workerId: w2.id, workDate: today, text: "7h30-14h, 13h", now: nowToday15
+            )
+        }
+    }
+
     private func makeVNDate(_ y: Int, _ m: Int, _ d: Int, _ h: Int, _ min: Int, _ sec: Int = 0) -> Date {
         var c = DateComponents()
         c.year = y; c.month = m; c.day = d; c.hour = h; c.minute = min; c.second = sec

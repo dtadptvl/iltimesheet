@@ -100,3 +100,14 @@ This log distinguishes **Owner-Approved Requirements**, **Engineering Decisions*
   - Enable native SwiftUI `.textInputAutocapitalization(.words)` on all worker full-name creation and editing `TextField`s (`WorkerEditorSheet` for create/edit and `AddAttendanceSheet` inline worker creation) so iOS activates uppercase input for the first character and after every space without disrupting Vietnamese Telex/VNI IME composition or cursor movement.
   - Complement native capitalization with minimal paste/save helpers in `VietnameseSearch` (`capitalizeWorkerNameWords`, `normalizePastedWorkerName`, `normalizeWorkerNameOnSave`) using `Locale(identifier: "vi_VN")` so pasted lowercase Vietnamese names capitalize cleanly while single-keystroke typing, mid-string edits, and intentional mixed-case user corrections are preserved intact.
   - Increment `CURRENT_PROJECT_VERSION` to `4` in `Config/Default.xcconfig` (`1.0.0`, Build `4`).
+
+## D015 — Active Session Semantics & Local Xcode First Workflow (Owner-Approved)
+- **Date**: 2026-12-24
+- **Summary**:
+  - **Active Session Semantics**: A supplied attendance start time without an end time for a currently working worker (e.g. `7h30–11h30, 13h`) represents an **`.active`** session (`Đang làm`), NOT `.incomplete` (`Thiếu giờ`).
+    - Active workers display green `Đang làm`, actual start time, checkout action (`Trả máy & ra` or `Kết thúc phiên` with optional custom checkout time) instead of `Vào phiên mới`, appear in the `Đang làm` filter and bulk checkout (`Ra hàng loạt`), and never trigger missing-end-time warnings or attendance error counts.
+    - Imported/legacy active sessions with unknown equipment (`equipmentId == nil`) can be completed via single checkout, custom checkout time, or bulk checkout without inventing equipment codes or assignments; unknown equipment remains visible as a separate secondary warning (`Thiếu mã máy`), while ordinary new real-time check-ins still strictly require selecting equipment.
+    - Genuine historical/malformed incomplete records (e.g. past-date missing endpoints, missing start `-18h`, or `.xlsxImport` incomplete rows) remain `.incomplete` and are never automatically reinterpreted as `.active`.
+    - Payroll calculates payable hours from completed sessions only, treats active sessions as provisional (not errors), and recalculates the entire day's wage (including 8h threshold & 5,000 VND upward rounding) upon checkout.
+  - **Local Xcode First (Permanent Toolchain Policy)**: Use the locally installed **Xcode 26.3** (`xcodebuild`, `iphoneos26.2` / `iphonesimulator26.2`) and `scripts/build_unsigned_ipa.sh` (with persistent incremental `build/DerivedData`) as the primary development, Simulator, testing, and unsigned ARM64 IPA packaging toolchain. Retain GitHub Actions as CI and fallback only; never block build delivery on hosted macOS runner queues.
+  - Increment `CURRENT_PROJECT_VERSION` to `5` in `Config/Default.xcconfig` (`1.0.0`, Build `5`).

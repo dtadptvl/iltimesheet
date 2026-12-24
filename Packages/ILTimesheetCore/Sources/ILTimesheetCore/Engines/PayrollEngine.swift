@@ -47,6 +47,7 @@ public struct WeeklyWorkerPayroll: Identifiable, Sendable, Equatable {
     public let totalPaidVND: Int
     public let outstandingVND: Int // totalWageVND - totalPaidVND (negative = overpaid adjustment)
     public let status: WeeklyPaymentStatus
+    public let hasActiveSession: Bool
     public let hasIncompleteAttendance: Bool
     public let incompleteWarnings: [String]
     public let hasPostPaymentAdjustment: Bool
@@ -144,8 +145,8 @@ public enum PayrollEngine {
                     warnings.append(session.validationIssue ?? "Phiên hoàn thành có giờ không hợp lệ")
                 }
             case .active:
+                // Active session represents a worker currently working — NOT an attendance error or missing-time warning.
                 hasActive = true
-                warnings.append("Đang trong phiên làm việc chưa kết thúc")
             case .incomplete:
                 hasIncomplete = true
                 warnings.append(session.validationIssue ?? "Thiếu giờ vào hoặc giờ ra (\(session.formattedRangeVietnamese))")
@@ -249,7 +250,8 @@ public enum PayrollEngine {
         let incompleteWarnings = summaries.flatMap { daySummary in
             daySummary.warnings.map { "\(daySummary.workDate.weekdayVietnamese) (\(daySummary.workDate.displayDDMM)): \($0)" }
         }
-        let hasIncomplete = summaries.contains { $0.hasActiveSession || $0.hasIncompleteSession }
+        let hasActive = summaries.contains { $0.hasActiveSession }
+        let hasIncomplete = summaries.contains { $0.hasIncompleteSession }
 
         let latestPaymentDate = activePayments.map(\.paidAt).max()
         let latestSessionUpdate = workerWeekSessions.map(\.updatedAt).max()
@@ -279,6 +281,7 @@ public enum PayrollEngine {
             totalPaidVND: totalPaidVND,
             outstandingVND: outstandingVND,
             status: status,
+            hasActiveSession: hasActive,
             hasIncompleteAttendance: hasIncomplete,
             incompleteWarnings: incompleteWarnings,
             hasPostPaymentAdjustment: hasPostPaymentAdjustment,

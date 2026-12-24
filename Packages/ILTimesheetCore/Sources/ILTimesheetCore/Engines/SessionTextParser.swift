@@ -5,6 +5,10 @@ public struct ParsedSessionToken: Sendable, Equatable {
     public let endMinute: Int?
     public let crossesMidnight: Bool
     public let isIncomplete: Bool
+    /// True when the token specifies a valid start time with no end time (e.g. "13h", "13h-", "13h-?", "13h-đang làm").
+    public let isStartOnlyOpen: Bool
+    /// True when the token explicitly states active status (e.g. "13h-đang làm").
+    public let isExplicitActive: Bool
     public let rawText: String
     public let validationIssue: String?
 
@@ -13,6 +17,8 @@ public struct ParsedSessionToken: Sendable, Equatable {
         endMinute: Int?,
         crossesMidnight: Bool = false,
         isIncomplete: Bool = false,
+        isStartOnlyOpen: Bool = false,
+        isExplicitActive: Bool = false,
         rawText: String,
         validationIssue: String? = nil
     ) {
@@ -20,6 +26,8 @@ public struct ParsedSessionToken: Sendable, Equatable {
         self.endMinute = endMinute
         self.crossesMidnight = crossesMidnight
         self.isIncomplete = isIncomplete
+        self.isStartOnlyOpen = isStartOnlyOpen
+        self.isExplicitActive = isExplicitActive
         self.rawText = rawText
         self.validationIssue = validationIssue
     }
@@ -192,7 +200,7 @@ public enum SessionTextParser {
             working = String(working.dropLast(2)).trimmingCharacters(in: .whitespaces)
         }
 
-        // Single timestamp without hyphen -> incomplete record (never invent missing end time!)
+        // Single timestamp without hyphen -> valid start-only open session (never invent missing end time!)
         if !working.contains("-") {
             if let singleMinute = parseTimePoint(working, allow24Hour: false) {
                 return ParsedSessionToken(
@@ -200,6 +208,8 @@ public enum SessionTextParser {
                     endMinute: nil,
                     crossesMidnight: false,
                     isIncomplete: true,
+                    isStartOnlyOpen: true,
+                    isExplicitActive: false,
                     rawText: trimmed,
                     validationIssue: "Thiếu giờ kết thúc cho mốc \"\(trimmed)\""
                 )
@@ -231,17 +241,21 @@ public enum SessionTextParser {
 
         let left = sides[0]
         let right = sides[1]
+        let foldedRight = VietnameseSearch.fold(right)
 
-        // Missing check-out: "17h-"
-        if !left.isEmpty && right.isEmpty {
+        // Open / active start-only session: "13h-", "13h-?", "13h-đang làm"
+        if !left.isEmpty && (right.isEmpty || right == "?" || foldedRight == "dang lam") {
             if let startMin = parseTimePoint(left, allow24Hour: false) {
+                let explicitActive = (foldedRight == "dang lam")
                 return ParsedSessionToken(
                     startMinute: startMin,
                     endMinute: nil,
                     crossesMidnight: false,
-                    isIncomplete: true,
+                    isIncomplete: !explicitActive,
+                    isStartOnlyOpen: true,
+                    isExplicitActive: explicitActive,
                     rawText: trimmed,
-                    validationIssue: "Thiếu giờ kết thúc cho \"\(trimmed)\""
+                    validationIssue: explicitActive ? nil : "Thiếu giờ kết thúc cho \"\(trimmed)\""
                 )
             }
         }

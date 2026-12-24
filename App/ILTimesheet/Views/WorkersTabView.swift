@@ -134,10 +134,15 @@ struct WorkersTabView: View {
                                     Text(worker.displayNameWithBirthYear)
                                         .font(.headline)
                                     if let activeSession = store.db.sessions.first(where: { !$0.isDeleted && $0.workerId == worker.id && $0.state == .active }) {
-                                        let eqCode = store.equipment(by: activeSession.equipmentId)?.code ?? "Chưa có mã máy"
-                                        Text("Đang làm · máy \(eqCode)")
-                                            .font(.caption)
-                                            .foregroundStyle(Color.green)
+                                        if let eqCode = store.equipment(by: activeSession.equipmentId)?.code {
+                                            Text("Đang làm · máy \(eqCode)")
+                                                .font(.caption)
+                                                .foregroundStyle(Color.green)
+                                        } else {
+                                            Text("Đang làm · \(activeSession.formattedRangeVietnamese)")
+                                                .font(.caption)
+                                                .foregroundStyle(Color.green)
+                                        }
                                     } else if !worker.notes.isEmpty {
                                         Text(worker.notes)
                                             .font(.caption)

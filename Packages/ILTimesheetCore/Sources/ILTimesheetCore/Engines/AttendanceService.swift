@@ -717,6 +717,7 @@ public enum AttendanceService {
         equipmentId: UUID? = nil,
         siteId: UUID? = nil,
         allowIncomplete: Bool = false,
+        treatStartOnlyAsActive: Bool? = nil,
         now: Date = Date(),
         source: RecordSource = .iosApp
     ) throws -> [AttendanceSession] {
@@ -728,7 +729,17 @@ public enum AttendanceService {
         if !parsed.errors.isEmpty {
             throw DomainError.invalidInput(parsed.errors.joined(separator: "\n"))
         }
-        if !allowIncomplete && parsed.tokens.contains(where: \.isIncomplete) {
+
+        // Deliberately entered start-only sessions for today's active work (or explicitly marked "đang làm")
+        // represent a currently working (.active) session; historical/XLSX imports keep start-only entries .incomplete
+        // unless caller explicitly opts in via `treatStartOnlyAsActive: true`.
+        let activateStartOnly = treatStartOnlyAsActive ?? (source != .xlsxImport && workDate == WorkDate(date: now))
+        let isActiveToken: (ParsedSessionToken) -> Bool = { token in
+            token.isStartOnlyOpen && (token.isExplicitActive || activateStartOnly)
+        }
+
+        let genuineIncompleteTokens = parsed.tokens.filter { $0.isIncomplete && !isActiveToken($0) }
+        if !allowIncomplete && !genuineIncompleteTokens.isEmpty {
             throw DomainError.invalidInput(parsed.warnings.joined(separator: "\n"))
         }
 
@@ -741,6 +752,24 @@ public enum AttendanceService {
                 return (lhs.endMinute ?? Int.max) < (rhs.endMinute ?? Int.max)
             }
         let previousIds = Set(previousSessions.map(\.id))
+
+        // Enforce single active session per worker and non-overlap with completed sessions on the same day
+        let activeTokens = parsed.tokens.filter(isActiveToken)
+        if activeTokens.count > 1 {
+            throw DomainError.activeSessionAlreadyExists(workerName: db.workers[workerIdx].displayNameWithBirthYear)
+        }
+        if let activeToken = activeTokens.first, let activeStart = activeToken.startMinute {
+            if db.sessions.contains(where: { !$0.isDeleted && !previousIds.contains($0.id) && $0.workerId == workerId && $0.state == .active }) {
+                throw DomainError.activeSessionAlreadyExists(workerName: db.workers[workerIdx].displayNameWithBirthYear)
+            }
+            for other in parsed.tokens where !other.isIncomplete && !isActiveToken(other) {
+                guard other.startMinute != nil, let oe = other.endMinute else { continue }
+                let effectiveEnd = other.crossesMidnight ? 1440 : oe
+                if activeStart < effectiveEnd {
+                    throw DomainError.overlappingSession(existingRange: other.rawText)
+                }
+            }
+        }
 
         let distinctExistingEquipment = Set(previousSessions.compactMap(\.equipmentId))
         let distinctExistingSites = Set(previousSessions.compactMap(\.siteId))
@@ -770,11 +799,20 @@ public enum AttendanceService {
             }
         }
 
-        // 3. Pre-validate worker overlaps & historical equipment conflicts BEFORE mutating anything
-        for (idx, token) in parsed.tokens.enumerated() where !token.isIncomplete {
-            guard let s = token.startMinute, let e = token.endMinute else { continue }
-            let day1End = token.crossesMidnight ? 1440 : e
+        // 3. Pre-validate worker overlaps & equipment conflicts BEFORE mutating anything
+        for (idx, token) in parsed.tokens.enumerated() {
             let tokenEqId = resolvedTokenMetadata[idx].equipmentId
+            if isActiveToken(token) {
+                if let eqId = tokenEqId,
+                   let holderSession = db.sessions.first(where: { !$0.isDeleted && !previousIds.contains($0.id) && $0.state == .active && $0.equipmentId == eqId }) {
+                    let code = db.equipment.first(where: { $0.id == eqId })?.code ?? "?"
+                    let holder = db.workers.first(where: { $0.id == holderSession.workerId })?.displayNameWithBirthYear ?? "Nhân công khác"
+                    throw DomainError.equipmentOccupied(equipmentCode: code, holderName: holder)
+                }
+                continue
+            }
+            guard !token.isIncomplete, let s = token.startMinute, let e = token.endMinute else { continue }
+            let day1End = token.crossesMidnight ? 1440 : e
 
             if let eqId = tokenEqId {
                 for other in db.sessions where !other.isDeleted && !previousIds.contains(other.id) && other.workDate == workDate && other.equipmentId == eqId {
@@ -814,11 +852,12 @@ public enum AttendanceService {
                 guard let existing = meta.matchedExisting,
                       let dbIdx = db.sessions.firstIndex(where: { $0.id == existing.id }) else { continue }
 
-                let targetState: SessionState = token.isIncomplete ? .incomplete : .completed
+                let targetIsActive = isActiveToken(token)
+                let targetState: SessionState = targetIsActive ? .active : (token.isIncomplete ? .incomplete : .completed)
                 let targetStart = token.startMinute
-                let targetEnd = token.isIncomplete ? token.endMinute : token.endMinute
-                let targetRaw = token.isIncomplete ? token.rawText : nil
-                let targetIssue = token.isIncomplete ? token.validationIssue : nil
+                let targetEnd = targetIsActive ? nil : token.endMinute
+                let targetRaw = (targetState == .incomplete) ? token.rawText : nil
+                let targetIssue = (targetState == .incomplete) ? token.validationIssue : nil
 
                 let unchanged = existing.state == targetState &&
                     existing.startMinute == targetStart &&
@@ -833,7 +872,7 @@ public enum AttendanceService {
                     continue
                 }
 
-                if existing.state == .active {
+                if existing.state == .active && (targetState != .active || existing.equipmentId != meta.equipmentId) {
                     returnEquipmentForSession(
                         in: &db,
                         sessionId: existing.id,
@@ -858,7 +897,11 @@ public enum AttendanceService {
                 resulting.append(updated)
 
                 recordMutation(in: &db, entity: .session, entityId: updated.id, baseRevision: existing.revision, now: now, workDate: workDate, workerId: workerId)
-                syncHistoricalEquipmentAssignment(in: &db, for: updated, now: now, source: source)
+                if updated.state == .active {
+                    ensureActiveEquipmentAssignment(in: &db, for: updated, now: now)
+                } else {
+                    syncHistoricalEquipmentAssignment(in: &db, for: updated, now: now, source: source)
+                }
             }
 
             db.workers[workerIdx].lastUsedAt = now
@@ -902,7 +945,25 @@ public enum AttendanceService {
 
         var created: [AttendanceSession] = []
         for token in parsed.tokens {
-            if token.isIncomplete {
+            if isActiveToken(token), let s = token.startMinute {
+                let active = AttendanceSession(
+                    workerId: workerId,
+                    workDate: workDate,
+                    startMinute: s,
+                    endMinute: nil,
+                    state: .active,
+                    equipmentId: equipmentId,
+                    siteId: siteId,
+                    source: source,
+                    createdAt: now,
+                    updatedAt: now,
+                    revision: 1
+                )
+                db.sessions.append(active)
+                created.append(active)
+                recordMutation(in: &db, entity: .session, entityId: active.id, baseRevision: 0, now: now, workDate: workDate, workerId: workerId)
+                ensureActiveEquipmentAssignment(in: &db, for: active, now: now)
+            } else if token.isIncomplete {
                 let inc = AttendanceSession(
                     workerId: workerId,
                     workDate: workDate,
@@ -1510,6 +1571,41 @@ public enum AttendanceService {
                 }
             }
         }
+    }
+
+    /// Ensures an active `EquipmentAssignment` exists when an active session has a known equipment code.
+    /// Never invents an assignment when `session.equipmentId == nil`.
+    private static func ensureActiveEquipmentAssignment(
+        in db: inout DatabaseSnapshot,
+        for session: AttendanceSession,
+        now: Date
+    ) {
+        guard session.state == .active, !session.isDeleted, let eqId = session.equipmentId else {
+            return
+        }
+        if db.equipmentAssignments.contains(where: { $0.sessionId == session.id && $0.isActiveCustody && $0.equipmentId == eqId }) {
+            return
+        }
+        let startTime: Date
+        if let startMin = session.startMinute {
+            startTime = session.workDate.toStartOfDayDate().addingTimeInterval(TimeInterval(startMin * 60))
+        } else {
+            startTime = now
+        }
+        let created = EquipmentAssignment(
+            equipmentId: eqId,
+            workerId: session.workerId,
+            workDate: session.workDate,
+            sessionId: session.id,
+            assignedAt: startTime,
+            returnedAt: nil,
+            siteId: session.siteId,
+            notes: session.notes,
+            updatedAt: now,
+            revision: 1
+        )
+        db.equipmentAssignments.append(created)
+        recordMutation(in: &db, entity: .equipmentAssignment, entityId: created.id, baseRevision: 0, now: now, workDate: session.workDate, workerId: session.workerId)
     }
 
     /// Keeps the historical `EquipmentAssignment` row linked strictly to `session.id` consistent

@@ -2,14 +2,25 @@
 set -euo pipefail
 
 # Reproducible unsigned ARM64 .ipa builder for IL Timesheet.
+# Local Xcode First (Xcode 26.3+): uses persistent DerivedData for fast incremental builds by default.
+# Pass `--clean` to force a full clean build.
 # Builds for generic iOS device (iphoneos / arm64) with CODE_SIGNING_ALLOWED=NO,
 # packages Payload/ILTimesheet.app into dist/ILTimesheet-unsigned.ipa,
-# and verifies Info.plist metadata, ARM64 architecture, and unsigned state.
+# and verifies Info.plist metadata, ARM64 architecture, unsigned state, and SHA-256.
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-BUILD_DIR="$ROOT_DIR/build/ios-release"
+DERIVED_DATA_PATH="${DERIVED_DATA_PATH:-$ROOT_DIR/build/DerivedData}"
+STAGE_DIR="$ROOT_DIR/build/ipa-stage"
 DIST_DIR="$ROOT_DIR/dist"
 IPA_PATH="$DIST_DIR/ILTimesheet-unsigned.ipa"
+
+CLEAN_BUILD=0
+for arg in "$@"; do
+  case "$arg" in
+    --clean) CLEAN_BUILD=1 ;;
+    *) echo "Unknown argument: $arg" >&2; exit 2 ;;
+  esac
+done
 
 if ! command -v xcodebuild >/dev/null 2>&1; then
   echo "ERROR: xcodebuild not found. Install Xcode 26.3 (or 16.4) and run xcode-select." >&2
@@ -19,12 +30,31 @@ fi
 echo "==> Toolchain:"
 xcodebuild -version
 
-echo "==> Regenerating Xcode project..."
+echo "==> Ensuring Xcode project is up to date..."
+PBX_PATH="$ROOT_DIR/ILTimesheet.xcodeproj/project.pbxproj"
+PBX_TMP="$(mktemp)"
+if [[ -f "$PBX_PATH" ]]; then
+  cp "$PBX_PATH" "$PBX_TMP"
+fi
 python3 "$ROOT_DIR/scripts/generate_xcodeproj.py"
+if [[ -f "$PBX_TMP" ]] && cmp -s "$PBX_PATH" "$PBX_TMP"; then
+  # Restore previous mtime when project file is byte-identical to preserve incremental build cache
+  cp -p "$PBX_TMP" "$PBX_PATH"
+fi
+rm -f "$PBX_TMP"
 
-echo "==> Cleaning previous build output..."
-rm -rf "$BUILD_DIR" "$IPA_PATH"
-mkdir -p "$BUILD_DIR" "$DIST_DIR"
+mkdir -p "$DERIVED_DATA_PATH" "$STAGE_DIR" "$DIST_DIR"
+rm -rf "$STAGE_DIR/Payload" "$IPA_PATH"
+
+XCODE_ACTIONS=(build)
+if [[ "$CLEAN_BUILD" -eq 1 ]]; then
+  echo "==> Clean build requested; clearing DerivedData at $DERIVED_DATA_PATH..."
+  rm -rf "$DERIVED_DATA_PATH"
+  mkdir -p "$DERIVED_DATA_PATH"
+  XCODE_ACTIONS=(clean build)
+else
+  echo "==> Incremental build using persistent DerivedData: $DERIVED_DATA_PATH"
+fi
 
 echo "==> Building Release ARM64 app (CODE_SIGNING_ALLOWED=NO)..."
 xcodebuild \
@@ -33,41 +63,45 @@ xcodebuild \
   -configuration Release \
   -sdk iphoneos \
   -destination "generic/platform=iOS" \
-  -derivedDataPath "$BUILD_DIR/DerivedData" \
+  -derivedDataPath "$DERIVED_DATA_PATH" \
   ARCHS=arm64 \
   ONLY_ACTIVE_ARCH=NO \
   CODE_SIGN_IDENTITY="" \
   CODE_SIGNING_REQUIRED=NO \
   CODE_SIGNING_ALLOWED=NO \
   AD_HOC_CODE_SIGNING_ALLOWED=NO \
-  clean build
+  "${XCODE_ACTIONS[@]}"
 
-APP_PATH="$BUILD_DIR/DerivedData/Build/Products/Release-iphoneos/ILTimesheet.app"
+APP_PATH="$DERIVED_DATA_PATH/Build/Products/Release-iphoneos/ILTimesheet.app"
 if [[ ! -d "$APP_PATH" ]]; then
   echo "ERROR: Built app not found at $APP_PATH" >&2
   exit 1
 fi
 
-# Strip any accidental signature artifacts to guarantee clean unsigned IPA
-rm -rf "$APP_PATH/_CodeSignature" "$APP_PATH/embedded.mobileprovision"
-
 echo "==> Packaging unsigned IPA..."
-PAYLOAD_DIR="$BUILD_DIR/Payload"
-rm -rf "$PAYLOAD_DIR"
+PAYLOAD_DIR="$STAGE_DIR/Payload"
 mkdir -p "$PAYLOAD_DIR"
 cp -R "$APP_PATH" "$PAYLOAD_DIR/ILTimesheet.app"
 
-(cd "$BUILD_DIR" && zip -qry "$IPA_PATH" Payload)
+# Strip any accidental signature artifacts in staged copy to guarantee clean unsigned IPA
+rm -rf "$PAYLOAD_DIR/ILTimesheet.app/_CodeSignature" "$PAYLOAD_DIR/ILTimesheet.app/embedded.mobileprovision"
 
-echo "==> Verifying IPA contents, Info.plist, architecture, and signing state..."
+(cd "$STAGE_DIR" && zip -qry "$IPA_PATH" Payload)
+
+echo "==> Verifying IPA contents, Info.plist, architecture, unsigned state, and SHA-256..."
 ls -lh "$IPA_PATH"
+stat -f "%z bytes" "$IPA_PATH" 2>/dev/null || wc -c "$IPA_PATH"
+shasum -a 256 "$IPA_PATH"
+
 PLIST="$PAYLOAD_DIR/ILTimesheet.app/Info.plist"
 BINARY="$PAYLOAD_DIR/ILTimesheet.app/ILTimesheet"
 
-echo "CFBundleDisplayName: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$PLIST")"
-echo "CFBundleIdentifier:  $(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$PLIST")"
+echo "CFBundleDisplayName:        $(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$PLIST")"
+echo "CFBundleIdentifier:         $(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$PLIST")"
 echo "CFBundleShortVersionString: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$PLIST")"
-echo "CFBundleVersion:     $(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$PLIST")"
+echo "CFBundleVersion:            $(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$PLIST")"
+echo "ILServerBaseURL:            $(/usr/libexec/PlistBuddy -c 'Print :ILServerBaseURL' "$PLIST")"
+echo "MinimumOSVersion:           $(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$PLIST")"
 echo "Binary architecture:"
 file "$BINARY"
 lipo -info "$BINARY"

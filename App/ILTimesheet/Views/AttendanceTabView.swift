@@ -14,6 +14,7 @@ struct AttendanceTabView: View {
     @State private var editingWorker: Worker? = nil
     @State private var quickStartWorker: Worker? = nil
     @State private var endSessionTarget: AttendanceSession? = nil
+    @State private var customCheckoutTarget: AttendanceSession? = nil
     @State private var showDatePickerSheet = false
 
     enum AttendanceStatusFilter: String, CaseIterable, Identifiable {
@@ -120,6 +121,12 @@ struct AttendanceTabView: View {
                 QuickStartSessionSheet(worker: worker, defaultSiteId: selectedSiteId)
                     .environmentObject(store)
             }
+            .sheet(item: $customCheckoutTarget) { session in
+                if let worker = store.worker(by: session.workerId) {
+                    EditSingleSessionSheet(worker: worker, session: session) {}
+                        .environmentObject(store)
+                }
+            }
             .sheet(isPresented: $showDatePickerSheet) {
                 NavigationStack {
                     DatePicker(
@@ -143,7 +150,7 @@ struct AttendanceTabView: View {
                 .presentationDetents([.medium, .large])
             }
             .confirmationDialog(
-                "Kết thúc phiên & trả mã máy?",
+                endSessionTarget?.equipmentId != nil ? "Kết thúc phiên & trả mã máy?" : "Kết thúc phiên làm việc?",
                 isPresented: Binding(
                     get: { endSessionTarget != nil },
                     set: { if !$0 { endSessionTarget = nil } }
@@ -152,14 +159,23 @@ struct AttendanceTabView: View {
             ) {
                 if let target = endSessionTarget {
                     let eqCode = store.equipment(by: target.equipmentId)?.code
-                    Button(eqCode.map { "Kết thúc & trả máy \($0)" } ?? "Kết thúc & trả máy", role: .destructive) {
+                    Button(eqCode.map { "Kết thúc & trả máy \($0) ngay" } ?? "Kết thúc ngay (giờ hiện tại)", role: .destructive) {
                         _ = store.endSession(sessionId: target.id)
                         endSessionTarget = nil
+                    }
+                    Button("Chọn giờ ra cụ thể...") {
+                        let sessionToEdit = target
+                        endSessionTarget = nil
+                        customCheckoutTarget = sessionToEdit
                     }
                     Button("Hủy", role: .cancel) { endSessionTarget = nil }
                 }
             } message: {
-                Text("Giờ kết thúc sẽ được ghi nhận ngay và mã máy sẽ lập tức sẵn sàng để giao cho nhân công khác.")
+                if endSessionTarget?.equipmentId != nil {
+                    Text("Giờ kết thúc sẽ được ghi nhận ngay và mã máy sẽ lập tức sẵn sàng để giao cho nhân công khác.")
+                } else {
+                    Text("Giờ kết thúc sẽ được ghi nhận ngay cho phiên đang làm. Bạn cũng có thể chọn giờ ra cụ thể hoặc bổ sung mã máy sau.")
+                }
             }
         }
     }
@@ -454,7 +470,7 @@ private struct DailyWorkerRow: View {
                     Button {
                         onEndActive(active)
                     } label: {
-                        Label("Trả máy & ra", systemImage: "stop.circle.fill")
+                        Label(active.equipmentId != nil ? "Trả máy & ra" : "Kết thúc phiên", systemImage: "stop.circle.fill")
                             .font(.caption.weight(.semibold))
                     }
                     .buttonStyle(.borderedProminent)
@@ -1252,9 +1268,17 @@ struct EditSingleSessionSheet: View {
             .onAppear {
                 let base = session.workDate.toStartOfDayDate()
                 let sMin = session.startMinute ?? 7 * 60
-                let eMin = session.endMinute ?? min(sMin + 60, 23 * 60 + 59)
+                let defaultEndMin: Int
+                if let existingEnd = session.endMinute {
+                    defaultEndMin = existingEnd
+                } else if session.state == .active && session.workDate == .today() {
+                    let nowMin = MinuteFormatter.minuteOfDay(from: Date())
+                    defaultEndMin = nowMin > sMin ? nowMin : min(sMin + 60, 23 * 60 + 59)
+                } else {
+                    defaultEndMin = min(sMin + 60, 23 * 60 + 59)
+                }
                 startDate = base.addingTimeInterval(TimeInterval(sMin * 60))
-                endDate = base.addingTimeInterval(TimeInterval(min(eMin, 23 * 60 + 59) * 60))
+                endDate = base.addingTimeInterval(TimeInterval(min(defaultEndMin, 23 * 60 + 59) * 60))
                 crossesMidnight = false
                 equipmentId = session.equipmentId
                 siteId = session.siteId
@@ -1437,6 +1461,10 @@ struct BulkCheckOutSheet: View {
                                         .foregroundStyle(Color.primary)
                                     if let code = store.equipment(by: item.session.equipmentId)?.code {
                                         Text("Trả máy \(code) · \(item.session.formattedRangeVietnamese)")
+                                            .font(.caption)
+                                            .foregroundStyle(Color.secondary)
+                                    } else {
+                                        Text("\(item.session.formattedRangeVietnamese) · Chưa gắn mã máy")
                                             .font(.caption)
                                             .foregroundStyle(Color.secondary)
                                     }

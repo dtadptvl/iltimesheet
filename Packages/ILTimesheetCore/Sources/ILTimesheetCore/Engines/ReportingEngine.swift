@@ -182,12 +182,11 @@ public enum ReportingEngine {
                 )
                 let siteMinutes = siteSessions.compactMap(\.durationMinutes).reduce(0, +)
                 let allocatedWage = siteAllocation[filterSite] ?? 0
-                let siteHasIncomplete = siteSessions.contains { $0.state == .incomplete || $0.state == .active }
+                let siteHasIncomplete = siteSessions.contains { $0.state == .incomplete }
                 let siteWarnings = siteSessions.compactMap { s -> String? in
                     switch s.state {
-                    case .active: return "Đang làm chưa kết thúc"
+                    case .active, .completed: return nil
                     case .incomplete: return s.validationIssue ?? "Thiếu mốc giờ (\(s.formattedRangeVietnamese))"
-                    case .completed: return nil
                     }
                 }
 
@@ -220,7 +219,7 @@ public enum ReportingEngine {
                     workDate: key.workDate,
                     minutes: fullDaySummary.totalCompletedMinutes,
                     payrollVND: fullDaySummary.dailyWageVND,
-                    hasIncomplete: fullDaySummary.hasActiveSession || fullDaySummary.hasIncompleteSession,
+                    hasIncomplete: fullDaySummary.hasIncompleteSession,
                     warnings: fullDaySummary.warnings,
                     equipmentIds: Set(daySessions.compactMap(\.equipmentId)),
                     siteIds: Set(daySessions.compactMap(\.siteId))

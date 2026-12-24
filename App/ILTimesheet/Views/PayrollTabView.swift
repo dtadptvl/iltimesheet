@@ -268,6 +268,11 @@ private struct WeeklyPayrollRow: View {
                 }
             }
 
+            if payroll.hasActiveSession {
+                Label("Đang có phiên làm việc (lương tạm tính)", systemImage: "clock.fill")
+                    .font(.caption)
+                    .foregroundStyle(.green)
+            }
             if payroll.hasIncompleteAttendance {
                 Label("Có ngày chấm công thiếu giờ", systemImage: "exclamationmark.triangle.fill")
                     .font(.caption)
@@ -512,6 +517,9 @@ struct BulkPaySheet: View {
                                     .foregroundStyle(selectedIds.contains(p.worker.id) ? Color.accentColor : Color.secondary)
                                 VStack(alignment: .leading) {
                                     Text(p.worker.displayNameWithBirthYear).foregroundStyle(.primary)
+                                    if p.hasActiveSession {
+                                        Text("Đang làm việc (lương tạm tính)").font(.caption).foregroundStyle(.green)
+                                    }
                                     if p.hasIncompleteAttendance {
                                         Text("Cảnh báo: có ngày thiếu giờ").font(.caption).foregroundStyle(.orange)
                                     }
