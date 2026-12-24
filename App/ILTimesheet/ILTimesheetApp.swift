@@ -12,7 +12,7 @@ struct ILTimesheetApp: App {
                 .tint(Color("AccentColor"))
                 .onChange(of: scenePhase) { _, newPhase in
                     if newPhase == .active {
-                        store.triggerAutoSyncIfEligible()
+                        store.scheduleAutoSync(immediate: true)
                     }
                 }
         }

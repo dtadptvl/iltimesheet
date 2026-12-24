@@ -22,8 +22,8 @@ final class SelfHostedAuthManager: ObservableObject, BearerTokenProvider {
         }
     }
 
-    private static let keychainService = "com.dtadptvl.iltimesheet.selfhosted"
-    private static let keychainAccount = "device_bearer_token"
+    private nonisolated static let keychainService = "com.dtadptvl.iltimesheet.selfhosted"
+    private nonisolated static let keychainAccount = "device_bearer_token"
     private static let serverURLKey = "il_timesheet_server_base_url"
     private static let deviceIdKey = "il_timesheet_device_id"
     private static let deviceNameKey = "il_timesheet_device_name"
