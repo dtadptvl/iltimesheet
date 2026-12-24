@@ -3,7 +3,7 @@
 Last updated: 2026-12-24 (Asia/Ho_Chi_Minh)
 
 ## 1. Current Implementation Status
-- **Phase**: M10 — Attendance Input UX & Integrity Repairs (**v1.0.0 Build 6**) — **COMPLETED, BUILT LOCALLY WITH XCODE 26.3 & READY FOR TELEGRAM DELIVERY**.
+- **Phase**: M10 — Attendance Input UX & Integrity Repairs (**v1.0.0 Build 6**) — **COMPLETED, BUILT LOCALLY WITH XCODE 26.3 & DELIVERED VIA TELEGRAM**.
 - **Completed & Verified in M10**:
   - **P1-1 Closure (Parser/Formatter Round-Trip)**:
     - Added canonical multi-line editable attendance formatting (`SessionTextParser.formatSessionsForEditing`, `13h-` for active sessions, `7h30-11h30\n13h-`), read-only display (`13h – Đang làm`), and preserved `13h-?` as explicit `.incomplete`.
@@ -21,7 +21,7 @@ Last updated: 2026-12-24 (Asia/Ho_Chi_Minh)
 ## 2. Repositories, Commits & Build Provenance
 - **Application & Backend Repo (`dtadptvl/iltimesheet`, `main`)**:
   - Previous Build 5 commit: `4faafe0ffe5ef1170540b4adb439e205d96b966a`
-  - Build 6 commit: *(pushed in M10 release commit)*
+  - Build 6 implementation commit: `830283ef36f6f64d360d45f796d1bb05358d0ee4`
 - **Local Xcode 26.3 Build 6 Unsigned ARM64 IPA**:
   - Local path: `dist/ILTimesheet-unsigned.ipa`
   - Toolchain: `Xcode 26.3 (17C529)`, `iphoneos26.2` SDK, persistent incremental `build/DerivedData` (`scripts/build_unsigned_ipa.sh`)
@@ -31,6 +31,7 @@ Last updated: 2026-12-24 (Asia/Ho_Chi_Minh)
   - Architecture: `Mach-O 64-bit executable arm64` (non-fat) | Signing: unsigned (`code object is not signed at all`)
   - File size: `1,467,341 bytes` (`1.40 MiB`)
   - SHA-256: `fe00233073e8ca5c0a068797133b2f5c272ef2f170c9b98ace19b64f9f9cd227`
+- **Telegram Delivery**: **SUCCESS** (`ok: true`, `message_id: 86`, `file_name: ILTimesheet-unsigned.ipa`, `file_size: 1467341`).
 - **Production Backend (`https://il.esma.eu.org`)**: Verified healthy (`{"ok":true,"db":"ok","service":"il-timesheet","version":"1.0.0","schemaVersion":2}`); production data and paired device credentials untouched.
 - **MiniPC Infrastructure Repo (`dtadptvl/minipc`, `main`)**: Unchanged at `30ef8398f5bd4a4734336428aeb93ee09d21b519`.
 
