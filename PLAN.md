@@ -28,4 +28,4 @@ Migrate IL Timesheet V1 from Google Sheets to a self-hosted **MiniPC Docker + SQ
 - **M2 — Self-Hosted MiniPC Backend (`backend/server/`)**: **Completed & Verified** (3/3 Node/Fastify + SQLite integration suites passing with 0 vulnerabilities).
 - **M3 — Native SwiftUI App Updates (`App/ILTimesheet/`)**: **Completed & Verified** (zero Google OAuth/Sheets or break-retention references remaining; `ILTimesheet.xcodeproj` regenerated and linted).
 - **M4 — MiniPC Production Deployment, Cloudflare Tunnel, R2 Encrypted Backups & Live Verification**: **Completed & Verified** (9/9 live HTTPS E2E checks against `https://il.esma.eu.org`, live hourly encrypted R2 backup & isolated R2 restore verified, clean production DB initialized, Server Monitor collector updated, pre/post regression checks green across all existing services).
-- **M5 — Git Push Both Repos, Final CI ARM64 IPA Build & Telegram Delivery**: **In Progress**.
+- **M5 — Git Push Both Repos, Final CI ARM64 IPA Build & Telegram Delivery**: **Completed & Verified** (`dtadptvl/minipc@4b3584f`, `dtadptvl/iltimesheet@209aa23`, CI Run `51511922680` SUCCESS, Telegram `message_id: 81`).
