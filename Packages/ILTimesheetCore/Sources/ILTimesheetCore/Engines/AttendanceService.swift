@@ -375,6 +375,7 @@ public enum AttendanceService {
         workerId: UUID,
         equipmentId: UUID?,
         siteId: UUID? = nil,
+        shift: WorkShift? = nil,
         notes: String = "",
         startTime: Date? = nil,
         now: Date = Date(),
@@ -446,6 +447,7 @@ public enum AttendanceService {
             startMinute: startMinute,
             endMinute: nil,
             state: .active,
+            shift: shift,
             equipmentId: eqId,
             siteId: siteId,
             source: source,
@@ -476,6 +478,7 @@ public enum AttendanceService {
 
         recordMutation(in: &db, entity: .session, entityId: session.id, baseRevision: 0, now: now, workDate: workDate, workerId: workerId)
         recordMutation(in: &db, entity: .equipmentAssignment, entityId: assignment.id, baseRevision: 0, now: now, workDate: workDate, workerId: workerId)
+        let shiftTag = shift.map { " · \($0.displayNameVietnamese)" } ?? ""
         recordAudit(
             in: &db,
             entityType: "session",
@@ -483,20 +486,21 @@ public enum AttendanceService {
             action: "check_in",
             now: now,
             source: source,
-            summary: "Bắt đầu làm \(worker.displayNameWithBirthYear) · máy \(eq.code) lúc \(MinuteFormatter.formatClockVietnamese(startMinute))",
+            summary: "Vào ca \(worker.displayNameWithBirthYear)\(shiftTag) · máy \(eq.code) lúc \(MinuteFormatter.formatClockVietnamese(startMinute))",
             before: Optional<AttendanceSession>.none,
             after: session
         )
         return session
     }
 
-    /// Ends an active session using `now` and **ALWAYS returns the assigned equipment immediately**
+    /// Ends an active session using `endTime ?? now` and **ALWAYS returns the assigned equipment immediately**
     /// so another worker can receive that equipment right away.
     /// If the session crosses midnight in `Asia/Ho_Chi_Minh`, automatically splits at `24:00` into linked day-bounded sessions.
     @discardableResult
     public static func endRealTimeSession(
         in db: inout DatabaseSnapshot,
         sessionId: UUID,
+        endTime: Date? = nil,
         now: Date = Date(),
         source: RecordSource = .iosApp
     ) throws -> [AttendanceSession] {
@@ -509,8 +513,9 @@ public enum AttendanceService {
             throw DomainError.invalidInput("Phiên đang hoạt động thiếu giờ bắt đầu.")
         }
 
-        let endDate = WorkDate(date: now)
-        let endMinute = MinuteFormatter.minuteOfDay(from: now)
+        let effectiveEnd = endTime ?? now
+        let endDate = WorkDate(date: effectiveEnd)
+        let endMinute = MinuteFormatter.minuteOfDay(from: effectiveEnd)
 
         var resultingSessions: [AttendanceSession] = []
 
@@ -647,7 +652,8 @@ public enum AttendanceService {
         return resultingSessions
     }
 
-    /// Bulk check-in with explicit per-worker equipment assignments.
+    /// Bulk check-in with explicit per-worker equipment assignments, optional shared shift,
+    /// shared check-in time, and per-worker time overrides (`startTimeByWorker`).
     /// Prevents missing equipment and duplicate equipment assignments across workers.
     /// Reports every partial failure explicitly in `BulkOperationResult`.
     public static func bulkCheckIn(
@@ -655,7 +661,9 @@ public enum AttendanceService {
         workerIds: [UUID],
         equipmentByWorker: [UUID: UUID],
         siteId: UUID? = nil,
+        shift: WorkShift? = nil,
         startTime: Date? = nil,
+        startTimeByWorker: [UUID: Date] = [:],
         now: Date = Date(),
         source: RecordSource = .iosApp
     ) -> BulkOperationResult {
@@ -667,12 +675,14 @@ public enum AttendanceService {
                 guard let eqId = equipmentByWorker[workerId] else {
                     throw DomainError.equipmentRequired
                 }
+                let workerStart = startTimeByWorker[workerId] ?? startTime
                 _ = try startRealTimeSession(
                     in: &db,
                     workerId: workerId,
                     equipmentId: eqId,
                     siteId: siteId,
-                    startTime: startTime,
+                    shift: shift,
+                    startTime: workerStart,
                     now: now,
                     source: source
                 )
@@ -684,10 +694,15 @@ public enum AttendanceService {
         return BulkOperationResult(succeededWorkerIds: succeeded, failures: failures)
     }
 
-    /// Bulk check-out: ends each selected worker's active session AND returns its assigned equipment immediately.
+    /// Bulk check-out: ends each selected worker's active session (optionally scoped to a shift),
+    /// supporting a shared checkout time plus individual per-worker time overrides,
+    /// AND returns each worker's assigned equipment immediately.
     public static func bulkCheckOut(
         in db: inout DatabaseSnapshot,
         workerIds: [UUID],
+        shift: WorkShift? = nil,
+        endTime: Date? = nil,
+        endTimeByWorker: [UUID: Date] = [:],
         now: Date = Date(),
         source: RecordSource = .iosApp
     ) -> BulkOperationResult {
@@ -695,14 +710,22 @@ public enum AttendanceService {
         var failures: [(UUID, String)] = []
 
         for workerId in workerIds {
-            guard let activeSession = db.sessions.first(where: { !$0.isDeleted && $0.workerId == workerId && $0.state == .active }) else {
+            guard let activeSession = db.sessions.first(where: { session in
+                guard !session.isDeleted && session.workerId == workerId && session.state == .active else { return false }
+                if let shift {
+                    return ShiftEngine.resolvedShift(for: session, schedules: db.shiftSchedules) == shift
+                }
+                return true
+            }) else {
                 failures.append((workerId, DomainError.noActiveSessionToClose.localizedDescription))
                 continue
             }
             do {
+                let workerEnd = endTimeByWorker[workerId] ?? endTime
                 _ = try endRealTimeSession(
                     in: &db,
                     sessionId: activeSession.id,
+                    endTime: workerEnd,
                     now: now,
                     source: source
                 )
@@ -712,6 +735,73 @@ public enum AttendanceService {
             }
         }
         return BulkOperationResult(succeededWorkerIds: succeeded, failures: failures)
+    }
+
+    // MARK: - Evening Shift Schedule Configuration (Per-Date, Non-Retroactive)
+
+    /// Persists the shared Evening Shift (`Ca tối`) schedule for `workDate`.
+    /// Automatically suggests an end time 4 hours later if `endMinute` is omitted.
+    /// Does not modify any historical attendance sessions or payroll.
+    @discardableResult
+    public static func setEveningShiftSchedule(
+        in db: inout DatabaseSnapshot,
+        workDate: WorkDate,
+        startMinute: Int,
+        endMinute: Int? = nil,
+        now: Date = Date(),
+        source: RecordSource = .iosApp
+    ) throws -> ShiftScheduleConfig {
+        guard (12 * 60...23 * 60 + 45).contains(startMinute) else {
+            throw DomainError.invalidInput("Giờ bắt đầu ca tối phải trong khoảng 12:00 đến 23:45.")
+        }
+        let suggestedEnd = min(1440, startMinute + 240)
+        let resolvedEnd = endMinute ?? suggestedEnd
+        guard resolvedEnd > startMinute && resolvedEnd <= 1440 else {
+            throw DomainError.invalidInput("Giờ kết thúc ca tối phải sau giờ bắt đầu và không vượt quá 24:00.")
+        }
+
+        if let idx = db.shiftSchedules.firstIndex(where: { $0.workDate == workDate }) {
+            let before = db.shiftSchedules[idx]
+            var updated = before
+            updated.eveningStartMinute = startMinute
+            updated.eveningEndMinute = resolvedEnd
+            updated.updatedAt = now
+            updated.revision += 1
+            db.shiftSchedules[idx] = updated
+            recordAudit(
+                in: &db,
+                entityType: "shift_schedule",
+                entityId: workDate.isoString,
+                action: "update",
+                now: now,
+                source: source,
+                summary: "Cấu hình Ca tối ngày \(workDate.displayDDMMYYYY): \(MinuteFormatter.formatClockColon(startMinute))–\(MinuteFormatter.formatClockColon(resolvedEnd))",
+                before: before,
+                after: updated
+            )
+            return updated
+        } else {
+            let created = ShiftScheduleConfig(
+                workDate: workDate,
+                eveningStartMinute: startMinute,
+                eveningEndMinute: resolvedEnd,
+                updatedAt: now,
+                revision: 1
+            )
+            db.shiftSchedules.append(created)
+            recordAudit(
+                in: &db,
+                entityType: "shift_schedule",
+                entityId: workDate.isoString,
+                action: "create",
+                now: now,
+                source: source,
+                summary: "Cấu hình Ca tối ngày \(workDate.displayDDMMYYYY): \(MinuteFormatter.formatClockColon(startMinute))–\(MinuteFormatter.formatClockColon(resolvedEnd))",
+                before: Optional<ShiftScheduleConfig>.none,
+                after: created
+            )
+            return created
+        }
     }
 
     // MARK: - Manual Attendance (Text & Structured)
@@ -760,13 +850,15 @@ public enum AttendanceService {
         let activateStartOnly = treatStartOnlyAsActive ?? (source != .xlsxImport && workDate == WorkDate(date: now))
 
         // Include nil as a distinct value so a mix of known and unknown equipment/sites is treated as heterogeneous.
-        // Distinct per-session notes also require preserving session identity.
+        // Distinct per-session notes and shifts also require preserving session identity.
         let distinctExistingEquipment = Set(previousSessions.map(\.equipmentId))
         let distinctExistingSites = Set(previousSessions.map(\.siteId))
         let distinctExistingNotes = Set(previousSessions.map(\.notes))
+        let distinctExistingShifts = Set(previousSessions.map { ShiftEngine.resolvedShift(for: $0, schedules: db.shiftSchedules) })
         let hasHeterogeneousMetadata = distinctExistingEquipment.count > 1
             || distinctExistingSites.count > 1
             || distinctExistingNotes.count > 1
+            || distinctExistingShifts.count > 1
 
         // 1. Refuse ambiguous text edits when the day has heterogeneous metadata AND session count changes
         if hasHeterogeneousMetadata && !parsed.tokens.isEmpty && parsed.tokens.count != previousSessions.count {
@@ -1129,6 +1221,8 @@ public enum AttendanceService {
         startMinute: Int,
         endMinute: Int?,
         crossesMidnight: Bool = false,
+        shift: WorkShift? = nil,
+        updateShift: Bool = false,
         equipmentId: UUID? = nil,
         siteId: UUID? = nil,
         notes: String = "",
@@ -1203,10 +1297,12 @@ public enum AttendanceService {
 
             if let sessionId, let idx = db.sessions.firstIndex(where: { $0.id == sessionId && !$0.isDeleted }) {
                 let before = db.sessions[idx]
+                let targetShift: WorkShift? = updateShift ? shift : (shift ?? before.shift)
                 let unchanged = before.workDate == workDate &&
                     before.startMinute == startMinute &&
                     before.endMinute == nil &&
                     before.state == .active &&
+                    before.shift == targetShift &&
                     before.equipmentId == equipmentId &&
                     before.siteId == siteId &&
                     before.notes == notes
@@ -1219,6 +1315,7 @@ public enum AttendanceService {
                 updated.startMinute = startMinute
                 updated.endMinute = nil
                 updated.state = .active
+                updated.shift = targetShift
                 updated.equipmentId = equipmentId
                 updated.siteId = siteId
                 updated.rawInputText = nil
@@ -1250,6 +1347,7 @@ public enum AttendanceService {
                     startMinute: startMinute,
                     endMinute: nil,
                     state: .active,
+                    shift: shift,
                     equipmentId: equipmentId,
                     siteId: siteId,
                     source: source,
@@ -1354,12 +1452,14 @@ public enum AttendanceService {
 
         if let sessionId, let idx = db.sessions.firstIndex(where: { $0.id == sessionId && !$0.isDeleted }) {
             let before = db.sessions[idx]
+            let targetShift: WorkShift? = updateShift ? shift : (shift ?? before.shift)
 
             var updated = before
             updated.workDate = workDate
             updated.startMinute = startMinute
             updated.endMinute = effectiveDay1End
             updated.state = .completed
+            updated.shift = targetShift
             updated.equipmentId = equipmentId
             updated.siteId = siteId
             updated.rawInputText = nil
@@ -1381,6 +1481,7 @@ public enum AttendanceService {
                     startMinute: 0,
                     endMinute: resolvedEndMinute,
                     state: .completed,
+                    shift: targetShift,
                     equipmentId: equipmentId,
                     siteId: siteId,
                     splitGroupId: groupId,
@@ -1414,6 +1515,7 @@ public enum AttendanceService {
                 startMinute: startMinute,
                 endMinute: effectiveDay1End,
                 state: .completed,
+                shift: shift,
                 equipmentId: equipmentId,
                 siteId: siteId,
                 splitGroupId: groupId,

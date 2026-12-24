@@ -11,7 +11,6 @@ struct ReportsTabView: View {
     @State private var customEnd: WorkDate = WorkDate.today()
     @State private var filterWorkerId: UUID? = nil
     @State private var filterSiteId: UUID? = nil
-
     @State private var shareItems: [Any]? = nil
 
     private var query: ReportQuery {
@@ -50,195 +49,33 @@ struct ReportsTabView: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                // Period Selector & Filters
-                Section("Kỳ báo cáo & Bộ lọc") {
-                    Picker("Loại báo cáo", selection: $periodKind) {
-                        ForEach(ReportPeriodKind.allCases, id: \.self) { kind in
-                            Text(kind.displayNameVietnamese).tag(kind)
-                        }
-                    }
-                    .pickerStyle(.segmented)
+            ScrollView {
+                LazyVStack(spacing: DSSpacing.md) {
+                    periodAndFilterCard
+                    headlineKPIGrid
+                    shiftComparisonCard
 
-                    if periodKind == .custom {
-                        DatePicker(
-                            "Từ ngày",
-                            selection: Binding(
-                                get: { customStart.toStartOfDayDate() },
-                                set: { customStart = WorkDate(date: $0) }
-                            ),
-                            displayedComponents: .date
+                    if !report.incompleteWarnings.isEmpty {
+                        DSBanner(
+                            icon: "exclamationmark.triangle.fill",
+                            title: "Có \(report.incompleteWarnings.count) cảnh báo thiếu giờ / mã máy",
+                            message: report.incompleteWarnings.prefix(3).map { "\($0.workerDisplayName) (\($0.workDate.displayDDMM)): \($0.message)" }.joined(separator: "\n"),
+                            tone: .warning
                         )
-                        DatePicker(
-                            "Đến ngày",
-                            selection: Binding(
-                                get: { customEnd.toStartOfDayDate() },
-                                set: { customEnd = WorkDate(date: $0) }
-                            ),
-                            displayedComponents: .date
-                        )
-                    } else {
-                        HStack {
-                            Button { shiftPeriod(-1) } label: {
-                                Image(systemName: "chevron.left.circle.fill").font(.title3)
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(Color.accentColor)
-
-                            Spacer()
-                            Text(periodTitle).font(.headline)
-                            Spacer()
-
-                            Button { shiftPeriod(1) } label: {
-                                Image(systemName: "chevron.right.circle.fill").font(.title3)
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(Color.accentColor)
-                        }
                     }
 
-                    Picker("Nhân công", selection: $filterWorkerId) {
-                        Text("Tất cả nhân công").tag(UUID?.none)
-                        ForEach(VietnameseSearch.searchWorkers(query: "", in: store.db.workers, includeInactive: true)) { w in
-                            Text(w.displayNameWithBirthYear).tag(UUID?.some(w.id))
-                        }
+                    if !report.timeSeries.isEmpty {
+                        timeSeriesCard
                     }
 
-                    Picker("Công trình", selection: $filterSiteId) {
-                        Text("Tất cả công trình").tag(UUID?.none)
-                        ForEach(VietnameseSearch.searchSites(query: "", in: store.db.sites)) { s in
-                            Text(s.name).tag(UUID?.some(s.id))
-                        }
-                    }
-
-                    if report.isSiteAllocated {
-                        Text("Lưu ý: Mốc 8h/ngày vẫn được tính trên tổng giờ cả ngày của nhân công trước khi phân bổ lương theo công trình.")
-                            .font(.caption)
-                            .foregroundStyle(Color.secondary)
-                    }
+                    workerBreakdownSection
+                    exportSection
                 }
-
-                // Headline KPIs
-                Section("Tổng quan (\(query.startDate.displayDDMM) – \(query.endDate.displayDDMMYYYY))") {
-                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
-                        ReportKPICard(title: "Nhân công", value: "\(report.uniqueWorkerCount)", subtitle: "\(report.attendanceDayCount) ngày công", color: .blue)
-                        ReportKPICard(title: "Tổng giờ làm", value: MinuteFormatter.formatDurationCompact(report.totalMinutes), subtitle: report.isReconciled ? "Đã đối chiếu khớp" : "Cần kiểm tra", color: .primary)
-                        ReportKPICard(title: "Tổng lương", value: CurrencyFormatter.formatVND(report.totalPayrollVND), subtitle: "Chi phí kỳ này", color: .accentColor)
-                        ReportKPICard(title: "Còn phải trả", value: CurrencyFormatter.formatVND(report.outstandingVND), subtitle: "Đã trả: \(CurrencyFormatter.formatVND(report.totalPaidVND))", color: report.outstandingVND > 0 ? .orange : .green)
-                    }
-                    .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
-                }
-
-                // Incomplete Attendance Warnings
-                if !report.incompleteWarnings.isEmpty {
-                    Section("Cảnh báo thiếu giờ / mã máy (\(report.incompleteWarnings.count))") {
-                        ForEach(report.incompleteWarnings.prefix(15)) { w in
-                            HStack(alignment: .top, spacing: 8) {
-                                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.orange)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("\(w.workerDisplayName) · \(w.workDate.displayDDMMYYYY)")
-                                        .font(.subheadline.weight(.semibold))
-                                    Text(w.message)
-                                        .font(.caption)
-                                        .foregroundStyle(Color.secondary)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Time-Series Breakdown
-                if !report.timeSeries.isEmpty {
-                    Section("Biểu đồ theo thời gian") {
-                        let maxPayroll = max(1, report.timeSeries.map(\.totalPayrollVND).max() ?? 1)
-                        ForEach(report.timeSeries) { bucket in
-                            if bucket.totalPayrollVND > 0 || report.timeSeries.count <= 12 {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    HStack {
-                                        Text(bucket.label).font(.caption.weight(.semibold))
-                                        Spacer()
-                                        Text("\(MinuteFormatter.formatDurationCompact(bucket.totalMinutes)) · \(CurrencyFormatter.formatVND(bucket.totalPayrollVND))")
-                                            .font(.caption)
-                                            .foregroundStyle(Color.secondary)
-                                    }
-                                    GeometryReader { geo in
-                                        let ratio = CGFloat(bucket.totalPayrollVND) / CGFloat(maxPayroll)
-                                        RoundedRectangle(cornerRadius: 4)
-                                            .fill(Color.accentColor.opacity(0.85))
-                                            .frame(width: max(bucket.totalPayrollVND > 0 ? 4 : 0, geo.size.width * ratio), height: 8)
-                                    }
-                                    .frame(height: 8)
-                                }
-                                .padding(.vertical, 2)
-                            }
-                        }
-                    }
-                }
-
-                // Worker Breakdown
-                Section("Chi tiết theo nhân công (\(report.workerRows.count))") {
-                    if report.workerRows.isEmpty {
-                        Text("Không có dữ liệu trong khoảng thời gian này.")
-                            .foregroundStyle(Color.secondary)
-                    } else {
-                        ForEach(report.workerRows) { row in
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(row.worker.displayNameWithBirthYear)
-                                        .font(.subheadline.weight(.semibold))
-                                    Text("\(row.attendanceDayCount) ngày · \(MinuteFormatter.formatDurationCompact(row.totalMinutes))")
-                                        .font(.caption)
-                                        .foregroundStyle(Color.secondary)
-                                    if !row.equipmentCodes.isEmpty {
-                                        Text("Máy: \(row.equipmentCodes.joined(separator: ", "))")
-                                            .font(.caption2)
-                                            .foregroundStyle(Color.blue)
-                                    }
-                                    if !row.siteNames.isEmpty {
-                                        Text(row.siteNames.joined(separator: ", "))
-                                            .font(.caption2)
-                                            .foregroundStyle(Color.secondary)
-                                    }
-                                }
-                                Spacer()
-                                VStack(alignment: .trailing, spacing: 2) {
-                                    Text(CurrencyFormatter.formatVND(row.totalPayrollVND))
-                                        .font(.subheadline.bold())
-                                        .foregroundStyle(Color.accentColor)
-                                    if row.outstandingVND > 0 {
-                                        Text("Nợ: \(CurrencyFormatter.formatVND(row.outstandingVND))")
-                                            .font(.caption2)
-                                            .foregroundStyle(Color.orange)
-                                    } else {
-                                        Text("Đã đủ")
-                                            .font(.caption2)
-                                            .foregroundStyle(Color.green)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Export & Share Section (Excel & CSV via iOS Share Sheet — openable in Google Sheets / Excel)
-                Section("Xuất & Chia sẻ báo cáo") {
-                    Button {
-                        exportXLSX()
-                    } label: {
-                        Label("Xuất tệp Excel (.xlsx)", systemImage: "tablecells")
-                    }
-
-                    Button {
-                        exportCSV()
-                    } label: {
-                        Label("Xuất tệp CSV (.csv)", systemImage: "doc.text")
-                    }
-
-                    Text("Tệp Excel/CSV xuất ra có thể chia sẻ trực tiếp qua Zalo, Telegram, Mail hoặc mở bằng Google Sheets.")
-                        .font(.caption2)
-                        .foregroundStyle(Color.secondary)
-                }
+                .padding(.horizontal, DSSpacing.lg)
+                .padding(.top, DSSpacing.sm)
+                .padding(.bottom, DSSpacing.xl)
             }
+            .background(DSColor.canvas)
             .navigationTitle("Báo cáo")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -252,6 +89,393 @@ struct ReportsTabView: View {
                 if let shareItems {
                     ShareSheet(items: shareItems)
                 }
+            }
+        }
+    }
+
+    // MARK: - Period & Filter Card
+
+    private var periodAndFilterCard: some View {
+        DSCard(padding: DSSpacing.md) {
+            VStack(spacing: DSSpacing.md) {
+                HStack(spacing: 4) {
+                    ForEach(ReportPeriodKind.allCases, id: \.self) { kind in
+                        let isSelected = periodKind == kind
+                        Button {
+                            DSHaptics.selection()
+                            periodKind = kind
+                        } label: {
+                            Text(kind.displayNameVietnamese)
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                                .foregroundStyle(isSelected ? .white : DSColor.inkPrimary)
+                                .frame(maxWidth: .infinity)
+                                .frame(minHeight: 38)
+                                .background(isSelected ? DSColor.primary : Color.clear, in: RoundedRectangle(cornerRadius: 9))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(4)
+                .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 12))
+
+                if periodKind == .custom {
+                    VStack(spacing: DSSpacing.sm) {
+                        DatePicker(
+                            "Từ ngày",
+                            selection: Binding(
+                                get: { customStart.toStartOfDayDate() },
+                                set: { customStart = WorkDate(date: $0) }
+                            ),
+                            displayedComponents: .date
+                        )
+                        .environment(\.locale, Locale(identifier: "vi_VN"))
+                        DatePicker(
+                            "Đến ngày",
+                            selection: Binding(
+                                get: { customEnd.toStartOfDayDate() },
+                                set: { customEnd = WorkDate(date: $0) }
+                            ),
+                            displayedComponents: .date
+                        )
+                        .environment(\.locale, Locale(identifier: "vi_VN"))
+                    }
+                } else {
+                    HStack {
+                        Button {
+                            DSHaptics.selection()
+                            shiftPeriod(-1)
+                        } label: {
+                            Image(systemName: "chevron.left")
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(DSColor.primaryText)
+                                .frame(width: 38, height: 38)
+                                .background(DSColor.primarySoft, in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Kỳ trước")
+
+                        Spacer()
+                        Text(periodTitle)
+                            .font(.headline)
+                            .foregroundStyle(DSColor.inkPrimary)
+                        Spacer()
+
+                        Button {
+                            DSHaptics.selection()
+                            shiftPeriod(1)
+                        } label: {
+                            Image(systemName: "chevron.right")
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(DSColor.primaryText)
+                                .frame(width: 38, height: 38)
+                                .background(DSColor.primarySoft, in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Kỳ sau")
+                    }
+                }
+
+                HStack(spacing: DSSpacing.sm) {
+                    Menu {
+                        Button("Tất cả nhân công") { filterWorkerId = nil }
+                        ForEach(VietnameseSearch.searchWorkers(query: "", in: store.db.workers, includeInactive: true)) { w in
+                            Button(w.displayNameWithBirthYear) { filterWorkerId = w.id }
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "person.2")
+                            Text(filterWorkerId.flatMap { store.worker(by: $0)?.fullName } ?? "Tất cả nhân công")
+                                .lineLimit(1)
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(filterWorkerId != nil ? DSColor.primaryText : DSColor.inkPrimary)
+                        .frame(maxWidth: .infinity)
+                        .frame(minHeight: 38)
+                        .padding(.horizontal, 10)
+                        .background(filterWorkerId != nil ? DSColor.primarySoft : DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 9))
+                    }
+
+                    Menu {
+                        Button("Tất cả công trình") { filterSiteId = nil }
+                        ForEach(VietnameseSearch.searchSites(query: "", in: store.db.sites)) { s in
+                            Button(s.name) { filterSiteId = s.id }
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "building.2")
+                            Text(store.site(by: filterSiteId)?.name ?? "Tất cả công trình")
+                                .lineLimit(1)
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(filterSiteId != nil ? DSColor.primaryText : DSColor.inkPrimary)
+                        .frame(maxWidth: .infinity)
+                        .frame(minHeight: 38)
+                        .padding(.horizontal, 10)
+                        .background(filterSiteId != nil ? DSColor.primarySoft : DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 9))
+                    }
+                }
+
+                if report.isSiteAllocated {
+                    Text("Lưu ý: Mốc 8h/ngày vẫn được tính trên tổng giờ cả ngày trước khi phân bổ lương theo công trình.")
+                        .font(.caption2)
+                        .foregroundStyle(DSColor.inkSecondary)
+                }
+            }
+        }
+    }
+
+    // MARK: - Headline KPI Grid
+
+    private var headlineKPIGrid: some View {
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: DSSpacing.sm), GridItem(.flexible(), spacing: DSSpacing.sm)], spacing: DSSpacing.sm) {
+            DSCard(padding: DSSpacing.md) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Nhân công tham gia")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(DSColor.inkSecondary)
+                    Text("\(report.uniqueWorkerCount)")
+                        .font(.title2.bold().monospacedDigit())
+                        .foregroundStyle(DSColor.primaryText)
+                    Text("\(report.attendanceDayCount) ngày công")
+                        .font(.caption2)
+                        .foregroundStyle(DSColor.inkMuted)
+                }
+            }
+
+            DSCard(padding: DSSpacing.md) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Tổng giờ hoàn tất")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(DSColor.inkSecondary)
+                    Text(MinuteFormatter.formatDurationCompact(report.totalMinutes))
+                        .font(.title2.bold().monospacedDigit())
+                        .foregroundStyle(DSColor.inkPrimary)
+                    Text(report.isReconciled ? "Đã đối chiếu khớp" : "Cần kiểm tra")
+                        .font(.caption2)
+                        .foregroundStyle(report.isReconciled ? DSColor.success : DSColor.warning)
+                }
+            }
+
+            DSCard(padding: DSSpacing.md) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Tổng chi phí lương")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(DSColor.inkSecondary)
+                    Text(CurrencyFormatter.formatVND(report.totalPayrollVND))
+                        .font(.headline.bold().monospacedDigit())
+                        .foregroundStyle(DSColor.primaryText)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                    Text("Kỳ báo cáo đã chọn")
+                        .font(.caption2)
+                        .foregroundStyle(DSColor.inkMuted)
+                }
+            }
+
+            DSCard(padding: DSSpacing.md) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Còn phải trả")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(DSColor.inkSecondary)
+                    Text(CurrencyFormatter.formatVND(report.outstandingVND))
+                        .font(.headline.bold().monospacedDigit())
+                        .foregroundStyle(report.outstandingVND > 0 ? DSColor.warning : DSColor.success)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                    Text("Đã trả: \(CurrencyFormatter.formatVND(report.totalPaidVND))")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(DSColor.inkMuted)
+                        .lineLimit(1)
+                }
+            }
+        }
+    }
+
+    // MARK: - Shift Participation & Adjustment Comparison
+
+    private var shiftComparisonCard: some View {
+        DSCard(padding: DSSpacing.md) {
+            VStack(alignment: .leading, spacing: DSSpacing.md) {
+                HStack {
+                    Text("So sánh theo ca làm việc")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(DSColor.inkPrimary)
+                    Spacer()
+                    Text("Chuẩn 4h/ca")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(DSColor.inkMuted)
+                }
+
+                VStack(spacing: DSSpacing.sm) {
+                    ForEach(report.shiftBreakdown) { row in
+                        HStack(spacing: DSSpacing.sm) {
+                            HStack(spacing: 6) {
+                                Image(systemName: row.shift?.symbolName ?? "questionmark.circle")
+                                    .font(.caption.weight(.bold))
+                                    .foregroundStyle(row.shift == .evening ? DSColor.evening : (row.shift == nil ? DSColor.warning : DSColor.primaryText))
+                                    .frame(width: 18)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(row.label)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(DSColor.inkPrimary)
+                                    Text("\(row.participatingCount) lượt ca · \(row.uniqueWorkerCount) người")
+                                        .font(.caption2)
+                                        .foregroundStyle(DSColor.inkSecondary)
+                                }
+                            }
+                            Spacer()
+                            VStack(alignment: .trailing, spacing: 1) {
+                                Text(MinuteFormatter.formatDurationCompact(row.totalCompletedMinutes))
+                                    .font(.subheadline.bold().monospacedDigit())
+                                    .foregroundStyle(DSColor.inkPrimary)
+                                if row.shift != nil && row.totalCompletedMinutes > 0 {
+                                    Text("Chênh chuẩn: \(ShiftEngine.formatSignedMinutes(row.totalNetAdjustmentMinutes))")
+                                        .font(.caption2.weight(.semibold).monospacedDigit())
+                                        .foregroundStyle(row.totalNetAdjustmentMinutes < 0 ? DSColor.warning : (row.totalNetAdjustmentMinutes > 0 ? DSColor.success : DSColor.inkMuted))
+                                } else if row.activeSessionCount > 0 {
+                                    Text("\(row.activeSessionCount) đang làm (chưa chốt)")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(DSColor.success)
+                                }
+                            }
+                        }
+                        .padding(.horizontal, DSSpacing.sm)
+                        .padding(.vertical, 8)
+                        .background(DSColor.surfaceMuted.opacity(0.65), in: RoundedRectangle(cornerRadius: 10))
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Time Series Card
+
+    private var timeSeriesCard: some View {
+        let maxPayroll = max(1, report.timeSeries.map(\.totalPayrollVND).max() ?? 1)
+        return DSCard(padding: DSSpacing.md) {
+            VStack(alignment: .leading, spacing: DSSpacing.sm) {
+                Text("Chi phí & giờ làm theo thời gian")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(DSColor.inkPrimary)
+
+                ForEach(report.timeSeries) { bucket in
+                    if bucket.totalPayrollVND > 0 || report.timeSeries.count <= 12 {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text(bucket.label)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(DSColor.inkPrimary)
+                                Spacer()
+                                Text("\(MinuteFormatter.formatDurationCompact(bucket.totalMinutes)) · \(CurrencyFormatter.formatVND(bucket.totalPayrollVND))")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(DSColor.inkSecondary)
+                            }
+                            GeometryReader { geo in
+                                let ratio = CGFloat(bucket.totalPayrollVND) / CGFloat(maxPayroll)
+                                ZStack(alignment: .leading) {
+                                    Capsule().fill(DSColor.surfaceMuted)
+                                    Capsule()
+                                        .fill(DSColor.primary)
+                                        .frame(width: max(bucket.totalPayrollVND > 0 ? 6 : 0, geo.size.width * ratio))
+                                }
+                            }
+                            .frame(height: 7)
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Worker Breakdown
+
+    @ViewBuilder
+    private var workerBreakdownSection: some View {
+        DSSectionHeader(title: "Chi tiết theo nhân công", trailingText: "\(report.workerRows.count) người")
+        if report.workerRows.isEmpty {
+            DSEmptyState(
+                icon: "chart.bar.doc.horizontal",
+                title: "Chưa có dữ liệu kỳ này",
+                message: "Thay đổi kỳ báo cáo hoặc bộ lọc để xem dữ liệu chấm công và chi phí lương."
+            )
+        } else {
+            ForEach(report.workerRows) { row in
+                DSCard(padding: DSSpacing.md) {
+                    HStack(alignment: .top) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(row.worker.displayNameWithBirthYear)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(DSColor.inkPrimary)
+                            Text("\(row.attendanceDayCount) ngày · \(MinuteFormatter.formatDurationCompact(row.totalMinutes))")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(DSColor.inkSecondary)
+                            if !row.equipmentCodes.isEmpty {
+                                Text("Máy: \(row.equipmentCodes.joined(separator: ", "))")
+                                    .font(.caption2)
+                                    .foregroundStyle(DSColor.primaryText)
+                            }
+                            if !row.siteNames.isEmpty {
+                                Text(row.siteNames.joined(separator: ", "))
+                                    .font(.caption2)
+                                    .foregroundStyle(DSColor.inkMuted)
+                            }
+                        }
+                        Spacer()
+                        VStack(alignment: .trailing, spacing: 3) {
+                            Text(CurrencyFormatter.formatVND(row.totalPayrollVND))
+                                .font(.subheadline.bold().monospacedDigit())
+                                .foregroundStyle(DSColor.primaryText)
+                            if row.outstandingVND > 0 {
+                                Text("Còn: \(CurrencyFormatter.formatVND(row.outstandingVND))")
+                                    .font(.caption2.weight(.semibold).monospacedDigit())
+                                    .foregroundStyle(DSColor.warning)
+                            } else {
+                                Text("Đã trả đủ")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(DSColor.success)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Export Section
+
+    private var exportSection: some View {
+        DSCard(padding: DSSpacing.md) {
+            VStack(alignment: .leading, spacing: DSSpacing.md) {
+                Text("Xuất & chia sẻ báo cáo")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(DSColor.inkPrimary)
+
+                HStack(spacing: DSSpacing.sm) {
+                    Button {
+                        exportXLSX()
+                    } label: {
+                        Label("Xuất Excel (.xlsx)", systemImage: "tablecells.fill")
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    }
+                    .buttonStyle(DSActionButtonStyle(variant: .primary))
+
+                    Button {
+                        exportCSV()
+                    } label: {
+                        Label("Xuất CSV", systemImage: "doc.text.fill")
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    }
+                    .buttonStyle(DSActionButtonStyle(variant: .secondary))
+                }
+
+                Text("Chia sẻ trực tiếp qua Zalo, Telegram, Mail hoặc mở bằng Excel / Google Sheets.")
+                    .font(.caption2)
+                    .foregroundStyle(DSColor.inkMuted)
             }
         }
     }
@@ -324,37 +548,10 @@ struct ReportsTabView: View {
     private func writeAndShare(data: Data, filename: String) {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
         do {
-            try data.write(to: url, options: .atomic)
+            try data.write(to: url, options: [.atomic])
             shareItems = [url]
         } catch {
-            store.errorBanner = "Không thể xuất tệp: \(error.localizedDescription)"
+            store.errorBanner = "Không thể xuất tệp báo cáo: \(error.localizedDescription)"
         }
-    }
-}
-
-private struct ReportKPICard: View {
-    let title: String
-    let value: String
-    let subtitle: String
-    let color: Color
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title)
-                .font(.caption)
-                .foregroundStyle(Color.secondary)
-            Text(value)
-                .font(.headline.bold())
-                .foregroundStyle(color)
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-            Text(subtitle)
-                .font(.caption2)
-                .foregroundStyle(Color.secondary)
-                .lineLimit(1)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
     }
 }

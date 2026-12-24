@@ -133,3 +133,15 @@ This log distinguishes **Owner-Approved Requirements**, **Engineering Decisions*
     3. **Pass 2b (Multiple edited sessions)**: Allow only a strict 1-to-1 same-side endpoint bijection (with interval overlap for completed sessions); reject all ambiguous multi-interval rewrites (`DomainError.ambiguousSessionTextEdit`) before mutating sessions, `equipmentAssignments`, `pendingMutations`, or `auditLog`, directing the owner to per-session editing (`Sửa`).
   - Also treat distinct per-session `notes` alongside `equipmentId` and `siteId` (keeping `nil` distinct) as heterogeneous metadata, derive active-state preservation from matched session identity rather than array index, and return sessions sorted chronologically.
   - Increment `CURRENT_PROJECT_VERSION` to `7` in `Config/Default.xcconfig` (`1.0.0`, Build `7`).
+
+## D018 — IL Timesheet V2 Shift-First Product Model & `ui-ux-pro-max` Visual Design System (Owner-Approved + Engineering Decision)
+- **Date**: 2026-12-24
+- **Summary**:
+  - **Shift-First Model Built on Existing `AttendanceSession`s**:
+    - Standard shifts: `Ca sáng` (`07:30–11:30`, 240m), `Ca chiều` (`13:00–17:00`, 240m), `Ca tối` (per-date configurable start via `ShiftScheduleConfig`, auto-suggesting end +4h, default `18:00–22:00`, never retroactively modifying historical dates or payroll).
+    - Stored as optional `shift: WorkShift?` directly on `AttendanceSession` — 100% backward-compatible with existing production SQLite `payload_json` (verified live round-trip with zero backend schema change or production migration).
+    - Legacy sessions with `shift == nil` derive shift only when unambiguous; ambiguous multi-shift spans stay `nil` (`Chưa phân ca`) until classified by the owner without ever altering actual times.
+    - Reference 4-hour duration drives automatic arrival/departure/internal-break adjustments (`netAdjustmentMinutes = completedMinutes - 240`, zero double-subtraction, `nil` for non-participating workers and active sessions); daily payroll strictly continues aggregating completed minutes across all shifts/sites (`<8h` 25k/h, `>=8h` 30k/h, round up to 5k VND).
+  - **Visual Design System (`ui-ux-pro-max`)**:
+    - Persisted `design-system/il-timesheet/MASTER.md` and `tokens.json` via `ui-ux-pro-max` CLI (`--design-system --density 7 --variance 3 --motion 2 --tokens dtcg`) plus SwiftUI & mobile UX queries; adapted to native iOS Light & Dark Mode in `App/ILTimesheet/DesignSystem/DesignSystem.swift` (primary `#2563EB`/`#3B82F6`, calm slate canvas `#F8FAFC`/`#0B1120`, crisp elevated cards `#FFFFFF`/`#151F32`, SF Pro Dynamic Type + `.monospacedDigit()`, 44pt+ touch targets, semantic status pills, plain Vietnamese copy without internal implementation jargon).
+  - Release versioned as **`2.0.0`, Build `8`** in `Config/Default.xcconfig`, retaining bundle ID `com.dtadptvl.iltimesheet` and production API `https://il.esma.eu.org`.

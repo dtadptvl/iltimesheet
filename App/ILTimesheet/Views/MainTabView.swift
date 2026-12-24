@@ -14,6 +14,7 @@ struct MainTabView: View {
     @EnvironmentObject private var store: AppStore
     @State private var selectedTab: AppTab = Self.initialTabFromLaunchArgs()
     @State private var showSettings = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private static func initialTabFromLaunchArgs() -> AppTab {
         #if DEBUG
@@ -36,40 +37,49 @@ struct MainTabView: View {
 
                 WorkersTabView(onOpenSettings: { showSettings = true })
                     .tabItem {
-                        Label("Nhân công", systemImage: "person.2")
+                        Label("Nhân công", systemImage: "person.2.fill")
                     }
                     .tag(AppTab.workers)
 
                 PayrollTabView(onOpenSettings: { showSettings = true })
                     .tabItem {
-                        Label("Trả lương", systemImage: "banknote")
+                        Label("Trả lương", systemImage: "banknote.fill")
                     }
                     .tag(AppTab.payroll)
 
                 ReportsTabView(onOpenSettings: { showSettings = true })
                     .tabItem {
-                        Label("Báo cáo", systemImage: "chart.bar.doc.horizontal")
+                        Label("Báo cáo", systemImage: "chart.bar.doc.horizontal.fill")
                     }
                     .tag(AppTab.reports)
             }
+            .tint(DSColor.primary)
             .sheet(isPresented: $showSettings) {
                 SettingsAndSyncSheet()
                     .environmentObject(store)
             }
 
             if let toast = store.successToast {
-                Text(toast)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 10)
-                    .background(Color.accentColor.gradient, in: Capsule())
-                    .shadow(color: .black.opacity(0.16), radius: 8, y: 4)
-                    .padding(.top, 8)
-                    .transition(.move(edge: .top).combined(with: .opacity))
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .accessibilityHidden(true)
+                    Text(toast)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 11)
+                .background(DSColor.primary, in: Capsule())
+                .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
+                .padding(.horizontal, DSSpacing.lg)
+                .padding(.top, 8)
+                .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
             }
         }
-        .animation(.easeInOut(duration: 0.2), value: store.successToast)
+        .animation(reduceMotion ? .none : .easeInOut(duration: 0.2), value: store.successToast)
         .alert("Thông báo", isPresented: Binding(
             get: { store.errorBanner != nil },
             set: { if !$0 { store.errorBanner = nil } }
@@ -89,43 +99,59 @@ struct SyncToolbarButton: View {
         HStack(spacing: 10) {
             Button {
                 if store.auth.isPaired {
+                    DSHaptics.impactLight()
                     Task { await store.syncNow() }
                 } else {
                     onOpenSettings()
                 }
             } label: {
-                HStack(spacing: 4) {
+                HStack(spacing: 5) {
                     if store.isSyncing {
                         ProgressView()
                             .controlSize(.small)
                     } else {
                         Image(systemName: syncIconName)
+                            .font(.subheadline.weight(.semibold))
                             .foregroundStyle(syncColor)
                     }
                     if store.unresolvedConflictsCount > 0 {
                         Text("\(store.unresolvedConflictsCount)")
-                            .font(.caption2.bold())
+                            .font(.caption2.bold().monospacedDigit())
                             .foregroundStyle(.white)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
-                            .background(Color.red, in: Capsule())
+                            .background(DSColor.destructive, in: Capsule())
                     } else if store.pendingChangesCount > 0 {
                         Text("\(store.pendingChangesCount)")
-                            .font(.caption2.bold())
+                            .font(.caption2.bold().monospacedDigit())
                             .foregroundStyle(.white)
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1)
-                            .background(Color.orange, in: Capsule())
+                            .background(DSColor.warning, in: Capsule())
                     }
                 }
+                .frame(minWidth: 36, minHeight: 36)
             }
-            .accessibilityLabel("Đồng bộ máy chủ")
+            .accessibilityLabel(accessibilitySyncLabel)
 
             Button(action: onOpenSettings) {
-                Image(systemName: "gearshape")
+                Image(systemName: "gearshape.fill")
+                    .font(.subheadline)
+                    .foregroundStyle(DSColor.inkSecondary)
+                    .frame(minWidth: 36, minHeight: 36)
             }
-            .accessibilityLabel("Cài đặt và đồng bộ")
+            .accessibilityLabel("Cài đặt")
         }
+    }
+
+    private var accessibilitySyncLabel: String {
+        if store.unresolvedConflictsCount > 0 {
+            return "Có \(store.unresolvedConflictsCount) mục cần kiểm tra đồng bộ"
+        }
+        if store.pendingChangesCount > 0 {
+            return "Đang chờ lưu lên máy chủ \(store.pendingChangesCount) thay đổi"
+        }
+        return store.auth.isPaired ? "Đồng bộ dữ liệu" : "Mở cài đặt kết nối"
     }
 
     private var syncIconName: String {
@@ -136,18 +162,18 @@ struct SyncToolbarButton: View {
         case .pending: return "arrow.triangle.2.circlepath.circle.fill"
         case .syncing: return "arrow.triangle.2.circlepath"
         case .idle:
-            return store.auth.isPaired ? "checkmark.icloud.fill" : "server.rack"
+            return store.auth.isPaired ? "checkmark.icloud.fill" : "icloud.slash"
         }
     }
 
     private var syncColor: Color {
         switch store.syncState {
-        case .offline: return .secondary
-        case .conflicted, .unauthorized, .failedPermanent: return .red
-        case .failedRetryScheduled, .pending: return .orange
-        case .syncing: return .blue
+        case .offline: return DSColor.inkMuted
+        case .conflicted, .unauthorized, .failedPermanent: return DSColor.destructive
+        case .failedRetryScheduled, .pending: return DSColor.warning
+        case .syncing: return DSColor.primary
         case .idle:
-            return store.auth.isPaired ? .green : .secondary
+            return store.auth.isPaired ? DSColor.success : DSColor.inkMuted
         }
     }
 }
@@ -159,10 +185,10 @@ struct StatusBadge: View {
     var body: some View {
         Text(text)
             .font(.caption.weight(.semibold))
-            .foregroundStyle(color)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
             .background(color.opacity(0.14), in: Capsule())
+            .foregroundStyle(color)
     }
 }
 
@@ -178,28 +204,26 @@ struct ShareSheet: UIViewControllerRepresentable {
 
 struct FileImportPicker: UIViewControllerRepresentable {
     let allowedContentTypes: [UTType]
-    let onPick: (URL) -> Void
+    let onPicked: (URL) -> Void
 
-    func makeCoordinator() -> Coordinator {
-        Coordinator(onPick: onPick)
-    }
+    func makeCoordinator() -> Coordinator { Coordinator(onPicked: onPicked) }
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: allowedContentTypes, asCopy: false)
-        picker.allowsMultipleSelection = false
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: allowedContentTypes, asCopy: true)
         picker.delegate = context.coordinator
+        picker.allowsMultipleSelection = false
         return picker
     }
 
     func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
 
     final class Coordinator: NSObject, UIDocumentPickerDelegate {
-        let onPick: (URL) -> Void
-        init(onPick: @escaping (URL) -> Void) { self.onPick = onPick }
+        let onPicked: (URL) -> Void
+        init(onPicked: @escaping (URL) -> Void) { self.onPicked = onPicked }
 
         func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            if let first = urls.first {
-                onPick(first)
+            if let url = urls.first {
+                onPicked(url)
             }
         }
     }

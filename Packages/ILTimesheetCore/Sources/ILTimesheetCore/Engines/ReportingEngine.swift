@@ -92,6 +92,17 @@ public struct ReportIncompleteWarning: Identifiable, Sendable, Equatable {
     public let message: String
 }
 
+public struct ReportShiftRow: Identifiable, Sendable, Equatable {
+    public let id: String
+    public let shift: WorkShift?
+    public let label: String
+    public let participatingCount: Int
+    public let uniqueWorkerCount: Int
+    public let totalCompletedMinutes: Int
+    public let totalNetAdjustmentMinutes: Int
+    public let activeSessionCount: Int
+}
+
 public struct ReportSummary: Sendable, Equatable {
     public let query: ReportQuery
     public let uniqueWorkerCount: Int
@@ -101,6 +112,7 @@ public struct ReportSummary: Sendable, Equatable {
     public let totalPaidVND: Int
     public let outstandingVND: Int
     public let incompleteWarnings: [ReportIncompleteWarning]
+    public let shiftBreakdown: [ReportShiftRow]
     public let timeSeries: [ReportTimeBucket]
     public let workerRows: [ReportWorkerRow]
     /// True if site filter is active and daily wages were proportionally allocated from full-day thresholded wages.
@@ -367,6 +379,18 @@ public enum ReportingEngine {
             return $0.workerDisplayName < $1.workerDisplayName
         }
 
+        // Build shift-level comparison breakdown (Morning / Afternoon / Evening + Unclassified if any)
+        let scopedSessionsForShifts = rangeSessions.filter { s in
+            if let filterSite = query.siteId {
+                return s.siteId == filterSite
+            }
+            return true
+        }
+        let shiftBreakdown = buildShiftBreakdown(
+            sessions: scopedSessionsForShifts,
+            schedules: db.shiftSchedules
+        )
+
         return ReportSummary(
             query: query,
             uniqueWorkerCount: uniqueWorkers,
@@ -376,11 +400,84 @@ public enum ReportingEngine {
             totalPaidVND: totalPaidVND,
             outstandingVND: outstandingVND,
             incompleteWarnings: incompleteWarnings,
+            shiftBreakdown: shiftBreakdown,
             timeSeries: timeSeries,
             workerRows: workerRows,
             isSiteAllocated: query.siteId != nil,
             isReconciled: isReconciled
         )
+    }
+
+    private static func buildShiftBreakdown(
+        sessions: [AttendanceSession],
+        schedules: [ShiftScheduleConfig]
+    ) -> [ReportShiftRow] {
+        struct ShiftDayWorkerKey: Hashable {
+            let workerId: UUID
+            let workDate: WorkDate
+            let shift: WorkShift?
+        }
+
+        let groupedByShift = Dictionary(grouping: sessions) { session in
+            ShiftEngine.resolvedShift(for: session, schedules: schedules)
+        }
+
+        var rows: [ReportShiftRow] = []
+        for shift in WorkShift.allCases {
+            let shiftSessions = groupedByShift[shift] ?? []
+            let byWorkerDay = Dictionary(grouping: shiftSessions) {
+                ShiftDayWorkerKey(workerId: $0.workerId, workDate: $0.workDate, shift: shift)
+            }
+            var totalCompleted = 0
+            var totalNetAdj = 0
+            var activeCount = 0
+            for (key, group) in byWorkerDay {
+                let summary = ShiftEngine.workerShiftSummary(
+                    workerId: key.workerId,
+                    shift: shift,
+                    date: key.workDate,
+                    sessions: group,
+                    schedules: schedules
+                )
+                totalCompleted += summary.completedMinutes
+                if let net = summary.netAdjustmentMinutes {
+                    totalNetAdj += net
+                }
+                if summary.activeSession != nil {
+                    activeCount += 1
+                }
+            }
+            rows.append(ReportShiftRow(
+                id: shift.rawValue,
+                shift: shift,
+                label: shift.displayNameVietnamese,
+                participatingCount: byWorkerDay.count,
+                uniqueWorkerCount: Set(shiftSessions.map(\.workerId)).count,
+                totalCompletedMinutes: totalCompleted,
+                totalNetAdjustmentMinutes: totalNetAdj,
+                activeSessionCount: activeCount
+            ))
+        }
+
+        if let unclassified = groupedByShift[nil], !unclassified.isEmpty {
+            let byWorkerDay = Dictionary(grouping: unclassified) {
+                ShiftDayWorkerKey(workerId: $0.workerId, workDate: $0.workDate, shift: nil)
+            }
+            let totalCompleted = unclassified.compactMap(\.durationMinutes).reduce(0, +)
+            let activeCount = unclassified.filter { $0.state == .active }.count
+            rows.append(ReportShiftRow(
+                id: "unclassified",
+                shift: nil,
+                label: "Chưa phân ca",
+                participatingCount: byWorkerDay.count,
+                uniqueWorkerCount: Set(unclassified.map(\.workerId)).count,
+                totalCompletedMinutes: totalCompleted,
+                totalNetAdjustmentMinutes: 0,
+                activeSessionCount: activeCount
+            ))
+        }
+
+        return rows
     }
 
     /// Allocates an exact full-day rounded wage across the sites worked on that day

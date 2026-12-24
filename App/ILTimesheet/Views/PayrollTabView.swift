@@ -64,121 +64,72 @@ struct PayrollTabView: View {
     private var totalPaidVND: Int { allWeekPayrolls.reduce(0) { $0 + $1.totalPaidVND } }
     private var totalOutstandingVND: Int { totalWageVND - totalPaidVND }
     private var incompleteWorkersCount: Int { allWeekPayrolls.filter(\.hasIncompleteAttendance).count }
+    private var activeWorkersCount: Int { allWeekPayrolls.filter(\.hasActiveSession).count }
+    private var unpaidWorkersCount: Int { allWeekPayrolls.filter { $0.outstandingVND > 0 }.count }
+
+    private var paidRatio: Double {
+        guard totalWageVND > 0 else { return 0 }
+        return min(1.0, max(0.0, Double(totalPaidVND) / Double(totalWageVND)))
+    }
 
     var body: some View {
         NavigationStack {
-            List {
-                // Week Selector & Totals
-                Section {
-                    VStack(spacing: 12) {
-                        HStack {
-                            Button {
-                                store.selectedWeekStart = store.selectedWeekStart.addingDays(-7)
-                            } label: {
-                                Image(systemName: "chevron.left.circle.fill").font(.title3)
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(Color.accentColor)
+            ScrollView {
+                LazyVStack(spacing: DSSpacing.md) {
+                    weekSummaryHeroCard
 
-                            Spacer()
-
-                            VStack(spacing: 2) {
-                                Text("Tuần \(weekDays[0].displayDDMM) – \(weekDays[6].displayDDMMYYYY)")
-                                    .font(.headline)
-                                Text("Thứ 2 đến Chủ nhật")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-
-                            Spacer()
-
-                            Button {
-                                store.selectedWeekStart = store.selectedWeekStart.addingDays(7)
-                            } label: {
-                                Image(systemName: "chevron.right.circle.fill").font(.title3)
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(Color.accentColor)
-                        }
-
-                        HStack(spacing: 8) {
-                            PayrollMetricBox(title: "Tổng lương", value: CurrencyFormatter.formatVND(totalWageVND, includeSymbol: false), color: .primary)
-                            PayrollMetricBox(title: "Đã trả", value: CurrencyFormatter.formatVND(totalPaidVND, includeSymbol: false), color: .green)
-                            PayrollMetricBox(title: "Còn lại", value: CurrencyFormatter.formatVND(totalOutstandingVND, includeSymbol: false), color: totalOutstandingVND > 0 ? .orange : .blue)
-                        }
-
-                        if incompleteWorkersCount > 0 {
-                            HStack(spacing: 6) {
-                                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                                Text("\(incompleteWorkersCount) nhân công có ngày thiếu giờ — hãy kiểm tra trước khi trả lương.")
-                                    .font(.caption)
-                            }
-                            .padding(8)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
-                        }
-
-                        Button {
-                            showBulkPaySheet = true
-                        } label: {
-                            Label("Trả lương hàng loạt", systemImage: "checkmark.seal.fill")
-                                .font(.subheadline.weight(.semibold))
-                                .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(allWeekPayrolls.filter { $0.outstandingVND > 0 }.isEmpty)
-                    }
-                    .padding(.vertical, 4)
-                }
-
-                // Filter bar
-                Section {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(PayrollFilter.allCases) { f in
-                                Button(f.rawValue) { filter = f }
-                                    .font(.caption.weight(.semibold))
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 6)
-                                    .background(filter == f ? Color.accentColor : Color(.tertiarySystemFill), in: Capsule())
-                                    .foregroundStyle(filter == f ? Color.white : Color.primary)
-                                    .buttonStyle(.plain)
-                            }
-                        }
-                    }
-                    .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-                }
-
-                // Worker Payroll Rows
-                if filteredPayrolls.isEmpty {
-                    Section {
-                        ContentUnavailableView(
-                            "Không có bảng lương tuần này",
-                            systemImage: "banknote",
-                            description: Text("Chưa có dữ liệu chấm công trong tuần \(weekDays[0].displayDDMM) – \(weekDays[6].displayDDMM).")
+                    if incompleteWorkersCount > 0 {
+                        DSBanner(
+                            icon: "exclamationmark.triangle.fill",
+                            title: "\(incompleteWorkersCount) nhân công có ngày thiếu mốc giờ",
+                            message: "Nên kiểm tra và hoàn thiện giờ công trước khi chốt trả lương.",
+                            tone: .warning
                         )
                     }
-                } else {
-                    Section("Bảng lương nhân công (\(filteredPayrolls.count))") {
+
+                    if activeWorkersCount > 0 {
+                        DSBanner(
+                            icon: "clock.fill",
+                            title: "\(activeWorkersCount) nhân công đang trong ca làm việc",
+                            message: "Lương tuần hiện tại là tạm tính theo các phiên đã hoàn tất và sẽ tự động cập nhật khi ra ca.",
+                            tone: .active
+                        )
+                    }
+
+                    filterStrip
+
+                    if filteredPayrolls.isEmpty {
+                        DSEmptyState(
+                            icon: "banknote",
+                            title: "Không có bảng lương phù hợp",
+                            message: "Chưa có dữ liệu chấm công trong tuần \(weekDays[0].displayDDMM) – \(weekDays[6].displayDDMMYYYY)."
+                        )
+                    } else {
+                        DSSectionHeader(title: "Bảng lương nhân công", trailingText: "\(filteredPayrolls.count) người")
+
                         ForEach(filteredPayrolls) { p in
-                            Button {
+                            WeeklyPayrollCard(payroll: p) {
                                 selectedPayrollWorker = p.worker
-                            } label: {
-                                WeeklyPayrollRow(payroll: p)
                             }
-                            .buttonStyle(.plain)
                         }
                     }
                 }
+                .padding(.horizontal, DSSpacing.lg)
+                .padding(.top, DSSpacing.sm)
+                .padding(.bottom, DSSpacing.xl)
             }
+            .background(DSColor.canvas)
             .navigationTitle("Trả lương")
             .searchable(text: $searchText, prompt: "Tìm nhân công...")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     let thisMonday = WorkDate.today().weekStartMonday()
                     if store.selectedWeekStart != thisMonday {
-                        Button("Tuần này") { store.selectedWeekStart = thisMonday }
-                            .font(.subheadline.weight(.medium))
+                        Button("Tuần này") {
+                            DSHaptics.selection()
+                            store.selectedWeekStart = thisMonday
+                        }
+                        .font(.subheadline.weight(.semibold))
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -195,106 +146,201 @@ struct PayrollTabView: View {
             }
         }
     }
-}
 
-private struct PayrollMetricBox: View {
-    let title: String
-    let value: String
-    let color: Color
+    private var weekSummaryHeroCard: some View {
+        DSCard(padding: DSSpacing.md) {
+            VStack(spacing: DSSpacing.md) {
+                HStack {
+                    Button {
+                        DSHaptics.selection()
+                        store.selectedWeekStart = store.selectedWeekStart.addingDays(-7)
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(DSColor.primaryText)
+                            .frame(width: 40, height: 40)
+                            .background(DSColor.primarySoft, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Tuần trước")
 
-    var body: some View {
-        VStack(spacing: 2) {
-            Text(value)
-                .font(.subheadline.bold())
-                .foregroundStyle(color)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-            Text(title)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+                    Spacer()
+
+                    VStack(spacing: 2) {
+                        Text("Tuần \(weekDays[0].displayDDMM) – \(weekDays[6].displayDDMMYYYY)")
+                            .font(.headline)
+                            .foregroundStyle(DSColor.inkPrimary)
+                        Text("Thứ 2 đến Chủ nhật")
+                            .font(.caption)
+                            .foregroundStyle(DSColor.inkSecondary)
+                    }
+
+                    Spacer()
+
+                    Button {
+                        DSHaptics.selection()
+                        store.selectedWeekStart = store.selectedWeekStart.addingDays(7)
+                    } label: {
+                        Image(systemName: "chevron.right")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(DSColor.primaryText)
+                            .frame(width: 40, height: 40)
+                            .background(DSColor.primarySoft, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Tuần sau")
+                }
+
+                // Headline Outstanding Balance
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text("Còn phải trả")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(DSColor.inkSecondary)
+                        Spacer()
+                        Text("\(Int(paidRatio * 100))% đã trả")
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(DSColor.success)
+                    }
+                    Text(CurrencyFormatter.formatVND(max(0, totalOutstandingVND)))
+                        .font(.title2.bold().monospacedDigit())
+                        .foregroundStyle(totalOutstandingVND > 0 ? DSColor.warning : DSColor.success)
+
+                    ProgressView(value: paidRatio)
+                        .tint(DSColor.success)
+                }
+                .padding(DSSpacing.md)
+                .background(DSColor.surfaceMuted.opacity(0.75), in: RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous))
+
+                HStack(spacing: DSSpacing.sm) {
+                    DSMetricTile(title: "Tổng lương tuần", value: CurrencyFormatter.formatVND(totalWageVND, includeSymbol: false), subtitle: "VNĐ", tone: .completed)
+                    DSMetricTile(title: "Đã thanh toán", value: CurrencyFormatter.formatVND(totalPaidVND, includeSymbol: false), subtitle: "VNĐ", tone: .active)
+                }
+
+                Button {
+                    showBulkPaySheet = true
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "checkmark.seal.fill")
+                        Text("Trả lương hàng loạt (\(unpaidWorkersCount) người)")
+                    }
+                }
+                .buttonStyle(DSActionButtonStyle(variant: .primary))
+                .disabled(unpaidWorkersCount == 0)
+            }
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 8)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 8))
     }
-}
 
-private struct WeeklyPayrollRow: View {
-    let payroll: WeeklyWorkerPayroll
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(payroll.worker.displayNameWithBirthYear)
-                    .font(.headline)
-                Spacer()
-                statusBadge
-            }
-
-            HStack(spacing: 12) {
-                Text("\(payroll.attendanceDayCount) ngày · \(MinuteFormatter.formatDurationCompact(payroll.totalMinutes))")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                if !payroll.equipmentCodesUsed.isEmpty {
-                    Text("Máy: \(payroll.equipmentCodesUsed.joined(separator: ", "))")
-                        .font(.caption)
-                        .foregroundStyle(.blue)
-                }
-            }
-
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Lương: \(CurrencyFormatter.formatVND(payroll.totalWageVND))")
-                        .font(.subheadline.weight(.semibold))
-                    Text("Đã trả: \(CurrencyFormatter.formatVND(payroll.totalPaidVND))")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                VStack(alignment: .trailing, spacing: 2) {
-                    if payroll.outstandingVND > 0 {
-                        Text("Còn: \(CurrencyFormatter.formatVND(payroll.outstandingVND))")
-                            .font(.subheadline.bold())
-                            .foregroundStyle(.orange)
-                    } else if payroll.outstandingVND < 0 {
-                        Text("Trả dư: \(CurrencyFormatter.formatVND(abs(payroll.outstandingVND)))")
-                            .font(.subheadline.bold())
-                            .foregroundStyle(.red)
-                    } else {
-                        Text("Đã đủ")
-                            .font(.subheadline.bold())
-                            .foregroundStyle(.green)
+    private var filterStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: DSSpacing.sm) {
+                ForEach(PayrollFilter.allCases) { f in
+                    DSFilterChip(
+                        title: f.rawValue,
+                        count: countForFilter(f),
+                        isSelected: filter == f
+                    ) {
+                        filter = f
                     }
                 }
             }
+            .padding(.vertical, 2)
+        }
+    }
 
-            if payroll.hasActiveSession {
-                Label("Đang có phiên làm việc (lương tạm tính)", systemImage: "clock.fill")
-                    .font(.caption)
-                    .foregroundStyle(.green)
-            }
-            if payroll.hasIncompleteAttendance {
-                Label("Có ngày chấm công thiếu giờ", systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-            }
-            if payroll.hasPostPaymentAdjustment {
-                Label("Chấm công đã sửa sau khi trả lương — cần điều chỉnh chênh lệch", systemImage: "arrow.triangle.2.circlepath")
-                    .font(.caption)
-                    .foregroundStyle(.purple)
+    private func countForFilter(_ f: PayrollFilter) -> Int? {
+        switch f {
+        case .all: return allWeekPayrolls.count
+        case .unpaid: return allWeekPayrolls.filter { $0.status == .unpaid }.count
+        case .partial: return allWeekPayrolls.filter { $0.status == .partial }.count
+        case .paid: return allWeekPayrolls.filter { $0.status == .paid }.count
+        case .warning:
+            let n = allWeekPayrolls.filter { $0.hasIncompleteAttendance || $0.hasPostPaymentAdjustment || $0.status == .overpaidAdjustment }.count
+            return n > 0 ? n : nil
+        }
+    }
+}
+
+private struct WeeklyPayrollCard: View {
+    let payroll: WeeklyWorkerPayroll
+    let onOpen: () -> Void
+
+    var body: some View {
+        DSCard(padding: DSSpacing.md) {
+            VStack(alignment: .leading, spacing: DSSpacing.sm) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(payroll.worker.displayNameWithBirthYear)
+                        .font(.headline)
+                        .foregroundStyle(DSColor.inkPrimary)
+                    Spacer()
+                    statusPill
+                }
+
+                HStack(spacing: DSSpacing.sm) {
+                    Label("\(payroll.attendanceDayCount) ngày · \(MinuteFormatter.formatDurationCompact(payroll.totalMinutes))", systemImage: "clock")
+                        .font(.caption.weight(.medium).monospacedDigit())
+                        .foregroundStyle(DSColor.inkSecondary)
+                    if !payroll.equipmentCodesUsed.isEmpty {
+                        Text("· Máy \(payroll.equipmentCodesUsed.joined(separator: ", "))")
+                            .font(.caption)
+                            .foregroundStyle(DSColor.primaryText)
+                            .lineLimit(1)
+                    }
+                }
+
+                HStack(alignment: .bottom) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Tổng lương: \(CurrencyFormatter.formatVND(payroll.totalWageVND))")
+                            .font(.subheadline.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(DSColor.inkPrimary)
+                        Text("Đã trả: \(CurrencyFormatter.formatVND(payroll.totalPaidVND))")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(DSColor.inkSecondary)
+                    }
+                    Spacer()
+                    VStack(alignment: .trailing, spacing: 4) {
+                        if payroll.outstandingVND > 0 {
+                            Text("Còn: \(CurrencyFormatter.formatVND(payroll.outstandingVND))")
+                                .font(.subheadline.bold().monospacedDigit())
+                                .foregroundStyle(DSColor.warning)
+                            Button("Trả lương", action: onOpen)
+                                .buttonStyle(DSActionButtonStyle(variant: .compactPrimary))
+                        } else if payroll.outstandingVND < 0 {
+                            Text("Trả dư: \(CurrencyFormatter.formatVND(abs(payroll.outstandingVND)))")
+                                .font(.subheadline.bold().monospacedDigit())
+                                .foregroundStyle(DSColor.destructive)
+                            Button("Kiểm tra", action: onOpen)
+                                .buttonStyle(DSActionButtonStyle(variant: .compactSecondary))
+                        } else {
+                            Button("Chi tiết", action: onOpen)
+                                .buttonStyle(DSActionButtonStyle(variant: .compactSecondary))
+                        }
+                    }
+                }
+
+                if payroll.hasActiveSession {
+                    DSStatusPill(text: "Đang có ca làm việc (tạm tính)", icon: "clock.fill", tone: .active)
+                }
+                if payroll.hasIncompleteAttendance {
+                    DSStatusPill(text: "Có ngày thiếu mốc giờ", icon: "exclamationmark.triangle.fill", tone: .warning)
+                }
+                if payroll.hasPostPaymentAdjustment {
+                    DSStatusPill(text: "Chấm công đã sửa sau khi trả lương", icon: "arrow.triangle.2.circlepath", tone: .evening)
+                }
             }
         }
-        .padding(.vertical, 4)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: onOpen)
     }
 
     @ViewBuilder
-    private var statusBadge: some View {
+    private var statusPill: some View {
         switch payroll.status {
-        case .paid: StatusBadge(text: "Đã trả", color: .green)
-        case .partial: StatusBadge(text: "Trả 1 phần", color: .orange)
-        case .unpaid: StatusBadge(text: "Chưa trả", color: .red)
-        case .overpaidAdjustment: StatusBadge(text: "Điều chỉnh", color: .purple)
-        case .zero: StatusBadge(text: "0 đ", color: .secondary)
+        case .paid: DSStatusPill(text: "Đã trả đủ", icon: "checkmark", tone: .active)
+        case .partial: DSStatusPill(text: "Trả 1 phần", tone: .warning)
+        case .unpaid: DSStatusPill(text: "Chưa trả", tone: .destructive)
+        case .overpaidAdjustment: DSStatusPill(text: "Cần đối soát", tone: .evening)
+        case .zero: DSStatusPill(text: "0 đ", tone: .neutral)
         }
     }
 }
@@ -325,154 +371,248 @@ struct WorkerWeeklyPaymentSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section("\(worker.displayNameWithBirthYear) · Tuần \(payroll.weekStart.displayDDMM)–\(payroll.weekEnd.displayDDMM)") {
-                    LabeledContent("Tổng giờ tuần", value: MinuteFormatter.formatDurationCompact(payroll.totalMinutes))
-                    LabeledContent("Tổng lương tuần", value: CurrencyFormatter.formatVND(payroll.totalWageVND))
-                    LabeledContent("Đã thanh toán", value: CurrencyFormatter.formatVND(payroll.totalPaidVND))
-                    LabeledContent(
-                        payroll.outstandingVND >= 0 ? "Còn phải trả" : "Chênh lệch trả dư",
-                        value: CurrencyFormatter.formatVND(abs(payroll.outstandingVND))
-                    )
-                    .bold()
-                    .foregroundStyle(payroll.outstandingVND > 0 ? Color.orange : (payroll.outstandingVND < 0 ? Color.red : Color.green))
+            ScrollView {
+                VStack(spacing: DSSpacing.lg) {
+                    summaryHeroCard
+                    warningsCard
+                    recordPaymentCard
+                    dailyBreakdownSection
+                    paymentHistorySection
                 }
-
-                if !payroll.incompleteWarnings.isEmpty {
-                    Section("Cảnh báo chấm công chưa hoàn chỉnh") {
-                        ForEach(payroll.incompleteWarnings, id: \.self) { w in
-                            Label(w, systemImage: "exclamationmark.triangle.fill")
-                                .font(.caption)
-                                .foregroundStyle(.orange)
-                        }
-                    }
-                }
-
-                Section("Chi tiết Thứ 2 – Chủ nhật") {
-                    ForEach(payroll.dailySummaries, id: \.workDate) { day in
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("\(day.workDate.weekdayVietnamese) (\(day.workDate.displayDDMM))")
-                                    .font(.subheadline.weight(.medium))
-                                if !day.sessions.isEmpty {
-                                    Text(SessionTextParser.formatSessions(day.sessions))
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            Spacer()
-                            if day.totalCompletedMinutes > 0 {
-                                VStack(alignment: .trailing) {
-                                    Text(MinuteFormatter.formatDurationCompact(day.totalCompletedMinutes))
-                                        .font(.caption)
-                                    Text(CurrencyFormatter.formatVND(day.dailyWageVND))
-                                        .font(.subheadline.bold())
-                                        .foregroundStyle(Color.accentColor)
-                                }
-                            } else if day.hasAnyWarning {
-                                StatusBadge(text: "Kiểm tra", color: .orange)
-                            } else {
-                                Text("—").foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                }
-
-                if payroll.outstandingVND > 0 {
-                    Section("Ghi nhận trả lương") {
-                        TextField("Số tiền (VND)", text: $amountText)
-                            .keyboardType(.numberPad)
-                        TextField("Ghi chú (VD: Tiền mặt / Chuyển khoản)", text: $note)
-
-                        HStack {
-                            Button("Điền đủ \(CurrencyFormatter.formatVND(payroll.outstandingVND))") {
-                                amountText = String(payroll.outstandingVND)
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                        }
-
-                        Button("Xác nhận thanh toán") {
-                            let clean = amountText.filter(\.isNumber)
-                            if let amt = Int(clean) {
-                                if store.recordPayment(workerId: worker.id, weekStart: weekStart, amountVND: amt, note: note) {
-                                    amountText = ""
-                                    note = ""
-                                }
-                            }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(Int(amountText.filter(\.isNumber)) ?? 0 <= 0)
-                    }
-                }
-
-                Section("Lịch sử thanh toán tuần này (không tự thay đổi khi sửa công)") {
-                    if payroll.payments.isEmpty && payroll.voidedPayments.isEmpty {
-                        Text("Chưa có giao dịch thanh toán.")
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(payroll.payments) { p in
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(CurrencyFormatter.formatVND(p.amountVND))
-                                        .font(.subheadline.bold())
-                                        .foregroundStyle(.green)
-                                    Text(p.paidAt.formatted(date: .numeric, time: .shortened))
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                    if !p.note.isEmpty {
-                                        Text(p.note).font(.caption2).foregroundStyle(.secondary)
-                                    }
-                                }
-                                Spacer()
-                                Button("Hủy giao dịch", role: .destructive) {
-                                    voidTarget = p
-                                    voidReason = ""
-                                }
-                                .font(.caption)
-                                .buttonStyle(.borderless)
-                            }
-                        }
-                        ForEach(payroll.voidedPayments) { p in
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(CurrencyFormatter.formatVND(p.amountVND))
-                                        .strikethrough()
-                                        .foregroundStyle(.secondary)
-                                    Text("Đã hủy: \(p.voidReason ?? "")")
-                                        .font(.caption2)
-                                        .foregroundStyle(.red)
-                                }
-                            }
-                        }
-                    }
-                }
+                .padding(DSSpacing.lg)
             }
-            .navigationTitle("Chi tiết trả lương")
+            .background(DSColor.canvas)
+            .navigationTitle("Thanh toán tuần")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Xong") { dismiss() } }
+            }
             .onAppear {
                 if payroll.outstandingVND > 0 {
-                    amountText = String(payroll.outstandingVND)
-                }
-            }
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Xong") { dismiss() }
+                    amountText = "\(payroll.outstandingVND)"
                 }
             }
             .alert("Hủy bản ghi thanh toán", isPresented: Binding(
                 get: { voidTarget != nil },
-                set: { if !$0 { voidTarget = nil } }
+                set: { if !$0 { voidTarget = nil; voidReason = "" } }
             )) {
-                TextField("Lý do hủy", text: $voidReason)
+                TextField("Lý do hủy (VD: Ghi nhầm số tiền)", text: $voidReason)
                 Button("Xác nhận hủy", role: .destructive) {
                     if let target = voidTarget {
-                        store.voidPayment(target.id, reason: voidReason.isEmpty ? "Chủ sở hữu hủy" : voidReason)
+                        store.voidPayment(target.id, reason: voidReason)
                     }
                     voidTarget = nil
+                    voidReason = ""
                 }
-                Button("Đóng", role: .cancel) { voidTarget = nil }
+                Button("Đóng", role: .cancel) { voidTarget = nil; voidReason = "" }
             } message: {
-                Text("Bản ghi gốc vẫn được lưu trong lịch sử kiểm toán với trạng thái đã hủy.")
+                Text("Bản ghi thanh toán sẽ được đánh dấu đã hủy (không xóa lịch sử) và số tiền còn lại sẽ được cập nhật lại.")
+            }
+        }
+    }
+
+    private var summaryHeroCard: some View {
+        let p = payroll
+        let outstandingTone: DSStatusTone = p.outstandingVND > 0 ? .warning : (p.outstandingVND < 0 ? .destructive : .active)
+        return DSCard {
+            VStack(alignment: .leading, spacing: DSSpacing.md) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(worker.displayNameWithBirthYear)
+                            .font(.headline)
+                        Text("Tuần \(p.weekStart.displayDDMM) – \(p.weekEnd.displayDDMMYYYY)")
+                            .font(.caption)
+                            .foregroundStyle(DSColor.inkSecondary)
+                    }
+                    Spacer()
+                    Text(MinuteFormatter.formatDurationCompact(p.totalMinutes))
+                        .font(.subheadline.bold().monospacedDigit())
+                        .foregroundStyle(DSColor.primaryText)
+                }
+
+                HStack(spacing: DSSpacing.sm) {
+                    DSMetricTile(title: "Tổng lương", value: CurrencyFormatter.formatVND(p.totalWageVND, includeSymbol: false), subtitle: "VNĐ", tone: .completed)
+                    DSMetricTile(title: "Đã trả", value: CurrencyFormatter.formatVND(p.totalPaidVND, includeSymbol: false), subtitle: "VNĐ", tone: .active)
+                    DSMetricTile(
+                        title: p.outstandingVND < 0 ? "Trả dư" : "Còn lại",
+                        value: CurrencyFormatter.formatVND(abs(p.outstandingVND), includeSymbol: false),
+                        subtitle: "VNĐ",
+                        tone: outstandingTone
+                    )
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var warningsCard: some View {
+        let warnings = payroll.incompleteWarnings
+        if !warnings.isEmpty {
+            DSBanner(
+                icon: "exclamationmark.triangle.fill",
+                title: "Cảnh báo chấm công chưa đủ",
+                message: warnings.joined(separator: "\n"),
+                tone: .warning
+            )
+        }
+    }
+
+    @ViewBuilder
+    private var recordPaymentCard: some View {
+        let p = payroll
+        if p.outstandingVND > 0 {
+            DSCard {
+                VStack(alignment: .leading, spacing: DSSpacing.md) {
+                    Text("Ghi nhận thanh toán")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(DSColor.inkPrimary)
+
+                    TextField("Số tiền trả (VNĐ)", text: $amountText)
+                        .keyboardType(.numberPad)
+                        .font(.headline.monospacedDigit())
+                        .padding(12)
+                        .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 10))
+
+                    TextField("Ghi chú (VD: Tiền mặt, Chuyển khoản)", text: $note)
+                        .padding(11)
+                        .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 10))
+
+                    HStack(spacing: DSSpacing.sm) {
+                        Button("Trả đủ \(CurrencyFormatter.formatVND(p.outstandingVND))") {
+                            if store.recordPayment(workerId: worker.id, weekStart: p.weekStart, amountVND: p.outstandingVND, note: note) {
+                                DSHaptics.success()
+                                note = ""
+                                amountText = ""
+                            }
+                        }
+                        .buttonStyle(DSActionButtonStyle(variant: .primary))
+
+                        if let custom = Int(amountText.filter(\.isNumber)), custom > 0, custom != p.outstandingVND {
+                            Button("Trả 1 phần") {
+                                if store.recordPayment(workerId: worker.id, weekStart: p.weekStart, amountVND: custom, note: note) {
+                                    DSHaptics.success()
+                                    note = ""
+                                    amountText = ""
+                                }
+                            }
+                            .buttonStyle(DSActionButtonStyle(variant: .secondary))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var dailyBreakdownSection: some View {
+        let activeDays = payroll.dailySummaries.filter { !$0.sessions.isEmpty }
+        DSSectionHeader(title: "Chi tiết theo ngày & ca (mốc 8h tính theo cả ngày)")
+        ForEach(activeDays, id: \.workDate) { day in
+            dayBreakdownCard(day)
+        }
+    }
+
+    private func dayBreakdownCard(_ day: DailyAttendanceSummary) -> some View {
+        let unclassified = day.sessions.filter { ShiftEngine.resolvedShift(for: $0, schedules: store.db.shiftSchedules) == nil }
+        return DSCard(padding: DSSpacing.md) {
+            VStack(alignment: .leading, spacing: DSSpacing.xs) {
+                HStack {
+                    Text("\(day.workDate.weekdayVietnamese), \(day.workDate.displayDDMM)")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(DSColor.inkPrimary)
+                    Spacer()
+                    Text(CurrencyFormatter.formatVND(day.dailyWageVND))
+                        .font(.subheadline.bold().monospacedDigit())
+                        .foregroundStyle(DSColor.primaryText)
+                }
+
+                ForEach(WorkShift.allCases) { sh in
+                    let shSum = ShiftEngine.workerShiftSummary(
+                        workerId: worker.id,
+                        shift: sh,
+                        date: day.workDate,
+                        sessions: day.sessions,
+                        schedules: store.db.shiftSchedules
+                    )
+                    if shSum.participated {
+                        HStack(spacing: 6) {
+                            Text(sh.shortNameVietnamese)
+                                .font(.caption.weight(.bold))
+                                .foregroundStyle(sh == .evening ? DSColor.evening : DSColor.primaryText)
+                                .frame(width: 44, alignment: .leading)
+                            Text(SessionTextParser.formatSessions(shSum.sessions))
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(DSColor.inkPrimary)
+                            Spacer()
+                            if let net = shSum.formattedNetAdjustmentVietnamese {
+                                Text(net)
+                                    .font(.caption2.weight(.semibold).monospacedDigit())
+                                    .foregroundStyle((shSum.netAdjustmentMinutes ?? 0) < 0 ? DSColor.warning : DSColor.inkSecondary)
+                            }
+                        }
+                    }
+                }
+
+                if !unclassified.isEmpty {
+                    HStack(spacing: 6) {
+                        Text("Khác")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(DSColor.warning)
+                            .frame(width: 44, alignment: .leading)
+                        Text(SessionTextParser.formatSessions(unclassified))
+                            .font(.caption.monospacedDigit())
+                    }
+                }
+
+                Text("Cả ngày: \(MinuteFormatter.formatDurationCompact(day.totalCompletedMinutes)) · Đơn giá \(CurrencyFormatter.formatVND(day.hourlyRateVND))/h (làm tròn lên 5.000đ)")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(DSColor.inkMuted)
+                    .padding(.top, 2)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var paymentHistorySection: some View {
+        let p = payroll
+        if !p.payments.isEmpty || !p.voidedPayments.isEmpty {
+            DSSectionHeader(title: "Lịch sử thanh toán tuần này")
+            DSCard(padding: DSSpacing.md) {
+                VStack(spacing: DSSpacing.sm) {
+                    ForEach(p.payments) { rec in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(CurrencyFormatter.formatVND(rec.amountVND))
+                                    .font(.subheadline.bold().monospacedDigit())
+                                    .foregroundStyle(DSColor.success)
+                                Text(rec.paidAt.formatted(date: .numeric, time: .shortened))
+                                    .font(.caption2)
+                                    .foregroundStyle(DSColor.inkSecondary)
+                                if !rec.note.isEmpty {
+                                    Text(rec.note).font(.caption).foregroundStyle(DSColor.inkSecondary)
+                                }
+                            }
+                            Spacer()
+                            Button("Hủy khoản", role: .destructive) {
+                                voidTarget = rec
+                            }
+                            .font(.caption.weight(.semibold))
+                        }
+                    }
+                    ForEach(p.voidedPayments) { rec in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(CurrencyFormatter.formatVND(rec.amountVND))
+                                    .strikethrough()
+                                    .foregroundStyle(DSColor.inkMuted)
+                                Text("Đã hủy: \(rec.voidReason ?? "")")
+                                    .font(.caption2)
+                                    .foregroundStyle(DSColor.destructive)
+                            }
+                            Spacer()
+                        }
+                    }
+                }
             }
         }
     }
@@ -488,64 +628,96 @@ struct BulkPaySheet: View {
     @State private var selectedIds: Set<UUID> = []
     @State private var skipIncomplete = true
 
-    private var unpaidPayrolls: [WeeklyWorkerPayroll] {
+    private var eligible: [WeeklyWorkerPayroll] {
         payrolls.filter { $0.outstandingVND > 0 }
     }
 
     private var selectedTotalVND: Int {
-        unpaidPayrolls
-            .filter { selectedIds.contains($0.worker.id) && (!skipIncomplete || !$0.hasIncompleteAttendance) }
+        eligible.filter { selectedIds.contains($0.worker.id) && (!skipIncomplete || !$0.hasIncompleteAttendance) }
             .reduce(0) { $0 + $1.outstandingVND }
     }
 
     var body: some View {
         NavigationStack {
-            List {
-                Section {
-                    Toggle("Bỏ qua nhân công có ngày thiếu giờ", isOn: $skipIncomplete)
-                    LabeledContent("Tổng tiền sẽ trả", value: CurrencyFormatter.formatVND(selectedTotalVND))
-                        .bold()
-                }
-                Section("Nhân công còn số dư (\(unpaidPayrolls.count))") {
-                    ForEach(unpaidPayrolls) { p in
-                        Button {
-                            if selectedIds.contains(p.worker.id) { selectedIds.remove(p.worker.id) }
-                            else { selectedIds.insert(p.worker.id) }
-                        } label: {
+            ScrollView {
+                VStack(spacing: DSSpacing.md) {
+                    DSCard(padding: DSSpacing.md) {
+                        VStack(alignment: .leading, spacing: DSSpacing.sm) {
+                            Toggle("Bỏ qua nhân công còn thiếu mốc giờ", isOn: $skipIncomplete)
+                                .font(.subheadline)
+                            Divider()
                             HStack {
-                                Image(systemName: selectedIds.contains(p.worker.id) ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(selectedIds.contains(p.worker.id) ? Color.accentColor : Color.secondary)
-                                VStack(alignment: .leading) {
-                                    Text(p.worker.displayNameWithBirthYear).foregroundStyle(.primary)
-                                    if p.hasActiveSession {
-                                        Text("Đang làm việc (lương tạm tính)").font(.caption).foregroundStyle(.green)
-                                    }
-                                    if p.hasIncompleteAttendance {
-                                        Text("Cảnh báo: có ngày thiếu giờ").font(.caption).foregroundStyle(.orange)
-                                    }
-                                }
+                                Text("Tổng số tiền sẽ chi")
+                                    .font(.subheadline)
+                                    .foregroundStyle(DSColor.inkSecondary)
                                 Spacer()
-                                Text(CurrencyFormatter.formatVND(p.outstandingVND))
-                                    .font(.subheadline.bold())
-                                    .foregroundStyle(.orange)
+                                Text(CurrencyFormatter.formatVND(selectedTotalVND))
+                                    .font(.headline.bold().monospacedDigit())
+                                    .foregroundStyle(DSColor.primaryText)
                             }
                         }
                     }
+
+                    HStack {
+                        DSSectionHeader(title: "Nhân công còn số dư", trailingText: "\(selectedIds.count)/\(eligible.count)")
+                        Button(selectedIds.count == eligible.count ? "Bỏ chọn hết" : "Chọn tất cả") {
+                            DSHaptics.selection()
+                            if selectedIds.count == eligible.count { selectedIds.removeAll() }
+                            else { selectedIds = Set(eligible.map(\.worker.id)) }
+                        }
+                        .font(.caption.weight(.semibold))
+                    }
+
+                    ForEach(eligible) { p in
+                        let isSelected = selectedIds.contains(p.worker.id)
+                        DSCard(padding: DSSpacing.md, borderColor: isSelected ? DSColor.primary.opacity(0.4) : DSColor.border) {
+                            Button {
+                                DSHaptics.selection()
+                                if isSelected { selectedIds.remove(p.worker.id) }
+                                else { selectedIds.insert(p.worker.id) }
+                            } label: {
+                                HStack {
+                                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                        .font(.title3)
+                                        .foregroundStyle(isSelected ? DSColor.primary : DSColor.inkMuted)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(p.worker.displayNameWithBirthYear)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(DSColor.inkPrimary)
+                                        if p.hasIncompleteAttendance {
+                                            Text("Còn thiếu mốc giờ")
+                                                .font(.caption)
+                                                .foregroundStyle(DSColor.warning)
+                                        }
+                                    }
+                                    Spacer()
+                                    Text(CurrencyFormatter.formatVND(p.outstandingVND))
+                                        .font(.subheadline.bold().monospacedDigit())
+                                        .foregroundStyle(DSColor.warning)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    Button("Xác nhận trả lương (\(selectedIds.count) người)") {
+                        _ = store.bulkPayOutstanding(workerIds: Array(selectedIds), weekStart: weekStart, skipIncomplete: skipIncomplete)
+                        DSHaptics.success()
+                        dismiss()
+                    }
+                    .buttonStyle(DSActionButtonStyle(variant: .primary))
+                    .disabled(selectedIds.isEmpty || selectedTotalVND <= 0)
                 }
+                .padding(DSSpacing.lg)
             }
+            .background(DSColor.canvas)
             .navigationTitle("Trả lương hàng loạt")
+            .navigationBarTitleDisplayMode(.inline)
             .onAppear {
-                selectedIds = Set(unpaidPayrolls.filter { !$0.hasIncompleteAttendance }.map(\.worker.id))
+                selectedIds = Set(eligible.filter { !$0.hasIncompleteAttendance }.map(\.worker.id))
             }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Hủy") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Trả lương") {
-                        _ = store.bulkPayOutstanding(workerIds: Array(selectedIds), weekStart: weekStart, skipIncomplete: skipIncomplete)
-                        dismiss()
-                    }
-                    .disabled(selectedTotalVND <= 0)
-                }
             }
         }
     }

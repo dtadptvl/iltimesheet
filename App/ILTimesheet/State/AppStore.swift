@@ -7,6 +7,7 @@ import ILTimesheetCore
 final class AppStore: ObservableObject {
     @Published var db: DatabaseSnapshot
     @Published var selectedDate: WorkDate = .today()
+    @Published var selectedShift: WorkShift = ShiftEngine.suggestedShift()
     @Published var selectedWeekStart: WorkDate = WorkDate.today().weekStartMonday()
 
     @Published var isOnline: Bool = true
@@ -270,13 +271,51 @@ final class AppStore: ObservableObject {
         }
     }
 
-    func startSession(workerId: UUID, equipmentId: UUID?, siteId: UUID? = nil, notes: String = "", startTime: Date? = nil) -> Bool {
+    func shiftWindow(for shift: WorkShift, on date: WorkDate) -> ShiftWindow {
+        ShiftEngine.window(for: shift, on: date, schedules: db.shiftSchedules)
+    }
+
+    @discardableResult
+    func setEveningShiftSchedule(for date: WorkDate, startMinute: Int, endMinute: Int? = nil) -> Bool {
         do {
-            _ = try AttendanceService.startRealTimeSession(in: &db, workerId: workerId, equipmentId: equipmentId, siteId: siteId, notes: notes, startTime: startTime)
+            let cfg = try AttendanceService.setEveningShiftSchedule(
+                in: &db,
+                workDate: date,
+                startMinute: startMinute,
+                endMinute: endMinute
+            )
+            persist()
+            showToast("Đã đặt Ca tối \(MinuteFormatter.formatClockColon(cfg.eveningStartMinute))–\(MinuteFormatter.formatClockColon(cfg.eveningEndMinute))")
+            return true
+        } catch {
+            errorBanner = error.localizedDescription
+            return false
+        }
+    }
+
+    func startSession(
+        workerId: UUID,
+        equipmentId: UUID?,
+        siteId: UUID? = nil,
+        shift: WorkShift? = nil,
+        notes: String = "",
+        startTime: Date? = nil
+    ) -> Bool {
+        do {
+            _ = try AttendanceService.startRealTimeSession(
+                in: &db,
+                workerId: workerId,
+                equipmentId: equipmentId,
+                siteId: siteId,
+                shift: shift,
+                notes: notes,
+                startTime: startTime
+            )
             persist()
             scheduleAutoSync()
             let eqCode = equipment(by: equipmentId)?.code ?? ""
-            showToast(eqCode.isEmpty ? "Đã bắt đầu phiên làm việc" : "Đã bắt đầu phiên · máy \(eqCode)")
+            let shiftLabel = shift.map { " (\($0.displayNameVietnamese))" } ?? ""
+            showToast(eqCode.isEmpty ? "Đã vào ca\(shiftLabel)" : "Đã vào ca\(shiftLabel) · máy \(eqCode)")
             return true
         } catch {
             errorBanner = error.localizedDescription
@@ -285,13 +324,13 @@ final class AppStore: ObservableObject {
     }
 
     /// Ends an active work session and ALWAYS returns its assigned equipment immediately.
-    func endSession(sessionId: UUID) -> Bool {
+    func endSession(sessionId: UUID, endTime: Date? = nil) -> Bool {
         let eqCode = db.sessions.first(where: { $0.id == sessionId }).flatMap { equipment(by: $0.equipmentId)?.code }
         do {
-            _ = try AttendanceService.endRealTimeSession(in: &db, sessionId: sessionId)
+            _ = try AttendanceService.endRealTimeSession(in: &db, sessionId: sessionId, endTime: endTime)
             persist()
             scheduleAutoSync()
-            showToast(eqCode.map { "Đã kết thúc phiên & trả máy \($0)" } ?? "Đã kết thúc phiên & trả máy")
+            showToast(eqCode.map { "Đã ra ca & trả máy \($0)" } ?? "Đã kết thúc phiên làm việc")
             return true
         } catch {
             errorBanner = error.localizedDescription
@@ -299,12 +338,28 @@ final class AppStore: ObservableObject {
         }
     }
 
-    func bulkCheckIn(workerIds: [UUID], equipmentByWorker: [UUID: UUID], siteId: UUID? = nil, startTime: Date? = nil) -> BulkOperationResult {
-        let res = AttendanceService.bulkCheckIn(in: &db, workerIds: workerIds, equipmentByWorker: equipmentByWorker, siteId: siteId, startTime: startTime)
+    func bulkCheckIn(
+        workerIds: [UUID],
+        equipmentByWorker: [UUID: UUID],
+        siteId: UUID? = nil,
+        shift: WorkShift? = nil,
+        startTime: Date? = nil,
+        startTimeByWorker: [UUID: Date] = [:]
+    ) -> BulkOperationResult {
+        let res = AttendanceService.bulkCheckIn(
+            in: &db,
+            workerIds: workerIds,
+            equipmentByWorker: equipmentByWorker,
+            siteId: siteId,
+            shift: shift,
+            startTime: startTime,
+            startTimeByWorker: startTimeByWorker
+        )
         persist()
         scheduleAutoSync()
         if !res.succeededWorkerIds.isEmpty {
-            showToast("Đã vào ca cho \(res.succeededWorkerIds.count) nhân công")
+            let shiftLabel = shift.map { " \($0.displayNameVietnamese)" } ?? ""
+            showToast("Đã vào\(shiftLabel) cho \(res.succeededWorkerIds.count) nhân công")
         }
         if !res.failures.isEmpty {
             let summary = res.failures.prefix(2).map(\.message).joined(separator: " • ")
@@ -313,15 +368,26 @@ final class AppStore: ObservableObject {
         return res
     }
 
-    func bulkCheckOut(workerIds: [UUID]) -> BulkOperationResult {
-        let res = AttendanceService.bulkCheckOut(in: &db, workerIds: workerIds)
+    func bulkCheckOut(
+        workerIds: [UUID],
+        shift: WorkShift? = nil,
+        endTime: Date? = nil,
+        endTimeByWorker: [UUID: Date] = [:]
+    ) -> BulkOperationResult {
+        let res = AttendanceService.bulkCheckOut(
+            in: &db,
+            workerIds: workerIds,
+            shift: shift,
+            endTime: endTime,
+            endTimeByWorker: endTimeByWorker
+        )
         persist()
         scheduleAutoSync()
         if !res.succeededWorkerIds.isEmpty {
-            showToast("Đã kết thúc ca & trả máy cho \(res.succeededWorkerIds.count) nhân công")
+            showToast("Đã ra ca & trả máy cho \(res.succeededWorkerIds.count) nhân công")
         }
         if !res.failures.isEmpty {
-            errorBanner = "Không thể kết thúc ca cho \(res.failures.count) người: \(res.failures.first?.message ?? "")"
+            errorBanner = "Không thể ra ca cho \(res.failures.count) người: \(res.failures.first?.message ?? "")"
         }
         return res
     }
@@ -361,6 +427,8 @@ final class AppStore: ObservableObject {
         startMinute: Int,
         endMinute: Int?,
         crossesMidnight: Bool = false,
+        shift: WorkShift? = nil,
+        updateShift: Bool = false,
         equipmentId: UUID? = nil,
         siteId: UUID? = nil,
         notes: String = "",
@@ -375,6 +443,8 @@ final class AppStore: ObservableObject {
                 startMinute: startMinute,
                 endMinute: endMinute,
                 crossesMidnight: crossesMidnight,
+                shift: shift,
+                updateShift: updateShift,
                 equipmentId: equipmentId,
                 siteId: siteId,
                 notes: notes,

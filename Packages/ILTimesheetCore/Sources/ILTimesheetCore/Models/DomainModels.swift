@@ -8,6 +8,78 @@ public enum RecordSource: String, Codable, Sendable, Equatable {
     case googleSheets = "google_sheets"
 }
 
+/// Primary operational work shift in IL Timesheet V2.
+/// Morning (07:30–11:30) and Afternoon (13:00–17:00) have fixed standard 4-hour reference windows;
+/// Evening has a configurable shared start time per calendar date (auto-suggesting end +4 hours).
+public enum WorkShift: String, Codable, Sendable, Equatable, CaseIterable, Hashable, Identifiable {
+    case morning
+    case afternoon
+    case evening
+
+    public var id: String { rawValue }
+
+    public var displayNameVietnamese: String {
+        switch self {
+        case .morning: return "Ca sáng"
+        case .afternoon: return "Ca chiều"
+        case .evening: return "Ca tối"
+        }
+    }
+
+    public var shortNameVietnamese: String {
+        switch self {
+        case .morning: return "Sáng"
+        case .afternoon: return "Chiều"
+        case .evening: return "Tối"
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .morning: return "sunrise.fill"
+        case .afternoon: return "sun.max.fill"
+        case .evening: return "moon.stars.fill"
+        }
+    }
+
+    public var standardDurationMinutes: Int { 240 }
+}
+
+/// Per-date configurable schedule for the Evening shift (`Ca tối`).
+/// Changing a future date's schedule never reinterprets historical dates or payroll.
+public struct ShiftScheduleConfig: Identifiable, Codable, Sendable, Equatable {
+    public let id: UUID
+    public var workDate: WorkDate
+    /// Shared evening start minute from 00:00 (default 18:00 = 1080).
+    public var eveningStartMinute: Int
+    /// Shared evening standard end minute from 00:00 (default start + 240, capped at 1440).
+    public var eveningEndMinute: Int
+    public var updatedAt: Date
+    public var revision: Int
+
+    public static let defaultEveningStartMinute = 18 * 60 // 18:00
+    public static let defaultEveningEndMinute = 22 * 60   // 22:00
+
+    public init(
+        id: UUID = UUID(),
+        workDate: WorkDate,
+        eveningStartMinute: Int = ShiftScheduleConfig.defaultEveningStartMinute,
+        eveningEndMinute: Int? = nil,
+        updatedAt: Date = Date(),
+        revision: Int = 1
+    ) {
+        let clampedStart = min(max(eveningStartMinute, 12 * 60), 23 * 60 + 45)
+        let suggestedEnd = min(1440, clampedStart + 240)
+        let resolvedEnd = eveningEndMinute.map { min(1440, max(clampedStart + 15, $0)) } ?? suggestedEnd
+        self.id = id
+        self.workDate = workDate
+        self.eveningStartMinute = clampedStart
+        self.eveningEndMinute = resolvedEnd
+        self.updatedAt = updatedAt
+        self.revision = revision
+    }
+}
+
 public struct Worker: Identifiable, Codable, Sendable, Equatable {
     public let id: UUID
     public var fullName: String
@@ -207,6 +279,9 @@ public struct AttendanceSession: Identifiable, Codable, Sendable, Equatable {
     /// Minutes from 00:00 (1...1440 where 1440 is 24:00). nil if active or missing check-out.
     public var endMinute: Int?
     public var state: SessionState
+    /// Explicit shift classification (`Ca sáng`, `Ca chiều`, `Ca tối`).
+    /// `nil` for legacy/imported sessions unless explicitly assigned; resolved conservatively by `ShiftEngine`.
+    public var shift: WorkShift?
     public var equipmentId: UUID?
     public var siteId: UUID?
     public var rawInputText: String?
@@ -226,6 +301,7 @@ public struct AttendanceSession: Identifiable, Codable, Sendable, Equatable {
         startMinute: Int?,
         endMinute: Int?,
         state: SessionState,
+        shift: WorkShift? = nil,
         equipmentId: UUID? = nil,
         siteId: UUID? = nil,
         rawInputText: String? = nil,
@@ -244,6 +320,7 @@ public struct AttendanceSession: Identifiable, Codable, Sendable, Equatable {
         self.startMinute = startMinute
         self.endMinute = endMinute
         self.state = state
+        self.shift = shift
         self.equipmentId = equipmentId
         self.siteId = siteId
         self.rawInputText = rawInputText
@@ -674,7 +751,7 @@ public struct SyncMetadata: Codable, Sendable, Equatable {
 }
 
 public struct DatabaseSnapshot: Codable, Sendable, Equatable {
-    public static let currentSchemaVersion = 2
+    public static let currentSchemaVersion = 3
 
     public var schemaVersion: Int
     public var workers: [Worker]
@@ -684,6 +761,7 @@ public struct DatabaseSnapshot: Codable, Sendable, Equatable {
     public var sessions: [AttendanceSession]
     public var payments: [PaymentRecord]
     public var payrollRules: [PayrollRule]
+    public var shiftSchedules: [ShiftScheduleConfig]
     public var auditLog: [AuditEvent]
     public var pendingMutations: [PendingMutation]
     public var conflicts: [SyncConflict]
@@ -698,6 +776,7 @@ public struct DatabaseSnapshot: Codable, Sendable, Equatable {
         sessions: [AttendanceSession] = [],
         payments: [PaymentRecord] = [],
         payrollRules: [PayrollRule] = [.v1Default],
+        shiftSchedules: [ShiftScheduleConfig] = [],
         auditLog: [AuditEvent] = [],
         pendingMutations: [PendingMutation] = [],
         conflicts: [SyncConflict] = [],
@@ -711,9 +790,32 @@ public struct DatabaseSnapshot: Codable, Sendable, Equatable {
         self.sessions = sessions
         self.payments = payments
         self.payrollRules = payrollRules.isEmpty ? [.v1Default] : payrollRules
+        self.shiftSchedules = shiftSchedules
         self.auditLog = auditLog
         self.pendingMutations = pendingMutations
         self.conflicts = conflicts
         self.syncMetadata = syncMetadata
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion, workers, equipment, equipmentAssignments, sites, sessions, payments, payrollRules, shiftSchedules, auditLog, pendingMutations, conflicts, syncMetadata
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
+        self.workers = try c.decodeIfPresent([Worker].self, forKey: .workers) ?? []
+        self.equipment = try c.decodeIfPresent([Equipment].self, forKey: .equipment) ?? []
+        self.equipmentAssignments = try c.decodeIfPresent([EquipmentAssignment].self, forKey: .equipmentAssignments) ?? []
+        self.sites = try c.decodeIfPresent([WorkSite].self, forKey: .sites) ?? []
+        self.sessions = try c.decodeIfPresent([AttendanceSession].self, forKey: .sessions) ?? []
+        self.payments = try c.decodeIfPresent([PaymentRecord].self, forKey: .payments) ?? []
+        let rules = try c.decodeIfPresent([PayrollRule].self, forKey: .payrollRules) ?? []
+        self.payrollRules = rules.isEmpty ? [.v1Default] : rules
+        self.shiftSchedules = try c.decodeIfPresent([ShiftScheduleConfig].self, forKey: .shiftSchedules) ?? []
+        self.auditLog = try c.decodeIfPresent([AuditEvent].self, forKey: .auditLog) ?? []
+        self.pendingMutations = try c.decodeIfPresent([PendingMutation].self, forKey: .pendingMutations) ?? []
+        self.conflicts = try c.decodeIfPresent([SyncConflict].self, forKey: .conflicts) ?? []
+        self.syncMetadata = try c.decodeIfPresent(SyncMetadata.self, forKey: .syncMetadata) ?? SyncMetadata()
     }
 }

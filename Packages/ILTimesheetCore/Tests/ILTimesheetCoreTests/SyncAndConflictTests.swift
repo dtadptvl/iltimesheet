@@ -819,6 +819,25 @@ struct SyncAndConflictTests {
         #expect(recAfternoon.startMinute == 780 && recAfternoon.endMinute == 930 && recAfternoon.equipmentId == eq20.id && recAfternoon.siteId == site2.id && recAfternoon.notes == "Chiều")
         #expect(freshB7.equipmentAssignments.first { $0.sessionId == hMorning.id && $0.deletedAt == nil }?.equipmentId == eq1.id)
         #expect(freshB7.equipmentAssignments.first { $0.sessionId == hAfternoon.id && $0.deletedAt == nil }?.equipmentId == eq20.id)
+
+        // V2 Shift Compatibility: Explicit `shift = .evening` round-trips verbatim through unmodified SQLite server!
+        let shiftDay = WorkDate(year: 2026, month: 12, day: 19)
+        let eveningSession = try AttendanceService.upsertStructuredSession(
+            in: &device1, workerId: wA.id, workDate: shiftDay,
+            startMinute: 17 * 60 + 45, endMinute: 22 * 60 + 15,
+            shift: .evening, updateShift: true,
+            equipmentId: eq20.id, siteId: site2.id, notes: "Ca tối", now: makeVNDate(2026, 12, 19, 22, 20)
+        )[0]
+        let v2Sync = try await engine.synchronize(db: &device1, deviceId: "live-dev-1")
+        #expect(v2Sync.conflictsDetected == 0)
+        #expect(device1.pendingMutations.isEmpty)
+
+        var freshV2 = DatabaseSnapshot()
+        _ = try await engine.synchronize(db: &freshV2, deviceId: "live-fresh-v2")
+        let recEvening = freshV2.sessions.first { $0.id == eveningSession.id }!
+        #expect(recEvening.shift == .evening)
+        #expect(recEvening.startMinute == 17 * 60 + 45 && recEvening.endMinute == 22 * 60 + 15)
+        #expect(recEvening.equipmentId == eq20.id)
     }
 
     @Test("Lost HTTP response after server commit & retry produces ZERO duplicate records")
