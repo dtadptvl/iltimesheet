@@ -141,7 +141,7 @@ struct PayrollTabView: View {
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 6)
                                     .background(filter == f ? Color.accentColor : Color(.tertiarySystemFill), in: Capsule())
-                                    .foregroundStyle(filter == f ? .white : .primary)
+                                    .foregroundStyle(filter == f ? Color.white : Color.primary)
                                     .buttonStyle(.plain)
                             }
                         }
@@ -330,7 +330,7 @@ struct WorkerWeeklyPaymentSheet: View {
                         value: CurrencyFormatter.formatVND(abs(payroll.outstandingVND))
                     )
                     .bold()
-                    .foregroundStyle(payroll.outstandingVND > 0 ? .orange : (payroll.outstandingVND < 0 ? .red : .green))
+                    .foregroundStyle(payroll.outstandingVND > 0 ? Color.orange : (payroll.outstandingVND < 0 ? Color.red : Color.green))
                 }
 
                 if !payroll.incompleteWarnings.isEmpty {
@@ -509,7 +509,7 @@ struct BulkPaySheet: View {
                         } label: {
                             HStack {
                                 Image(systemName: selectedIds.contains(p.worker.id) ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(selectedIds.contains(p.worker.id) ? Color.accentColor : .secondary)
+                                    .foregroundStyle(selectedIds.contains(p.worker.id) ? Color.accentColor : Color.secondary)
                                 VStack(alignment: .leading) {
                                     Text(p.worker.displayNameWithBirthYear).foregroundStyle(.primary)
                                     if p.hasIncompleteAttendance {

@@ -477,7 +477,7 @@ struct WorkerDetailView: View {
                 Text(CurrencyFormatter.formatVND(p.amountVND))
                     .font(.subheadline.bold())
                     .strikethrough(p.isVoided)
-                    .foregroundStyle(p.isVoided ? .secondary : .green)
+                    .foregroundStyle(p.isVoided ? Color.secondary : Color.green)
                 if p.isVoided {
                     Text("Đã hủy").font(.caption2).foregroundStyle(.red)
                 }

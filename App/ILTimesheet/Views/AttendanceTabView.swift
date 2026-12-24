@@ -192,7 +192,7 @@ struct AttendanceTabView: View {
                                     statusFilter == f ? Color.accentColor : Color(.tertiarySystemFill),
                                     in: Capsule()
                                 )
-                                .foregroundStyle(statusFilter == f ? .white : .primary)
+                                .foregroundStyle(statusFilter == f ? Color.white : Color.primary)
                                 .buttonStyle(.plain)
                             }
 
@@ -415,7 +415,7 @@ private struct DailyWorkerRow: View {
             // Session list text
             Text(SessionTextParser.formatSessions(summary.sessions))
                 .font(.subheadline)
-                .foregroundStyle(summary.hasIncompleteSession ? .orange : .primary)
+                .foregroundStyle(summary.hasIncompleteSession ? Color.orange : Color.primary)
 
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
@@ -648,7 +648,7 @@ struct AddAttendanceSheet: View {
                         } label: {
                             HStack {
                                 Image(systemName: selectedWorkerIds.contains(worker.id) ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(selectedWorkerIds.contains(worker.id) ? Color.accentColor : .secondary)
+                                    .foregroundStyle(selectedWorkerIds.contains(worker.id) ? Color.accentColor : Color.secondary)
                                 Text(worker.displayNameWithBirthYear)
                                     .foregroundStyle(.primary)
                                 Spacer()
@@ -961,7 +961,7 @@ struct BulkCheckInSheet: View {
                         } label: {
                             HStack {
                                 Image(systemName: selectedIds.contains(worker.id) ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(selectedIds.contains(worker.id) ? Color.accentColor : .secondary)
+                                    .foregroundStyle(selectedIds.contains(worker.id) ? Color.accentColor : Color.secondary)
                                 Text(worker.displayNameWithBirthYear)
                                     .foregroundStyle(.primary)
                             }
@@ -1018,7 +1018,7 @@ struct BulkCheckOutSheet: View {
                         } label: {
                             HStack {
                                 Image(systemName: selectedIds.contains(worker.id) ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(selectedIds.contains(worker.id) ? Color.accentColor : .secondary)
+                                    .foregroundStyle(selectedIds.contains(worker.id) ? Color.accentColor : Color.secondary)
                                 Text(worker.displayNameWithBirthYear)
                                     .foregroundStyle(.primary)
                             }
