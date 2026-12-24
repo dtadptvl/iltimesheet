@@ -1,0 +1,155 @@
+import Testing
+import Foundation
+@testable import ILTimesheetCore
+
+@Suite("Payroll & Parser Rules")
+struct PayrollAndParserTests {
+    @Test("All 11 required daily payroll boundary examples")
+    func allRequiredDailyPayrollAcceptanceExamples() {
+        let cases: [(minutes: Int, expectedVND: Int, label: String)] = [
+            (0, 0, "0h00"),
+            (90, 40_000, "1h30"),
+            (195, 85_000, "3h15"),
+            (210, 90_000, "3h30"),
+            (240, 100_000, "4h00"),
+            (250, 105_000, "4h10"),
+            (315, 135_000, "5h15"),
+            (479, 200_000, "7h59"),
+            (480, 240_000, "8h00"),
+            (481, 245_000, "8h01"),
+            (540, 270_000, "9h00")
+        ]
+
+        for c in cases {
+            let actual = PayrollEngine.dailyWageVND(totalMinutes: c.minutes, rule: .v1Default)
+            #expect(actual == c.expectedVND, "Failed for \(c.label) (\(c.minutes) min)")
+        }
+    }
+
+    @Test("Required weekly payroll example: Mon 9h + Tue 4h = 13h, 370,000 VND")
+    func requiredWeeklyPayrollExample() {
+        let worker = Worker(fullName: "Nguyễn Văn An", birthYear: 1985)
+        let monday = WorkDate(year: 2026, month: 12, day: 21)
+        let tuesday = monday.addingDays(1)
+
+        let sessions = [
+            AttendanceSession(workerId: worker.id, workDate: monday, startMinute: 420, endMinute: 720, state: .completed),
+            AttendanceSession(workerId: worker.id, workDate: monday, startMinute: 780, endMinute: 1020, state: .completed),
+            AttendanceSession(workerId: worker.id, workDate: tuesday, startMinute: 480, endMinute: 720, state: .completed)
+        ]
+
+        let weekly = PayrollEngine.weeklyPayroll(worker: worker, weekStart: monday, sessions: sessions, payments: [])
+        #expect(weekly.totalMinutes == 13 * 60)
+        #expect(weekly.totalWageVND == 370_000)
+        #expect(weekly.dailySummaries[0].dailyWageVND == 270_000)
+        #expect(weekly.dailySummaries[1].dailyWageVND == 100_000)
+    }
+
+    @Test("Never applies daily threshold to weekly hours or rounds sessions separately")
+    func neverAppliesDailyThresholdToWeeklyTotalOrRoundsSessionsSeparately() {
+        let worker = Worker(fullName: "Trần Thị Bình", birthYear: 1990)
+        let monday = WorkDate(year: 2026, month: 12, day: 21)
+        let tuesday = monday.addingDays(1)
+        let wednesday = monday.addingDays(2)
+
+        let eq1 = UUID()
+        let eq2 = UUID()
+        let site1 = UUID()
+        let site2 = UUID()
+
+        let sessions = [
+            AttendanceSession(workerId: worker.id, workDate: monday, startMinute: 360, endMinute: 480, state: .completed, equipmentId: eq1, siteId: site1),
+            AttendanceSession(workerId: worker.id, workDate: monday, startMinute: 540, endMinute: 660, state: .completed, equipmentId: eq2, siteId: site2),
+            AttendanceSession(workerId: worker.id, workDate: tuesday, startMinute: 480, endMinute: 720, state: .completed),
+            AttendanceSession(workerId: worker.id, workDate: wednesday, startMinute: 480, endMinute: 720, state: .completed)
+        ]
+
+        let weekly = PayrollEngine.weeklyPayroll(worker: worker, weekStart: monday, sessions: sessions, payments: [])
+        #expect(weekly.totalMinutes == 720)
+        #expect(weekly.totalWageVND == 300_000)
+
+        let thursday = monday.addingDays(3)
+        let multiSiteDay = [
+            AttendanceSession(workerId: worker.id, workDate: thursday, startMinute: 420, endMinute: 720, state: .completed, equipmentId: eq1, siteId: site1),
+            AttendanceSession(workerId: worker.id, workDate: thursday, startMinute: 780, endMinute: 960, state: .completed, equipmentId: eq2, siteId: site2)
+        ]
+        let summary = PayrollEngine.dailySummary(workerId: worker.id, date: thursday, sessions: multiSiteDay)
+        #expect(summary.totalCompletedMinutes == 480)
+        #expect(summary.hourlyRateVND == 30_000)
+        #expect(summary.dailyWageVND == 240_000)
+    }
+
+    @Test("Versioned payroll rules preserve historical wages")
+    func versionedPayrollRulesPreserveHistoricalWages() throws {
+        var db = DatabaseSnapshot()
+        let worker = try AttendanceService.createWorker(in: &db, fullName: "Lê Văn Cường", birthYear: 1988).worker
+        let oldDate = WorkDate(year: 2026, month: 12, day: 21)
+        let newDate = WorkDate(year: 2027, month: 1, day: 4)
+
+        _ = try AttendanceService.addPayrollRule(
+            in: &db,
+            effectiveFrom: WorkDate(year: 2027, month: 1, day: 1),
+            thresholdMinutes: 480,
+            rateBelowThresholdVND: 30_000,
+            rateAtOrAboveThresholdVND: 35_000,
+            roundingStepVND: 5_000
+        )
+
+        _ = try AttendanceService.saveDaySessionsFromText(in: &db, workerId: worker.id, workDate: oldDate, text: "8h-12h")
+        _ = try AttendanceService.saveDaySessionsFromText(in: &db, workerId: worker.id, workDate: newDate, text: "8h-12h")
+
+        let oldSummary = PayrollEngine.dailySummary(workerId: worker.id, date: oldDate, sessions: db.sessions, rules: db.payrollRules)
+        let newSummary = PayrollEngine.dailySummary(workerId: worker.id, date: newDate, sessions: db.sessions, rules: db.payrollRules)
+
+        #expect(oldSummary.dailyWageVND == 100_000)
+        #expect(newSummary.dailyWageVND == 120_000)
+    }
+
+    @Test("Multi-session text parsing and equivalent formats")
+    func requiredMultiSessionTextParsingAndEquivalentFormats() {
+        let res1 = SessionTextParser.parse("6h-9h30, 10h-11h, 11h30-12h15")
+        #expect(res1.isValidForCompletePayroll)
+        #expect(res1.tokens.count == 3)
+        #expect(res1.totalCompletedMinutes == 315)
+        #expect(PayrollEngine.dailyWageVND(totalMinutes: res1.totalCompletedMinutes) == 135_000)
+
+        let equivalentInputs = [
+            "06:00-09:30, 10:00-11:00, 11:30-12:15",
+            "6h - 9h30 / 10h - 11h / 11h30 - 12h15",
+            "6:00–9:30; 10:00–11:00; 11:30–12:15",
+            "6h-9h30 10h-11h 11h30-12h15"
+        ]
+        for input in equivalentInputs {
+            let parsed = SessionTextParser.parse(input)
+            #expect(parsed.isValidForCompletePayroll, "Should parse cleanly: \(input)")
+            #expect(parsed.tokens.count == 3)
+            #expect(parsed.totalCompletedMinutes == 315)
+        }
+    }
+
+    @Test("Parser detects overlaps, invalid times, and incomplete times without inventing endpoints")
+    func parserDetectsOverlapsInvalidAndIncompleteWithoutInventingTimes() {
+        let overlap = SessionTextParser.parse("6h-10h, 9h30-12h")
+        #expect(!overlap.errors.isEmpty)
+
+        let reversed = SessionTextParser.parse("17h-15h")
+        #expect(!reversed.errors.isEmpty)
+
+        let badTime = SessionTextParser.parse("25h-26h")
+        #expect(!badTime.errors.isEmpty)
+
+        let single = SessionTextParser.parse("17h")
+        #expect(single.errors.isEmpty)
+        #expect(single.tokens.count == 1)
+        #expect(single.tokens[0].isIncomplete)
+        #expect(single.tokens[0].startMinute == 17 * 60)
+        #expect(single.tokens[0].endMinute == nil)
+        #expect(single.totalCompletedMinutes == 0)
+
+        let overnight = SessionTextParser.parse("22h-2h+1")
+        #expect(overnight.isValidForCompletePayroll)
+        #expect(overnight.tokens.count == 1)
+        #expect(overnight.tokens[0].crossesMidnight)
+        #expect(overnight.totalCompletedMinutes == 240)
+    }
+}

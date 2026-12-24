@@ -1,0 +1,35 @@
+# macOS & Xcode
+.DS_Store
+*.xcuserdata
+xcuserdata/
+*.xcscmblueprint
+*.xccheckout
+DerivedData/
+build/
+.build/
+.swiftpm/
+*.moved-aside
+*.hmap
+*.ipa
+*.dSYM.zip
+*.dSYM
+
+# Private runtime configuration, credentials, and real attendance data
+Config/Local.xcconfig
+*.p12
+*.mobileprovision
+*.cer
+*.pem
+*.key
+*credentials*.json
+*client_secret*.json
+*token*.json
+.env
+.env.*
+*.xlsx
+*.xls
+*.csv
+backups/
+private/
+artifacts/
+dist/

@@ -1,0 +1,252 @@
+import Foundation
+
+public extension TimeZone {
+    static let hoChiMinh = TimeZone(identifier: "Asia/Ho_Chi_Minh") ?? TimeZone(secondsFromGMT: 7 * 3600)!
+}
+
+public extension Calendar {
+    static var vietnam: Calendar {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = .hoChiMinh
+        cal.firstWeekday = 2 // Monday
+        cal.minimumDaysInFirstWeek = 4
+        return cal
+    }
+}
+
+/// Calendar date in Asia/Ho_Chi_Minh timezone (YYYY-MM-DD).
+public struct WorkDate: Hashable, Comparable, Codable, Sendable, CustomStringConvertible {
+    public let year: Int
+    public let month: Int
+    public let day: Int
+
+    public init(year: Int, month: Int, day: Int) {
+        self.year = year
+        self.month = month
+        self.day = day
+    }
+
+    public init?(isoString: String) {
+        let trimmed = isoString.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = trimmed.split(separator: "-")
+        guard parts.count == 3,
+              let y = Int(parts[0]),
+              let m = Int(parts[1]),
+              let d = Int(parts[2]),
+              (1...12).contains(m),
+              (1...31).contains(d) else {
+            return nil
+        }
+        var comps = DateComponents()
+        comps.year = y
+        comps.month = m
+        comps.day = d
+        guard let date = Calendar.vietnam.date(from: comps) else { return nil }
+        let verified = Calendar.vietnam.dateComponents([.year, .month, .day], from: date)
+        guard verified.year == y, verified.month == m, verified.day == d else { return nil }
+        self.year = y
+        self.month = m
+        self.day = d
+    }
+
+    public init(date: Date, calendar: Calendar = .vietnam) {
+        let comps = calendar.dateComponents([.year, .month, .day], from: date)
+        self.year = comps.year ?? 2026
+        self.month = comps.month ?? 1
+        self.day = comps.day ?? 1
+    }
+
+    public static func today(now: Date = Date()) -> WorkDate {
+        WorkDate(date: now, calendar: .vietnam)
+    }
+
+    public var isoString: String {
+        String(format: "%04d-%02d-%02d", year, month, day)
+    }
+
+    public var description: String { isoString }
+
+    public var displayDDMM: String {
+        String(format: "%02d/%02d", day, month)
+    }
+
+    public var displayDDMMYYYY: String {
+        String(format: "%02d/%02d/%04d", day, month, year)
+    }
+
+    public func toStartOfDayDate(calendar: Calendar = .vietnam) -> Date {
+        var comps = DateComponents()
+        comps.year = year
+        comps.month = month
+        comps.day = day
+        comps.hour = 0
+        comps.minute = 0
+        comps.second = 0
+        return calendar.date(from: comps) ?? Date()
+    }
+
+    public func addingDays(_ days: Int, calendar: Calendar = .vietnam) -> WorkDate {
+        let base = toStartOfDayDate(calendar: calendar)
+        let shifted = calendar.date(byAdding: .day, value: days, to: base) ?? base
+        return WorkDate(date: shifted, calendar: calendar)
+    }
+
+    /// Day of week where Monday = 1 ... Sunday = 7.
+    public var isoWeekday: Int {
+        let wd = Calendar.vietnam.component(.weekday, from: toStartOfDayDate())
+        // Gregorian: Sun=1, Mon=2, ..., Sat=7
+        return wd == 1 ? 7 : wd - 1
+    }
+
+    public var weekdayVietnamese: String {
+        switch isoWeekday {
+        case 1: return "Thứ 2"
+        case 2: return "Thứ 3"
+        case 3: return "Thứ 4"
+        case 4: return "Thứ 5"
+        case 5: return "Thứ 6"
+        case 6: return "Thứ 7"
+        default: return "Chủ nhật"
+        }
+    }
+
+    public var shortWeekdayVietnamese: String {
+        switch isoWeekday {
+        case 1: return "T2"
+        case 2: return "T3"
+        case 3: return "T4"
+        case 4: return "T5"
+        case 5: return "T6"
+        case 6: return "T7"
+        default: return "CN"
+        }
+    }
+
+    /// Returns the Monday starting the payroll week containing this date.
+    public func weekStartMonday() -> WorkDate {
+        addingDays(-(isoWeekday - 1))
+    }
+
+    /// Returns Monday through Sunday of the payroll week containing this date.
+    public func weekDays() -> [WorkDate] {
+        let monday = weekStartMonday()
+        return (0..<7).map { monday.addingDays($0) }
+    }
+
+    public static func monthRange(year: Int, month: Int) -> (start: WorkDate, end: WorkDate) {
+        let start = WorkDate(year: year, month: month, day: 1)
+        let cal = Calendar.vietnam
+        let startDate = start.toStartOfDayDate(calendar: cal)
+        let range = cal.range(of: .day, in: .month, for: startDate) ?? 1..<29
+        let end = WorkDate(year: year, month: month, day: range.count)
+        return (start, end)
+    }
+
+    public static func quarterRange(year: Int, quarter: Int) -> (start: WorkDate, end: WorkDate) {
+        let clampedQ = min(max(quarter, 1), 4)
+        let startMonth = (clampedQ - 1) * 3 + 1
+        let endMonth = startMonth + 2
+        let start = WorkDate(year: year, month: startMonth, day: 1)
+        let end = monthRange(year: year, month: endMonth).end
+        return (start, end)
+    }
+
+    public static func yearRange(year: Int) -> (start: WorkDate, end: WorkDate) {
+        (WorkDate(year: year, month: 1, day: 1), WorkDate(year: year, month: 12, day: 31))
+    }
+
+    public var quarter: Int {
+        ((month - 1) / 3) + 1
+    }
+
+    public static func dates(from start: WorkDate, to end: WorkDate) -> [WorkDate] {
+        guard start <= end else { return [] }
+        var result: [WorkDate] = []
+        var cursor = start
+        while cursor <= end {
+            result.append(cursor)
+            cursor = cursor.addingDays(1)
+        }
+        return result
+    }
+
+    public static func < (lhs: WorkDate, rhs: WorkDate) -> Bool {
+        if lhs.year != rhs.year { return lhs.year < rhs.year }
+        if lhs.month != rhs.month { return lhs.month < rhs.month }
+        return lhs.day < rhs.day
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self)
+        guard let parsed = WorkDate(isoString: raw) else {
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Invalid WorkDate ISO string: \(raw)")
+        }
+        self = parsed
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(isoString)
+    }
+}
+
+public enum MinuteFormatter {
+    /// Formats a minute-of-day (0...1440) into Vietnamese compact time like "6h", "9h30", "24h".
+    public static func formatClockVietnamese(_ minute: Int) -> String {
+        let h = minute / 60
+        let m = minute % 60
+        if m == 0 {
+            return "\(h)h"
+        }
+        return String(format: "%dh%02d", h, m)
+    }
+
+    /// Formats a minute-of-day (0...1440) into "HH:mm".
+    public static func formatClockColon(_ minute: Int) -> String {
+        let h = minute / 60
+        let m = minute % 60
+        return String(format: "%02d:%02d", h, m)
+    }
+
+    /// Formats a total duration in minutes into "5h15" or "0h00" or "8h00".
+    public static func formatDurationCompact(_ totalMinutes: Int) -> String {
+        let safe = max(0, totalMinutes)
+        let h = safe / 60
+        let m = safe % 60
+        return String(format: "%dh%02d", h, m)
+    }
+
+    /// Formats a total duration in minutes into "5:15".
+    public static func formatDurationColon(_ totalMinutes: Int) -> String {
+        let safe = max(0, totalMinutes)
+        let h = safe / 60
+        let m = safe % 60
+        return String(format: "%d:%02d", h, m)
+    }
+
+    public static func minuteOfDay(from date: Date, calendar: Calendar = .vietnam) -> Int {
+        let comps = calendar.dateComponents([.hour, .minute], from: date)
+        return (comps.hour ?? 0) * 60 + (comps.minute ?? 0)
+    }
+}
+
+public enum CurrencyFormatter {
+    /// Formats an exact integer VND amount with dot grouping (Vietnamese style), e.g. "245.000 đ".
+    public static func formatVND(_ amount: Int, includeSymbol: Bool = true) -> String {
+        let sign = amount < 0 ? "-" : ""
+        let absValue = abs(amount)
+        let digits = String(absValue)
+        var grouped = ""
+        var count = 0
+        for ch in digits.reversed() {
+            if count > 0 && count % 3 == 0 {
+                grouped.append(".")
+            }
+            grouped.append(ch)
+            count += 1
+        }
+        let body = sign + String(grouped.reversed())
+        return includeSymbol ? "\(body) đ" : body
+    }
+}

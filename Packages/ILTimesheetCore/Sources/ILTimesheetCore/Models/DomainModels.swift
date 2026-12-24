@@ -1,0 +1,559 @@
+import Foundation
+
+public enum RecordSource: String, Codable, Sendable, Equatable {
+    case iosApp = "ios_app"
+    case googleSheets = "google_sheets"
+    case xlsxImport = "xlsx_import"
+}
+
+public struct Worker: Identifiable, Codable, Sendable, Equatable {
+    public let id: UUID
+    public var fullName: String
+    public var birthYear: Int?
+    public var notes: String
+    public var isActive: Bool
+    public var lastUsedAt: Date?
+    public var createdAt: Date
+    public var updatedAt: Date
+    public var deletedAt: Date?
+    public var revision: Int
+
+    public init(
+        id: UUID = UUID(),
+        fullName: String,
+        birthYear: Int? = nil,
+        notes: String = "",
+        isActive: Bool = true,
+        lastUsedAt: Date? = nil,
+        createdAt: Date = Date(),
+        updatedAt: Date = Date(),
+        deletedAt: Date? = nil,
+        revision: Int = 1
+    ) {
+        self.id = id
+        self.fullName = fullName.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.birthYear = birthYear
+        self.notes = notes
+        self.isActive = isActive
+        self.lastUsedAt = lastUsedAt
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.deletedAt = deletedAt
+        self.revision = revision
+    }
+
+    public var displayNameWithBirthYear: String {
+        if let birthYear {
+            return "\(fullName) · \(birthYear)"
+        }
+        return fullName
+    }
+
+    public var isDeleted: Bool { deletedAt != nil }
+}
+
+public struct Equipment: Identifiable, Codable, Sendable, Equatable {
+    public let id: UUID
+    public var code: String
+    public var normalizedCode: String
+    public var notes: String
+    public var isActive: Bool
+    public var lastUsedAt: Date?
+    public var createdAt: Date
+    public var updatedAt: Date
+    public var deletedAt: Date?
+    public var revision: Int
+
+    public init(
+        id: UUID = UUID(),
+        code: String,
+        notes: String = "",
+        isActive: Bool = true,
+        lastUsedAt: Date? = nil,
+        createdAt: Date = Date(),
+        updatedAt: Date = Date(),
+        deletedAt: Date? = nil,
+        revision: Int = 1
+    ) {
+        let cleaned = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.id = id
+        self.code = cleaned
+        self.normalizedCode = Equipment.normalize(cleaned)
+        self.notes = notes
+        self.isActive = isActive
+        self.lastUsedAt = lastUsedAt
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.deletedAt = deletedAt
+        self.revision = revision
+    }
+
+    public static func normalize(_ raw: String) -> String {
+        let collapsed = raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        return collapsed.uppercased()
+    }
+
+    public var isDeleted: Bool { deletedAt != nil }
+}
+
+public struct EquipmentAssignment: Identifiable, Codable, Sendable, Equatable {
+    public let id: UUID
+    public var equipmentId: UUID
+    public var workerId: UUID
+    public var workDate: WorkDate
+    public var assignedAt: Date
+    /// nil means the worker currently holds the equipment (including during temporary breaks).
+    public var returnedAt: Date?
+    public var siteId: UUID?
+    public var notes: String
+    public var updatedAt: Date
+    public var deletedAt: Date?
+    public var revision: Int
+
+    public init(
+        id: UUID = UUID(),
+        equipmentId: UUID,
+        workerId: UUID,
+        workDate: WorkDate,
+        assignedAt: Date = Date(),
+        returnedAt: Date? = nil,
+        siteId: UUID? = nil,
+        notes: String = "",
+        updatedAt: Date = Date(),
+        deletedAt: Date? = nil,
+        revision: Int = 1
+    ) {
+        self.id = id
+        self.equipmentId = equipmentId
+        self.workerId = workerId
+        self.workDate = workDate
+        self.assignedAt = assignedAt
+        self.returnedAt = returnedAt
+        self.siteId = siteId
+        self.notes = notes
+        self.updatedAt = updatedAt
+        self.deletedAt = deletedAt
+        self.revision = revision
+    }
+
+    public var isActiveCustody: Bool {
+        deletedAt == nil && returnedAt == nil
+    }
+}
+
+public struct WorkSite: Identifiable, Codable, Sendable, Equatable {
+    public let id: UUID
+    public var name: String
+    public var normalizedName: String
+    public var isActive: Bool
+    public var lastUsedAt: Date?
+    public var createdAt: Date
+    public var updatedAt: Date
+    public var deletedAt: Date?
+    public var revision: Int
+
+    public init(
+        id: UUID = UUID(),
+        name: String,
+        isActive: Bool = true,
+        lastUsedAt: Date? = nil,
+        createdAt: Date = Date(),
+        updatedAt: Date = Date(),
+        deletedAt: Date? = nil,
+        revision: Int = 1
+    ) {
+        let cleaned = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.id = id
+        self.name = cleaned
+        self.normalizedName = VietnameseSearch.fold(cleaned)
+        self.isActive = isActive
+        self.lastUsedAt = lastUsedAt
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.deletedAt = deletedAt
+        self.revision = revision
+    }
+
+    public var isDeleted: Bool { deletedAt != nil }
+}
+
+public enum SessionState: String, Codable, Sendable, Equatable {
+    case active
+    case completed
+    case incomplete
+}
+
+public struct AttendanceSession: Identifiable, Codable, Sendable, Equatable {
+    public let id: UUID
+    public var workerId: UUID
+    public var workDate: WorkDate
+    /// Minutes from 00:00 (0...1439). nil if missing check-in.
+    public var startMinute: Int?
+    /// Minutes from 00:00 (1...1440 where 1440 is 24:00). nil if active or missing check-out.
+    public var endMinute: Int?
+    public var state: SessionState
+    public var equipmentId: UUID?
+    public var siteId: UUID?
+    public var rawInputText: String?
+    public var validationIssue: String?
+    public var splitGroupId: UUID?
+    public var source: RecordSource
+    public var notes: String
+    public var createdAt: Date
+    public var updatedAt: Date
+    public var deletedAt: Date?
+    public var revision: Int
+
+    public init(
+        id: UUID = UUID(),
+        workerId: UUID,
+        workDate: WorkDate,
+        startMinute: Int?,
+        endMinute: Int?,
+        state: SessionState,
+        equipmentId: UUID? = nil,
+        siteId: UUID? = nil,
+        rawInputText: String? = nil,
+        validationIssue: String? = nil,
+        splitGroupId: UUID? = nil,
+        source: RecordSource = .iosApp,
+        notes: String = "",
+        createdAt: Date = Date(),
+        updatedAt: Date = Date(),
+        deletedAt: Date? = nil,
+        revision: Int = 1
+    ) {
+        self.id = id
+        self.workerId = workerId
+        self.workDate = workDate
+        self.startMinute = startMinute
+        self.endMinute = endMinute
+        self.state = state
+        self.equipmentId = equipmentId
+        self.siteId = siteId
+        self.rawInputText = rawInputText
+        self.validationIssue = validationIssue
+        self.splitGroupId = splitGroupId
+        self.source = source
+        self.notes = notes
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.deletedAt = deletedAt
+        self.revision = revision
+    }
+
+    public var isDeleted: Bool { deletedAt != nil }
+
+    /// Exact duration in minutes only for valid completed sessions.
+    public var durationMinutes: Int? {
+        guard !isDeleted,
+              state == .completed,
+              let start = startMinute,
+              let end = endMinute,
+              start >= 0,
+              end <= 1440,
+              end > start else {
+            return nil
+        }
+        return end - start
+    }
+
+    public var formattedRangeVietnamese: String {
+        switch state {
+        case .completed:
+            if let s = startMinute, let e = endMinute {
+                return "\(MinuteFormatter.formatClockVietnamese(s))-\(MinuteFormatter.formatClockVietnamese(e))"
+            }
+            return rawInputText ?? "?"
+        case .active:
+            if let s = startMinute {
+                return "\(MinuteFormatter.formatClockVietnamese(s))-đang làm"
+            }
+            return "Đang làm"
+        case .incomplete:
+            if let raw = rawInputText, !raw.isEmpty {
+                return raw
+            }
+            if let s = startMinute, endMinute == nil {
+                return "\(MinuteFormatter.formatClockVietnamese(s))-?"
+            }
+            if startMinute == nil, let e = endMinute {
+                return "?-\(MinuteFormatter.formatClockVietnamese(e))"
+            }
+            return "Thiếu giờ"
+        }
+    }
+}
+
+public struct PaymentRecord: Identifiable, Codable, Sendable, Equatable {
+    public let id: UUID
+    public var workerId: UUID
+    public var weekStart: WorkDate
+    public var amountVND: Int
+    public var paidAt: Date
+    public var note: String
+    public var idempotencyKey: String
+    public var isVoided: Bool
+    public var voidedAt: Date?
+    public var voidReason: String?
+    public var createdAt: Date
+    public var updatedAt: Date
+    public var revision: Int
+
+    public init(
+        id: UUID = UUID(),
+        workerId: UUID,
+        weekStart: WorkDate,
+        amountVND: Int,
+        paidAt: Date = Date(),
+        note: String = "",
+        idempotencyKey: String = UUID().uuidString,
+        isVoided: Bool = false,
+        voidedAt: Date? = nil,
+        voidReason: String? = nil,
+        createdAt: Date = Date(),
+        updatedAt: Date = Date(),
+        revision: Int = 1
+    ) {
+        self.id = id
+        self.workerId = workerId
+        self.weekStart = weekStart.weekStartMonday()
+        self.amountVND = amountVND
+        self.paidAt = paidAt
+        self.note = note
+        self.idempotencyKey = idempotencyKey
+        self.isVoided = isVoided
+        self.voidedAt = voidedAt
+        self.voidReason = voidReason
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.revision = revision
+    }
+}
+
+public struct PayrollRule: Identifiable, Codable, Sendable, Equatable {
+    public let id: UUID
+    public var effectiveFrom: WorkDate
+    public var thresholdMinutes: Int
+    public var rateBelowThresholdVND: Int
+    public var rateAtOrAboveThresholdVND: Int
+    public var roundingStepVND: Int
+    public var createdAt: Date
+    public var updatedAt: Date
+    public var revision: Int
+
+    public init(
+        id: UUID = UUID(),
+        effectiveFrom: WorkDate = WorkDate(year: 2020, month: 1, day: 1),
+        thresholdMinutes: Int = 480,
+        rateBelowThresholdVND: Int = 25_000,
+        rateAtOrAboveThresholdVND: Int = 30_000,
+        roundingStepVND: Int = 5_000,
+        createdAt: Date = Date(),
+        updatedAt: Date = Date(),
+        revision: Int = 1
+    ) {
+        self.id = id
+        self.effectiveFrom = effectiveFrom
+        self.thresholdMinutes = thresholdMinutes
+        self.rateBelowThresholdVND = rateBelowThresholdVND
+        self.rateAtOrAboveThresholdVND = rateAtOrAboveThresholdVND
+        self.roundingStepVND = roundingStepVND
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.revision = revision
+    }
+
+    public static let v1Default = PayrollRule(
+        id: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!,
+        effectiveFrom: WorkDate(year: 2020, month: 1, day: 1),
+        thresholdMinutes: 480,
+        rateBelowThresholdVND: 25_000,
+        rateAtOrAboveThresholdVND: 30_000,
+        roundingStepVND: 5_000,
+        createdAt: Date(timeIntervalSince1970: 1_700_000_000),
+        updatedAt: Date(timeIntervalSince1970: 1_700_000_000),
+        revision: 1
+    )
+}
+
+public struct AuditEvent: Identifiable, Codable, Sendable, Equatable {
+    public let id: UUID
+    public var entityType: String
+    public var entityId: String
+    public var action: String
+    public var timestamp: Date
+    public var source: RecordSource
+    public var summary: String
+    public var beforeJSON: String?
+    public var afterJSON: String?
+
+    public init(
+        id: UUID = UUID(),
+        entityType: String,
+        entityId: String,
+        action: String,
+        timestamp: Date = Date(),
+        source: RecordSource = .iosApp,
+        summary: String,
+        beforeJSON: String? = nil,
+        afterJSON: String? = nil
+    ) {
+        self.id = id
+        self.entityType = entityType
+        self.entityId = entityId
+        self.action = action
+        self.timestamp = timestamp
+        self.source = source
+        self.summary = summary
+        self.beforeJSON = beforeJSON
+        self.afterJSON = afterJSON
+    }
+}
+
+public enum SyncMutationEntity: String, Codable, Sendable, Equatable {
+    case worker
+    case equipment
+    case equipmentAssignment
+    case workSite
+    case session
+    case payment
+    case payrollRule
+}
+
+public struct PendingMutation: Identifiable, Codable, Sendable, Equatable {
+    public let id: UUID
+    public var entity: SyncMutationEntity
+    public var entityId: UUID
+    public var baseRevision: Int
+    public var localUpdatedAt: Date
+    public var workDate: WorkDate?
+    public var workerId: UUID?
+
+    public init(
+        id: UUID = UUID(),
+        entity: SyncMutationEntity,
+        entityId: UUID,
+        baseRevision: Int,
+        localUpdatedAt: Date = Date(),
+        workDate: WorkDate? = nil,
+        workerId: UUID? = nil
+    ) {
+        self.id = id
+        self.entity = entity
+        self.entityId = entityId
+        self.baseRevision = baseRevision
+        self.localUpdatedAt = localUpdatedAt
+        self.workDate = workDate
+        self.workerId = workerId
+    }
+}
+
+public struct SyncConflict: Identifiable, Codable, Sendable, Equatable {
+    public let id: UUID
+    public var entity: SyncMutationEntity
+    public var entityId: UUID
+    public var workerId: UUID?
+    public var workDate: WorkDate?
+    public var title: String
+    public var localDescription: String
+    public var remoteDescription: String
+    public var localPayloadJSON: String
+    public var remotePayloadJSON: String
+    public var detectedAt: Date
+
+    public init(
+        id: UUID = UUID(),
+        entity: SyncMutationEntity,
+        entityId: UUID,
+        workerId: UUID? = nil,
+        workDate: WorkDate? = nil,
+        title: String,
+        localDescription: String,
+        remoteDescription: String,
+        localPayloadJSON: String,
+        remotePayloadJSON: String,
+        detectedAt: Date = Date()
+    ) {
+        self.id = id
+        self.entity = entity
+        self.entityId = entityId
+        self.workerId = workerId
+        self.workDate = workDate
+        self.title = title
+        self.localDescription = localDescription
+        self.remoteDescription = remoteDescription
+        self.localPayloadJSON = localPayloadJSON
+        self.remotePayloadJSON = remotePayloadJSON
+        self.detectedAt = detectedAt
+    }
+}
+
+public struct SyncMetadata: Codable, Sendable, Equatable {
+    public var spreadsheetId: String?
+    public var lastSyncedAt: Date?
+    public var lastError: String?
+    /// Maps "workerUUID|YYYY-MM-DD" to the last-synced canonical text on `Chấm công tuần`.
+    public var syncedSheetDaySnapshots: [String: String]
+
+    public init(
+        spreadsheetId: String? = nil,
+        lastSyncedAt: Date? = nil,
+        lastError: String? = nil,
+        syncedSheetDaySnapshots: [String: String] = [:]
+    ) {
+        self.spreadsheetId = spreadsheetId
+        self.lastSyncedAt = lastSyncedAt
+        self.lastError = lastError
+        self.syncedSheetDaySnapshots = syncedSheetDaySnapshots
+    }
+}
+
+public struct DatabaseSnapshot: Codable, Sendable, Equatable {
+    public static let currentSchemaVersion = 1
+
+    public var schemaVersion: Int
+    public var workers: [Worker]
+    public var equipment: [Equipment]
+    public var equipmentAssignments: [EquipmentAssignment]
+    public var sites: [WorkSite]
+    public var sessions: [AttendanceSession]
+    public var payments: [PaymentRecord]
+    public var payrollRules: [PayrollRule]
+    public var auditLog: [AuditEvent]
+    public var pendingMutations: [PendingMutation]
+    public var conflicts: [SyncConflict]
+    public var syncMetadata: SyncMetadata
+
+    public init(
+        schemaVersion: Int = DatabaseSnapshot.currentSchemaVersion,
+        workers: [Worker] = [],
+        equipment: [Equipment] = [],
+        equipmentAssignments: [EquipmentAssignment] = [],
+        sites: [WorkSite] = [],
+        sessions: [AttendanceSession] = [],
+        payments: [PaymentRecord] = [],
+        payrollRules: [PayrollRule] = [.v1Default],
+        auditLog: [AuditEvent] = [],
+        pendingMutations: [PendingMutation] = [],
+        conflicts: [SyncConflict] = [],
+        syncMetadata: SyncMetadata = SyncMetadata()
+    ) {
+        self.schemaVersion = schemaVersion
+        self.workers = workers
+        self.equipment = equipment
+        self.equipmentAssignments = equipmentAssignments
+        self.sites = sites
+        self.sessions = sessions
+        self.payments = payments
+        self.payrollRules = payrollRules.isEmpty ? [.v1Default] : payrollRules
+        self.auditLog = auditLog
+        self.pendingMutations = pendingMutations
+        self.conflicts = conflicts
+        self.syncMetadata = syncMetadata
+    }
+}

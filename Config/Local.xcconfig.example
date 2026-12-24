@@ -1,0 +1,6 @@
+// Copy this file to Config/Local.xcconfig (gitignored — NEVER commit Config/Local.xcconfig).
+// Optional: pre-populates the app's Google OAuth iOS Client ID and private Spreadsheet ID.
+// You can also enter or update both values at runtime inside the app's Settings screen.
+
+IL_GOOGLE_OAUTH_CLIENT_ID = YOUR_IOS_CLIENT_ID.apps.googleusercontent.com
+IL_DEFAULT_SPREADSHEET_ID = YOUR_PRIVATE_SPREADSHEET_ID
