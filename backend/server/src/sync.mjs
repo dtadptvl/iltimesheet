@@ -313,6 +313,135 @@ export function applyPushOperations(db, deviceId, operations) {
       }
     }
 
+    if (entity === 'equipmentAssignment') {
+      if (!record.sessionId) {
+        return {
+          operationId,
+          entity,
+          entityId,
+          status: 'conflict',
+          conflictKind: existing ? 'same_record_revision' : 'rejected_local_creation',
+          conflictingEntityId: existing ? entityId : null,
+          serverRevision: currentRev,
+          conflictingServerRevision: existing ? currentRev : null,
+          seq: null,
+          reason: 'Bản ghi giao/trả máy thiếu mã phiên chấm công liên kết',
+          serverPayload: existing ? wrapPayload('equipmentAssignment', JSON.parse(existing.payload_json)) : null
+        };
+      }
+
+      const parentSession = db.prepare(`
+        SELECT id, worker_id, equipment_id, state, deleted_at, revision, payload_json
+        FROM attendance_sessions
+        WHERE id = ?
+      `).get(record.sessionId);
+
+      if (!parentSession) {
+        return {
+          operationId,
+          entity,
+          entityId,
+          status: 'conflict',
+          conflictKind: existing ? 'same_record_revision' : 'rejected_local_creation',
+          conflictingEntityId: existing ? entityId : null,
+          serverRevision: currentRev,
+          conflictingServerRevision: existing ? currentRev : null,
+          seq: null,
+          reason: 'Phiên chấm công liên kết chưa được máy chủ chấp nhận nên không thể lưu bản ghi giao/trả máy',
+          serverPayload: existing ? wrapPayload('equipmentAssignment', JSON.parse(existing.payload_json)) : null
+        };
+      }
+
+      if (parentSession.worker_id !== record.workerId) {
+        return {
+          operationId,
+          entity,
+          entityId,
+          status: 'conflict',
+          conflictKind: existing ? 'same_record_revision' : 'rejected_local_creation',
+          conflictingEntityId: existing ? entityId : null,
+          serverRevision: currentRev,
+          conflictingServerRevision: existing ? currentRev : null,
+          seq: null,
+          reason: 'Nhân công trong bản ghi giao/trả máy không khớp phiên chấm công liên kết',
+          serverPayload: existing ? wrapPayload('equipmentAssignment', JSON.parse(existing.payload_json)) : null
+        };
+      }
+
+      if (!record.deletedAt) {
+        if (parentSession.deleted_at !== null) {
+          return {
+            operationId,
+            entity,
+            entityId,
+            status: 'conflict',
+            conflictKind: existing ? 'same_record_revision' : 'rejected_local_creation',
+            conflictingEntityId: existing ? entityId : null,
+            serverRevision: currentRev,
+            conflictingServerRevision: existing ? currentRev : null,
+            seq: null,
+            reason: 'Không thể lưu bản ghi giao/trả máy hoạt động cho phiên chấm công đã bị xóa',
+            serverPayload: existing ? wrapPayload('equipmentAssignment', JSON.parse(existing.payload_json)) : null
+          };
+        }
+
+        if (parentSession.equipment_id !== record.equipmentId) {
+          return {
+            operationId,
+            entity,
+            entityId,
+            status: 'conflict',
+            conflictKind: existing ? 'same_record_revision' : 'rejected_local_creation',
+            conflictingEntityId: existing ? entityId : null,
+            serverRevision: currentRev,
+            conflictingServerRevision: existing ? currentRev : null,
+            seq: null,
+            reason: 'Mã máy trong bản ghi giao/trả máy không khớp mã máy của phiên chấm công',
+            serverPayload: existing ? wrapPayload('equipmentAssignment', JSON.parse(existing.payload_json)) : null
+          };
+        }
+
+        if (!record.returnedAt) {
+          if (parentSession.state !== 'active') {
+            return {
+              operationId,
+              entity,
+              entityId,
+              status: 'conflict',
+              conflictKind: existing ? 'same_record_revision' : 'rejected_local_creation',
+              conflictingEntityId: existing ? entityId : null,
+              serverRevision: currentRev,
+              conflictingServerRevision: existing ? currentRev : null,
+              seq: null,
+              reason: 'Bản ghi đang giữ máy yêu cầu phiên chấm công liên kết đang hoạt động',
+              serverPayload: existing ? wrapPayload('equipmentAssignment', JSON.parse(existing.payload_json)) : null
+            };
+          }
+
+          const activeEqAssign = db.prepare(`
+            SELECT id, revision, payload_json
+            FROM equipment_assignments
+            WHERE equipment_id = ? AND returned_at IS NULL AND deleted_at IS NULL AND id != ?
+          `).get(record.equipmentId, entityId);
+          if (activeEqAssign) {
+            return {
+              operationId,
+              entity,
+              entityId,
+              status: 'conflict',
+              conflictKind: 'business_rule_cross_record',
+              conflictingEntityId: activeEqAssign.id,
+              serverRevision: currentRev,
+              conflictingServerRevision: Number(activeEqAssign.revision),
+              seq: null,
+              reason: 'Mã máy đang có bản ghi giao máy hoạt động khác trên máy chủ',
+              serverPayload: wrapPayload('equipmentAssignment', JSON.parse(activeEqAssign.payload_json))
+            };
+          }
+        }
+      }
+    }
+
     if (entity === 'payment' && record.idempotencyKey) {
       const dupPayment = db.prepare(`
         SELECT id, revision, payload_json

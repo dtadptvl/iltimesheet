@@ -40,6 +40,7 @@ private actor MockSelfHostedServer: HTTPTransport {
         let nextRev = (store[key]?.revision ?? 0) + 1
         var updatedPayload = payload
         if var w = updatedPayload.worker { w.revision = nextRev; updatedPayload.worker = w }
+        if var a = updatedPayload.equipmentAssignment { a.revision = nextRev; updatedPayload.equipmentAssignment = a }
         if var s = updatedPayload.session { s.revision = nextRev; updatedPayload.session = s }
         if var p = updatedPayload.payment { p.revision = nextRev; updatedPayload.payment = p }
         store[key] = StoredEntity(entity: entity, entityId: entityId, revision: nextRev, payload: updatedPayload)
@@ -184,6 +185,66 @@ private actor MockSelfHostedServer: HTTPTransport {
                             conflictingServerRevision: activeWorker.revision,
                             reason: "Nhân công đang có phiên khác chưa kết thúc trên máy chủ",
                             serverPayload: activeWorker.payload
+                        ))
+                        continue
+                    }
+                }
+
+                if op.entity == .equipmentAssignment, let a = op.payload.equipmentAssignment {
+                    guard let sid = a.sessionId,
+                          let parentSession = store["session|\(sid.uuidString)"]?.payload.session else {
+                        results.append(SyncPushOperationResult(
+                            operationId: op.operationId,
+                            entity: op.entity,
+                            entityId: op.entityId,
+                            status: .conflict,
+                            conflictKind: existing == nil ? .rejectedLocalCreation : .sameRecordRevision,
+                            conflictingEntityId: existing == nil ? nil : op.entityId,
+                            serverRevision: currentRev,
+                            conflictingServerRevision: existing?.revision,
+                            reason: "Phiên chấm công liên kết chưa được máy chủ chấp nhận nên không thể lưu bản ghi giao/trả máy",
+                            serverPayload: existing?.payload
+                        ))
+                        continue
+                    }
+
+                    if parentSession.workerId != a.workerId ||
+                        (a.deletedAt == nil && (parentSession.isDeleted || parentSession.equipmentId != a.equipmentId)) ||
+                        (a.deletedAt == nil && a.returnedAt == nil && parentSession.state != .active) {
+                        results.append(SyncPushOperationResult(
+                            operationId: op.operationId,
+                            entity: op.entity,
+                            entityId: op.entityId,
+                            status: .conflict,
+                            conflictKind: existing == nil ? .rejectedLocalCreation : .sameRecordRevision,
+                            conflictingEntityId: existing == nil ? nil : op.entityId,
+                            serverRevision: currentRev,
+                            conflictingServerRevision: existing?.revision,
+                            reason: "Bản ghi giao/trả máy không khớp phiên chấm công liên kết",
+                            serverPayload: existing?.payload
+                        ))
+                        continue
+                    }
+
+                    if a.deletedAt == nil && a.returnedAt == nil,
+                       let activeAssign = store.values.first(where: {
+                           $0.entity == .equipmentAssignment &&
+                           $0.entityId != op.entityId &&
+                           $0.payload.equipmentAssignment?.equipmentId == a.equipmentId &&
+                           $0.payload.equipmentAssignment?.returnedAt == nil &&
+                           $0.payload.equipmentAssignment?.deletedAt == nil
+                       }) {
+                        results.append(SyncPushOperationResult(
+                            operationId: op.operationId,
+                            entity: op.entity,
+                            entityId: op.entityId,
+                            status: .conflict,
+                            conflictKind: .businessRuleCrossRecord,
+                            conflictingEntityId: activeAssign.entityId,
+                            serverRevision: currentRev,
+                            conflictingServerRevision: activeAssign.revision,
+                            reason: "Mã máy đang có bản ghi giao máy hoạt động khác trên máy chủ",
+                            serverPayload: activeAssign.payload
                         ))
                         continue
                     }
@@ -497,9 +558,14 @@ struct SyncAndConflictTests {
             workerId: wA.id, workDate: monday, startMinute: 360, endMinute: nil,
             state: .active, equipmentId: eq1.id, source: .iosApp
         )
+        let serverAssignA = EquipmentAssignment(
+            equipmentId: eq1.id, workerId: wA.id, workDate: monday, sessionId: serverSessionA.id,
+            assignedAt: makeVNDate(2026, 12, 21, 6, 0), returnedAt: nil
+        )
         await server.injectRemoteUpdate(entity: .session, entityId: serverSessionA.id, payload: WireEntityPayload(session: serverSessionA))
+        await server.injectRemoteUpdate(entity: .equipmentAssignment, entityId: serverAssignA.id, payload: WireEntityPayload(equipmentAssignment: serverAssignA))
 
-        // Offline local device starts a DIFFERENT session sB for Worker B with IL-001
+        // Offline local device starts a DIFFERENT session sB for Worker B with IL-001 (creates BOTH session + assignment)
         let localSessionB = try AttendanceService.startRealTimeSession(
             in: &db, workerId: wB.id, equipmentId: eq1.id, now: makeVNDate(2026, 12, 21, 6, 30)
         )
@@ -507,11 +573,16 @@ struct SyncAndConflictTests {
 
         let eqOutcome = try await engine.synchronize(db: &db, deviceId: "iphone-1")
         #expect(eqOutcome.conflictsDetected == 1)
+        // Server MUST NOT commit orphaned localAssignB!
+        #expect(await server.store["equipmentAssignment|\(localAssignB.id.uuidString)"] == nil)
         let eqConflict = db.conflicts.first { $0.entityId == localSessionB.id }!
         #expect(eqConflict.conflictKind == .businessRuleCrossRecord)
         #expect(eqConflict.conflictingServerEntityId == serverSessionA.id)
         #expect(eqConflict.serverRevision == 0) // MUST NOT borrow serverSessionA's revision!
         #expect(eqConflict.allowedChoices == [.discardLocalAndAcceptServer])
+        // Dependent child assignment is cleanly deferred behind the session conflict (no duplicate conflict card!)
+        #expect(db.conflicts.count == 1)
+        #expect(SelfHostedSyncEngine.syncablePendingCount(in: db) == 0)
 
         // Invalid resolution choice (.keepLocal) MUST throw!
         #expect(throws: SyncError.self) {
@@ -590,12 +661,74 @@ struct SyncAndConflictTests {
         #expect(db.pendingMutations.isEmpty)
         #expect(db.conflicts.isEmpty)
 
-        // 5. Verify final convergence via sync + fresh reinstall recovery (since=0)
+        // 5. Verify final convergence via sync + fresh reinstall recovery (since=0) — explicitly asserting equipmentAssignments!
         _ = try await engine.synchronize(db: &db, deviceId: "iphone-1")
+        #expect(db.equipmentAssignments.map(\.id) == [serverAssignA.id])
         var freshDB = DatabaseSnapshot()
         _ = try await engine.synchronize(db: &freshDB, deviceId: "iphone-reinstalled")
         #expect(freshDB.sessions.map(\.id) == [serverSessionA.id])
+        #expect(freshDB.equipmentAssignments.map(\.id) == [serverAssignA.id])
+        #expect(!freshDB.equipmentAssignments.contains(where: { $0.id == localAssignB.id }))
         #expect(freshDB.payments.map(\.id) == [serverPay1.id])
+    }
+
+    @Test("Live SQLite E2E (when IL_LIVE_TEST_SERVER_URL is set): Tests A, B & C across real Swift SyncEngine and real Fastify+SQLite backend")
+    func liveSQLiteAssignmentIntegrityEndToEnd() async throws {
+        guard let urlStr = ProcessInfo.processInfo.environment["IL_LIVE_TEST_SERVER_URL"],
+              let token = ProcessInfo.processInfo.environment["IL_LIVE_TEST_TOKEN"],
+              let baseURL = URL(string: urlStr) else {
+            return
+        }
+
+        let api = SelfHostedAPIClient(
+            baseURL: baseURL,
+            transport: URLSessionTransport(),
+            tokenProvider: StaticTokenProvider(token: token)
+        )
+        let engine = SelfHostedSyncEngine(api: api)
+
+        // Device 1: create workers, equipment, and Worker A's active session + assignment on IL-001
+        var device1 = DatabaseSnapshot()
+        let wA = try AttendanceService.createWorker(in: &device1, fullName: "Nguyễn Văn A", birthYear: 1982).worker
+        let wB = try AttendanceService.createWorker(in: &device1, fullName: "Trần Văn B", birthYear: 1988).worker
+        let eq1 = try AttendanceService.findOrCreateEquipment(in: &device1, code: "IL-001")
+        let sA1 = try AttendanceService.startRealTimeSession(in: &device1, workerId: wA.id, equipmentId: eq1.id, now: makeVNDate(2026, 12, 21, 6, 0))
+        let aA1 = device1.equipmentAssignments.first { $0.sessionId == sA1.id }!
+        _ = try await engine.synchronize(db: &device1, deviceId: "live-dev-1")
+
+        // Device 2 (stale before sA1): offline starts Worker B on IL-001 (creates sB1 + aB1) and pushes BOTH in one batch
+        var device2 = DatabaseSnapshot()
+        device2.workers = device1.workers
+        device2.equipment = device1.equipment
+        let sB1 = try AttendanceService.startRealTimeSession(in: &device2, workerId: wB.id, equipmentId: eq1.id, now: makeVNDate(2026, 12, 21, 6, 30))
+        let aB1 = device2.equipmentAssignments.first { $0.sessionId == sB1.id }!
+
+        let batch = SelfHostedSyncEngine.prepareSyncBatch(from: device2, deviceId: "live-dev-2")
+        #expect(batch.operations.contains(where: { $0.entity == .session && $0.entityId == sB1.id }))
+        #expect(batch.operations.contains(where: { $0.entity == .equipmentAssignment && $0.entityId == aB1.id }))
+
+        let conflictOutcome = try await engine.synchronize(db: &device2, deviceId: "live-dev-2")
+        #expect(conflictOutcome.conflictsDetected == 1)
+        #expect(device2.conflicts.count == 1)
+        let conflict = device2.conflicts[0]
+        #expect(conflict.entity == .session && conflict.entityId == sB1.id)
+        #expect(conflict.conflictKind == .businessRuleCrossRecord)
+        #expect(conflict.conflictingServerEntityId == sA1.id)
+        #expect(conflict.serverRevision == 0)
+
+        // Resolve conflict on client & sync again
+        try SelfHostedSyncEngine.resolveConflict(in: &device2, conflictId: conflict.id, choice: .discardLocalAndAcceptServer)
+        _ = try await engine.synchronize(db: &device2, deviceId: "live-dev-2")
+        #expect(device2.sessions.map(\.id) == [sA1.id])
+        #expect(device2.equipmentAssignments.map(\.id) == [aA1.id])
+
+        // Test B: Fresh-install recovery from REAL SQLite server (since=0)
+        var freshInstall = DatabaseSnapshot()
+        _ = try await engine.synchronize(db: &freshInstall, deviceId: "live-fresh")
+        #expect(freshInstall.sessions.map(\.id) == [sA1.id])
+        #expect(!freshInstall.sessions.contains(where: { $0.id == sB1.id }))
+        #expect(freshInstall.equipmentAssignments.map(\.id) == [aA1.id])
+        #expect(!freshInstall.equipmentAssignments.contains(where: { $0.id == aB1.id }))
     }
 
     @Test("Lost HTTP response after server commit & retry produces ZERO duplicate records")

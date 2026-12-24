@@ -34,3 +34,8 @@ Migrate IL Timesheet V1 from Google Sheets to a self-hosted **MiniPC Docker + SQ
   - P1-B: Non-stalling `SyncCoordinator` removing 3-pass stall limit, adding bounded exponential backoff (`5s–120s`) for backend outage recovery without `NWPathMonitor` changes, single-worker serialization, and permanent stop on 401/conflicts.
   - P1-C: Typed cross-record conflict model (`same_record_revision`, `business_rule_cross_record`, `rejected_local_creation`, `invalid_remote_payload`) on backend + client, valid-only resolution choices, orphan assignment cleanup, and audit preservation.
   - P1-D: Independent off-MiniPC disaster recovery via macOS Login Keychain + Encrypt-then-MAC HMAC-SHA256 verification + bucket-scoped R2 least-privilege verification + Build `2` unified versioning (`Config/Default.xcconfig`).
+- **M7 — Final Equipment Assignment Integrity Fix (Build 3)**: **In Progress (Deploying & Building IPA)**
+  - Enforced SQLite v2 `FOREIGN KEY (session_id) REFERENCES attendance_sessions(id)` + partial unique active custody index + safe v1→v2 orphan quarantine migration in `backend/server/src/db.mjs`.
+  - Added strict parent-session & semantic consistency validation for `equipmentAssignment` pushes in `backend/server/src/sync.mjs`.
+  - Added release-before-acquisition handover batch ordering and dependent child assignment rejection handling in `SelfHostedSyncEngine.swift`.
+  - Verified Tests A, B, C, D + real Swift-to-SQLite live E2E + live MiniPC schema v2 deployment; building Build `3` unsigned ARM64 IPA and delivering via Telegram.

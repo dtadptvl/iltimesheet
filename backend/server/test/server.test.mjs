@@ -8,6 +8,8 @@ import Database from 'better-sqlite3';
 
 import { buildApp } from '../src/app.mjs';
 import { generatePairingCode } from '../src/auth.mjs';
+import { openDatabase, SCHEMA_VERSION } from '../src/db.mjs';
+import { pullSince } from '../src/sync.mjs';
 import { dailyWageVND, hourlyRateVND, weeklyWageVND } from '../src/payroll.mjs';
 
 function makeTempDir() {
@@ -375,6 +377,303 @@ test('Transactional push, idempotent retry, conflict detection, equipment handov
     }
   } finally {
     await app.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('P1 Equipment Assignment Integrity (Tests A, B, C, D & SQLite FK enforcement)', async () => {
+  const dir = makeTempDir();
+  const dbPath = path.join(dir, 'integrity.db');
+  const app = buildApp({ dbPath });
+
+  try {
+    // Verify SQLite schema version and actual FOREIGN KEY (session_id) constraint on equipment_assignments
+    assert.equal(app.db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get().value, String(SCHEMA_VERSION));
+    const fkList = app.db.pragma('foreign_key_list(equipment_assignments)');
+    assert.ok(fkList.some((fk) => fk.from === 'session_id' && fk.table === 'attendance_sessions'), 'Missing FK equipment_assignments.session_id -> attendance_sessions(id)');
+
+    const code = generatePairingCode(app.db, { ttlMinutes: 15 });
+    const pair = (await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/pair',
+      payload: { pairingCode: code.pairingCode, deviceName: 'iPhone Owner' }
+    })).json();
+    const authHeaders = { authorization: `Bearer ${pair.token}` };
+
+    const now = '2026-12-21T06:00:00.000Z';
+    const wA = crypto.randomUUID().toUpperCase();
+    const wB = crypto.randomUUID().toUpperCase();
+    const wC = crypto.randomUUID().toUpperCase();
+    const eq1 = crypto.randomUUID().toUpperCase();
+    const eq2 = crypto.randomUUID().toUpperCase();
+    const eq15 = crypto.randomUUID().toUpperCase();
+    const eq08 = crypto.randomUUID().toUpperCase();
+    const eq20 = crypto.randomUUID().toUpperCase();
+
+    const sA1 = crypto.randomUUID().toUpperCase();
+    const aA1 = crypto.randomUUID().toUpperCase();
+    const sB1 = crypto.randomUUID().toUpperCase();
+    const aB1 = crypto.randomUUID().toUpperCase();
+
+    // Seed workers, equipment, and Worker A's accepted active session + assignment on IL-001
+    const seedRes = (await app.inject({
+      method: 'POST',
+      url: '/api/v1/sync/push',
+      headers: authHeaders,
+      payload: {
+        deviceId: pair.deviceId,
+        operations: [
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'worker', entityId: wA, baseRevision: 0, payload: { worker: { id: wA, fullName: 'Nguyễn Văn A', birthYear: 1982, notes: '', isActive: true, createdAt: now, updatedAt: now, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'worker', entityId: wB, baseRevision: 0, payload: { worker: { id: wB, fullName: 'Trần Văn B', birthYear: 1988, notes: '', isActive: true, createdAt: now, updatedAt: now, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'worker', entityId: wC, baseRevision: 0, payload: { worker: { id: wC, fullName: 'Lê Văn C', birthYear: 1991, notes: '', isActive: true, createdAt: now, updatedAt: now, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipment', entityId: eq1, baseRevision: 0, payload: { equipment: { id: eq1, code: 'IL-001', normalizedCode: 'IL-001', notes: '', isActive: true, createdAt: now, updatedAt: now, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipment', entityId: eq2, baseRevision: 0, payload: { equipment: { id: eq2, code: 'IL-002', normalizedCode: 'IL-002', notes: '', isActive: true, createdAt: now, updatedAt: now, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipment', entityId: eq15, baseRevision: 0, payload: { equipment: { id: eq15, code: 'IL-015', normalizedCode: 'IL-015', notes: '', isActive: true, createdAt: now, updatedAt: now, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipment', entityId: eq08, baseRevision: 0, payload: { equipment: { id: eq08, code: 'IL-008', normalizedCode: 'IL-008', notes: '', isActive: true, createdAt: now, updatedAt: now, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipment', entityId: eq20, baseRevision: 0, payload: { equipment: { id: eq20, code: 'IL-020', normalizedCode: 'IL-020', notes: '', isActive: true, createdAt: now, updatedAt: now, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: sA1, baseRevision: 0, payload: { session: { id: sA1, workerId: wA, workDate: '2026-12-21', startMinute: 360, endMinute: null, state: 'active', equipmentId: eq1, source: 'ios_app', notes: '', createdAt: now, updatedAt: now, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: aA1, baseRevision: 0, payload: { equipmentAssignment: { id: aA1, equipmentId: eq1, workerId: wA, workDate: '2026-12-21', sessionId: sA1, assignedAt: now, returnedAt: null, notes: '', updatedAt: now, revision: 1 } } }
+        ]
+      }
+    })).json();
+    assert.ok(seedRes.results.every((r) => r.status === 'applied'), 'Seed batch must apply cleanly');
+
+    // Direct SQLite FK test: inserting an assignment referencing a non-existent session MUST fail at SQLite level
+    assert.throws(() => {
+      app.db.prepare(`
+        INSERT INTO equipment_assignments (id, equipment_id, worker_id, session_id, work_date, returned_at, revision, deleted_at, updated_at, payload_json)
+        VALUES (?, ?, ?, ?, ?, NULL, 1, NULL, ?, '{}')
+      `).run(crypto.randomUUID().toUpperCase(), eq2, wB, crypto.randomUUID().toUpperCase(), '2026-12-21', now);
+    }, (err) => err?.code === 'SQLITE_CONSTRAINT_FOREIGNKEY');
+
+    // === TEST A: Submit Worker B's conflicting session (IL-001) AND its assignment in ONE batch ===
+    const seqBeforeTestA = seedRes.latestSeq;
+    const opSB1 = crypto.randomUUID().toUpperCase();
+    const opAB1 = crypto.randomUUID().toUpperCase();
+    const testABatch = {
+      deviceId: pair.deviceId,
+      operations: [
+        {
+          operationId: opSB1,
+          entity: 'session',
+          entityId: sB1,
+          baseRevision: 0,
+          payload: { session: { id: sB1, workerId: wB, workDate: '2026-12-21', startMinute: 390, endMinute: null, state: 'active', equipmentId: eq1, source: 'ios_app', notes: '', createdAt: now, updatedAt: now, revision: 1 } }
+        },
+        {
+          operationId: opAB1,
+          entity: 'equipmentAssignment',
+          entityId: aB1,
+          baseRevision: 0,
+          payload: { equipmentAssignment: { id: aB1, equipmentId: eq1, workerId: wB, workDate: '2026-12-21', sessionId: sB1, assignedAt: now, returnedAt: null, notes: '', updatedAt: now, revision: 1 } }
+        }
+      ]
+    };
+    const testARes = (await app.inject({ method: 'POST', url: '/api/v1/sync/push', headers: authHeaders, payload: testABatch })).json();
+    assert.equal(testARes.results.length, 2);
+    assert.equal(testARes.results[0].status, 'conflict');
+    assert.equal(testARes.results[0].conflictKind, 'business_rule_cross_record');
+    assert.equal(testARes.results[0].conflictingEntityId, sA1);
+    assert.equal(testARes.results[0].serverRevision, 0);
+
+    assert.equal(testARes.results[1].status, 'conflict');
+    assert.equal(testARes.results[1].conflictKind, 'rejected_local_creation');
+    assert.equal(testARes.results[1].serverRevision, 0);
+    assert.equal(testARes.results[1].serverPayload, null);
+
+    // Server-side SQLite integrity assertions immediately after Test A
+    assert.equal(app.db.prepare('SELECT COUNT(*) AS c FROM attendance_sessions').get().c, 1);
+    assert.equal(app.db.prepare('SELECT COUNT(*) AS c FROM equipment_assignments').get().c, 1);
+    assert.equal(app.db.prepare('SELECT COUNT(*) AS c FROM equipment_assignments WHERE id = ?').get(aB1).c, 0);
+    assert.equal(app.db.prepare('SELECT COUNT(*) AS c FROM change_log WHERE entity_id IN (?, ?)').get(sB1, aB1).c, 0);
+    assert.equal(app.db.prepare('SELECT COUNT(*) AS c FROM applied_operations WHERE operation_id IN (?, ?)').get(opSB1, opAB1).c, 0);
+    assert.deepEqual(app.db.pragma('foreign_key_check'), []);
+
+    // Retrying the rejected batch without resolving must still commit zero rows
+    const testARetry = (await app.inject({ method: 'POST', url: '/api/v1/sync/push', headers: authHeaders, payload: testABatch })).json();
+    assert.ok(testARetry.results.every((r) => r.status === 'conflict'));
+    assert.equal(app.db.prepare('SELECT COUNT(*) AS c FROM equipment_assignments').get().c, 1);
+
+    // Semantic mismatch rejections (wrong workerId, wrong equipmentId, missing sessionId)
+    const badAssignRes = (await app.inject({
+      method: 'POST',
+      url: '/api/v1/sync/push',
+      headers: authHeaders,
+      payload: {
+        deviceId: pair.deviceId,
+        operations: [
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: crypto.randomUUID().toUpperCase(), baseRevision: 0, payload: { equipmentAssignment: { id: crypto.randomUUID().toUpperCase(), equipmentId: eq1, workerId: wB, workDate: '2026-12-21', sessionId: sA1, assignedAt: now, returnedAt: null, notes: '', updatedAt: now, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: crypto.randomUUID().toUpperCase(), baseRevision: 0, payload: { equipmentAssignment: { id: crypto.randomUUID().toUpperCase(), equipmentId: eq2, workerId: wA, workDate: '2026-12-21', sessionId: sA1, assignedAt: now, returnedAt: null, notes: '', updatedAt: now, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: crypto.randomUUID().toUpperCase(), baseRevision: 0, payload: { equipmentAssignment: { id: crypto.randomUUID().toUpperCase(), equipmentId: eq1, workerId: wA, workDate: '2026-12-21', sessionId: null, assignedAt: now, returnedAt: null, notes: '', updatedAt: now, revision: 1 } } }
+        ]
+      }
+    })).json();
+    assert.ok(badAssignRes.results.every((r) => r.status === 'conflict'));
+    assert.equal(app.db.prepare('SELECT COUNT(*) AS c FROM equipment_assignments').get().c, 1);
+
+    // === TEST B: Fresh-install recovery (since=0) & delta pull explicitly assert equipmentAssignments ===
+    const fullSnap = (await app.inject({ method: 'GET', url: '/api/v1/sync/pull?since=0', headers: authHeaders })).json();
+    assert.equal(fullSnap.fullSnapshot, true);
+    assert.deepEqual(fullSnap.snapshot.sessions.map((s) => s.id), [sA1]);
+    assert.deepEqual(fullSnap.snapshot.equipmentAssignments.map((a) => a.id), [aA1]);
+    assert.equal(fullSnap.snapshot.equipmentAssignments[0].workerId, wA);
+    assert.equal(fullSnap.snapshot.equipmentAssignments[0].equipmentId, eq1);
+    assert.equal(fullSnap.snapshot.equipmentAssignments[0].sessionId, sA1);
+    assert.equal(fullSnap.snapshot.equipmentAssignments[0].returnedAt, null);
+
+    const deltaSinceSeed = (await app.inject({ method: 'GET', url: `/api/v1/sync/pull?since=${seqBeforeTestA}`, headers: authHeaders })).json();
+    assert.equal(deltaSinceSeed.changes.length, 0);
+
+    // === TEST C: Session accepted while assignment write interrupted, then retried + lost HTTP response ===
+    const sC1 = crypto.randomUUID().toUpperCase();
+    const aC1 = crypto.randomUUID().toUpperCase();
+    const opSC1 = crypto.randomUUID().toUpperCase();
+    const opAC1 = crypto.randomUUID().toUpperCase();
+
+    // Step C1: Session sC1 commits, assignment aC1 interrupted before reaching server
+    const c1Res = (await app.inject({
+      method: 'POST',
+      url: '/api/v1/sync/push',
+      headers: authHeaders,
+      payload: {
+        deviceId: pair.deviceId,
+        operations: [
+          { operationId: opSC1, entity: 'session', entityId: sC1, baseRevision: 0, payload: { session: { id: sC1, workerId: wC, workDate: '2026-12-21', startMinute: 400, endMinute: null, state: 'active', equipmentId: eq2, source: 'ios_app', notes: '', createdAt: now, updatedAt: now, revision: 1 } } }
+        ]
+      }
+    })).json();
+    assert.equal(c1Res.results[0].status, 'applied');
+    assert.equal(app.db.prepare('SELECT COUNT(*) AS c FROM equipment_assignments WHERE session_id = ?').get(sC1).c, 0);
+
+    // Step C2: Client retries full related batch [sC1, aC1] -> sC1 is duplicate, aC1 commits cleanly
+    const c2Payload = {
+      deviceId: pair.deviceId,
+      operations: [
+        { operationId: opSC1, entity: 'session', entityId: sC1, baseRevision: 0, payload: { session: { id: sC1, workerId: wC, workDate: '2026-12-21', startMinute: 400, endMinute: null, state: 'active', equipmentId: eq2, source: 'ios_app', notes: '', createdAt: now, updatedAt: now, revision: 1 } } },
+        { operationId: opAC1, entity: 'equipmentAssignment', entityId: aC1, baseRevision: 0, payload: { equipmentAssignment: { id: aC1, equipmentId: eq2, workerId: wC, workDate: '2026-12-21', sessionId: sC1, assignedAt: now, returnedAt: null, notes: '', updatedAt: now, revision: 1 } } }
+      ]
+    };
+    const c2Res = (await app.inject({ method: 'POST', url: '/api/v1/sync/push', headers: authHeaders, payload: c2Payload })).json();
+    assert.equal(c2Res.results[0].status, 'duplicate');
+    assert.equal(c2Res.results[1].status, 'applied');
+
+    // Step C3: Lost HTTP response after commit -> retrying exact batch returns duplicate for both, zero extra rows
+    const c3Res = (await app.inject({ method: 'POST', url: '/api/v1/sync/push', headers: authHeaders, payload: c2Payload })).json();
+    assert.equal(c3Res.results[0].status, 'duplicate');
+    assert.equal(c3Res.results[1].status, 'duplicate');
+    assert.equal(app.db.prepare('SELECT COUNT(*) AS c FROM attendance_sessions WHERE id = ?').get(sC1).c, 1);
+    assert.equal(app.db.prepare('SELECT COUNT(*) AS c FROM equipment_assignments WHERE id = ?').get(aC1).c, 1);
+
+    // === TEST D: Normal handover, multi-equipment sessions, historical edit & delete preserving Worker B's active custody ===
+    const tEndA = '2026-12-21T09:30:00.000Z';
+    const tStartB = '2026-12-21T09:35:00.000Z';
+    const sB2 = crypto.randomUUID().toUpperCase();
+    const aB2 = crypto.randomUUID().toUpperCase();
+    const sA2 = crypto.randomUUID().toUpperCase();
+    const aA2 = crypto.randomUUID().toUpperCase();
+    const sA3 = crypto.randomUUID().toUpperCase();
+    const aA3 = crypto.randomUUID().toUpperCase();
+
+    // Worker A returns IL-001, Worker B immediately takes IL-001; Worker A works IL-015 & IL-008
+    const d1Res = (await app.inject({
+      method: 'POST',
+      url: '/api/v1/sync/push',
+      headers: authHeaders,
+      payload: {
+        deviceId: pair.deviceId,
+        operations: [
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: sA1, baseRevision: 1, payload: { session: { id: sA1, workerId: wA, workDate: '2026-12-21', startMinute: 360, endMinute: 570, state: 'completed', equipmentId: eq1, source: 'ios_app', notes: '', createdAt: now, updatedAt: tEndA, revision: 2 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: sB2, baseRevision: 0, payload: { session: { id: sB2, workerId: wB, workDate: '2026-12-21', startMinute: 575, endMinute: null, state: 'active', equipmentId: eq1, source: 'ios_app', notes: '', createdAt: tStartB, updatedAt: tStartB, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: sA2, baseRevision: 0, payload: { session: { id: sA2, workerId: wA, workDate: '2026-12-21', startMinute: 600, endMinute: 660, state: 'completed', equipmentId: eq15, source: 'ios_app', notes: '', createdAt: tStartB, updatedAt: tStartB, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: sA3, baseRevision: 0, payload: { session: { id: sA3, workerId: wA, workDate: '2026-12-21', startMinute: 690, endMinute: 735, state: 'completed', equipmentId: eq08, source: 'ios_app', notes: '', createdAt: tStartB, updatedAt: tStartB, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: aA1, baseRevision: 1, payload: { equipmentAssignment: { id: aA1, equipmentId: eq1, workerId: wA, workDate: '2026-12-21', sessionId: sA1, assignedAt: now, returnedAt: tEndA, notes: '', updatedAt: tEndA, revision: 2 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: aB2, baseRevision: 0, payload: { equipmentAssignment: { id: aB2, equipmentId: eq1, workerId: wB, workDate: '2026-12-21', sessionId: sB2, assignedAt: tStartB, returnedAt: null, notes: '', updatedAt: tStartB, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: aA2, baseRevision: 0, payload: { equipmentAssignment: { id: aA2, equipmentId: eq15, workerId: wA, workDate: '2026-12-21', sessionId: sA2, assignedAt: '2026-12-21T10:00:00.000Z', returnedAt: '2026-12-21T11:00:00.000Z', notes: '', updatedAt: tStartB, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: aA3, baseRevision: 0, payload: { equipmentAssignment: { id: aA3, equipmentId: eq08, workerId: wA, workDate: '2026-12-21', sessionId: sA3, assignedAt: '2026-12-21T11:30:00.000Z', returnedAt: '2026-12-21T12:15:00.000Z', notes: '', updatedAt: tStartB, revision: 1 } } }
+        ]
+      }
+    })).json();
+    assert.ok(d1Res.results.every((r) => r.status === 'applied'), `Handover batch failed: ${JSON.stringify(d1Res.results)}`);
+
+    // Historical equipment correction on sA1 (IL-001 -> IL-020) and soft-delete of sA3 must NOT disturb Worker B's active IL-001 custody
+    const tEdit = '2026-12-21T13:00:00.000Z';
+    const d2Res = (await app.inject({
+      method: 'POST',
+      url: '/api/v1/sync/push',
+      headers: authHeaders,
+      payload: {
+        deviceId: pair.deviceId,
+        operations: [
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: sA1, baseRevision: 2, payload: { session: { id: sA1, workerId: wA, workDate: '2026-12-21', startMinute: 360, endMinute: 575, state: 'completed', equipmentId: eq20, source: 'ios_app', notes: '', createdAt: now, updatedAt: tEdit, revision: 3 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: sA3, baseRevision: 1, payload: { session: { id: sA3, workerId: wA, workDate: '2026-12-21', startMinute: 690, endMinute: 735, state: 'completed', equipmentId: eq08, source: 'ios_app', notes: '', createdAt: tStartB, updatedAt: tEdit, deletedAt: tEdit, revision: 2 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: aA1, baseRevision: 2, payload: { equipmentAssignment: { id: aA1, equipmentId: eq20, workerId: wA, workDate: '2026-12-21', sessionId: sA1, assignedAt: now, returnedAt: '2026-12-21T09:35:00.000Z', notes: '', updatedAt: tEdit, revision: 3 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: aA3, baseRevision: 1, payload: { equipmentAssignment: { id: aA3, equipmentId: eq08, workerId: wA, workDate: '2026-12-21', sessionId: sA3, assignedAt: '2026-12-21T11:30:00.000Z', returnedAt: '2026-12-21T12:15:00.000Z', notes: '', deletedAt: tEdit, updatedAt: tEdit, revision: 2 } } }
+        ]
+      }
+    })).json();
+    assert.ok(d2Res.results.every((r) => r.status === 'applied'), `Historical edit/delete failed: ${JSON.stringify(d2Res.results)}`);
+
+    // Verify Worker B still actively holds IL-001 and zero FK violations exist
+    const activeEq1 = app.db.prepare('SELECT worker_id, returned_at, deleted_at FROM equipment_assignments WHERE id = ?').get(aB2);
+    assert.equal(activeEq1.worker_id, wB);
+    assert.equal(activeEq1.returned_at, null);
+    assert.equal(activeEq1.deleted_at, null);
+    assert.deepEqual(app.db.pragma('foreign_key_check'), []);
+  } finally {
+    await app.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Schema v1 -> v2 migration preserves valid assignments and safely quarantines legacy orphans', () => {
+  const dir = makeTempDir();
+  const dbPath = path.join(dir, 'v1-legacy.db');
+
+  try {
+    // Build a genuine schema v1 database (without session_id FK) containing 1 valid and 1 orphaned assignment
+    const raw = new Database(dbPath);
+    raw.pragma('foreign_keys = ON');
+    raw.exec(`
+      CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE workers (id TEXT PRIMARY KEY, revision INTEGER NOT NULL, deleted_at TEXT, updated_at TEXT NOT NULL, payload_json TEXT NOT NULL);
+      CREATE TABLE equipment (id TEXT PRIMARY KEY, normalized_code TEXT NOT NULL, revision INTEGER NOT NULL, deleted_at TEXT, updated_at TEXT NOT NULL, payload_json TEXT NOT NULL);
+      CREATE TABLE work_sites (id TEXT PRIMARY KEY, normalized_name TEXT NOT NULL, revision INTEGER NOT NULL, deleted_at TEXT, updated_at TEXT NOT NULL, payload_json TEXT NOT NULL);
+      CREATE TABLE payroll_rules (id TEXT PRIMARY KEY, effective_from TEXT NOT NULL, revision INTEGER NOT NULL, updated_at TEXT NOT NULL, payload_json TEXT NOT NULL);
+      CREATE TABLE attendance_sessions (id TEXT PRIMARY KEY, worker_id TEXT NOT NULL, work_date TEXT NOT NULL, state TEXT NOT NULL, equipment_id TEXT, site_id TEXT, revision INTEGER NOT NULL, deleted_at TEXT, updated_at TEXT NOT NULL, payload_json TEXT NOT NULL, FOREIGN KEY (worker_id) REFERENCES workers(id), FOREIGN KEY (equipment_id) REFERENCES equipment(id), FOREIGN KEY (site_id) REFERENCES work_sites(id));
+      CREATE TABLE equipment_assignments (id TEXT PRIMARY KEY, equipment_id TEXT NOT NULL, worker_id TEXT NOT NULL, session_id TEXT, work_date TEXT NOT NULL, returned_at TEXT, revision INTEGER NOT NULL, deleted_at TEXT, updated_at TEXT NOT NULL, payload_json TEXT NOT NULL, FOREIGN KEY (equipment_id) REFERENCES equipment(id), FOREIGN KEY (worker_id) REFERENCES workers(id));
+      CREATE TABLE payments (id TEXT PRIMARY KEY, worker_id TEXT NOT NULL, week_start TEXT NOT NULL, idempotency_key TEXT NOT NULL UNIQUE, is_voided INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL, updated_at TEXT NOT NULL, payload_json TEXT NOT NULL, FOREIGN KEY (worker_id) REFERENCES workers(id));
+      CREATE TABLE applied_operations (operation_id TEXT PRIMARY KEY, entity TEXT NOT NULL, entity_id TEXT NOT NULL, resulting_revision INTEGER NOT NULL, seq INTEGER NOT NULL, created_at TEXT NOT NULL);
+      CREATE TABLE change_log (seq INTEGER PRIMARY KEY AUTOINCREMENT, entity TEXT NOT NULL, entity_id TEXT NOT NULL, revision INTEGER NOT NULL, payload_json TEXT NOT NULL, device_id TEXT, created_at TEXT NOT NULL);
+      CREATE TABLE device_tokens (device_id TEXT PRIMARY KEY, device_name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, last_seen_at TEXT, revoked_at TEXT);
+      CREATE TABLE pairing_codes (code_hash TEXT PRIMARY KEY, label TEXT, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, consumed_at TEXT, consumed_by_device_id TEXT);
+      INSERT INTO meta (key, value) VALUES ('schema_version', '1');
+    `);
+
+    const now = '2026-12-21T06:00:00.000Z';
+    raw.prepare('INSERT INTO workers VALUES (?, 1, NULL, ?, ?)').run('W1', now, JSON.stringify({ id: 'W1' }));
+    raw.prepare('INSERT INTO equipment VALUES (?, ?, 1, NULL, ?, ?)').run('E1', 'IL-001', now, JSON.stringify({ id: 'E1' }));
+    raw.prepare('INSERT INTO attendance_sessions VALUES (?, ?, ?, ?, ?, NULL, 1, NULL, ?, ?)').run('S1', 'W1', '2026-12-21', 'active', 'E1', now, JSON.stringify({ id: 'S1' }));
+    raw.prepare('INSERT INTO equipment_assignments VALUES (?, ?, ?, ?, ?, NULL, 1, NULL, ?, ?)').run('A_VALID', 'E1', 'W1', 'S1', '2026-12-21', now, JSON.stringify({ id: 'A_VALID', sessionId: 'S1' }));
+    raw.prepare('INSERT INTO equipment_assignments VALUES (?, ?, ?, ?, ?, ?, 1, NULL, ?, ?)').run('A_ORPHAN', 'E1', 'W1', 'S_MISSING', '2026-12-21', now, now, JSON.stringify({ id: 'A_ORPHAN', sessionId: 'S_MISSING' }));
+    raw.prepare('INSERT INTO change_log (entity, entity_id, revision, payload_json, device_id, created_at) VALUES (?, ?, 1, ?, NULL, ?)').run('equipmentAssignment', 'A_VALID', JSON.stringify({ equipmentAssignment: { id: 'A_VALID' } }), now);
+    raw.prepare('INSERT INTO change_log (entity, entity_id, revision, payload_json, device_id, created_at) VALUES (?, ?, 1, ?, NULL, ?)').run('equipmentAssignment', 'A_ORPHAN', JSON.stringify({ equipmentAssignment: { id: 'A_ORPHAN' } }), now);
+    raw.close();
+
+    // Open with openDatabase -> triggers v1 -> v2 migration
+    const migrated = openDatabase(dbPath);
+    try {
+      assert.equal(migrated.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get().value, '2');
+      assert.deepEqual(migrated.pragma('foreign_key_check'), []);
+      assert.deepEqual(migrated.prepare('SELECT id FROM equipment_assignments').all().map((r) => r.id), ['A_VALID']);
+      assert.deepEqual(migrated.prepare('SELECT id FROM orphaned_equipment_assignments_backup').all().map((r) => r.id), ['A_ORPHAN']);
+      assert.equal(migrated.prepare("SELECT COUNT(*) AS c FROM change_log WHERE entity_id = 'A_ORPHAN'").get().c, 0);
+
+      const snap = pullSince(migrated, 0);
+      assert.deepEqual(snap.snapshot.equipmentAssignments.map((a) => a.id), ['A_VALID']);
+    } finally {
+      migrated.close();
+    }
+  } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

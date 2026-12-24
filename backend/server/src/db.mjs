@@ -2,7 +2,7 @@ import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 export function openDatabase(dbPath) {
   const dir = path.dirname(dbPath);
@@ -90,7 +90,8 @@ function migrate(db) {
       updated_at TEXT NOT NULL,
       payload_json TEXT NOT NULL,
       FOREIGN KEY (equipment_id) REFERENCES equipment(id),
-      FOREIGN KEY (worker_id) REFERENCES workers(id)
+      FOREIGN KEY (worker_id) REFERENCES workers(id),
+      FOREIGN KEY (session_id) REFERENCES attendance_sessions(id)
     );
 
     CREATE TABLE IF NOT EXISTS payments (
@@ -141,7 +142,91 @@ function migrate(db) {
       consumed_at TEXT,
       consumed_by_device_id TEXT
     );
+  `);
 
+  // Schema v1 -> v2 upgrade: enforce FOREIGN KEY (session_id) REFERENCES attendance_sessions(id)
+  // on pre-existing databases while preserving valid historical records and quarantining any orphans.
+  const fkList = db.prepare('PRAGMA foreign_key_list(equipment_assignments)').all();
+  const hasSessionFk = fkList.some((fk) => fk.from === 'session_id' && fk.table === 'attendance_sessions');
+
+  if (!hasSessionFk) {
+    db.pragma('foreign_keys = OFF');
+    const rebuildAssignmentsTx = db.transaction(() => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS orphaned_equipment_assignments_backup (
+          id TEXT PRIMARY KEY,
+          equipment_id TEXT NOT NULL,
+          worker_id TEXT NOT NULL,
+          session_id TEXT,
+          work_date TEXT NOT NULL,
+          returned_at TEXT,
+          revision INTEGER NOT NULL,
+          deleted_at TEXT,
+          updated_at TEXT NOT NULL,
+          payload_json TEXT NOT NULL,
+          quarantined_at TEXT NOT NULL
+        );
+
+        INSERT OR IGNORE INTO orphaned_equipment_assignments_backup (
+          id, equipment_id, worker_id, session_id, work_date, returned_at,
+          revision, deleted_at, updated_at, payload_json, quarantined_at
+        )
+        SELECT
+          ea.id, ea.equipment_id, ea.worker_id, ea.session_id, ea.work_date, ea.returned_at,
+          ea.revision, ea.deleted_at, ea.updated_at, ea.payload_json, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+        FROM equipment_assignments ea
+        LEFT JOIN attendance_sessions s ON ea.session_id = s.id
+        WHERE ea.session_id IS NOT NULL AND s.id IS NULL;
+
+        CREATE TABLE equipment_assignments_v2 (
+          id TEXT PRIMARY KEY,
+          equipment_id TEXT NOT NULL,
+          worker_id TEXT NOT NULL,
+          session_id TEXT,
+          work_date TEXT NOT NULL,
+          returned_at TEXT,
+          revision INTEGER NOT NULL,
+          deleted_at TEXT,
+          updated_at TEXT NOT NULL,
+          payload_json TEXT NOT NULL,
+          FOREIGN KEY (equipment_id) REFERENCES equipment(id),
+          FOREIGN KEY (worker_id) REFERENCES workers(id),
+          FOREIGN KEY (session_id) REFERENCES attendance_sessions(id)
+        );
+
+        INSERT INTO equipment_assignments_v2 (
+          id, equipment_id, worker_id, session_id, work_date, returned_at,
+          revision, deleted_at, updated_at, payload_json
+        )
+        SELECT
+          ea.id, ea.equipment_id, ea.worker_id, ea.session_id, ea.work_date, ea.returned_at,
+          ea.revision, ea.deleted_at, ea.updated_at, ea.payload_json
+        FROM equipment_assignments ea
+        WHERE ea.session_id IS NULL
+           OR EXISTS (SELECT 1 FROM attendance_sessions s WHERE s.id = ea.session_id);
+
+        DROP TABLE equipment_assignments;
+        ALTER TABLE equipment_assignments_v2 RENAME TO equipment_assignments;
+
+        DELETE FROM change_log
+        WHERE entity = 'equipmentAssignment'
+          AND entity_id IN (SELECT id FROM orphaned_equipment_assignments_backup);
+      `);
+    });
+
+    try {
+      rebuildAssignmentsTx();
+    } finally {
+      db.pragma('foreign_keys = ON');
+    }
+
+    const fkViolations = db.pragma('foreign_key_check');
+    if (fkViolations.length > 0) {
+      throw new Error(`Foreign key check failed after v2 migration: ${JSON.stringify(fkViolations)}`);
+    }
+  }
+
+  db.exec(`
     CREATE UNIQUE INDEX IF NOT EXISTS idx_active_equipment_session
       ON attendance_sessions(equipment_id)
       WHERE state = 'active' AND deleted_at IS NULL AND equipment_id IS NOT NULL;
@@ -150,11 +235,18 @@ function migrate(db) {
       ON attendance_sessions(worker_id)
       WHERE state = 'active' AND deleted_at IS NULL;
 
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_active_equipment_assignment
+      ON equipment_assignments(equipment_id)
+      WHERE returned_at IS NULL AND deleted_at IS NULL;
+
     CREATE INDEX IF NOT EXISTS idx_sessions_worker_date
       ON attendance_sessions(worker_id, work_date);
 
     CREATE INDEX IF NOT EXISTS idx_assignments_equipment
       ON equipment_assignments(equipment_id, returned_at);
+
+    CREATE INDEX IF NOT EXISTS idx_assignments_session
+      ON equipment_assignments(session_id);
 
     CREATE INDEX IF NOT EXISTS idx_change_log_seq
       ON change_log(seq);

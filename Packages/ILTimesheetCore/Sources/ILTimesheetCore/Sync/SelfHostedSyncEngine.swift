@@ -492,6 +492,11 @@ public final class SelfHostedSyncEngine: Sendable {
             let lo = entityOrder(lhs.entity)
             let ro = entityOrder(rhs.entity)
             if lo != ro { return lo < ro }
+            // Within sessions and equipment assignments, release/close/delete operations ALWAYS precede active acquisitions
+            // so same-millisecond equipment handovers never collide on server unique active indexes.
+            let la = isActiveAcquisition(entity: lhs.entity, entityId: lhs.entityId, in: db)
+            let ra = isActiveAcquisition(entity: rhs.entity, entityId: rhs.entityId, in: db)
+            if la != ra { return !la && ra }
             return lhs.localUpdatedAt < rhs.localUpdatedAt
         }
 
@@ -577,7 +582,6 @@ public final class SelfHostedSyncEngine: Sendable {
                     }
 
                 case .conflict:
-                    conflictsDetected += 1
                     let sentOp = sentOpsById[res.operationId]
                     let localPayload = sentOp?.payload ?? extractPayload(entity: res.entity, entityId: res.entityId, from: liveDB)
                     let localJSON = (try? encoder.encode(localPayload)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
@@ -621,6 +625,19 @@ public final class SelfHostedSyncEngine: Sendable {
                         resolvedKind = .sameRecordRevision
                         resolvedSelfServerRevision = res.serverRevision
                     }
+
+                    // If an equipmentAssignment creation was rejected solely because its parent session
+                    // is already conflicted (e.g. rejected earlier in the same push batch), keep the
+                    // assignment deferred behind the parent session conflict instead of surfacing a
+                    // duplicate child conflict card. Resolving the parent session cleans up or unblocks both.
+                    if res.entity == .equipmentAssignment,
+                       resolvedKind == .rejectedLocalCreation,
+                       let linkedSessionId = localPayload?.equipmentAssignment?.sessionId,
+                       liveDB.conflicts.contains(where: { $0.entity == .session && $0.entityId == linkedSessionId }) {
+                        continue
+                    }
+
+                    conflictsDetected += 1
 
                     let conflict = SyncConflict(
                         entity: res.entity,
@@ -906,6 +923,19 @@ public final class SelfHostedSyncEngine: Sendable {
         case .session: return 5
         case .equipmentAssignment: return 6
         case .payment: return 7
+        }
+    }
+
+    private static func isActiveAcquisition(entity: SyncMutationEntity, entityId: UUID, in db: DatabaseSnapshot) -> Bool {
+        switch entity {
+        case .session:
+            guard let s = db.sessions.first(where: { $0.id == entityId }) else { return false }
+            return !s.isDeleted && s.state == .active
+        case .equipmentAssignment:
+            guard let a = db.equipmentAssignments.first(where: { $0.id == entityId }) else { return false }
+            return a.deletedAt == nil && a.returnedAt == nil
+        default:
+            return false
         }
     }
 
