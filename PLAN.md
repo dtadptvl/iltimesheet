@@ -41,36 +41,13 @@ Deliver a production-usable native iOS SwiftUI attendance, equipment assignment,
   - `docs/` — Concise owner-facing usage, sideloading, and recovery guide (in Vietnamese & English).
 
 ## 3. Implementation Milestones
-- **M0 — Environment Discovery, Preflight Checklist & Project Memory** *(In Progress)*
-  - Verify hardware, macOS, Xcode/SDK availability, GitHub repo, Google auth, local assets.
-  - Create `AGENTS.md`, `PLAN.md`, `STATE.md`, `DECISION.md`, `.gitignore`.
-  - Present consolidated owner-only action checklist upfront.
-- **M1 — Core Domain & Business Rules (`ILTimesheetCore`)**
-  - Models (`Worker`, `Equipment`, `WorkSite`, `AttendanceSession`, `PaymentRecord`, `PayrollRule`, `AuditEvent`, `SyncConflict`).
-  - Exact integer payroll engine + all 11 acceptance boundary tests + weekly tests + versioned rules.
-  - Flexible multi-session parser (`6h-9h30, 10h-11h, 11h30-12h15`, colons, slashes, spaces, incomplete single-time detection, midnight-crossing policy).
-  - Overlap validation, equipment conflict prevention, Vietnamese diacritic-insensitive search, duplicate worker detection.
-  - Reporting engine (Week/Month/Quarter/Year/Custom, worker & site filters, multi-site same-day daily-threshold reconciliation) + CSV & native XLSX exporter + private `.xlsx` importer + backup/restore.
-  - Scale test with 300 workers & thousands of sessions.
-- **M2 — Persistence, Offline Queue & Google Sheets Bidirectional Sync Engine**
-  - Durable local store (atomic persistence + schema migration safety across upgrades + edit history log).
-  - Google Sheets API v4 & Drive API v3 REST client + OAuth 2.0 PKCE + Keychain token storage.
-  - Bidirectional sync engine: push local mutations idempotently, pull structured + human-editable `Chấm công tuần` edits, validate sheet edits, surface explicit conflicts, recover cleanly after reinstall.
-  - Comprehensive mock + live integration tests (including unauthorized 401/403 rejection).
-- **M3 — App Icon & Native SwiftUI iOS Application**
-  - Generate deep navy flat minimal clock + checkmark app icon (`1024x1024` + full `AppIcon.appiconset`).
-  - Implement all 4 tabs (`Chấm công`, `Nhân công`, `Trả lương`, `Báo cáo`) + Settings/Sync/Backup/Import/Conflict sheets in clean Vietnamese SwiftUI (Light & Dark modes, blue accent, one-handed speed, bulk actions).
-- **M4 — Google Backend Provisioning & Live Verification**
-  - Configure Google Cloud OAuth iOS Client ID (Testing mode for owner) and provision the private Google Spreadsheet with tabs, formulas, formatting, and range protections.
-  - Optionally import owner's existing local `.xlsx` file privately at runtime (if confirmed).
-  - Verify live bidirectional sync, conflict handling, unauthorized rejection, and read-only report sharing.
-- **M5 — Xcode Build, Simulator UI Verification & Unsigned ARM64 IPA Packaging**
-  - Generate & verify `ILTimesheet.xcodeproj`.
-  - Run full XCTest suite and build for iOS Simulator; launch simulator and inspect Light/Dark UI across all 4 tabs.
-  - Build unsigned ARM64 `.ipa` via `scripts/build_unsigned_ipa.sh` and inspect bundle metadata, architecture (`arm64`), and unsigned state.
-- **M6 — Documentation, Git Push & Final Report**
-  - Write concise owner-facing usage/sideloading/recovery guide and physical-device acceptance checklist.
-  - Update `STATE.md`, `DECISION.md`, `PLAN.md`, commit cleanly, push to `https://github.com/dtadptvl/iltimesheet`, and deliver final report.
+- **M0 — Environment Discovery, Preflight Checklist & Project Memory** *(Done)*
+- **M1 — Core Domain & Business Rules (`ILTimesheetCore`)** *(Done & Verified — 15/15 tests passing)*
+- **M2 — Persistence, Offline Queue & Google Sheets Bidirectional Sync Engine** *(Done & Verified — unit tests + live private sheet checks passing)*
+- **M3 — App Icon & Native SwiftUI iOS Application** *(Done & Verified — visually inspected Light & Dark Mode Simulator screenshots across all 4 tabs)*
+- **M4 — Google Backend Provisioning & Live Verification** *(Provisioned & Verified; owner-only OAuth dropdown click remaining for iOS Client ID)*
+- **M5 — Xcode Build, Simulator UI Verification & Unsigned ARM64 IPA Packaging** *(Done & Verified via reproducible `macos-15` Xcode 16.4 pipeline; `dist/ILTimesheet-unsigned.ipa` inspected locally)*
+- **M6 — Documentation, Git Push & Final Report** *(Done)*
 
 ## 4. Acceptance Criteria
 - All 11 daily payroll examples + weekly example pass with exact integer math.

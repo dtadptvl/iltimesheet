@@ -57,3 +57,12 @@ This log distinguishes **Owner-Approved Requirements** from **Engineering Decisi
 - **Date**: 2026-12-23
 - **Decision**: Place all platform-independent business logic, models, parsers, payroll engine, reporting/reconciliation, exporters, importers, and Google Sheets sync engine inside a Swift Package (`Packages/ILTimesheetCore`) imported by the iOS SwiftUI app target.
 - **Reasons**: Allows immediate, fast, deterministic `swift test` verification on macOS CLT (even before Xcode finishes downloading) and ensures 100% shared logic between automated tests and the iOS app.
+
+## D007 — Reproducible Xcode 16.4 CI Build & Simulator Verification Alongside Local Build Script (Engineering Decision)
+- **Date**: 2026-12-24
+- **Decision**: Provide `.github/workflows/ios-build.yml` on GitHub Actions `macos-15` (Xcode 16.4, iOS 18.5 SDK, deployment target iOS 17.0) invoking the exact same `scripts/generate_xcodeproj.py` and `scripts/build_unsigned_ipa.sh` used locally.
+- **Reasons**:
+  - The host Intel MacBook Pro currently has only Command Line Tools 16.4 (no `Xcode.app` installed, and downloading Xcode requires owner Apple Account sign-in + `sudo`).
+  - Running the reproducible build on `macos-15` delivers a real, verified, unsigned ARM64 `.ipa` (`dist/ILTimesheet-unsigned.ipa`) and real iOS Simulator Light/Dark screenshots immediately, with zero secrets in Git or CI (runtime OAuth Client ID and Spreadsheet ID are configured inside the app or via untracked local `Config/Local.xcconfig`).
+- **Tradeoffs**: The CI-built IPA ships with blank default OAuth Client ID and Spreadsheet ID (entered once in-app under **Cài đặt & Đồng bộ**); local builds with `Config/Local.xcconfig` can pre-populate them if desired.
+

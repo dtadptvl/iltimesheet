@@ -145,33 +145,45 @@ struct AttendanceTabView: View {
                         }
 
                         // Fast one-handed action buttons
-                        HStack(spacing: 8) {
+                        VStack(spacing: 8) {
                             Button {
                                 showAddSheet = true
                             } label: {
-                                Label("Chấm công", systemImage: "plus.circle.fill")
-                                    .font(.subheadline.weight(.semibold))
-                                    .frame(maxWidth: .infinity)
+                                HStack(spacing: 6) {
+                                    Image(systemName: "plus.circle.fill")
+                                    Text("Thêm chấm công")
+                                }
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .frame(maxWidth: .infinity)
                             }
                             .buttonStyle(.borderedProminent)
                             .controlSize(.regular)
 
-                            Button {
-                                showBulkCheckIn = true
-                            } label: {
-                                Label("Vào loạt", systemImage: "person.badge.plus")
-                                    .font(.subheadline.weight(.medium))
-                            }
-                            .buttonStyle(.bordered)
+                            HStack(spacing: 8) {
+                                Button {
+                                    showBulkCheckIn = true
+                                } label: {
+                                    Label("Vào hàng loạt", systemImage: "person.badge.plus")
+                                        .font(.subheadline.weight(.medium))
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.85)
+                                        .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(.bordered)
 
-                            Button {
-                                showBulkCheckOut = true
-                            } label: {
-                                Label("Ra loạt", systemImage: "checkmark.circle")
-                                    .font(.subheadline.weight(.medium))
+                                Button {
+                                    showBulkCheckOut = true
+                                } label: {
+                                    Label("Ra hàng loạt", systemImage: "checkmark.circle")
+                                        .font(.subheadline.weight(.medium))
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.85)
+                                        .frame(maxWidth: .infinity)
+                                }
+                                .buttonStyle(.bordered)
+                                .disabled(activeCount == 0)
                             }
-                            .buttonStyle(.bordered)
-                            .disabled(activeCount == 0)
                         }
                     }
                     .padding(.vertical, 4)
