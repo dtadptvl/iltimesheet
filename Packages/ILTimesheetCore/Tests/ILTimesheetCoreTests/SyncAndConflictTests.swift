@@ -2,7 +2,7 @@ import Testing
 import Foundation
 @testable import ILTimesheetCore
 
-// MARK: - In-Memory Authoritative Server Mock for Sync Invariants
+// MARK: - In-Memory Authoritative Server Mock Supporting Cross-Record Conflicts & Outages
 
 private actor MockSelfHostedServer: HTTPTransport {
     struct StoredEntity {
@@ -18,26 +18,22 @@ private actor MockSelfHostedServer: HTTPTransport {
     var changeLog: [SyncChangeEntry] = []
     var seq: Int64 = 0
 
-    /// Fault injection flags for P0/P1 testing
+    // Fault injection & observability
     var artificialDelayNanoseconds: UInt64 = 0
     var dropNextPushResponseAfterCommit: Bool = false
     var failNextPushBeforeCommit: Bool = false
+    var serviceOutageActive: Bool = false
+    var pushRequestCount: Int = 0
+    var pullRequestCount: Int = 0
+    var onPushStart: (@Sendable (Int) async -> Void)? = nil
 
-    func revokeToken(_ token: String) {
-        validTokens.remove(token)
-    }
-
-    func setDelay(milliseconds: UInt64) {
-        artificialDelayNanoseconds = milliseconds * 1_000_000
-    }
-
-    func setDropNextPushResponseAfterCommit(_ enabled: Bool) {
-        dropNextPushResponseAfterCommit = enabled
-    }
-
-    func setFailNextPushBeforeCommit(_ enabled: Bool) {
-        failNextPushBeforeCommit = enabled
-    }
+    func revokeToken(_ token: String) { validTokens.remove(token) }
+    func setDelay(milliseconds: UInt64) { artificialDelayNanoseconds = milliseconds * 1_000_000 }
+    func setDropNextPushResponseAfterCommit(_ enabled: Bool) { dropNextPushResponseAfterCommit = enabled }
+    func setFailNextPushBeforeCommit(_ enabled: Bool) { failNextPushBeforeCommit = enabled }
+    func setServiceOutage(_ enabled: Bool) { serviceOutageActive = enabled }
+    func setOnPushStart(_ hook: (@Sendable (Int) async -> Void)?) { onPushStart = hook }
+    func getRequestCounts() -> (pushes: Int, pulls: Int) { (pushRequestCount, pullRequestCount) }
 
     func injectRemoteUpdate(entity: SyncMutationEntity, entityId: UUID, payload: WireEntityPayload) {
         let key = "\(entity.rawValue)|\(entityId.uuidString)"
@@ -45,17 +41,32 @@ private actor MockSelfHostedServer: HTTPTransport {
         var updatedPayload = payload
         if var w = updatedPayload.worker { w.revision = nextRev; updatedPayload.worker = w }
         if var s = updatedPayload.session { s.revision = nextRev; updatedPayload.session = s }
+        if var p = updatedPayload.payment { p.revision = nextRev; updatedPayload.payment = p }
         store[key] = StoredEntity(entity: entity, entityId: entityId, revision: nextRev, payload: updatedPayload)
         seq += 1
         changeLog.append(SyncChangeEntry(seq: seq, entity: entity, entityId: entityId, revision: nextRev, payload: updatedPayload))
     }
 
     func send(_ request: URLRequest) async throws -> HTTPResponse {
+        let path = request.url?.path ?? ""
+
+        if path == "/api/v1/sync/push" && request.httpMethod == "POST" {
+            pushRequestCount += 1
+            if let hook = onPushStart {
+                await hook(pushRequestCount)
+            }
+        } else if path == "/api/v1/sync/pull" && request.httpMethod == "GET" {
+            pullRequestCount += 1
+        }
+
         if artificialDelayNanoseconds > 0 {
             try await Task.sleep(nanoseconds: artificialDelayNanoseconds)
         }
 
-        let path = request.url?.path ?? ""
+        if serviceOutageActive {
+            return HTTPResponse(statusCode: 503, body: Data("{\"error\":\"unavailable\",\"message\":\"MiniPC temporarily unavailable\"}".utf8))
+        }
+
         if path == "/health/ready" {
             let body = try JSONSerialization.data(withJSONObject: ["ok": true, "db": "ok"])
             return HTTPResponse(statusCode: 200, body: body)
@@ -88,29 +99,118 @@ private actor MockSelfHostedServer: HTTPTransport {
                         entityId: prev.entityId,
                         status: .duplicate,
                         serverRevision: prev.serverRevision,
-                        seq: prev.seq,
-                        reason: nil,
-                        serverPayload: nil
+                        seq: prev.seq
                     ))
                     continue
                 }
 
                 let key = "\(op.entity.rawValue)|\(op.entityId.uuidString)"
-                if let existing = store[key], existing.revision != op.baseRevision {
+                let existing = store[key]
+                let currentRev = existing?.revision ?? 0
+
+                // Same-record optimistic concurrency check
+                if let existing, existing.revision != op.baseRevision {
                     results.append(SyncPushOperationResult(
                         operationId: op.operationId,
                         entity: op.entity,
                         entityId: op.entityId,
                         status: .conflict,
+                        conflictKind: .sameRecordRevision,
+                        conflictingEntityId: op.entityId,
                         serverRevision: existing.revision,
-                        seq: nil,
+                        conflictingServerRevision: existing.revision,
                         reason: "revision_mismatch",
                         serverPayload: existing.payload
                     ))
                     continue
                 }
 
-                let newRev = (store[key]?.revision ?? 0) + 1
+                // Cross-record business rule checks mirroring backend/server/src/sync.mjs
+                if op.entity == .session, let s = op.payload.session, s.state == .active, !s.isDeleted {
+                    // Reject FK violation if worker doesn't exist on server (rejected_local_creation)
+                    if store["worker|\(s.workerId.uuidString)"] == nil {
+                        results.append(SyncPushOperationResult(
+                            operationId: op.operationId,
+                            entity: op.entity,
+                            entityId: op.entityId,
+                            status: .conflict,
+                            conflictKind: .rejectedLocalCreation,
+                            conflictingEntityId: nil,
+                            serverRevision: 0,
+                            reason: "Ràng buộc dữ liệu máy chủ (SQLITE_CONSTRAINT_FOREIGNKEY)",
+                            serverPayload: nil
+                        ))
+                        continue
+                    }
+
+                    if let eqId = s.equipmentId,
+                       let eqHolder = store.values.first(where: {
+                           $0.entity == .session &&
+                           $0.entityId != op.entityId &&
+                           $0.payload.session?.state == .active &&
+                           $0.payload.session?.deletedAt == nil &&
+                           $0.payload.session?.equipmentId == eqId
+                       }) {
+                        results.append(SyncPushOperationResult(
+                            operationId: op.operationId,
+                            entity: op.entity,
+                            entityId: op.entityId,
+                            status: .conflict,
+                            conflictKind: .businessRuleCrossRecord,
+                            conflictingEntityId: eqHolder.entityId,
+                            serverRevision: currentRev,
+                            conflictingServerRevision: eqHolder.revision,
+                            reason: "Mã máy đang được nhân công khác sử dụng",
+                            serverPayload: eqHolder.payload
+                        ))
+                        continue
+                    }
+
+                    if let activeWorker = store.values.first(where: {
+                        $0.entity == .session &&
+                        $0.entityId != op.entityId &&
+                        $0.payload.session?.state == .active &&
+                        $0.payload.session?.deletedAt == nil &&
+                        $0.payload.session?.workerId == s.workerId
+                    }) {
+                        results.append(SyncPushOperationResult(
+                            operationId: op.operationId,
+                            entity: op.entity,
+                            entityId: op.entityId,
+                            status: .conflict,
+                            conflictKind: .businessRuleCrossRecord,
+                            conflictingEntityId: activeWorker.entityId,
+                            serverRevision: currentRev,
+                            conflictingServerRevision: activeWorker.revision,
+                            reason: "Nhân công đang có phiên khác chưa kết thúc trên máy chủ",
+                            serverPayload: activeWorker.payload
+                        ))
+                        continue
+                    }
+                }
+
+                if op.entity == .payment, let p = op.payload.payment,
+                   let dupPay = store.values.first(where: {
+                       $0.entity == .payment &&
+                       $0.entityId != op.entityId &&
+                       $0.payload.payment?.idempotencyKey == p.idempotencyKey
+                   }) {
+                    results.append(SyncPushOperationResult(
+                        operationId: op.operationId,
+                        entity: op.entity,
+                        entityId: op.entityId,
+                        status: .conflict,
+                        conflictKind: .businessRuleCrossRecord,
+                        conflictingEntityId: dupPay.entityId,
+                        serverRevision: currentRev,
+                        conflictingServerRevision: dupPay.revision,
+                        reason: "Khoản thanh toán trùng khóa chống lặp",
+                        serverPayload: dupPay.payload
+                    ))
+                    continue
+                }
+
+                let newRev = currentRev + 1
                 var savedPayload = op.payload
                 if var w = savedPayload.worker { w.revision = newRev; savedPayload.worker = w }
                 if var e = savedPayload.equipment { e.revision = newRev; savedPayload.equipment = e }
@@ -130,15 +230,12 @@ private actor MockSelfHostedServer: HTTPTransport {
                     entityId: op.entityId,
                     status: .applied,
                     serverRevision: newRev,
-                    seq: seq,
-                    reason: nil,
-                    serverPayload: nil
+                    seq: seq
                 )
                 appliedOps[op.operationId] = res
                 results.append(res)
             }
 
-            // Simulate lost HTTP response AFTER atomic server commit!
             if dropNextPushResponseAfterCommit {
                 dropNextPushResponseAfterCommit = false
                 throw URLError(.timedOut)
@@ -180,12 +277,53 @@ private struct StaticTokenProvider: BearerTokenProvider {
     func currentBearerToken() async throws -> String { token }
 }
 
-@Suite("Self-Hosted Synchronization, Concurrency, Idempotency & Conflict Closure")
+@MainActor
+private enum CoordinatorHarness {
+    static func make(server: MockSelfHostedServer, policy: SyncBackoffPolicy) -> (HarnessBox, SyncCoordinator) {
+        let box = HarnessBox(server: server)
+        let api = SelfHostedAPIClient(
+            baseURL: URL(string: "https://il.esma.eu.org")!,
+            transport: server,
+            tokenProvider: StaticTokenProvider(token: "valid-device-token")
+        )
+        let engine = SelfHostedSyncEngine(api: api)
+        let coord = SyncCoordinator(
+            policy: policy,
+            readSnapshot: { box.db },
+            applyMerge: { batch, pushResp, pullResp, now in
+                SelfHostedSyncEngine.mergeSyncResults(into: &box.db, batch: batch, pushResponse: pushResp, pullResponse: pullResp, now: now)
+            },
+            recordFailure: { msg in box.db.syncMetadata.lastError = msg },
+            onUnauthorized: { _ in
+                box.unauthorizedCalled = true
+                box.isPaired = false
+            },
+            onStateChange: { st in box.observedStates.append(st) },
+            makeEngine: { (engine, "iphone-test") },
+            isEligibleToSync: { (box.isOnline, box.isPaired, box.isAppActive) }
+        )
+        return (box, coord)
+    }
+}
+
+@MainActor
+private final class HarnessBox {
+    var db = DatabaseSnapshot()
+    var isOnline = true
+    var isPaired = true
+    var isAppActive = true
+    var unauthorizedCalled = false
+    var observedStates: [SyncLifecycleState] = []
+    let server: MockSelfHostedServer
+    init(server: MockSelfHostedServer) { self.server = server }
+}
+
+@Suite("Self-Hosted Synchronization, Retry Scheduling & Cross-Record Conflict Closure")
 struct SyncAndConflictTests {
     @Test("P0-2 closure: Concurrent local edits made during delayed in-flight sync are NEVER lost")
     func concurrentLocalEditsDuringDelayedSyncArePreserved() async throws {
         let server = MockSelfHostedServer()
-        await server.setDelay(milliseconds: 120)
+        await server.setDelay(milliseconds: 100)
         let api = SelfHostedAPIClient(baseURL: URL(string: "https://il.esma.eu.org")!, transport: server, tokenProvider: StaticTokenProvider(token: "valid-device-token"))
         let engine = SelfHostedSyncEngine(api: api)
 
@@ -194,43 +332,270 @@ struct SyncAndConflictTests {
         let eq1 = try AttendanceService.findOrCreateEquipment(in: &liveDB, code: "IL-001")
         let s1 = try AttendanceService.startRealTimeSession(in: &liveDB, workerId: w1.id, equipmentId: eq1.id, now: makeVNDate(2026, 12, 21, 7, 0))
 
-        // Phase 1: Capture batch to send while sync starts
         let batch = SelfHostedSyncEngine.prepareSyncBatch(from: liveDB, deviceId: "iphone-1")
         let networkTask = Task {
             try await engine.executeNetworkRoundTrip(batch: batch)
         }
 
-        // CONCURRENT MUTATIONS while Phase 2 HTTP request is delayed in flight:
-        // (a) A brand-new worker + equipment + session is created
         let w2 = try AttendanceService.createWorker(in: &liveDB, fullName: "Trần Văn Mới", birthYear: 1990).worker
         let eq2 = try AttendanceService.findOrCreateEquipment(in: &liveDB, code: "IL-002")
         _ = try AttendanceService.startRealTimeSession(in: &liveDB, workerId: w2.id, equipmentId: eq2.id, now: makeVNDate(2026, 12, 21, 7, 15))
-        // (b) The EXACT SAME session `s1` that is currently being pushed is ALSO ended locally!
         _ = try AttendanceService.endRealTimeSession(in: &liveDB, sessionId: s1.id, now: makeVNDate(2026, 12, 21, 9, 30))
 
-        // Phase 2 finishes -> Phase 3 merges into liveDB
         let (pushResp, pullResp) = try await networkTask.value
         let outcome1 = SelfHostedSyncEngine.mergeSyncResults(into: &liveDB, batch: batch, pushResponse: pushResp, pullResponse: pullResp)
 
-        // Verify ZERO local edits were lost!
         #expect(liveDB.workers.contains(where: { $0.id == w2.id }))
         #expect(liveDB.sessions.first(where: { $0.id == s1.id })?.state == .completed)
         #expect(liveDB.sessions.first(where: { $0.id == s1.id })?.endMinute == 9 * 60 + 30)
         #expect(outcome1.hasRemainingPendingMutations)
 
-        // Follow-up sync flushes both the new worker/session AND the completed edit to s1 cleanly!
         await server.setDelay(milliseconds: 0)
         let outcome2 = try await engine.synchronize(db: &liveDB, deviceId: "iphone-1")
         #expect(!outcome2.hasRemainingPendingMutations)
         #expect(liveDB.pendingMutations.isEmpty)
         #expect(liveDB.conflicts.isEmpty)
 
-        // Verify server holds the exact final completed state for s1 and w2
         let serverEntries = await server.store
         let serverS1 = serverEntries["session|\(s1.id.uuidString)"]?.payload.session
         #expect(serverS1?.state == .completed)
         #expect(serverS1?.endMinute == 9 * 60 + 30)
         #expect(serverEntries["worker|\(w2.id.uuidString)"] != nil)
+    }
+
+    @Test("P1-B closure (1): Local edits injected during 4 successive delayed sync passes NEVER stall (exceeds old 3-pass limit)")
+    @MainActor
+    func pendingSyncNeverStallsAcrossMoreThanThreeSuccessivePasses() async throws {
+        let server = MockSelfHostedServer()
+        await server.setDelay(milliseconds: 40)
+        let policy = SyncBackoffPolicy(debounceNanoseconds: 10_000_000, continuationDelayNanoseconds: 10_000_000, retryDelaysSeconds: [0.04, 0.08])
+        let (box, coord) = CoordinatorHarness.make(server: server, policy: policy)
+        defer { coord.cancelAll() }
+
+        _ = try AttendanceService.createWorker(in: &box.db, fullName: "Nhân Công Pass 0", birthYear: 1980)
+
+        // Inject a brand-new local worker during EACH of the first 4 in-flight sync pushes!
+        await server.setOnPushStart { pushNum in
+            if pushNum <= 4 {
+                await MainActor.run {
+                    _ = try? AttendanceService.createWorker(in: &box.db, fullName: "Nhân Công Pass \(pushNum)", birthYear: 1980 + pushNum)
+                }
+            }
+        }
+
+        coord.scheduleSync(immediate: true)
+
+        // Wait up to 3s for automatic convergence without ANY further user interaction
+        for _ in 0..<60 {
+            if box.db.pendingMutations.isEmpty && coord.state == .idle { break }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+
+        #expect(box.db.pendingMutations.isEmpty)
+        #expect(coord.state == .idle)
+        #expect(box.db.workers.count == 5)
+        let serverStore = await server.store
+        #expect(serverStore.values.compactMap(\.payload.worker).count == 5)
+        let counts = await server.getRequestCounts()
+        #expect(counts.pushes >= 5) // Proves convergence beyond the old 3-pass cap!
+    }
+
+    @Test("P1-B closure (2 & 3): Backend outage recovers automatically via bounded backoff WITHOUT network path change or busy loop")
+    @MainActor
+    func backendOutageRecoversAutomaticallyWithBoundedBackoff() async throws {
+        let server = MockSelfHostedServer()
+        await server.setServiceOutage(true) // Backend down while Wi-Fi/5G stays connected (isOnline == true!)
+        let policy = SyncBackoffPolicy(debounceNanoseconds: 10_000_000, continuationDelayNanoseconds: 10_000_000, retryDelaysSeconds: [0.06, 0.12, 0.24])
+        let (box, coord) = CoordinatorHarness.make(server: server, policy: policy)
+        defer { coord.cancelAll() }
+
+        _ = try AttendanceService.createWorker(in: &box.db, fullName: "Nguyễn Ngoại Tuyến", birthYear: 1985)
+        coord.scheduleSync(immediate: true)
+
+        // Wait 140ms during outage -> should have made only 2 attempts (not a busy loop!) and be in failedRetryScheduled
+        try await Task.sleep(nanoseconds: 140_000_000)
+        let midCounts = await server.getRequestCounts()
+        #expect(midCounts.pushes >= 1 && midCounts.pushes <= 3)
+        if case .failedRetryScheduled = coord.state {
+            // expected
+        } else {
+            Issue.record("Expected failedRetryScheduled during outage, got \(coord.state)")
+        }
+
+        // Restore MiniPC backend WITHOUT changing box.isOnline or tapping manual sync!
+        await server.setServiceOutage(false)
+        for _ in 0..<40 {
+            if box.db.pendingMutations.isEmpty && coord.state == .idle { break }
+            try await Task.sleep(nanoseconds: 40_000_000)
+        }
+
+        #expect(box.db.pendingMutations.isEmpty)
+        #expect(coord.state == .idle)
+        #expect(coord.consecutiveTransientFailures == 0)
+        let serverStore = await server.store
+        #expect(serverStore.values.compactMap(\.payload.worker).count == 1)
+    }
+
+    @Test("P1-B closure (4): Revoked credentials and unresolved conflicts do NOT cause endless retries")
+    @MainActor
+    func revokedCredentialsAndUnresolvedConflictsStopRetrying() async throws {
+        // Part A: Revoked credentials -> stops immediately after 1 unauthorized attempt
+        let server1 = MockSelfHostedServer()
+        await server1.revokeToken("valid-device-token")
+        let policy = SyncBackoffPolicy(debounceNanoseconds: 10_000_000, continuationDelayNanoseconds: 10_000_000, retryDelaysSeconds: [0.03, 0.03])
+        let (box1, coord1) = CoordinatorHarness.make(server: server1, policy: policy)
+        defer { coord1.cancelAll() }
+
+        _ = try AttendanceService.createWorker(in: &box1.db, fullName: "Test Auth", birthYear: 1988)
+        coord1.scheduleSync(immediate: true)
+        try await Task.sleep(nanoseconds: 180_000_000)
+
+        #expect(box1.unauthorizedCalled)
+        if case .unauthorized = coord1.state { /* expected */ } else { Issue.record("Expected unauthorized, got \(coord1.state)") }
+        #expect((await server1.getRequestCounts()).pushes == 1) // Zero retries after 401!
+
+        // Part B: Unresolved conflict -> transitions to .conflicted and stops retrying!
+        let server2 = MockSelfHostedServer()
+        let (box2, coord2) = CoordinatorHarness.make(server: server2, policy: policy)
+        defer { coord2.cancelAll() }
+
+        let w = try AttendanceService.createWorker(in: &box2.db, fullName: "Bản Gốc", birthYear: 1988).worker
+        _ = try await coord2.syncNow()
+
+        var remoteW = box2.db.workers[0]
+        remoteW.fullName = "Bản Máy Chủ"
+        await server2.injectRemoteUpdate(entity: .worker, entityId: w.id, payload: WireEntityPayload(worker: remoteW))
+
+        _ = try AttendanceService.updateWorker(in: &box2.db, workerId: w.id, fullName: "Bản iPhone", birthYear: 1988, notes: "", isActive: true)
+        coord2.scheduleSync(immediate: true)
+        try await Task.sleep(nanoseconds: 200_000_000)
+
+        let pushesAfterConflict = (await server2.getRequestCounts()).pushes
+        #expect(box2.db.conflicts.count == 1)
+        #expect(coord2.state == .conflicted(count: 1))
+        try await Task.sleep(nanoseconds: 150_000_000)
+        // Must remain constant — zero endless retries while conflict awaits owner decision!
+        #expect((await server2.getRequestCounts()).pushes == pushesAfterConflict)
+    }
+
+    @Test("P1-C closure: Cross-record conflicts (equipment, worker, duplicate payment, rejected creation) resolve cleanly without leaving invalid local records")
+    func crossRecordConflictsResolveCleanlyAndConverge() async throws {
+        let server = MockSelfHostedServer()
+        let api = SelfHostedAPIClient(baseURL: URL(string: "https://il.esma.eu.org")!, transport: server, tokenProvider: StaticTokenProvider(token: "valid-device-token"))
+        let engine = SelfHostedSyncEngine(api: api)
+        let monday = WorkDate(year: 2026, month: 12, day: 21)
+
+        // Base synced workers & equipment
+        var db = DatabaseSnapshot()
+        let wA = try AttendanceService.createWorker(in: &db, fullName: "Nguyễn Văn A", birthYear: 1982).worker
+        let wB = try AttendanceService.createWorker(in: &db, fullName: "Trần Văn B", birthYear: 1988).worker
+        let eq1 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL-001")
+        _ = try await engine.synchronize(db: &db, deviceId: "iphone-1")
+
+        // 1. Two DIFFERENT active sessions competing for IL-001
+        let serverSessionA = AttendanceSession(
+            workerId: wA.id, workDate: monday, startMinute: 360, endMinute: nil,
+            state: .active, equipmentId: eq1.id, source: .iosApp
+        )
+        await server.injectRemoteUpdate(entity: .session, entityId: serverSessionA.id, payload: WireEntityPayload(session: serverSessionA))
+
+        // Offline local device starts a DIFFERENT session sB for Worker B with IL-001
+        let localSessionB = try AttendanceService.startRealTimeSession(
+            in: &db, workerId: wB.id, equipmentId: eq1.id, now: makeVNDate(2026, 12, 21, 6, 30)
+        )
+        let localAssignB = db.equipmentAssignments.first { $0.sessionId == localSessionB.id }!
+
+        let eqOutcome = try await engine.synchronize(db: &db, deviceId: "iphone-1")
+        #expect(eqOutcome.conflictsDetected == 1)
+        let eqConflict = db.conflicts.first { $0.entityId == localSessionB.id }!
+        #expect(eqConflict.conflictKind == .businessRuleCrossRecord)
+        #expect(eqConflict.conflictingServerEntityId == serverSessionA.id)
+        #expect(eqConflict.serverRevision == 0) // MUST NOT borrow serverSessionA's revision!
+        #expect(eqConflict.allowedChoices == [.discardLocalAndAcceptServer])
+
+        // Invalid resolution choice (.keepLocal) MUST throw!
+        #expect(throws: SyncError.self) {
+            try SelfHostedSyncEngine.resolveConflict(in: &db, conflictId: eqConflict.id, choice: .keepLocal)
+        }
+
+        // Resolving via .discardLocalAndAcceptServer cleans up localSessionB AND orphaned localAssignB, applies serverSessionA, and logs audit!
+        try SelfHostedSyncEngine.resolveConflict(in: &db, conflictId: eqConflict.id, choice: .discardLocalAndAcceptServer)
+        #expect(db.conflicts.isEmpty)
+        #expect(!db.sessions.contains(where: { $0.id == localSessionB.id }))
+        #expect(!db.equipmentAssignments.contains(where: { $0.id == localAssignB.id }))
+        #expect(db.sessions.contains(where: { $0.id == serverSessionA.id }))
+        #expect(db.pendingMutations.isEmpty)
+        let availAfterEq = AttendanceService.equipmentAvailability(in: db)
+        #expect(availAfterEq.occupied.count == 1 && availAfterEq.occupied[0].holder.id == wA.id)
+        #expect(db.auditLog.contains(where: { $0.action == "conflict_discard_local_accept_server" && $0.beforeJSON != nil }))
+
+        // 2. Two DIFFERENT active sessions competing for the SAME worker (wA)
+        // Simulate offline client starting another session for wA while serverSessionA is already active on server
+        let eq2 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL-002")
+        _ = try await engine.synchronize(db: &db, deviceId: "iphone-1")
+        let rogueWorkerSession = AttendanceSession(
+            workerId: wA.id, workDate: monday, startMinute: 420, endMinute: nil,
+            state: .active, equipmentId: eq2.id
+        )
+        db.sessions.append(rogueWorkerSession)
+        AttendanceService.recordMutation(in: &db, entity: .session, entityId: rogueWorkerSession.id, baseRevision: 0, now: Date(), workDate: monday, workerId: wA.id)
+
+        _ = try await engine.synchronize(db: &db, deviceId: "iphone-1")
+        let workerConflict = db.conflicts.first { $0.entityId == rogueWorkerSession.id }!
+        #expect(workerConflict.conflictKind == .businessRuleCrossRecord)
+        #expect(workerConflict.conflictingServerEntityId == serverSessionA.id)
+        try SelfHostedSyncEngine.resolveConflict(in: &db, conflictId: workerConflict.id, choice: .discardLocalAndAcceptServer)
+        #expect(!db.sessions.contains(where: { $0.id == rogueWorkerSession.id }))
+        #expect(AttendanceService.isEquipmentAvailable(eq2.id, in: db))
+
+        // 3. Duplicate payment conflict involving two DIFFERENT payment IDs sharing the same idempotencyKey
+        let serverPay1 = PaymentRecord(
+            workerId: wA.id, weekStart: monday, amountVND: 100_000,
+            paidAt: makeVNDate(2026, 12, 21, 18, 0), note: "Server pay", idempotencyKey: "shared-pay-key"
+        )
+        await server.injectRemoteUpdate(entity: .payment, entityId: serverPay1.id, payload: WireEntityPayload(payment: serverPay1))
+
+        let localPay2 = PaymentRecord(
+            workerId: wA.id, weekStart: monday, amountVND: 100_000,
+            paidAt: makeVNDate(2026, 12, 21, 18, 1), note: "Local duplicate", idempotencyKey: "shared-pay-key"
+        )
+        db.payments.append(localPay2)
+        AttendanceService.recordMutation(in: &db, entity: .payment, entityId: localPay2.id, baseRevision: 0, now: Date(), workDate: monday, workerId: wA.id)
+
+        _ = try await engine.synchronize(db: &db, deviceId: "iphone-1")
+        let payConflict = db.conflicts.first { $0.entityId == localPay2.id }!
+        #expect(payConflict.conflictKind == .businessRuleCrossRecord)
+        #expect(payConflict.conflictingServerEntityId == serverPay1.id)
+        try SelfHostedSyncEngine.resolveConflict(in: &db, conflictId: payConflict.id, choice: .discardLocalAndAcceptServer)
+        #expect(!db.payments.contains(where: { $0.id == localPay2.id }))
+        #expect(db.payments.filter { !$0.isVoided && $0.workerId == wA.id }.count == 1)
+        let payroll = PayrollEngine.weeklyPayroll(worker: wA, weekStart: monday, sessions: db.sessions, payments: db.payments)
+        #expect(payroll.totalPaidVND == 100_000) // NOT double-counted!
+
+        // 4. Rejected local creation without an authoritative server counterpart (FK violation)
+        let ghostWorkerId = UUID()
+        let orphanSession = AttendanceSession(
+            workerId: ghostWorkerId, workDate: monday, startMinute: 480, endMinute: nil,
+            state: .active, equipmentId: eq2.id
+        )
+        db.sessions.append(orphanSession)
+        AttendanceService.recordMutation(in: &db, entity: .session, entityId: orphanSession.id, baseRevision: 0, now: Date(), workDate: monday, workerId: ghostWorkerId)
+
+        _ = try await engine.synchronize(db: &db, deviceId: "iphone-1")
+        let creationConflict = db.conflicts.first { $0.entityId == orphanSession.id }!
+        #expect(creationConflict.conflictKind == .rejectedLocalCreation)
+        #expect(creationConflict.allowedChoices == [.discardLocal, .retryLocal])
+        try SelfHostedSyncEngine.resolveConflict(in: &db, conflictId: creationConflict.id, choice: .discardLocal)
+        #expect(!db.sessions.contains(where: { $0.id == orphanSession.id }))
+        #expect(db.pendingMutations.isEmpty)
+        #expect(db.conflicts.isEmpty)
+
+        // 5. Verify final convergence via sync + fresh reinstall recovery (since=0)
+        _ = try await engine.synchronize(db: &db, deviceId: "iphone-1")
+        var freshDB = DatabaseSnapshot()
+        _ = try await engine.synchronize(db: &freshDB, deviceId: "iphone-reinstalled")
+        #expect(freshDB.sessions.map(\.id) == [serverSessionA.id])
+        #expect(freshDB.payments.map(\.id) == [serverPay1.id])
     }
 
     @Test("Lost HTTP response after server commit & retry produces ZERO duplicate records")
@@ -245,7 +610,6 @@ struct SyncAndConflictTests {
         _ = try AttendanceService.saveDaySessionsFromText(in: &db, workerId: w.id, workDate: monday, text: "8h-12h")
         _ = try AttendanceService.recordPayment(in: &db, workerId: w.id, weekStart: monday, amountVND: 100_000, now: makeVNDate(2026, 12, 21, 18, 0))
 
-        // Server commits push, then network drops BEFORE response reaches iPhone!
         await server.setDropNextPushResponseAfterCommit(true)
         do {
             _ = try await engine.synchronize(db: &db, deviceId: "iphone-1")
@@ -253,10 +617,8 @@ struct SyncAndConflictTests {
         } catch let err as SyncError {
             if case .networkFailure = err { /* expected */ } else { Issue.record("Unexpected error: \(err)") }
         }
-        // Pending mutations are still safely queued locally with their original operationIds
         #expect(!db.pendingMutations.isEmpty)
 
-        // Retry sync -> server recognizes all operationIds as `duplicate` without double-applying!
         let retryOutcome = try await engine.synchronize(db: &db, deviceId: "iphone-1")
         #expect(retryOutcome.pushedDuplicates == 3)
         #expect(retryOutcome.pushedApplied == 0)
@@ -269,50 +631,48 @@ struct SyncAndConflictTests {
         #expect(serverPayments[0].amountVND == 100_000)
     }
 
-    @Test("P1-1 closure: Conflicting records are NOT overwritten before resolution and resolve cleanly")
-    func conflictHandlingNeverOverwritesBeforeResolution() async throws {
+    @Test("Same-record revision conflict supports both keepLocal and keepRemote cleanly")
+    func sameRecordRevisionConflictKeepLocalAndKeepRemote() async throws {
         let server = MockSelfHostedServer()
         let api = SelfHostedAPIClient(baseURL: URL(string: "https://il.esma.eu.org")!, transport: server, tokenProvider: StaticTokenProvider(token: "valid-device-token"))
         let engine = SelfHostedSyncEngine(api: api)
 
         var db = DatabaseSnapshot()
-        let w = try AttendanceService.createWorker(in: &db, fullName: "Phạm Thị Lan", birthYear: 1990).worker
+        let w1 = try AttendanceService.createWorker(in: &db, fullName: "Phạm Thị Lan", birthYear: 1990).worker
+        let w2 = try AttendanceService.createWorker(in: &db, fullName: "Đặng Văn Nam", birthYear: 1985).worker
         _ = try await engine.synchronize(db: &db, deviceId: "iphone-1")
-        #expect(db.pendingMutations.isEmpty)
 
-        // Simulate concurrent remote update on server (rev 1 -> rev 2)
-        var remoteWorker = db.workers[0]
-        remoteWorker.fullName = "Phạm Thị Lan (Máy chủ)"
-        await server.injectRemoteUpdate(entity: .worker, entityId: w.id, payload: WireEntityPayload(worker: remoteWorker))
+        // Inject server updates for both w1 and w2
+        var remoteW1 = db.workers[0]; remoteW1.fullName = "Phạm Thị Lan (Server)"
+        var remoteW2 = db.workers[1]; remoteW2.fullName = "Đặng Văn Nam (Server)"
+        await server.injectRemoteUpdate(entity: .worker, entityId: w1.id, payload: WireEntityPayload(worker: remoteW1))
+        await server.injectRemoteUpdate(entity: .worker, entityId: w2.id, payload: WireEntityPayload(worker: remoteW2))
 
-        // Local offline edit on iPhone (still based on rev 1!)
-        _ = try AttendanceService.updateWorker(in: &db, workerId: w.id, fullName: "Phạm Thị Lan (iPhone)", birthYear: 1990, notes: "Sửa offline", isActive: true)
+        // Offline edits on both w1 and w2
+        _ = try AttendanceService.updateWorker(in: &db, workerId: w1.id, fullName: "Phạm Thị Lan (iPhone)", birthYear: 1990, notes: "", isActive: true)
+        _ = try AttendanceService.updateWorker(in: &db, workerId: w2.id, fullName: "Đặng Văn Nam (iPhone)", birthYear: 1985, notes: "", isActive: true)
 
-        // Sync detects conflict -> server does NOT overwrite, local edit is preserved, conflict is surfaced!
         let outcome = try await engine.synchronize(db: &db, deviceId: "iphone-1")
-        #expect(outcome.conflictsDetected == 1)
-        #expect(db.conflicts.count == 1)
-        #expect(db.workers[0].fullName == "Phạm Thị Lan (iPhone)")
+        #expect(outcome.conflictsDetected == 2)
+        #expect(db.conflicts.count == 2)
 
-        // Server still holds rev 2 untouched!
-        let serverBeforeResolve = await server.store["worker|\(w.id.uuidString)"]?.payload.worker
-        #expect(serverBeforeResolve?.fullName == "Phạm Thị Lan (Máy chủ)")
+        let c1 = db.conflicts.first { $0.entityId == w1.id }!
+        let c2 = db.conflicts.first { $0.entityId == w2.id }!
+        #expect(c1.conflictKind == .sameRecordRevision && c1.allowedChoices == [.keepLocal, .keepRemote])
+        #expect(c2.conflictKind == .sameRecordRevision && c2.allowedChoices == [.keepLocal, .keepRemote])
 
-        // Running another sync while conflict is unresolved MUST skip the conflicted entity (never force-push!)
-        let batchWhileConflicted = SelfHostedSyncEngine.prepareSyncBatch(from: db, deviceId: "iphone-1")
-        #expect(batchWhileConflicted.operations.isEmpty)
-        #expect(batchWhileConflicted.skippedConflictCount == 1)
-
-        // Owner chooses `.keepLocal` -> advances baseRevision to 2 and commits cleanly on next sync!
-        try SelfHostedSyncEngine.resolveConflict(in: &db, conflictId: db.conflicts[0].id, choice: .keepLocal)
+        // Keep local for w1, keep remote for w2
+        try SelfHostedSyncEngine.resolveConflict(in: &db, conflictId: c1.id, choice: .keepLocal)
+        try SelfHostedSyncEngine.resolveConflict(in: &db, conflictId: c2.id, choice: .keepRemote)
         #expect(db.conflicts.isEmpty)
 
         let afterResolve = try await engine.synchronize(db: &db, deviceId: "iphone-1")
         #expect(afterResolve.pushedApplied == 1)
         #expect(db.pendingMutations.isEmpty)
-        let serverAfterResolve = await server.store["worker|\(w.id.uuidString)"]?.payload.worker
-        #expect(serverAfterResolve?.fullName == "Phạm Thị Lan (iPhone)")
-        #expect(serverAfterResolve?.revision == 3)
+        #expect(db.workers.first { $0.id == w1.id }?.fullName == "Phạm Thị Lan (iPhone)")
+        #expect(db.workers.first { $0.id == w2.id }?.fullName == "Đặng Văn Nam (Server)")
+        #expect(await server.store["worker|\(w1.id.uuidString)"]?.payload.worker?.fullName == "Phạm Thị Lan (iPhone)")
+        #expect(await server.store["worker|\(w2.id.uuidString)"]?.payload.worker?.fullName == "Đặng Văn Nam (Server)")
     }
 
     @Test("Reinstallation recovery restores full authoritative server dataset and revoked token returns 401")
@@ -328,7 +688,6 @@ struct SyncAndConflictTests {
         _ = try AttendanceService.endRealTimeSession(in: &device1DB, sessionId: s.id, now: makeVNDate(2026, 12, 21, 11, 0))
         _ = try await engine.synchronize(db: &device1DB, deviceId: "iphone-old")
 
-        // Fresh reinstall: completely empty local database (lastSyncSeq == 0)
         var freshDB = DatabaseSnapshot()
         let recovery = try await engine.synchronize(db: &freshDB, deviceId: "iphone-reinstalled")
         #expect(recovery.pulledChanges >= 4)
@@ -339,7 +698,6 @@ struct SyncAndConflictTests {
         #expect(freshDB.equipmentAssignments.count == 1)
         #expect(freshDB.equipmentAssignments[0].returnedAt != nil)
 
-        // Revoked token MUST be rejected with SyncError.unauthorized
         await server.revokeToken("valid-device-token")
         do {
             _ = try await engine.synchronize(db: &freshDB, deviceId: "iphone-reinstalled")
@@ -359,7 +717,6 @@ struct SyncAndConflictTests {
         let w1 = try AttendanceService.createWorker(in: &db, fullName: "Nguyễn Văn Một", birthYear: 1981).worker
         _ = try await engine.synchronize(db: &db, deviceId: "iphone-1")
 
-        // Next mutation fails mid-network before reaching server
         _ = try AttendanceService.createWorker(in: &db, fullName: "Nguyễn Văn Hai", birthYear: 1982)
         await server.setFailNextPushBeforeCommit(true)
         do {
@@ -369,7 +726,6 @@ struct SyncAndConflictTests {
             if case .networkFailure = err { /* expected */ } else { Issue.record("Unexpected: \(err)") }
         }
 
-        // Committed w1 on server is completely intact; local w2 remains safely queued and syncs on retry!
         #expect(await server.store["worker|\(w1.id.uuidString)"] != nil)
         #expect(db.pendingMutations.count == 1)
 

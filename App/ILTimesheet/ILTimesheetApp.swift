@@ -11,9 +11,7 @@ struct ILTimesheetApp: App {
                 .environmentObject(store)
                 .tint(Color("AccentColor"))
                 .onChange(of: scenePhase) { _, newPhase in
-                    if newPhase == .active {
-                        store.scheduleAutoSync(immediate: true)
-                    }
+                    store.setAppActive(newPhase == .active)
                 }
         }
     }

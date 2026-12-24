@@ -284,14 +284,12 @@ pbx = f"""// !$*UTF8*$!
 \t\t\tbuildSettings = {{
 \t\t\t\tASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 \t\t\t\tASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
-\t\t\t\tCURRENT_PROJECT_VERSION = 1;
 \t\t\t\tGENERATE_INFOPLIST_FILE = NO;
 \t\t\t\tINFOPLIST_FILE = App/ILTimesheet/Info.plist;
 \t\t\t\tLD_RUNPATH_SEARCH_PATHS = (
 \t\t\t\t\t"$(inherited)",
 \t\t\t\t\t"@executable_path/Frameworks",
 \t\t\t\t);
-\t\t\t\tMARKETING_VERSION = 1.0.0;
 \t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = com.dtadptvl.iltimesheet;
 \t\t\t\tPRODUCT_NAME = ILTimesheet;
 \t\t\t\tSWIFT_EMIT_LOC_STRINGS = YES;
@@ -306,14 +304,12 @@ pbx = f"""// !$*UTF8*$!
 \t\t\tbuildSettings = {{
 \t\t\t\tASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 \t\t\t\tASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
-\t\t\t\tCURRENT_PROJECT_VERSION = 1;
 \t\t\t\tGENERATE_INFOPLIST_FILE = NO;
 \t\t\t\tINFOPLIST_FILE = App/ILTimesheet/Info.plist;
 \t\t\t\tLD_RUNPATH_SEARCH_PATHS = (
 \t\t\t\t\t"$(inherited)",
 \t\t\t\t\t"@executable_path/Frameworks",
 \t\t\t\t);
-\t\t\t\tMARKETING_VERSION = 1.0.0;
 \t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = com.dtadptvl.iltimesheet;
 \t\t\t\tPRODUCT_NAME = ILTimesheet;
 \t\t\t\tSWIFT_EMIT_LOC_STRINGS = YES;

@@ -129,19 +129,26 @@ struct SyncToolbarButton: View {
     }
 
     private var syncIconName: String {
-        if !store.isOnline { return "wifi.slash" }
-        if store.unresolvedConflictsCount > 0 { return "exclamationmark.triangle.fill" }
-        if !store.auth.isPaired { return "server.rack" }
-        if store.pendingChangesCount > 0 { return "arrow.triangle.2.circlepath.circle.fill" }
-        return "checkmark.icloud.fill"
+        switch store.syncState {
+        case .offline: return "wifi.slash"
+        case .conflicted, .unauthorized, .failedPermanent: return "exclamationmark.triangle.fill"
+        case .failedRetryScheduled: return "arrow.clockwise.circle.fill"
+        case .pending: return "arrow.triangle.2.circlepath.circle.fill"
+        case .syncing: return "arrow.triangle.2.circlepath"
+        case .idle:
+            return store.auth.isPaired ? "checkmark.icloud.fill" : "server.rack"
+        }
     }
 
     private var syncColor: Color {
-        if !store.isOnline { return .secondary }
-        if store.unresolvedConflictsCount > 0 { return .red }
-        if !store.auth.isPaired { return .secondary }
-        if store.pendingChangesCount > 0 { return .orange }
-        return .green
+        switch store.syncState {
+        case .offline: return .secondary
+        case .conflicted, .unauthorized, .failedPermanent: return .red
+        case .failedRetryScheduled, .pending: return .orange
+        case .syncing: return .blue
+        case .idle:
+            return store.auth.isPaired ? .green : .secondary
+        }
     }
 }
 

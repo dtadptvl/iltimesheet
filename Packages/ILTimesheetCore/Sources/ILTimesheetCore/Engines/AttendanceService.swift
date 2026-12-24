@@ -9,6 +9,7 @@ public enum DomainError: LocalizedError, Sendable, Equatable {
     case paymentNotFound(UUID)
     case equipmentOccupied(equipmentCode: String, holderName: String)
     case equipmentTimeConflict(equipmentCode: String, holderName: String, existingRange: String)
+    case ambiguousMultiEquipmentTextEdit(equipmentCodes: [String])
     case overlappingSession(existingRange: String)
     case activeSessionAlreadyExists(workerName: String)
     case duplicatePaymentBlocked(String)
@@ -26,6 +27,9 @@ public enum DomainError: LocalizedError, Sendable, Equatable {
             return "Mã máy \(code) đang được \(holder) sử dụng trong phiên hiện tại. Hãy kết thúc phiên đó để trả máy trước."
         case .equipmentTimeConflict(let code, let holder, let existingRange):
             return "Mã máy \(code) bị trùng giờ với \(holder) (\(existingRange))."
+        case .ambiguousMultiEquipmentTextEdit(let codes):
+            let list = codes.joined(separator: ", ")
+            return "Ngày này có nhiều mã máy khác nhau (\(list)). Không thể tự ghép khi thay đổi số phiên bằng chuỗi giờ — hãy sửa trực tiếp từng phiên để bảo toàn lịch sử mã máy."
         case .overlappingSession(let existing):
             return "Phiên làm việc bị chồng lấn với phiên đã có (\(existing))."
         case .activeSessionAlreadyExists(let name):
@@ -698,9 +702,12 @@ public enum AttendanceService {
 
     // MARK: - Manual Attendance (Text & Structured)
 
-    /// Replaces a worker's sessions for a specific calendar date from flexible text input
-    /// (e.g. "6h-9h30, 10h-11h, 11h30-12h15"). Preserves incomplete sessions if `allowIncomplete` is true.
-    /// Validates worker overlaps AND historical equipment overlaps before mutating state.
+    /// Updates a worker's sessions for a specific calendar date from flexible text input
+    /// (e.g. "6h-9h30, 10h-11h, 11h30-12h15").
+    /// - Preserves stable session IDs, equipment codes, and sites for unaffected or 1-to-1 matched sessions.
+    /// - Refuses ambiguous bulk text edits that change session counts on days with multiple distinct equipment codes
+    ///   or sites so historical equipment handover records are NEVER silently corrupted.
+    /// - Validates worker overlaps AND historical equipment overlaps before mutating state.
     @discardableResult
     public static func saveDaySessionsFromText(
         in db: inout DatabaseSnapshot,
@@ -725,16 +732,51 @@ public enum AttendanceService {
             throw DomainError.invalidInput(parsed.warnings.joined(separator: "\n"))
         }
 
-        // Pre-validate next-day worker overlaps and historical equipment conflicts BEFORE mutating anything
-        let previousSessions = db.sessions.filter { !$0.isDeleted && $0.workerId == workerId && $0.workDate == workDate }
+        let previousSessions = db.sessions
+            .filter { !$0.isDeleted && $0.workerId == workerId && $0.workDate == workDate }
+            .sorted { lhs, rhs in
+                let ls = lhs.startMinute ?? Int.max
+                let rs = rhs.startMinute ?? Int.max
+                if ls != rs { return ls < rs }
+                return (lhs.endMinute ?? Int.max) < (rhs.endMinute ?? Int.max)
+            }
         let previousIds = Set(previousSessions.map(\.id))
 
-        for token in parsed.tokens where !token.isIncomplete {
+        let distinctExistingEquipment = Set(previousSessions.compactMap(\.equipmentId))
+        let distinctExistingSites = Set(previousSessions.compactMap(\.siteId))
+        let hasHeterogeneousMetadata = distinctExistingEquipment.count > 1 || distinctExistingSites.count > 1
+
+        // 1. Refuse ambiguous text edits when the day has multiple distinct equipment/sites AND session count changes
+        if hasHeterogeneousMetadata && !parsed.tokens.isEmpty && parsed.tokens.count != previousSessions.count {
+            let codes = distinctExistingEquipment
+                .compactMap { id in db.equipment.first(where: { $0.id == id })?.code }
+                .sorted()
+            throw DomainError.ambiguousMultiEquipmentTextEdit(equipmentCodes: codes.isEmpty ? ["nhiều công trình"] : codes)
+        }
+
+        // 2. Determine target per-token equipment & site (preserving existing per-session assignments!)
+        let isOneToOneUpdate = !previousSessions.isEmpty && parsed.tokens.count == previousSessions.count && !parsed.tokens.contains(where: \.crossesMidnight)
+        var resolvedTokenMetadata: [(equipmentId: UUID?, siteId: UUID?, matchedExisting: AttendanceSession?)] = []
+        for (idx, _) in parsed.tokens.enumerated() {
+            if isOneToOneUpdate {
+                let prev = previousSessions[idx]
+                // On heterogeneous days, ALWAYS preserve each session's own equipment & site.
+                // On homogeneous days, keep previous equipment/site unless caller explicitly supplied a replacement.
+                let resolvedEq = hasHeterogeneousMetadata ? prev.equipmentId : (equipmentId ?? prev.equipmentId)
+                let resolvedSite = hasHeterogeneousMetadata ? prev.siteId : (siteId ?? prev.siteId)
+                resolvedTokenMetadata.append((resolvedEq, resolvedSite, prev))
+            } else {
+                resolvedTokenMetadata.append((equipmentId, siteId, nil))
+            }
+        }
+
+        // 3. Pre-validate worker overlaps & historical equipment conflicts BEFORE mutating anything
+        for (idx, token) in parsed.tokens.enumerated() where !token.isIncomplete {
             guard let s = token.startMinute, let e = token.endMinute else { continue }
             let day1End = token.crossesMidnight ? 1440 : e
+            let tokenEqId = resolvedTokenMetadata[idx].equipmentId
 
-            if let eqId = equipmentId {
-                // Check conflict with OTHER sessions (not the ones being replaced on this worker/day)
+            if let eqId = tokenEqId {
                 for other in db.sessions where !other.isDeleted && !previousIds.contains(other.id) && other.workDate == workDate && other.equipmentId == eqId {
                     if other.state == .completed, let es = other.startMinute, let ee = other.endMinute, ee > es, s < ee && day1End > es {
                         let code = db.equipment.first(where: { $0.id == eqId })?.code ?? "?"
@@ -755,7 +797,7 @@ public enum AttendanceService {
                 if let overlap = SessionTextParser.findOverlap(startMinute: 0, endMinute: e, existingSessions: nextDayExisting) {
                     throw DomainError.overlappingSession(existingRange: "\(nextDay.displayDDMM): \(overlap.formattedRangeVietnamese)")
                 }
-                if let eqId = equipmentId,
+                if let eqId = tokenEqId,
                    let eqConflict = findEquipmentTimeConflict(equipmentId: eqId, workDate: nextDay, startMinute: 0, endMinute: e, in: db) {
                     let code = db.equipment.first(where: { $0.id == eqId })?.code ?? "?"
                     let holder = db.workers.first(where: { $0.id == eqConflict.workerId })?.displayNameWithBirthYear ?? "Nhân công khác"
@@ -764,7 +806,77 @@ public enum AttendanceService {
             }
         }
 
-        // Soft-delete existing sessions for this worker & date (returning equipment if any was active)
+        // 4. In-place 1-to-1 update path: preserves stable IDs, equipment, sites, and leaves untouched sessions unchanged!
+        if isOneToOneUpdate {
+            var resulting: [AttendanceSession] = []
+            for (idx, token) in parsed.tokens.enumerated() {
+                let meta = resolvedTokenMetadata[idx]
+                guard let existing = meta.matchedExisting,
+                      let dbIdx = db.sessions.firstIndex(where: { $0.id == existing.id }) else { continue }
+
+                let targetState: SessionState = token.isIncomplete ? .incomplete : .completed
+                let targetStart = token.startMinute
+                let targetEnd = token.isIncomplete ? token.endMinute : token.endMinute
+                let targetRaw = token.isIncomplete ? token.rawText : nil
+                let targetIssue = token.isIncomplete ? token.validationIssue : nil
+
+                let unchanged = existing.state == targetState &&
+                    existing.startMinute == targetStart &&
+                    existing.endMinute == targetEnd &&
+                    existing.equipmentId == meta.equipmentId &&
+                    existing.siteId == meta.siteId &&
+                    existing.rawInputText == targetRaw &&
+                    existing.validationIssue == targetIssue
+
+                if unchanged {
+                    resulting.append(existing)
+                    continue
+                }
+
+                if existing.state == .active {
+                    returnEquipmentForSession(
+                        in: &db,
+                        sessionId: existing.id,
+                        equipmentId: existing.equipmentId,
+                        workerId: existing.workerId,
+                        now: now,
+                        source: source
+                    )
+                }
+
+                var updated = existing
+                updated.startMinute = targetStart
+                updated.endMinute = targetEnd
+                updated.state = targetState
+                updated.equipmentId = meta.equipmentId
+                updated.siteId = meta.siteId
+                updated.rawInputText = targetRaw
+                updated.validationIssue = targetIssue
+                updated.updatedAt = now
+                updated.revision += 1
+                db.sessions[dbIdx] = updated
+                resulting.append(updated)
+
+                recordMutation(in: &db, entity: .session, entityId: updated.id, baseRevision: existing.revision, now: now, workDate: workDate, workerId: workerId)
+                syncHistoricalEquipmentAssignment(in: &db, for: updated, now: now, source: source)
+            }
+
+            db.workers[workerIdx].lastUsedAt = now
+            recordAudit(
+                in: &db,
+                entityType: "day_attendance",
+                entityId: "\(workerId.uuidString)|\(workDate.isoString)",
+                action: "edit",
+                now: now,
+                source: source,
+                summary: "Cập nhật chấm công ngày \(workDate.displayDDMM) (giữ nguyên mã máy từng phiên): \(text)",
+                before: previousSessions,
+                after: resulting
+            )
+            return resulting
+        }
+
+        // 5. Full replace path (only reached when day had no heterogeneous equipment/site metadata OR clearing the day)
         for idx in db.sessions.indices {
             if !db.sessions[idx].isDeleted && db.sessions[idx].workerId == workerId && db.sessions[idx].workDate == workDate {
                 let target = db.sessions[idx]
@@ -782,7 +894,9 @@ public enum AttendanceService {
                 db.sessions[idx].deletedAt = now
                 db.sessions[idx].updatedAt = now
                 db.sessions[idx].revision += 1
-                recordMutation(in: &db, entity: .session, entityId: db.sessions[idx].id, baseRevision: prevRev, now: now, workDate: workDate, workerId: workerId)
+                let deletedSession = db.sessions[idx]
+                recordMutation(in: &db, entity: .session, entityId: deletedSession.id, baseRevision: prevRev, now: now, workDate: workDate, workerId: workerId)
+                syncHistoricalEquipmentAssignment(in: &db, for: deletedSession, now: now, source: source)
             }
         }
 
@@ -844,6 +958,8 @@ public enum AttendanceService {
                 created.append(part2)
                 recordMutation(in: &db, entity: .session, entityId: part1.id, baseRevision: 0, now: now, workDate: workDate, workerId: workerId)
                 recordMutation(in: &db, entity: .session, entityId: part2.id, baseRevision: 0, now: now, workDate: nextDay, workerId: workerId)
+                syncHistoricalEquipmentAssignment(in: &db, for: part1, now: now, source: source)
+                syncHistoricalEquipmentAssignment(in: &db, for: part2, now: now, source: source)
             } else if let s = token.startMinute, let e = token.endMinute {
                 let session = AttendanceSession(
                     workerId: workerId,
@@ -861,6 +977,7 @@ public enum AttendanceService {
                 db.sessions.append(session)
                 created.append(session)
                 recordMutation(in: &db, entity: .session, entityId: session.id, baseRevision: 0, now: now, workDate: workDate, workerId: workerId)
+                syncHistoricalEquipmentAssignment(in: &db, for: session, now: now, source: source)
             }
         }
 
@@ -1008,6 +1125,7 @@ public enum AttendanceService {
             updated.revision += 1
             db.sessions[idx] = updated
             recordMutation(in: &db, entity: .session, entityId: updated.id, baseRevision: before.revision, now: now, workDate: workDate, workerId: workerId)
+            syncHistoricalEquipmentAssignment(in: &db, for: updated, now: now, source: source)
 
             var out = [updated]
             if crossesMidnight {
@@ -1030,6 +1148,7 @@ public enum AttendanceService {
                 db.sessions.append(part2)
                 out.append(part2)
                 recordMutation(in: &db, entity: .session, entityId: part2.id, baseRevision: 0, now: now, workDate: nextDay, workerId: workerId)
+                syncHistoricalEquipmentAssignment(in: &db, for: part2, now: now, source: source)
             }
             recordAudit(
                 in: &db,
@@ -1061,26 +1180,7 @@ public enum AttendanceService {
             )
             db.sessions.append(created)
             recordMutation(in: &db, entity: .session, entityId: created.id, baseRevision: 0, now: now, workDate: workDate, workerId: workerId)
-
-            // Record completed historical equipment assignment (returned immediately, never occupies active custody)
-            if let eqId = equipmentId {
-                let startTime = workDate.toStartOfDayDate().addingTimeInterval(TimeInterval(startMinute * 60))
-                let endTime = workDate.toStartOfDayDate().addingTimeInterval(TimeInterval(effectiveDay1End * 60))
-                let histAssign = EquipmentAssignment(
-                    equipmentId: eqId,
-                    workerId: workerId,
-                    workDate: workDate,
-                    sessionId: created.id,
-                    assignedAt: startTime,
-                    returnedAt: endTime,
-                    siteId: siteId,
-                    notes: notes,
-                    updatedAt: now,
-                    revision: 1
-                )
-                db.equipmentAssignments.append(histAssign)
-                recordMutation(in: &db, entity: .equipmentAssignment, entityId: histAssign.id, baseRevision: 0, now: now, workDate: workDate, workerId: workerId)
-            }
+            syncHistoricalEquipmentAssignment(in: &db, for: created, now: now, source: source)
 
             var out = [created]
             if crossesMidnight {
@@ -1103,6 +1203,7 @@ public enum AttendanceService {
                 db.sessions.append(part2)
                 out.append(part2)
                 recordMutation(in: &db, entity: .session, entityId: part2.id, baseRevision: 0, now: now, workDate: nextDay, workerId: workerId)
+                syncHistoricalEquipmentAssignment(in: &db, for: part2, now: now, source: source)
             }
             recordAudit(
                 in: &db,
@@ -1144,6 +1245,7 @@ public enum AttendanceService {
         db.sessions[idx].revision += 1
         let after = db.sessions[idx]
         recordMutation(in: &db, entity: .session, entityId: after.id, baseRevision: before.revision, now: now, workDate: after.workDate, workerId: after.workerId)
+        syncHistoricalEquipmentAssignment(in: &db, for: after, now: now, source: source)
         recordAudit(
             in: &db,
             entityType: "session",
@@ -1407,6 +1509,82 @@ public enum AttendanceService {
                     recordMutation(in: &db, entity: .equipmentAssignment, entityId: after.id, baseRevision: before.revision, now: now, workDate: after.workDate, workerId: after.workerId)
                 }
             }
+        }
+    }
+
+    /// Keeps the historical `EquipmentAssignment` row linked strictly to `session.id` consistent
+    /// across historical creates, time/equipment/site edits, and deletes — NEVER affecting
+    /// active equipment custody held by any other running session.
+    private static func syncHistoricalEquipmentAssignment(
+        in db: inout DatabaseSnapshot,
+        for session: AttendanceSession,
+        now: Date,
+        source: RecordSource
+    ) {
+        let existingIdx = db.equipmentAssignments.firstIndex(where: { $0.sessionId == session.id && $0.deletedAt == nil })
+
+        if session.isDeleted || session.equipmentId == nil {
+            if let idx = existingIdx {
+                let before = db.equipmentAssignments[idx]
+                db.equipmentAssignments[idx].deletedAt = now
+                if db.equipmentAssignments[idx].returnedAt == nil {
+                    db.equipmentAssignments[idx].returnedAt = now
+                }
+                db.equipmentAssignments[idx].updatedAt = now
+                db.equipmentAssignments[idx].revision += 1
+                let after = db.equipmentAssignments[idx]
+                recordMutation(in: &db, entity: .equipmentAssignment, entityId: after.id, baseRevision: before.revision, now: now, workDate: after.workDate, workerId: after.workerId)
+            }
+            return
+        }
+
+        guard session.state == .completed,
+              let eqId = session.equipmentId,
+              let startMin = session.startMinute,
+              let endMin = session.endMinute,
+              endMin > startMin else {
+            return
+        }
+
+        let startTime = session.workDate.toStartOfDayDate().addingTimeInterval(TimeInterval(startMin * 60))
+        let endTime = session.workDate.toStartOfDayDate().addingTimeInterval(TimeInterval(endMin * 60))
+
+        if let idx = existingIdx {
+            let before = db.equipmentAssignments[idx]
+            let unchanged = before.equipmentId == eqId &&
+                before.workDate == session.workDate &&
+                before.siteId == session.siteId &&
+                before.assignedAt == startTime &&
+                before.returnedAt == endTime &&
+                before.notes == session.notes
+            if unchanged { return }
+
+            var updated = before
+            updated.equipmentId = eqId
+            updated.workDate = session.workDate
+            updated.assignedAt = startTime
+            updated.returnedAt = endTime
+            updated.siteId = session.siteId
+            updated.notes = session.notes
+            updated.updatedAt = now
+            updated.revision += 1
+            db.equipmentAssignments[idx] = updated
+            recordMutation(in: &db, entity: .equipmentAssignment, entityId: updated.id, baseRevision: before.revision, now: now, workDate: session.workDate, workerId: session.workerId)
+        } else {
+            let created = EquipmentAssignment(
+                equipmentId: eqId,
+                workerId: session.workerId,
+                workDate: session.workDate,
+                sessionId: session.id,
+                assignedAt: startTime,
+                returnedAt: endTime,
+                siteId: session.siteId,
+                notes: session.notes,
+                updatedAt: now,
+                revision: 1
+            )
+            db.equipmentAssignments.append(created)
+            recordMutation(in: &db, entity: .equipmentAssignment, entityId: created.id, baseRevision: 0, now: now, workDate: session.workDate, workerId: session.workerId)
         }
     }
 

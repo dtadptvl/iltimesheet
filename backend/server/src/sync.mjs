@@ -189,7 +189,12 @@ function upsertEntityRow(db, entity, record, serverRevision) {
 
 /**
  * Applies a batch of client outbox operations with strict per-operation SQLite transactions,
- * idempotency (`applied_operations`), optimistic revision checks, and equipment/worker invariants.
+ * idempotency (`applied_operations`), optimistic revision checks, and explicit conflict classification:
+ * - `same_record_revision`: same entityId has a newer authoritative revision on server.
+ * - `business_rule_cross_record`: a DIFFERENT authoritative record on server violates an invariant
+ *   (active equipment occupied, active worker session exists, duplicate payment idempotencyKey).
+ *   Never returns the other record's revision as the rejected record's `serverRevision`!
+ * - `rejected_local_creation`: local creation failed validation/constraint without an authoritative server counterpart.
  */
 export function applyPushOperations(db, deviceId, operations) {
   const results = [];
@@ -213,12 +218,18 @@ export function applyPushOperations(db, deviceId, operations) {
         entity,
         entityId,
         status: 'duplicate',
+        conflictKind: null,
+        conflictingEntityId: null,
         serverRevision: Number(alreadyApplied.resulting_revision),
+        conflictingServerRevision: null,
         seq: Number(alreadyApplied.seq),
         reason: null,
         serverPayload: null
       };
     }
+
+    const existing = getExistingRow(db, entity, entityId);
+    const currentRev = existing ? Number(existing.revision) : 0;
 
     const record = unwrapPayload(entity, payload);
     if (!record || record.id !== entityId) {
@@ -227,36 +238,39 @@ export function applyPushOperations(db, deviceId, operations) {
         entity,
         entityId,
         status: 'conflict',
-        serverRevision: 0,
+        conflictKind: existing ? 'same_record_revision' : 'rejected_local_creation',
+        conflictingEntityId: existing ? entityId : null,
+        serverRevision: currentRev,
+        conflictingServerRevision: existing ? currentRev : null,
         seq: null,
         reason: 'Dữ liệu bản ghi không khớp mã định danh',
-        serverPayload: null
+        serverPayload: existing ? wrapPayload(entity, JSON.parse(existing.payload_json)) : null
       };
     }
 
-    // 2. Optimistic concurrency check
-    const existing = getExistingRow(db, entity, entityId);
-    const currentRev = existing ? Number(existing.revision) : 0;
+    // 2. Optimistic concurrency check (same record)
     const expectedBase = Number(baseRevision ?? 0);
-
     if (existing && currentRev !== expectedBase) {
       return {
         operationId,
         entity,
         entityId,
         status: 'conflict',
+        conflictKind: 'same_record_revision',
+        conflictingEntityId: entityId,
         serverRevision: currentRev,
+        conflictingServerRevision: currentRev,
         seq: null,
         reason: 'Bản ghi trên máy chủ đã thay đổi (lệch phiên bản)',
         serverPayload: wrapPayload(entity, JSON.parse(existing.payload_json))
       };
     }
 
-    // 3. Domain invariant checks before commit
+    // 3. Domain invariant checks before commit (cross-record conflicts!)
     if (entity === 'session' && record.state === 'active' && !record.deletedAt) {
       if (record.equipmentId) {
         const eqHolder = db.prepare(`
-          SELECT id, payload_json
+          SELECT id, revision, payload_json
           FROM attendance_sessions
           WHERE equipment_id = ? AND state = 'active' AND deleted_at IS NULL AND id != ?
         `).get(record.equipmentId, entityId);
@@ -266,16 +280,19 @@ export function applyPushOperations(db, deviceId, operations) {
             entity,
             entityId,
             status: 'conflict',
+            conflictKind: 'business_rule_cross_record',
+            conflictingEntityId: eqHolder.id,
             serverRevision: currentRev,
+            conflictingServerRevision: Number(eqHolder.revision),
             seq: null,
-            reason: 'Mã máy đang được nhân công khác sử dụng trong một phiên đang hoạt động',
+            reason: 'Mã máy đang được nhân công khác sử dụng trong một phiên đang hoạt động trên máy chủ',
             serverPayload: wrapPayload('session', JSON.parse(eqHolder.payload_json))
           };
         }
       }
 
       const activeWorkerSession = db.prepare(`
-        SELECT id, payload_json
+        SELECT id, revision, payload_json
         FROM attendance_sessions
         WHERE worker_id = ? AND state = 'active' AND deleted_at IS NULL AND id != ?
       `).get(record.workerId, entityId);
@@ -285,9 +302,12 @@ export function applyPushOperations(db, deviceId, operations) {
           entity,
           entityId,
           status: 'conflict',
+          conflictKind: 'business_rule_cross_record',
+          conflictingEntityId: activeWorkerSession.id,
           serverRevision: currentRev,
+          conflictingServerRevision: Number(activeWorkerSession.revision),
           seq: null,
-          reason: 'Nhân công đang có phiên làm việc chưa kết thúc trên máy chủ',
+          reason: 'Nhân công đang có phiên làm việc khác chưa kết thúc trên máy chủ',
           serverPayload: wrapPayload('session', JSON.parse(activeWorkerSession.payload_json))
         };
       }
@@ -305,9 +325,12 @@ export function applyPushOperations(db, deviceId, operations) {
           entity,
           entityId,
           status: 'conflict',
-          serverRevision: Number(dupPayment.revision),
+          conflictKind: 'business_rule_cross_record',
+          conflictingEntityId: dupPayment.id,
+          serverRevision: currentRev,
+          conflictingServerRevision: Number(dupPayment.revision),
           seq: null,
-          reason: 'Khoản thanh toán này đã được ghi nhận trước đó',
+          reason: 'Khoản thanh toán trùng khóa chống lặp đã được ghi nhận trên máy chủ',
           serverPayload: wrapPayload('payment', JSON.parse(dupPayment.payload_json))
         };
       }
@@ -336,7 +359,10 @@ export function applyPushOperations(db, deviceId, operations) {
       entity,
       entityId,
       status: 'applied',
+      conflictKind: null,
+      conflictingEntityId: null,
       serverRevision: nextRevision,
+      conflictingServerRevision: null,
       seq,
       reason: null,
       serverPayload: null
@@ -355,7 +381,10 @@ export function applyPushOperations(db, deviceId, operations) {
           entity: op.entity,
           entityId: op.entityId,
           status: 'conflict',
+          conflictKind: existing ? 'same_record_revision' : 'rejected_local_creation',
+          conflictingEntityId: existing ? op.entityId : null,
           serverRevision: existing ? Number(existing.revision) : 0,
+          conflictingServerRevision: existing ? Number(existing.revision) : null,
           seq: null,
           reason: `Ràng buộc dữ liệu máy chủ (${code})`,
           serverPayload: existing ? wrapPayload(op.entity, JSON.parse(existing.payload_json)) : null

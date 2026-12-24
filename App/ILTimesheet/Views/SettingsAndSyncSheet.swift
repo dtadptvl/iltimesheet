@@ -76,8 +76,12 @@ struct SettingsAndSyncSheet: View {
     @ViewBuilder
     private var serverSyncSection: some View {
         Section("Máy chủ đồng bộ (Tự lưu trữ)") {
+            LabeledContent("Trạng thái đồng bộ", value: store.syncState.displayLabelVietnamese)
             LabeledContent("Kết nối mạng", value: store.isOnline ? "Trực tuyến" : "Ngoại tuyến")
             LabeledContent("Thay đổi chờ đồng bộ", value: "\(store.pendingChangesCount)")
+            if case .failedRetryScheduled(_, let attempt, let nextRetryAt) = store.syncState {
+                LabeledContent("Lần thử lại tiếp theo (#\(attempt))", value: nextRetryAt.formatted(date: .omitted, time: .standard))
+            }
             if store.db.syncMetadata.lastSyncSeq > 0 {
                 LabeledContent("Mốc đồng bộ máy chủ", value: "#\(store.db.syncMetadata.lastSyncSeq)")
             }
@@ -194,22 +198,26 @@ struct SettingsAndSyncSheet: View {
                             .font(.subheadline.bold())
                         Text("Trên iPhone: \(conflict.localDescription)")
                             .font(.caption)
-                            .foregroundStyle(.blue)
+                            .foregroundStyle(Color.blue)
                         Text("Trên máy chủ: \(conflict.remoteDescription)")
                             .font(.caption)
-                            .foregroundStyle(.purple)
-                        HStack {
-                            Button("Giữ trên iPhone") {
-                                store.resolveConflict(conflict, choice: .keepLocal)
+                            .foregroundStyle(Color.purple)
+                        HStack(spacing: 8) {
+                            ForEach(conflict.allowedChoices, id: \.self) { choice in
+                                if choice == .keepLocal || choice == .discardLocalAndAcceptServer {
+                                    Button(choice.displayTitleVietnamese) {
+                                        store.resolveConflict(conflict, choice: choice)
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
+                                } else {
+                                    Button(choice.displayTitleVietnamese, role: choice == .discardLocal ? .destructive : nil) {
+                                        store.resolveConflict(conflict, choice: choice)
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                }
                             }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
-
-                            Button("Lấy từ máy chủ") {
-                                store.resolveConflict(conflict, choice: .keepRemote)
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
                         }
                     }
                     .padding(.vertical, 4)

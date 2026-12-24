@@ -46,10 +46,10 @@
   ssh minipc 'docker exec minipc-il-timesheet node src/cli.mjs tokens list'
   ssh minipc 'docker exec minipc-il-timesheet node src/cli.mjs tokens revoke <deviceId>'
   ```
-- **Khôi phục máy chủ từ Cloudflare R2**:
-  ```bash
-  ssh minipc 'sudo /srv/minipc/il-timesheet/scripts/restore-il-timesheet.sh --from-r2 latest --target-dir /tmp/il-restore'
-  ```
+- **Khôi phục thảm họa độc lập (khi mất hoàn toàn MiniPC)**:
+  - Khóa giải mã sao lưu (`com.dtadptvl.iltimesheet.dr.passphrase`) và khóa R2 giới hạn riêng cho bucket `il-timesheet-backups` (`com.dtadptvl.iltimesheet.dr.r2`) đã được lưu độc lập trong **macOS Login Keychain** trên MacBook Pro (không phụ thuộc đĩa MiniPC).
+  - Chủ sở hữu có thể sao lưu bổ sung mật khẩu giải mã này vào trình quản lý mật khẩu / bản in an toàn nếu muốn.
+  - Quy trình khôi phục trực tiếp từ MacBook (không cần kết nối MiniPC) được ghi chi tiết trong `dtadptvl/minipc/il-timesheet/README.md`.
 
 ---
 

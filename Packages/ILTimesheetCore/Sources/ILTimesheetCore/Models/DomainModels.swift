@@ -483,12 +483,40 @@ public struct PendingMutation: Identifiable, Codable, Sendable, Equatable {
     }
 }
 
+public enum SyncConflictKind: String, Codable, Sendable, Equatable {
+    case sameRecordRevision = "same_record_revision"
+    case businessRuleCrossRecord = "business_rule_cross_record"
+    case rejectedLocalCreation = "rejected_local_creation"
+    case invalidRemotePayload = "invalid_remote_payload"
+}
+
+public enum ConflictResolutionChoice: String, Codable, Sendable, Equatable {
+    case keepLocal
+    case keepRemote
+    case discardLocalAndAcceptServer
+    case discardLocal
+    case retryLocal
+
+    public var displayTitleVietnamese: String {
+        switch self {
+        case .keepLocal: return "Giữ bản trên iPhone"
+        case .keepRemote: return "Áp dụng bản máy chủ"
+        case .discardLocalAndAcceptServer: return "Hủy bản lỗi cục bộ & nhận máy chủ"
+        case .discardLocal: return "Gỡ bản cục bộ (lưu nhật ký)"
+        case .retryLocal: return "Thử đồng bộ lại"
+        }
+    }
+}
+
 public struct SyncConflict: Identifiable, Codable, Sendable, Equatable {
     public let id: UUID
     public var entity: SyncMutationEntity
     public var entityId: UUID
     public var workerId: UUID?
     public var workDate: WorkDate?
+    public var conflictKind: SyncConflictKind
+    public var conflictingServerEntityId: UUID?
+    /// Authoritative revision of THIS `entityId` on the server (0 for cross-record conflicts or rejected creations).
     public var serverRevision: Int
     public var title: String
     public var localDescription: String
@@ -503,7 +531,9 @@ public struct SyncConflict: Identifiable, Codable, Sendable, Equatable {
         entityId: UUID,
         workerId: UUID? = nil,
         workDate: WorkDate? = nil,
-        serverRevision: Int = 1,
+        conflictKind: SyncConflictKind = .sameRecordRevision,
+        conflictingServerEntityId: UUID? = nil,
+        serverRevision: Int = 0,
         title: String,
         localDescription: String,
         remoteDescription: String,
@@ -516,6 +546,8 @@ public struct SyncConflict: Identifiable, Codable, Sendable, Equatable {
         self.entityId = entityId
         self.workerId = workerId
         self.workDate = workDate
+        self.conflictKind = conflictKind
+        self.conflictingServerEntityId = conflictingServerEntityId
         self.serverRevision = serverRevision
         self.title = title
         self.localDescription = localDescription
@@ -525,18 +557,47 @@ public struct SyncConflict: Identifiable, Codable, Sendable, Equatable {
         self.detectedAt = detectedAt
     }
 
+    public var hasValidRemotePayload: Bool {
+        let trimmed = remotePayloadJSON.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !trimmed.isEmpty && trimmed != "{}" && trimmed != "null"
+    }
+
+    /// Valid resolution options for this specific conflict type.
+    public var allowedChoices: [ConflictResolutionChoice] {
+        switch conflictKind {
+        case .sameRecordRevision:
+            return hasValidRemotePayload ? [.keepLocal, .keepRemote] : [.keepLocal]
+        case .businessRuleCrossRecord:
+            return hasValidRemotePayload ? [.discardLocalAndAcceptServer] : [.discardLocal]
+        case .rejectedLocalCreation:
+            return [.discardLocal, .retryLocal]
+        case .invalidRemotePayload:
+            return serverRevision > 0 ? [.keepLocal, .discardLocal] : [.discardLocal]
+        }
+    }
+
     private enum CodingKeys: String, CodingKey {
-        case id, entity, entityId, workerId, workDate, serverRevision, title, localDescription, remoteDescription, localPayloadJSON, remotePayloadJSON, detectedAt
+        case id, entity, entityId, workerId, workDate, conflictKind, conflictingServerEntityId, serverRevision, title, localDescription, remoteDescription, localPayloadJSON, remotePayloadJSON, detectedAt
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.id = try c.decode(UUID.self, forKey: .id)
         self.entity = try c.decode(SyncMutationEntity.self, forKey: .entity)
-        self.entityId = try c.decode(UUID.self, forKey: .entityId)
+        let eid = try c.decode(UUID.self, forKey: .entityId)
+        self.entityId = eid
         self.workerId = try c.decodeIfPresent(UUID.self, forKey: .workerId)
         self.workDate = try c.decodeIfPresent(WorkDate.self, forKey: .workDate)
-        self.serverRevision = try c.decodeIfPresent(Int.self, forKey: .serverRevision) ?? 1
+        let conflictingId = try c.decodeIfPresent(UUID.self, forKey: .conflictingServerEntityId)
+        self.conflictingServerEntityId = conflictingId
+        if let kind = try c.decodeIfPresent(SyncConflictKind.self, forKey: .conflictKind) {
+            self.conflictKind = kind
+        } else if let conflictingId, conflictingId != eid {
+            self.conflictKind = .businessRuleCrossRecord
+        } else {
+            self.conflictKind = .sameRecordRevision
+        }
+        self.serverRevision = try c.decodeIfPresent(Int.self, forKey: .serverRevision) ?? 0
         self.title = try c.decode(String.self, forKey: .title)
         self.localDescription = try c.decode(String.self, forKey: .localDescription)
         self.remoteDescription = try c.decode(String.self, forKey: .remoteDescription)

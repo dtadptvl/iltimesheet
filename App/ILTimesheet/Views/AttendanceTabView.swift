@@ -932,11 +932,13 @@ struct EditDayAttendanceSheet: View {
     @State private var selectedEquipmentId: UUID? = nil
     @State private var selectedSiteId: UUID? = nil
 
+    @State private var editingSession: AttendanceSession? = nil
     @State private var showStructuredAdd = false
     @State private var structStart = Date()
     @State private var structEnd = Date()
     @State private var structOvernight = false
     @State private var structEquipmentId: UUID? = nil
+    @State private var structSiteId: UUID? = nil
 
     private var summary: DailyAttendanceSummary {
         PayrollEngine.dailySummary(
@@ -945,6 +947,18 @@ struct EditDayAttendanceSheet: View {
             sessions: store.db.sessions,
             rules: store.db.payrollRules
         )
+    }
+
+    private var distinctEquipmentIds: Set<UUID> {
+        Set(summary.sessions.compactMap(\.equipmentId))
+    }
+
+    private var distinctSiteIds: Set<UUID> {
+        Set(summary.sessions.compactMap(\.siteId))
+    }
+
+    private var hasHeterogeneousMetadata: Bool {
+        distinctEquipmentIds.count > 1 || distinctSiteIds.count > 1
     }
 
     private var workerDayAuditEvents: [AuditEvent] {
@@ -974,7 +988,7 @@ struct EditDayAttendanceSheet: View {
                     }
                 }
 
-                Section("Chi tiết từng phiên (mỗi phiên 1 mã máy riêng)") {
+                Section("Chi tiết từng phiên (chạm Sửa để chỉnh giờ, mã máy & công trình)") {
                     ForEach(summary.sessions) { session in
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
@@ -995,6 +1009,11 @@ struct EditDayAttendanceSheet: View {
                                             .font(.caption)
                                             .foregroundStyle(Color.orange)
                                     }
+                                    if let siteName = store.site(by: session.siteId)?.name {
+                                        Text(siteName)
+                                            .font(.caption)
+                                            .foregroundStyle(Color.secondary)
+                                    }
                                     if let issue = session.validationIssue {
                                         Text(issue)
                                             .font(.caption)
@@ -1003,6 +1022,12 @@ struct EditDayAttendanceSheet: View {
                                 }
                             }
                             Spacer()
+                            Button("Sửa") {
+                                editingSession = session
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+
                             Button(role: .destructive) {
                                 store.deleteSession(session.id)
                                 syncFieldsFromCurrentSummary()
@@ -1016,7 +1041,7 @@ struct EditDayAttendanceSheet: View {
                     Button {
                         showStructuredAdd.toggle()
                     } label: {
-                        Label("Thêm phiên bằng bộ chọn giờ & mã máy", systemImage: "plus.circle")
+                        Label("Thêm phiên mới (chọn giờ, mã máy & công trình)", systemImage: "plus.circle")
                     }
 
                     if showStructuredAdd {
@@ -1029,6 +1054,12 @@ struct EditDayAttendanceSheet: View {
                                 Text(eq.code).tag(UUID?.some(eq.id))
                             }
                         }
+                        Picker("Công trình phiên này", selection: $structSiteId) {
+                            Text("Không chọn").tag(UUID?.none)
+                            ForEach(VietnameseSearch.searchSites(query: "", in: store.db.sites)) { site in
+                                Text(site.name).tag(UUID?.some(site.id))
+                            }
+                        }
                         Button("Thêm phiên này") {
                             let sMin = MinuteFormatter.minuteOfDay(from: structStart)
                             let eMin = MinuteFormatter.minuteOfDay(from: structEnd)
@@ -1039,7 +1070,7 @@ struct EditDayAttendanceSheet: View {
                                 endMinute: eMin,
                                 crossesMidnight: structOvernight,
                                 equipmentId: structEquipmentId,
-                                siteId: selectedSiteId
+                                siteId: structSiteId
                             ) {
                                 showStructuredAdd = false
                                 syncFieldsFromCurrentSummary()
@@ -1054,21 +1085,30 @@ struct EditDayAttendanceSheet: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
 
-                    Picker("Mã máy mặc định", selection: $selectedEquipmentId) {
-                        Text("Không chọn").tag(UUID?.none)
-                        ForEach(VietnameseSearch.searchEquipment(
-                            query: "",
-                            in: store.db.equipment,
-                            preferredEquipmentIds: AttendanceService.preferredEquipmentIds(for: worker.id, in: store.db)
-                        )) { eq in
-                            Text(eq.code).tag(UUID?.some(eq.id))
+                    if hasHeterogeneousMetadata {
+                        Label(
+                            "Ngày này có nhiều mã máy/công trình khác nhau. Chỉnh chuỗi giờ giữ nguyên số phiên sẽ tự bảo toàn mã máy và công trình từng phiên; nếu muốn thêm/bớt phiên hãy chỉnh ở danh sách từng phiên phía trên.",
+                            systemImage: "info.circle"
+                        )
+                        .font(.caption)
+                        .foregroundStyle(Color.blue)
+                    } else {
+                        Picker("Mã máy mặc định", selection: $selectedEquipmentId) {
+                            Text("Không chọn").tag(UUID?.none)
+                            ForEach(VietnameseSearch.searchEquipment(
+                                query: "",
+                                in: store.db.equipment,
+                                preferredEquipmentIds: AttendanceService.preferredEquipmentIds(for: worker.id, in: store.db)
+                            )) { eq in
+                                Text(eq.code).tag(UUID?.some(eq.id))
+                            }
                         }
-                    }
 
-                    Picker("Công trình", selection: $selectedSiteId) {
-                        Text("Không chọn").tag(UUID?.none)
-                        ForEach(VietnameseSearch.searchSites(query: "", in: store.db.sites)) { site in
-                            Text(site.name).tag(UUID?.some(site.id))
+                        Picker("Công trình", selection: $selectedSiteId) {
+                            Text("Không chọn").tag(UUID?.none)
+                            ForEach(VietnameseSearch.searchSites(query: "", in: store.db.sites)) { site in
+                                Text(site.name).tag(UUID?.some(site.id))
+                            }
                         }
                     }
 
@@ -1077,8 +1117,8 @@ struct EditDayAttendanceSheet: View {
                             workerId: worker.id,
                             workDate: workDate,
                             text: quickText,
-                            equipmentId: selectedEquipmentId,
-                            siteId: selectedSiteId,
+                            equipmentId: hasHeterogeneousMetadata ? nil : selectedEquipmentId,
+                            siteId: hasHeterogeneousMetadata ? nil : selectedSiteId,
                             allowIncomplete: true
                         ) {
                             syncFieldsFromCurrentSummary()
@@ -1107,6 +1147,12 @@ struct EditDayAttendanceSheet: View {
                     Button("Xong") { dismiss() }
                 }
             }
+            .sheet(item: $editingSession) { session in
+                EditSingleSessionSheet(worker: worker, session: session) {
+                    syncFieldsFromCurrentSummary()
+                }
+                .environmentObject(store)
+            }
             .onAppear {
                 syncFieldsFromCurrentSummary()
                 let base = workDate.toStartOfDayDate()
@@ -1118,9 +1164,119 @@ struct EditDayAttendanceSheet: View {
 
     private func syncFieldsFromCurrentSummary() {
         quickText = SessionTextParser.formatSessions(summary.sessions)
-        selectedEquipmentId = summary.sessions.compactMap(\.equipmentId).first
-        structEquipmentId = selectedEquipmentId
-        selectedSiteId = summary.sessions.compactMap(\.siteId).first
+        if distinctEquipmentIds.count <= 1 {
+            selectedEquipmentId = distinctEquipmentIds.first
+        } else {
+            selectedEquipmentId = nil
+        }
+        if distinctSiteIds.count <= 1 {
+            selectedSiteId = distinctSiteIds.first
+        } else {
+            selectedSiteId = nil
+        }
+        if structEquipmentId == nil {
+            structEquipmentId = selectedEquipmentId
+        }
+        if structSiteId == nil {
+            structSiteId = selectedSiteId
+        }
+    }
+}
+
+/// Dedicated per-session editor so historical corrections edit ONLY the selected session's
+/// start/end time, equipment, site, and notes without altering any other session on that day.
+struct EditSingleSessionSheet: View {
+    @EnvironmentObject private var store: AppStore
+    @Environment(\.dismiss) private var dismiss
+
+    let worker: Worker
+    let session: AttendanceSession
+    let onSaved: () -> Void
+
+    @State private var startDate = Date()
+    @State private var endDate = Date()
+    @State private var crossesMidnight = false
+    @State private var equipmentId: UUID? = nil
+    @State private var siteId: UUID? = nil
+    @State private var notes = ""
+    @State private var newEquipmentCode = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Phiên làm việc · \(worker.displayNameWithBirthYear)") {
+                    LabeledContent("Ngày", value: session.workDate.displayDDMMYYYY)
+                    DatePicker("Giờ vào", selection: $startDate, displayedComponents: .hourAndMinute)
+                    DatePicker("Giờ ra", selection: $endDate, displayedComponents: .hourAndMinute)
+                    Toggle("Làm qua nửa đêm (+1 ngày)", isOn: $crossesMidnight)
+                }
+
+                Section("Mã máy & Công trình của riêng phiên này") {
+                    HStack {
+                        TextField("Thêm mã máy mới (VD: IL-020)", text: $newEquipmentCode)
+                            .textInputAutocapitalization(.characters)
+                        Button("Thêm") {
+                            if let eq = store.findOrCreateEquipment(code: newEquipmentCode) {
+                                equipmentId = eq.id
+                                newEquipmentCode = ""
+                            }
+                        }
+                        .disabled(newEquipmentCode.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+
+                    Picker("Mã máy", selection: $equipmentId) {
+                        Text("Không chọn").tag(UUID?.none)
+                        ForEach(VietnameseSearch.searchEquipment(query: "", in: store.db.equipment)) { eq in
+                            Text(eq.code).tag(UUID?.some(eq.id))
+                        }
+                    }
+
+                    Picker("Công trình", selection: $siteId) {
+                        Text("Không chọn").tag(UUID?.none)
+                        ForEach(VietnameseSearch.searchSites(query: "", in: store.db.sites)) { site in
+                            Text(site.name).tag(UUID?.some(site.id))
+                        }
+                    }
+
+                    TextField("Ghi chú (tùy chọn)", text: $notes)
+                }
+            }
+            .navigationTitle("Sửa phiên")
+            .onAppear {
+                let base = session.workDate.toStartOfDayDate()
+                let sMin = session.startMinute ?? 7 * 60
+                let eMin = session.endMinute ?? min(sMin + 60, 23 * 60 + 59)
+                startDate = base.addingTimeInterval(TimeInterval(sMin * 60))
+                endDate = base.addingTimeInterval(TimeInterval(min(eMin, 23 * 60 + 59) * 60))
+                crossesMidnight = false
+                equipmentId = session.equipmentId
+                siteId = session.siteId
+                notes = session.notes
+            }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Hủy") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Lưu phiên") {
+                        let sMin = MinuteFormatter.minuteOfDay(from: startDate)
+                        let eMin = MinuteFormatter.minuteOfDay(from: endDate)
+                        if store.upsertStructuredSession(
+                            sessionId: session.id,
+                            workerId: worker.id,
+                            workDate: session.workDate,
+                            startMinute: sMin,
+                            endMinute: eMin,
+                            crossesMidnight: crossesMidnight,
+                            equipmentId: equipmentId,
+                            siteId: siteId,
+                            notes: notes
+                        ) {
+                            onSaved()
+                            dismiss()
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

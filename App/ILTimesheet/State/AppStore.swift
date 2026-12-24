@@ -10,7 +10,8 @@ final class AppStore: ObservableObject {
     @Published var selectedWeekStart: WorkDate = WorkDate.today().weekStartMonday()
 
     @Published var isOnline: Bool = true
-    @Published var isSyncing: Bool = false
+    @Published var isAppActive: Bool = true
+    @Published var syncState: SyncLifecycleState = .idle
     @Published var lastSyncMessage: String?
     @Published var errorBanner: String?
     @Published var successToast: String?
@@ -19,8 +20,7 @@ final class AppStore: ObservableObject {
     private let localStore: LocalDatabaseStore
     private let pathMonitor = NWPathMonitor()
     private let monitorQueue = DispatchQueue(label: "com.dtadptvl.iltimesheet.network")
-    private var scheduledSyncTask: Task<Void, Never>?
-    private var needsFollowUpSync: Bool = false
+    private var syncCoordinator: SyncCoordinator!
 
     init() {
         let docsDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -40,21 +40,86 @@ final class AppStore: ObservableObject {
         }
         self.db = loaded
 
+        self.syncCoordinator = SyncCoordinator(
+            policy: .production,
+            readSnapshot: { [weak self] in
+                self?.db ?? DatabaseSnapshot()
+            },
+            applyMerge: { [weak self] batch, pushResp, pullResp, now in
+                guard let self else {
+                    return SyncRunOutcome(
+                        pushedApplied: 0, pushedDuplicates: 0, conflictsDetected: 0,
+                        pulledChanges: 0, latestSeq: 0, remainingSyncablePendingCount: 0, unresolvedConflictCount: 0
+                    )
+                }
+                let outcome = SelfHostedSyncEngine.mergeSyncResults(
+                    into: &self.db,
+                    batch: batch,
+                    pushResponse: pushResp,
+                    pullResponse: pullResp,
+                    now: now
+                )
+                self.db.syncMetadata.serverBaseURL = self.auth.serverBaseURLString
+                self.db.syncMetadata.deviceId = self.auth.deviceId
+                self.persist()
+                var parts: [String] = ["Đã đồng bộ"]
+                if outcome.pushedApplied > 0 { parts.append("đẩy \(outcome.pushedApplied)") }
+                if outcome.pulledChanges > 0 { parts.append("nhận \(outcome.pulledChanges)") }
+                if outcome.conflictsDetected > 0 { parts.append("\(outcome.conflictsDetected) xung đột cần chọn") }
+                self.lastSyncMessage = parts.joined(separator: " · ")
+                return outcome
+            },
+            recordFailure: { [weak self] message in
+                guard let self else { return }
+                self.db.syncMetadata.lastError = message
+                self.persist()
+            },
+            onUnauthorized: { [weak self] message in
+                guard let self else { return }
+                self.auth.clearLocalCredentials()
+                self.errorBanner = message
+            },
+            onStateChange: { [weak self] newState in
+                self?.syncState = newState
+            },
+            makeEngine: { [weak self] in
+                guard let self, self.auth.isPaired, let deviceId = self.auth.deviceId else {
+                    throw SyncError.notAuthenticated
+                }
+                let api = try self.auth.makeAPIClient()
+                return (SelfHostedSyncEngine(api: api), deviceId)
+            },
+            isEligibleToSync: { [weak self] in
+                guard let self else { return (false, false, false) }
+                return (self.isOnline, self.auth.isPaired, self.isAppActive)
+            }
+        )
+
+        self.syncCoordinator.refreshDerivedState()
         startNetworkMonitoring()
     }
 
     deinit {
         pathMonitor.cancel()
-        scheduledSyncTask?.cancel()
     }
 
-    // MARK: - Persistence & Network
+    // MARK: - Persistence & Lifecycle
 
     func persist() {
         do {
             try localStore.save(db)
         } catch {
             errorBanner = "Lỗi lưu dữ liệu cục bộ: \(error.localizedDescription)"
+        }
+        syncCoordinator?.refreshDerivedState()
+    }
+
+    func setAppActive(_ active: Bool) {
+        isAppActive = active
+        if active {
+            syncCoordinator.handleAppBecameActive()
+        } else {
+            syncCoordinator.handleAppBackgrounded()
         }
     }
 
@@ -65,8 +130,14 @@ final class AppStore: ObservableObject {
                 guard let self else { return }
                 let wasOffline = !self.isOnline
                 self.isOnline = online
-                if online && (wasOffline || !self.db.pendingMutations.isEmpty) {
-                    self.scheduleAutoSync(immediate: wasOffline)
+                if online {
+                    if wasOffline || SelfHostedSyncEngine.syncablePendingCount(in: self.db) > 0 {
+                        self.syncCoordinator.scheduleSync(immediate: wasOffline)
+                    } else {
+                        self.syncCoordinator.refreshDerivedState()
+                    }
+                } else {
+                    self.syncCoordinator.refreshDerivedState()
                 }
             }
         }
@@ -83,134 +154,55 @@ final class AppStore: ObservableObject {
         }
     }
 
-    // MARK: - Self-Hosted Non-Destructive Synchronization (Closes P0-1, P0-2, P1-1)
+    // MARK: - Self-Hosted Non-Stalling Synchronization
+
+    var isSyncing: Bool {
+        if case .syncing = syncState { return true }
+        return false
+    }
 
     var canSync: Bool {
         isOnline && auth.isPaired && auth.serverBaseURL != nil
     }
 
     var pendingChangesCount: Int {
-        db.pendingMutations.count
+        SelfHostedSyncEngine.syncablePendingCount(in: db)
     }
 
     var unresolvedConflictsCount: Int {
         db.conflicts.count
     }
 
-    /// Schedules debounced auto-sync and guarantees rapid consecutive local edits
-    /// arriving during an active sync or debounce window are NEVER dropped!
     func scheduleAutoSync(immediate: Bool = false) {
-        guard canSync else { return }
-        if isSyncing {
-            needsFollowUpSync = true
-            return
-        }
-        scheduledSyncTask?.cancel()
-        scheduledSyncTask = Task { [weak self] in
-            if !immediate {
-                try? await Task.sleep(for: .seconds(2))
-            }
-            guard !Task.isCancelled else { return }
-            await self?.syncNow(silentOnSuccess: true)
-        }
+        syncCoordinator.scheduleSync(immediate: immediate)
     }
 
     func syncNow(silentOnSuccess: Bool = false) async {
-        if isSyncing {
-            needsFollowUpSync = true
-            return
-        }
         guard isOnline else {
             if !silentOnSuccess {
                 errorBanner = "Đang ngoại tuyến. Mọi thay đổi đã được lưu trên iPhone và sẽ tự đồng bộ khi có mạng."
             }
+            syncCoordinator.refreshDerivedState()
             return
         }
-        guard auth.isPaired, let deviceId = auth.deviceId else {
+        guard auth.isPaired else {
             if !silentOnSuccess {
                 errorBanner = "Vui lòng ghép nối thiết bị với máy chủ trong Cài đặt để đồng bộ."
             }
             return
         }
 
-        isSyncing = true
-        needsFollowUpSync = false
         errorBanner = nil
-
-        defer {
-            isSyncing = false
-        }
-
         do {
-            let api = try auth.makeAPIClient()
-            let engine = SelfHostedSyncEngine(api: api)
-
-            var totalPushed = 0
-            var totalPulled = 0
-            var totalConflicts = 0
-            var passCount = 0
-
-            // Loop at most 3 passes if concurrent local edits arrived while network I/O was in flight
-            repeat {
-                passCount += 1
-                needsFollowUpSync = false
-
-                // Phase 1 (MainActor): Snapshot outbox operations without blocking UI edits
-                let batch = SelfHostedSyncEngine.prepareSyncBatch(from: db, deviceId: deviceId)
-
-                // Phase 2 (Async): Network round trip — user may continue editing `self.db` freely!
-                let (pushResp, pullResp) = try await engine.executeNetworkRoundTrip(batch: batch)
-
-                // Phase 3 (MainActor): Non-destructively merge into LIVE `self.db`!
-                // Never replaces `self.db` with a stale pre-sync copy (P0-2 closed!).
-                let outcome = SelfHostedSyncEngine.mergeSyncResults(
-                    into: &self.db,
-                    batch: batch,
-                    pushResponse: pushResp,
-                    pullResponse: pullResp
-                )
-                self.db.syncMetadata.serverBaseURL = auth.serverBaseURLString
-                self.db.syncMetadata.deviceId = deviceId
-                persist()
-
-                totalPushed += outcome.pushedApplied
-                totalPulled += outcome.pulledChanges
-                totalConflicts += outcome.conflictsDetected
-
-                if outcome.hasRemainingPendingMutations {
-                    needsFollowUpSync = true
-                }
-            } while needsFollowUpSync && passCount < 3
-
-            var parts: [String] = ["Đã đồng bộ"]
-            if totalPushed > 0 { parts.append("đẩy \(totalPushed)") }
-            if totalPulled > 0 { parts.append("nhận \(totalPulled)") }
-            if totalConflicts > 0 { parts.append("\(totalConflicts) xung đột cần chọn") }
-            lastSyncMessage = parts.joined(separator: " · ")
+            _ = try await syncCoordinator.syncNow()
             if !silentOnSuccess {
                 showToast(lastSyncMessage ?? "Đã đồng bộ thành công")
             }
-        } catch let err as SyncError {
-            db.syncMetadata.lastError = err.localizedDescription
-            persist()
-            if case .unauthorized = err {
-                auth.clearLocalCredentials()
-            }
-            if !silentOnSuccess || isUnauthorized(err) {
-                errorBanner = err.localizedDescription
-            }
         } catch {
-            db.syncMetadata.lastError = error.localizedDescription
-            persist()
             if !silentOnSuccess {
                 errorBanner = error.localizedDescription
             }
         }
-    }
-
-    private func isUnauthorized(_ err: SyncError) -> Bool {
-        if case .unauthorized = err { return true }
-        return false
     }
 
     func resolveConflict(_ conflict: SyncConflict, choice: ConflictResolutionChoice) {
@@ -224,7 +216,7 @@ final class AppStore: ObservableObject {
         }
     }
 
-    // MARK: - Domain Mutations (Auto-Persist + Trigger Sync)
+    // MARK: - Domain Mutations (Auto-Persist + Trigger Non-Stalling Sync)
 
     @discardableResult
     func createWorker(fullName: String, birthYear: Int?, notes: String = "") -> WorkerCreationResult? {

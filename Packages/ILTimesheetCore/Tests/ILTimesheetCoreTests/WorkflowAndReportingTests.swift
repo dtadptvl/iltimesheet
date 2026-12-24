@@ -115,6 +115,108 @@ struct WorkflowAndReportingTests {
         #expect(avail.occupied[0].session.id == activeW2.id)
     }
 
+    @Test("P1-A closure: Historical per-session edit preserves distinct equipment/sites, updates assignment history, rejects ambiguous text, and survives export & restart")
+    func historicalMultiEquipmentCorrectionPreservesAllEquipmentAndConsistency() throws {
+        var db = DatabaseSnapshot()
+        let workerA = try AttendanceService.createWorker(in: &db, fullName: "Nguyễn Văn A", birthYear: 1982).worker
+        let workerB = try AttendanceService.createWorker(in: &db, fullName: "Trần Văn B", birthYear: 1988).worker
+        let site1 = try AttendanceService.findOrCreateSite(in: &db, name: "Khu 1")
+        let site2 = try AttendanceService.findOrCreateSite(in: &db, name: "Khu 2")
+        let eq001 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL-001")
+        let eq015 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL-015")
+        let eq008 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL-008")
+        let eq020 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL-020")
+        let monday = WorkDate(year: 2026, month: 12, day: 21)
+
+        // Create Worker A's 3 sessions with distinct equipment codes & sites
+        let s1 = try AttendanceService.upsertStructuredSession(
+            in: &db, workerId: workerA.id, workDate: monday, startMinute: 360, endMinute: 570, equipmentId: eq001.id, siteId: site1.id
+        )[0]
+        let s2 = try AttendanceService.upsertStructuredSession(
+            in: &db, workerId: workerA.id, workDate: monday, startMinute: 600, endMinute: 660, equipmentId: eq015.id, siteId: site2.id
+        )[0]
+        let s3 = try AttendanceService.upsertStructuredSession(
+            in: &db, workerId: workerA.id, workDate: monday, startMinute: 690, endMinute: 735, equipmentId: eq008.id, siteId: site1.id
+        )[0]
+
+        // Worker B is currently holding IL-001 in an active session on a later date (must NEVER be released by editing Worker A's historical session!)
+        let activeB = try AttendanceService.startRealTimeSession(
+            in: &db, workerId: workerB.id, equipmentId: eq001.id, now: makeVNDate(2026, 12, 24, 8, 0)
+        )
+
+        // 1. Ambiguous bulk text edit (changing 3 multi-equipment sessions into 2) MUST be rejected without mutating!
+        #expect(throws: DomainError.self) {
+            _ = try AttendanceService.saveDaySessionsFromText(
+                in: &db, workerId: workerA.id, workDate: monday, text: "6h-9h35, 10h-11h"
+            )
+        }
+        #expect(db.sessions.filter { !$0.isDeleted && $0.workerId == workerA.id && $0.workDate == monday }.count == 3)
+
+        // 2. Correct ONLY Session 1's end time to 09:35 via 1-to-1 text edit (simulating EditDayAttendanceSheet text save)
+        let afterTextEdit = try AttendanceService.saveDaySessionsFromText(
+            in: &db, workerId: workerA.id, workDate: monday, text: "6h-9h35, 10h-11h, 11h30-12h15"
+        )
+        #expect(afterTextEdit.count == 3)
+
+        let updatedS1 = db.sessions.first { $0.id == s1.id }!
+        let unchangedS2 = db.sessions.first { $0.id == s2.id }!
+        let unchangedS3 = db.sessions.first { $0.id == s3.id }!
+
+        // All 3 original equipment codes, sites, and stable IDs preserved; unchanged sessions untouched!
+        #expect(updatedS1.endMinute == 575)
+        #expect(updatedS1.equipmentId == eq001.id)
+        #expect(updatedS1.siteId == site1.id)
+        #expect(unchangedS2.startMinute == 600 && unchangedS2.endMinute == 660 && unchangedS2.equipmentId == eq015.id && unchangedS2.siteId == site2.id && unchangedS2.revision == s2.revision)
+        #expect(unchangedS3.startMinute == 690 && unchangedS3.endMinute == 735 && unchangedS3.equipmentId == eq008.id && unchangedS3.siteId == site1.id && unchangedS3.revision == s3.revision)
+
+        // Total duration = 215 + 60 + 45 = 320 min; daily wage remains 135,000 VND!
+        let summary = PayrollEngine.dailySummary(workerId: workerA.id, date: monday, sessions: db.sessions)
+        #expect(summary.totalCompletedMinutes == 320)
+        #expect(summary.dailyWageVND == 135_000)
+
+        // Equipment assignment history for s1 reflects updated 09:35 end time!
+        let s1Assign = db.equipmentAssignments.first { $0.sessionId == s1.id && $0.deletedAt == nil }
+        #expect(s1Assign?.equipmentId == eq001.id)
+        #expect(s1Assign?.returnedAt == monday.toStartOfDayDate().addingTimeInterval(575 * 60))
+
+        // Worker B's active IL-001 custody is STILL intact!
+        let avail = AttendanceService.equipmentAvailability(in: db)
+        #expect(avail.occupied.count == 1 && avail.occupied[0].session.id == activeB.id && avail.occupied[0].equipment.id == eq001.id)
+
+        // Export & local restart preserve all 3 equipment codes and 320 min / 135,000 VND
+        let weekly = PayrollEngine.weeklyPayroll(worker: workerA, weekStart: monday, sessions: db.sessions, payments: db.payments, equipment: db.equipment, sites: db.sites)
+        #expect(weekly.equipmentCodesUsed == ["IL-001", "IL-008", "IL-015"])
+        let csv = String(data: ReportExporter.exportWeeklyCSV(payrolls: [weekly], weekStart: monday), encoding: .utf8) ?? ""
+        #expect(csv.contains("IL-001, IL-008, IL-015"))
+        #expect(csv.contains("135000"))
+
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("il_hist_\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let store = LocalDatabaseStore(directoryURL: tmpDir)
+        try store.save(db)
+        let reloaded = try store.load()
+        #expect(reloaded.sessions.first(where: { $0.id == s1.id })?.endMinute == 575)
+        #expect(reloaded.sessions.first(where: { $0.id == s2.id })?.equipmentId == eq015.id)
+        #expect(reloaded.sessions.first(where: { $0.id == s3.id })?.equipmentId == eq008.id)
+
+        // 3. Direct per-session equipment correction (IL-001 -> IL-020 on s1) updates assignment history & preserves s2/s3
+        _ = try AttendanceService.upsertStructuredSession(
+            in: &db, sessionId: s1.id, workerId: workerA.id, workDate: monday,
+            startMinute: 360, endMinute: 575, equipmentId: eq020.id, siteId: site1.id
+        )
+        #expect(db.equipmentAssignments.first { $0.sessionId == s1.id && $0.deletedAt == nil }?.equipmentId == eq020.id)
+        #expect(db.sessions.first { $0.id == s2.id }?.equipmentId == eq015.id)
+        #expect(db.sessions.first { $0.id == s3.id }?.equipmentId == eq008.id)
+        // Worker B STILL holds IL-001!
+        #expect(!AttendanceService.isEquipmentAvailable(eq001.id, in: db))
+
+        // 4. Deleting historical session s3 soft-deletes its linked assignment without affecting s1/s2 or Worker B
+        try AttendanceService.deleteSession(in: &db, sessionId: s3.id)
+        #expect(db.sessions.first { $0.id == s3.id }?.isDeleted == true)
+        #expect(db.equipmentAssignments.first { $0.sessionId == s3.id }?.deletedAt != nil)
+        #expect(!AttendanceService.isEquipmentAvailable(eq001.id, in: db))
+    }
+
     @Test("Duplicate worker names, diacritic-insensitive search, and safe editing")
     func duplicateWorkerNamesAndVietnameseDiacriticSearch() throws {
         var db = DatabaseSnapshot()

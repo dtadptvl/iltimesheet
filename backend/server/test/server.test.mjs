@@ -181,7 +181,7 @@ test('Transactional push, idempotent retry, conflict detection, equipment handov
     assert.ok(retry1.results.every((r) => r.status === 'duplicate' && r.serverRevision === 1));
     assert.equal(app.db.prepare('SELECT COUNT(*) AS c FROM attendance_sessions').get().c, 1);
 
-    // 3. Double active equipment assignment MUST be rejected as conflict (Worker B tries to take IL-001 while Worker A is active)
+    // 3. Double active equipment assignment MUST be rejected as cross-record conflict with distinct conflictingEntityId and serverRevision == 0
     const doubleEqPush = (await app.inject({
       method: 'POST',
       url: '/api/v1/sync/push',
@@ -205,7 +205,41 @@ test('Transactional push, idempotent retry, conflict detection, equipment handov
       }
     })).json();
     assert.equal(doubleEqPush.results[0].status, 'conflict');
+    assert.equal(doubleEqPush.results[0].conflictKind, 'business_rule_cross_record');
+    assert.equal(doubleEqPush.results[0].conflictingEntityId, sA1);
+    assert.equal(doubleEqPush.results[0].serverRevision, 0);
+    assert.equal(doubleEqPush.results[0].conflictingServerRevision, 1);
     assert.equal(app.db.prepare('SELECT COUNT(*) AS c FROM attendance_sessions').get().c, 1);
+
+    // 3b. Rejected local creation without server counterpart (FK violation)
+    const ghostSessionId = crypto.randomUUID().toUpperCase();
+    const fkReject = (await app.inject({
+      method: 'POST',
+      url: '/api/v1/sync/push',
+      headers: authHeaders,
+      payload: {
+        deviceId: pair.deviceId,
+        operations: [
+          {
+            operationId: crypto.randomUUID().toUpperCase(),
+            entity: 'session',
+            entityId: ghostSessionId,
+            baseRevision: 0,
+            payload: {
+              session: {
+                id: ghostSessionId, workerId: crypto.randomUUID().toUpperCase(), workDate: '2026-12-21',
+                startMinute: 480, endMinute: 540, state: 'completed', equipmentId: eq1, source: 'ios_app', notes: '',
+                createdAt: now, updatedAt: now, revision: 1
+              }
+            }
+          }
+        ]
+      }
+    })).json();
+    assert.equal(fkReject.results[0].status, 'conflict');
+    assert.equal(fkReject.results[0].conflictKind, 'rejected_local_creation');
+    assert.equal(fkReject.results[0].conflictingEntityId, null);
+    assert.equal(fkReject.results[0].serverPayload, null);
 
     // 4. End Worker A session (returns IL-001) -> Worker B immediately reuses IL-001!
     const handoverPush = (await app.inject({
@@ -257,7 +291,7 @@ test('Transactional push, idempotent retry, conflict detection, equipment handov
     assert.ok(handoverPush.results.every((r) => r.status === 'applied'));
     assert.equal(handoverPush.results[0].serverRevision, 2);
 
-    // 5. Optimistic concurrency conflict: stale baseRevision=1 on sA1 (now rev 2) returns conflict without mutating!
+    // 5. Optimistic concurrency conflict (same-record): stale baseRevision=1 on sA1 (now rev 2)
     const stalePush = (await app.inject({
       method: 'POST',
       url: '/api/v1/sync/push',
@@ -281,8 +315,40 @@ test('Transactional push, idempotent retry, conflict detection, equipment handov
       }
     })).json();
     assert.equal(stalePush.results[0].status, 'conflict');
+    assert.equal(stalePush.results[0].conflictKind, 'same_record_revision');
+    assert.equal(stalePush.results[0].conflictingEntityId, sA1);
     assert.equal(stalePush.results[0].serverRevision, 2);
     assert.equal(stalePush.results[0].serverPayload.session.endMinute, 570);
+
+    // 5b. Duplicate payment cross-record conflict (different payment ID sharing idempotencyKey 'pay-key-1')
+    const dupPayId = crypto.randomUUID().toUpperCase();
+    const dupPayPush = (await app.inject({
+      method: 'POST',
+      url: '/api/v1/sync/push',
+      headers: authHeaders,
+      payload: {
+        deviceId: pair.deviceId,
+        operations: [
+          {
+            operationId: crypto.randomUUID().toUpperCase(),
+            entity: 'payment',
+            entityId: dupPayId,
+            baseRevision: 0,
+            payload: {
+              payment: {
+                id: dupPayId, workerId: wA, weekStart: '2026-12-21', amountVND: 90000, paidAt: now,
+                note: 'Duplicate', idempotencyKey: 'pay-key-1', isVoided: false, createdAt: now, updatedAt: now, revision: 1
+              }
+            }
+          }
+        ]
+      }
+    })).json();
+    assert.equal(dupPayPush.results[0].status, 'conflict');
+    assert.equal(dupPayPush.results[0].conflictKind, 'business_rule_cross_record');
+    assert.equal(dupPayPush.results[0].conflictingEntityId, pay1);
+    assert.equal(dupPayPush.results[0].serverRevision, 0);
+    assert.equal(dupPayPush.results[0].conflictingServerRevision, 1);
 
     // 6. Full reinstall recovery pull (since=0) + incremental pull (since=4)
     const fullPull = (await app.inject({ method: 'GET', url: '/api/v1/sync/pull?since=0', headers: authHeaders })).json();
