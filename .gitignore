@@ -26,6 +26,8 @@ Config/Local.xcconfig
 *token*.json
 .env
 .env.*
+*.env
+telegram.env
 *.xlsx
 *.xls
 *.csv
