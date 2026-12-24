@@ -1319,7 +1319,7 @@ struct EditDayAttendanceSheet: View {
 
                     if hasHeterogeneousMetadata {
                         Label(
-                            "Ngày này có nhiều mã máy/công trình khác nhau (hoặc xen kẽ phiên chưa có mã máy). Chỉnh chuỗi giờ giữ nguyên số phiên sẽ tự bảo toàn thông tin từng phiên; nếu muốn thêm/bớt phiên hãy chỉnh ở danh sách từng phiên phía trên.",
+                            "Ngày này có nhiều mã máy/công trình khác nhau (hoặc xen kẽ phiên chưa có mã máy). Hệ thống tự khớp từng phiên theo mốc giờ (không phụ thuộc thứ tự dòng); nếu đổi nhiều mốc giờ cùng lúc hoặc thêm/bớt phiên hãy chỉnh trực tiếp ở từng phiên phía trên.",
                             systemImage: "info.circle"
                         )
                         .font(.caption)

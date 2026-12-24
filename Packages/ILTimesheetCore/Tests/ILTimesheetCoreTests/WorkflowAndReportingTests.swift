@@ -835,6 +835,188 @@ struct WorkflowAndReportingTests {
         }
     }
 
+    @Test("Build 7 (Tests A–F): order-independent quick text editing preserves session IDs, equipment, sites, notes & active states and rejects ambiguous edits")
+    func build7OrderIndependentQuickTextEditing() throws {
+        var db = DatabaseSnapshot()
+        let worker = try AttendanceService.createWorker(in: &db, fullName: "Nguyễn Văn An", birthYear: 1983).worker
+        let eq43 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL43")
+        let eq20 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL20")
+        let siteA = try AttendanceService.findOrCreateSite(in: &db, name: "Công trình A")
+        let siteB = try AttendanceService.findOrCreateSite(in: &db, name: "Công trình B")
+
+        // === A. Reordering completed sessions ===
+        let dayA = WorkDate(year: 2026, month: 12, day: 21)
+        let nowA = makeVNDate(2026, 12, 21, 18, 0)
+        let sA = try AttendanceService.upsertStructuredSession(
+            in: &db, workerId: worker.id, workDate: dayA,
+            startMinute: 7 * 60 + 30, endMinute: 11 * 60 + 30,
+            equipmentId: eq43.id, siteId: siteA.id, notes: "Ca sáng", now: nowA
+        )[0]
+        let sB = try AttendanceService.upsertStructuredSession(
+            in: &db, workerId: worker.id, workDate: dayA,
+            startMinute: 13 * 60, endMinute: 15 * 60 + 30,
+            equipmentId: eq20.id, siteId: siteB.id, notes: "Ca chiều", now: nowA
+        )[0]
+        let payrollBeforeA = PayrollEngine.dailySummary(workerId: worker.id, date: dayA, sessions: db.sessions).dailyWageVND
+        db.pendingMutations.removeAll()
+        let auditCountBeforeA = db.auditLog.count
+
+        let reorderedA = try AttendanceService.saveDaySessionsFromText(
+            in: &db, workerId: worker.id, workDate: dayA,
+            text: "13h-15h30\n7h30-11h30",
+            equipmentId: nil, siteId: nil, allowIncomplete: true, now: nowA
+        )
+        #expect(reorderedA.map(\.id) == [sA.id, sB.id])
+        let sAAfter = db.sessions.first { $0.id == sA.id }!
+        let sBAfter = db.sessions.first { $0.id == sB.id }!
+        #expect(sAAfter.startMinute == 450 && sAAfter.endMinute == 690 && sAAfter.equipmentId == eq43.id && sAAfter.siteId == siteA.id && sAAfter.notes == "Ca sáng" && sAAfter.revision == sA.revision)
+        #expect(sBAfter.startMinute == 780 && sBAfter.endMinute == 930 && sBAfter.equipmentId == eq20.id && sBAfter.siteId == siteB.id && sBAfter.notes == "Ca chiều" && sBAfter.revision == sB.revision)
+        #expect(db.pendingMutations.isEmpty)
+        #expect(db.auditLog.count == auditCountBeforeA)
+        #expect(PayrollEngine.dailySummary(workerId: worker.id, date: dayA, sessions: db.sessions).dailyWageVND == payrollBeforeA)
+
+        // === B. Equivalent syntax and whitespace (h, g, :, spaces, commas, newlines) ===
+        let syntaxVariants = [
+            "7g30-11g30, 13g-15g30",
+            "07:30 - 11:30 / 13:00 - 15:30",
+            "13:00-15:30   7g30-11:30",
+            "  13g00 - 15h30\n\n07h30-11g30  "
+        ]
+        for variant in syntaxVariants {
+            let res = try AttendanceService.saveDaySessionsFromText(
+                in: &db, workerId: worker.id, workDate: dayA,
+                text: variant, equipmentId: nil, siteId: nil, allowIncomplete: true, now: nowA
+            )
+            #expect(res.map(\.id) == [sA.id, sB.id], "Variant failed ID stability: \(variant)")
+            #expect(res[0].equipmentId == eq43.id && res[0].siteId == siteA.id)
+            #expect(res[1].equipmentId == eq20.id && res[1].siteId == siteB.id)
+            #expect(db.pendingMutations.isEmpty, "Equivalent syntax should not create mutations: \(variant)")
+        }
+
+        // === C. Reordering mixed completed and active sessions ===
+        let dayC = WorkDate(year: 2026, month: 12, day: 24)
+        let nowC = makeVNDate(2026, 12, 24, 14, 0)
+        let cMorning = try AttendanceService.upsertStructuredSession(
+            in: &db, workerId: worker.id, workDate: dayC,
+            startMinute: 450, endMinute: 690,
+            equipmentId: eq43.id, siteId: siteA.id, notes: "Sáng C", now: nowC
+        )[0]
+        let cAfternoon = try AttendanceService.upsertStructuredSession(
+            in: &db, workerId: worker.id, workDate: dayC,
+            startMinute: 780, endMinute: nil,
+            equipmentId: eq20.id, siteId: siteB.id, notes: "Chiều đang làm", now: nowC
+        )[0]
+        db.pendingMutations.removeAll()
+
+        let reorderedC = try AttendanceService.saveDaySessionsFromText(
+            in: &db, workerId: worker.id, workDate: dayC,
+            text: "13h-\n7h30-11h30",
+            equipmentId: nil, siteId: nil, allowIncomplete: true, now: nowC
+        )
+        #expect(reorderedC.map(\.id) == [cMorning.id, cAfternoon.id])
+        #expect(reorderedC[0].state == .completed && reorderedC[0].endMinute == 690 && reorderedC[0].equipmentId == eq43.id && reorderedC[0].siteId == siteA.id)
+        #expect(reorderedC[1].state == .active && reorderedC[1].startMinute == 780 && reorderedC[1].endMinute == nil && reorderedC[1].equipmentId == eq20.id && reorderedC[1].siteId == siteB.id)
+        #expect(db.pendingMutations.isEmpty)
+
+        // Also test reordering on a later date (now = next day) so active state is preserved from matched session identity!
+        let reorderedCNextDay = try AttendanceService.saveDaySessionsFromText(
+            in: &db, workerId: worker.id, workDate: dayC,
+            text: "13g\n07:30-11:30",
+            equipmentId: nil, siteId: nil, allowIncomplete: true, now: makeVNDate(2026, 12, 25, 9, 0)
+        )
+        #expect(reorderedCNextDay[1].id == cAfternoon.id && reorderedCNextDay[1].state == .active && reorderedCNextDay[1].endMinute == nil)
+        #expect(db.pendingMutations.isEmpty)
+
+        // Close cAfternoon so eq20 is free for Day D
+        _ = try AttendanceService.endRealTimeSession(in: &db, sessionId: cAfternoon.id, now: makeVNDate(2026, 12, 24, 17, 0))
+
+        // === D. Known and unknown metadata (reordered) ===
+        let dayD = WorkDate(year: 2026, month: 12, day: 22)
+        let nowD = makeVNDate(2026, 12, 22, 18, 0)
+        let dUnknown = try AttendanceService.upsertStructuredSession(
+            in: &db, workerId: worker.id, workDate: dayD,
+            startMinute: 450, endMinute: 690,
+            equipmentId: nil, siteId: nil, notes: "Không mã máy", now: nowD
+        )[0]
+        let dKnown = try AttendanceService.upsertStructuredSession(
+            in: &db, workerId: worker.id, workDate: dayD,
+            startMinute: 780, endMinute: 930,
+            equipmentId: eq43.id, siteId: siteA.id, notes: "Có mã máy", now: nowD
+        )[0]
+        db.pendingMutations.removeAll()
+
+        let reorderedD = try AttendanceService.saveDaySessionsFromText(
+            in: &db, workerId: worker.id, workDate: dayD,
+            text: "13h-15h30\n7h30-11h30",
+            equipmentId: eq20.id, siteId: siteB.id, allowIncomplete: true, now: nowD
+        )
+        #expect(reorderedD.map(\.id) == [dUnknown.id, dKnown.id])
+        #expect(reorderedD[0].equipmentId == nil && reorderedD[0].siteId == nil)
+        #expect(reorderedD[1].equipmentId == eq43.id && reorderedD[1].siteId == siteA.id)
+        #expect(db.pendingMutations.isEmpty)
+
+        // === E. Unambiguous time correction (even while reversed) preserves ID, equipment, site, notes & recalculates payroll ===
+        // Day A: 07:30-11:30 (240m) + 13:00-15:30 (150m) = 390m (6h30 -> 165,000 VND).
+        // Edit Session A end time to 11:45 while keeping lines reversed: 255m + 150m = 405m (6h45 -> 170,000 VND).
+        let editedA = try AttendanceService.saveDaySessionsFromText(
+            in: &db, workerId: worker.id, workDate: dayA,
+            text: "13h-15h30\n7h30-11h45",
+            equipmentId: nil, siteId: nil, allowIncomplete: true, now: nowA
+        )
+        #expect(editedA.map(\.id) == [sA.id, sB.id])
+        #expect(editedA[0].startMinute == 450 && editedA[0].endMinute == 705)
+        #expect(editedA[0].equipmentId == eq43.id && editedA[0].siteId == siteA.id && editedA[0].notes == "Ca sáng")
+        #expect(editedA[1].startMinute == 780 && editedA[1].endMinute == 930 && editedA[1].equipmentId == eq20.id && editedA[1].siteId == siteB.id && editedA[1].notes == "Ca chiều")
+        // Only sA (and its assignment) mutated — sB untouched!
+        #expect(editedA[1].revision == sB.revision)
+        let summaryAfterE = PayrollEngine.dailySummary(workerId: worker.id, date: dayA, sessions: db.sessions)
+        #expect(summaryAfterE.totalCompletedMinutes == 405)
+        #expect(summaryAfterE.dailyWageVND == 170_000)
+
+        // === F. Ambiguous edits MUST reject cleanly without mutating sessions, assignments, or pending mutations ===
+        db.pendingMutations.removeAll()
+        let sessionsSnapshotBeforeF = db.sessions
+        let assignmentsSnapshotBeforeF = db.equipmentAssignments
+        let auditSnapshotBeforeF = db.auditLog.count
+
+        // F1: Both intervals shifted completely (no reliable anchor to know which is IL43 vs IL20)
+        #expect(throws: DomainError.self) {
+            _ = try AttendanceService.saveDaySessionsFromText(
+                in: &db, workerId: worker.id, workDate: dayA,
+                text: "8h-12h\n14h-17h",
+                equipmentId: nil, siteId: nil, allowIncomplete: true, now: nowA
+            )
+        }
+        // F2: Swapped/disjoint replacement of one session with an unrelated time slot (17h-19h)
+        #expect(throws: DomainError.self) {
+            _ = try AttendanceService.saveDaySessionsFromText(
+                in: &db, workerId: worker.id, workDate: dayA,
+                text: "13h-15h30\n17h-19h",
+                equipmentId: nil, siteId: nil, allowIncomplete: true, now: nowA
+            )
+        }
+
+        // Zero partial modifications after rejected ambiguous edits!
+        #expect(db.sessions == sessionsSnapshotBeforeF)
+        #expect(db.equipmentAssignments == assignmentsSnapshotBeforeF)
+        #expect(db.pendingMutations.isEmpty)
+        #expect(db.auditLog.count == auditSnapshotBeforeF)
+
+        // Owner can still perform the intended change cleanly through individual session editing!
+        let directA = try AttendanceService.upsertStructuredSession(
+            in: &db, sessionId: sA.id, workerId: worker.id, workDate: dayA,
+            startMinute: 8 * 60, endMinute: 12 * 60,
+            equipmentId: eq43.id, siteId: siteA.id, notes: "Ca sáng", now: nowA
+        )[0]
+        let directB = try AttendanceService.upsertStructuredSession(
+            in: &db, sessionId: sB.id, workerId: worker.id, workDate: dayA,
+            startMinute: 14 * 60, endMinute: 17 * 60,
+            equipmentId: eq20.id, siteId: siteB.id, notes: "Ca chiều", now: nowA
+        )[0]
+        #expect(directA.id == sA.id && directA.equipmentId == eq43.id && directA.siteId == siteA.id)
+        #expect(directB.id == sB.id && directB.equipmentId == eq20.id && directB.siteId == siteB.id)
+    }
+
     private func makeVNDate(_ y: Int, _ m: Int, _ d: Int, _ h: Int, _ min: Int, _ sec: Int = 0) -> Date {
         var c = DateComponents()
         c.year = y; c.month = m; c.day = d; c.hour = h; c.minute = min; c.second = sec

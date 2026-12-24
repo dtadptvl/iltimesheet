@@ -772,6 +772,53 @@ struct SyncAndConflictTests {
         #expect(activeRecoveredAssignments.first { $0.id == aA1.id }?.returnedAt == nil)
         #expect(activeRecoveredAssignments.first { $0.id == aB2.id }?.equipmentId == eq1.id)
         #expect(activeRecoveredAssignments.first { $0.id == aB2.id }?.returnedAt == nil)
+
+        // Build 7 Test G: Reordered + time-corrected quick text edits survive real SQLite sync, local persistence restart & fresh-install recovery without swapping metadata!
+        let histDay = WorkDate(year: 2026, month: 12, day: 20)
+        let site1 = try AttendanceService.findOrCreateSite(in: &device1, name: "Xưởng A")
+        let site2 = try AttendanceService.findOrCreateSite(in: &device1, name: "Xưởng B")
+        let hMorning = try AttendanceService.upsertStructuredSession(
+            in: &device1, workerId: wA.id, workDate: histDay,
+            startMinute: 450, endMinute: 690,
+            equipmentId: eq1.id, siteId: site1.id, notes: "Sáng", now: makeVNDate(2026, 12, 20, 18, 0)
+        )[0]
+        let hAfternoon = try AttendanceService.upsertStructuredSession(
+            in: &device1, workerId: wA.id, workDate: histDay,
+            startMinute: 780, endMinute: 930,
+            equipmentId: eq20.id, siteId: site2.id, notes: "Chiều", now: makeVNDate(2026, 12, 20, 18, 0)
+        )[0]
+        _ = try await engine.synchronize(db: &device1, deviceId: "live-dev-1")
+
+        // Reverse order AND correct morning end time (11h30 -> 11h45)
+        _ = try AttendanceService.saveDaySessionsFromText(
+            in: &device1, workerId: wA.id, workDate: histDay,
+            text: "13h-15h30\n7h30-11h45",
+            equipmentId: nil, siteId: nil, allowIncomplete: true, now: makeVNDate(2026, 12, 20, 18, 5)
+        )
+        let b7Sync = try await engine.synchronize(db: &device1, deviceId: "live-dev-1")
+        #expect(b7Sync.conflictsDetected == 0)
+        #expect(device1.pendingMutations.isEmpty)
+
+        // Simulate app restart via LocalDatabaseStore round-trip
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("il-b7-restart-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let localStore = LocalDatabaseStore(directoryURL: tmpDir)
+        try localStore.save(device1)
+        let restarted = try localStore.load()
+        let restartedMorning = restarted.sessions.first { $0.id == hMorning.id }!
+        let restartedAfternoon = restarted.sessions.first { $0.id == hAfternoon.id }!
+        #expect(restartedMorning.endMinute == 705 && restartedMorning.equipmentId == eq1.id && restartedMorning.siteId == site1.id && restartedMorning.notes == "Sáng")
+        #expect(restartedAfternoon.endMinute == 930 && restartedAfternoon.equipmentId == eq20.id && restartedAfternoon.siteId == site2.id && restartedAfternoon.notes == "Chiều")
+
+        // Fresh-install recovery from REAL SQLite server (since=0)
+        var freshB7 = DatabaseSnapshot()
+        _ = try await engine.synchronize(db: &freshB7, deviceId: "live-fresh-b7")
+        let recMorning = freshB7.sessions.first { $0.id == hMorning.id }!
+        let recAfternoon = freshB7.sessions.first { $0.id == hAfternoon.id }!
+        #expect(recMorning.startMinute == 450 && recMorning.endMinute == 705 && recMorning.equipmentId == eq1.id && recMorning.siteId == site1.id && recMorning.notes == "Sáng")
+        #expect(recAfternoon.startMinute == 780 && recAfternoon.endMinute == 930 && recAfternoon.equipmentId == eq20.id && recAfternoon.siteId == site2.id && recAfternoon.notes == "Chiều")
+        #expect(freshB7.equipmentAssignments.first { $0.sessionId == hMorning.id && $0.deletedAt == nil }?.equipmentId == eq1.id)
+        #expect(freshB7.equipmentAssignments.first { $0.sessionId == hAfternoon.id && $0.deletedAt == nil }?.equipmentId == eq20.id)
     }
 
     @Test("Lost HTTP response after server commit & retry produces ZERO duplicate records")

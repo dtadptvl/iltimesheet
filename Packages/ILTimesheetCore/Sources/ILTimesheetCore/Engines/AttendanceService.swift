@@ -10,6 +10,7 @@ public enum DomainError: LocalizedError, Sendable, Equatable {
     case equipmentOccupied(equipmentCode: String, holderName: String)
     case equipmentTimeConflict(equipmentCode: String, holderName: String, existingRange: String)
     case ambiguousMultiEquipmentTextEdit(equipmentCodes: [String])
+    case ambiguousSessionTextEdit(reason: String)
     case overlappingSession(existingRange: String)
     case activeSessionAlreadyExists(workerName: String)
     case duplicatePaymentBlocked(String)
@@ -30,6 +31,8 @@ public enum DomainError: LocalizedError, Sendable, Equatable {
         case .ambiguousMultiEquipmentTextEdit(let codes):
             let list = codes.joined(separator: ", ")
             return "Ngày này có nhiều mã máy khác nhau (\(list)). Không thể tự ghép khi thay đổi số phiên bằng chuỗi giờ — hãy sửa trực tiếp từng phiên để bảo toàn lịch sử mã máy."
+        case .ambiguousSessionTextEdit(let reason):
+            return reason
         case .overlappingSession(let existing):
             return "Phiên làm việc bị chồng lấn với phiên đã có (\(existing))."
         case .activeSessionAlreadyExists(let name):
@@ -752,15 +755,59 @@ public enum AttendanceService {
         let previousIds = Set(previousSessions.map(\.id))
 
         // Deliberately entered start-only sessions for today's active work (or explicitly marked "đang làm",
-        // or matching an already-active session in a 1-to-1 edit) represent a currently working (.active) session;
+        // or matching an already-active session) represent a currently working (.active) session;
         // explicit "?" markers ("13h-?"), missing-start tokens ("-18h"), and historical/XLSX imports remain .incomplete.
         let activateStartOnly = treatStartOnlyAsActive ?? (source != .xlsxImport && workDate == WorkDate(date: now))
-        let isOneToOneUpdate = !previousSessions.isEmpty && parsed.tokens.count == previousSessions.count && !parsed.tokens.contains(where: \.crossesMidnight)
+
+        // Include nil as a distinct value so a mix of known and unknown equipment/sites is treated as heterogeneous.
+        // Distinct per-session notes also require preserving session identity.
+        let distinctExistingEquipment = Set(previousSessions.map(\.equipmentId))
+        let distinctExistingSites = Set(previousSessions.map(\.siteId))
+        let distinctExistingNotes = Set(previousSessions.map(\.notes))
+        let hasHeterogeneousMetadata = distinctExistingEquipment.count > 1
+            || distinctExistingSites.count > 1
+            || distinctExistingNotes.count > 1
+
+        // 1. Refuse ambiguous text edits when the day has heterogeneous metadata AND session count changes
+        if hasHeterogeneousMetadata && !parsed.tokens.isEmpty && parsed.tokens.count != previousSessions.count {
+            let codes = previousSessions
+                .compactMap { $0.equipmentId }
+                .compactMap { id in db.equipment.first(where: { $0.id == id })?.code }
+            var uniqueLabels = Array(Set(codes)).sorted()
+            if previousSessions.contains(where: { $0.equipmentId == nil }) && !uniqueLabels.isEmpty {
+                uniqueLabels.append("chưa gắn mã máy")
+            }
+            throw DomainError.ambiguousMultiEquipmentTextEdit(equipmentCodes: uniqueLabels.isEmpty ? ["nhiều công trình/ghi chú"] : uniqueLabels)
+        }
+
+        // 2. Order-independent session identity matching (never maps by array position!)
+        let isOneToOneCandidate = !previousSessions.isEmpty
+            && parsed.tokens.count == previousSessions.count
+            && !parsed.tokens.contains(where: \.crossesMidnight)
+
+        var matchedSessionByTokenIdx: [Int: AttendanceSession] = [:]
+        var isOneToOneUpdate = false
+
+        if isOneToOneCandidate {
+            let matchResult = matchTokensOrderIndependently(
+                tokens: parsed.tokens,
+                existingSessions: previousSessions,
+                activateStartOnly: activateStartOnly,
+                hasHeterogeneousMetadata: hasHeterogeneousMetadata
+            )
+            switch matchResult {
+            case .matched(let mapping):
+                matchedSessionByTokenIdx = mapping
+                isOneToOneUpdate = true
+            case .ambiguous(let reason):
+                throw DomainError.ambiguousSessionTextEdit(reason: reason)
+            }
+        }
 
         let isActiveTokenAt: (Int, ParsedSessionToken) -> Bool = { idx, token in
             guard token.isStartOnlyOpen && !token.isExplicitIncompleteMarker else { return false }
             if token.isExplicitActive || activateStartOnly { return true }
-            if isOneToOneUpdate && previousSessions[idx].state == .active { return true }
+            if let matched = matchedSessionByTokenIdx[idx], matched.state == .active { return true }
             return false
         }
 
@@ -789,29 +836,11 @@ public enum AttendanceService {
             }
         }
 
-        // Include nil as a distinct value so a mix of known and unknown equipment/sites is treated as heterogeneous!
-        let distinctExistingEquipment = Set(previousSessions.map(\.equipmentId))
-        let distinctExistingSites = Set(previousSessions.map(\.siteId))
-        let hasHeterogeneousMetadata = distinctExistingEquipment.count > 1 || distinctExistingSites.count > 1
-
-        // 1. Refuse ambiguous text edits when the day has heterogeneous equipment/sites (including known + unknown mix) AND session count changes
-        if hasHeterogeneousMetadata && !parsed.tokens.isEmpty && parsed.tokens.count != previousSessions.count {
-            let codes = previousSessions
-                .compactMap { $0.equipmentId }
-                .compactMap { id in db.equipment.first(where: { $0.id == id })?.code }
-            var uniqueLabels = Array(Set(codes)).sorted()
-            if previousSessions.contains(where: { $0.equipmentId == nil }) && !uniqueLabels.isEmpty {
-                uniqueLabels.append("chưa gắn mã máy")
-            }
-            throw DomainError.ambiguousMultiEquipmentTextEdit(equipmentCodes: uniqueLabels.isEmpty ? ["nhiều công trình"] : uniqueLabels)
-        }
-
-        // 2. Determine target per-token equipment & site (preserving existing per-session assignments!)
+        // 2b. Determine target per-token equipment & site from matched session identity (never positional!)
         var resolvedTokenMetadata: [(equipmentId: UUID?, siteId: UUID?, matchedExisting: AttendanceSession?)] = []
         for (idx, _) in parsed.tokens.enumerated() {
-            if isOneToOneUpdate {
-                let prev = previousSessions[idx]
-                // On heterogeneous days, ALWAYS preserve each session's own equipment & site.
+            if isOneToOneUpdate, let prev = matchedSessionByTokenIdx[idx] {
+                // On heterogeneous days, ALWAYS preserve each matched session's own equipment & site.
                 // On homogeneous days, keep previous equipment/site unless caller explicitly supplied a replacement.
                 let resolvedEq = hasHeterogeneousMetadata ? prev.equipmentId : (equipmentId ?? prev.equipmentId)
                 let resolvedSite = hasHeterogeneousMetadata ? prev.siteId : (siteId ?? prev.siteId)
@@ -929,6 +958,13 @@ public enum AttendanceService {
                 syncEquipmentAssignment(in: &db, for: updated, now: now, source: source)
             }
 
+            let orderedResult = resulting.sorted { lhs, rhs in
+                let ls = lhs.startMinute ?? Int.max
+                let rs = rhs.startMinute ?? Int.max
+                if ls != rs { return ls < rs }
+                return (lhs.endMinute ?? Int.max) < (rhs.endMinute ?? Int.max)
+            }
+
             if anyChanged {
                 db.workers[workerIdx].lastUsedAt = now
                 recordAudit(
@@ -940,10 +976,10 @@ public enum AttendanceService {
                     source: source,
                     summary: "Cập nhật chấm công ngày \(workDate.displayDDMM) (giữ nguyên mã máy từng phiên): \(text)",
                     before: previousSessions,
-                    after: resulting
+                    after: orderedResult
                 )
             }
-            return resulting
+            return orderedResult
         }
 
         // 5. Full replace path (only reached when day had no heterogeneous equipment/site metadata OR clearing the day)
@@ -1930,6 +1966,147 @@ public enum AttendanceService {
                 workerId: workerId
             ))
         }
+    }
+
+    private enum TokenMatchOutcome {
+        case matched([Int: AttendanceSession])
+        case ambiguous(String)
+    }
+
+    /// Conservatively maps parsed quick-text tokens to existing sessions on the same day
+    /// independently of text-line order. Never assumes equal count implies positional correspondence.
+    private static func matchTokensOrderIndependently(
+        tokens: [ParsedSessionToken],
+        existingSessions: [AttendanceSession],
+        activateStartOnly: Bool,
+        hasHeterogeneousMetadata: Bool
+    ) -> TokenMatchOutcome {
+        var matchedByTokenIdx: [Int: AttendanceSession] = [:]
+        var usedSessionIds: Set<UUID> = []
+
+        func matchesExact(_ token: ParsedSessionToken, _ session: AttendanceSession) -> Bool {
+            if !token.isIncomplete, let ts = token.startMinute, let te = token.endMinute {
+                return session.state == .completed && session.startMinute == ts && session.endMinute == te
+            }
+            if token.isStartOnlyOpen, let ts = token.startMinute {
+                guard session.startMinute == ts && session.endMinute == nil else { return false }
+                if token.isExplicitIncompleteMarker {
+                    return session.state == .incomplete
+                }
+                if session.state == .active {
+                    return true
+                }
+                return session.state == .incomplete && !token.isExplicitActive && !activateStartOnly
+            }
+            if token.startMinute == nil, let te = token.endMinute {
+                return session.state == .incomplete && session.startMinute == nil && session.endMinute == te
+            }
+            return false
+        }
+
+        // Pass 1: Exact normalized interval matching (symmetric 1-to-1 uniqueness, completely order-independent)
+        var exactCandidatesForToken: [Int: [AttendanceSession]] = [:]
+        var exactCandidatesForSession: [UUID: [Int]] = [:]
+        for (idx, token) in tokens.enumerated() {
+            let matching = existingSessions.filter { matchesExact(token, $0) }
+            exactCandidatesForToken[idx] = matching
+            for s in matching {
+                exactCandidatesForSession[s.id, default: []].append(idx)
+            }
+        }
+        for (idx, candidates) in exactCandidatesForToken {
+            guard candidates.count == 1 else { continue }
+            let session = candidates[0]
+            if exactCandidatesForSession[session.id]?.count == 1 {
+                matchedByTokenIdx[idx] = session
+                usedSessionIds.insert(session.id)
+            }
+        }
+
+        let unmatchedTokenIndices = (0..<tokens.count).filter { matchedByTokenIdx[$0] == nil }
+        let unmatchedSessions = existingSessions.filter { !usedSessionIds.contains($0.id) }
+
+        if unmatchedTokenIndices.isEmpty {
+            return .matched(matchedByTokenIdx)
+        }
+
+        func effectiveInterval(start: Int?, end: Int?, openEnd: Bool) -> (Int, Int)? {
+            guard let s = start else { return nil }
+            if let e = end { return e > s ? (s, e) : nil }
+            return openEnd ? (s, 1440) : nil
+        }
+
+        func intervalsOverlap(_ token: ParsedSessionToken, _ session: AttendanceSession) -> Bool {
+            guard let tRange = effectiveInterval(start: token.startMinute, end: token.endMinute, openEnd: token.isStartOnlyOpen),
+                  let sRange = effectiveInterval(start: session.startMinute, end: session.endMinute, openEnd: session.endMinute == nil) else {
+                return false
+            }
+            return tRange.0 < sRange.1 && sRange.0 < tRange.1
+        }
+
+        func sharesSameSideEndpoint(_ token: ParsedSessionToken, _ session: AttendanceSession) -> Bool {
+            let sameStart = token.startMinute != nil && token.startMinute == session.startMinute
+            let sameEnd = token.endMinute != nil && token.endMinute == session.endMinute
+            return sameStart || sameEnd
+        }
+
+        // Pass 2a: Exactly one unmatched token and one unmatched session
+        if unmatchedTokenIndices.count == 1 && unmatchedSessions.count == 1 {
+            let tIdx = unmatchedTokenIndices[0]
+            let token = tokens[tIdx]
+            let session = unmatchedSessions[0]
+
+            if existingSessions.count == 1 {
+                matchedByTokenIdx[tIdx] = session
+                return .matched(matchedByTokenIdx)
+            }
+
+            let bothOpenStartOnly = token.isStartOnlyOpen && session.endMinute == nil
+            let credibleEdit = sharesSameSideEndpoint(token, session)
+                || intervalsOverlap(token, session)
+                || bothOpenStartOnly
+
+            if credibleEdit {
+                matchedByTokenIdx[tIdx] = session
+                return .matched(matchedByTokenIdx)
+            }
+
+            return .ambiguous(
+                "Không thể xác định chắc chắn khoảng giờ mới khớp với phiên cũ nào để giữ đúng mã máy và công trình. Hãy bấm \"Sửa\" ở từng phiên phía trên để chỉnh chính xác."
+            )
+        }
+
+        // Pass 2b: Multiple unmatched pairs — only allow a strict, unambiguous 1-to-1 same-side endpoint bijection
+        var anchorSessionsForToken: [Int: [AttendanceSession]] = [:]
+        var anchorTokensForSession: [UUID: [Int]] = [:]
+        for tIdx in unmatchedTokenIndices {
+            let token = tokens[tIdx]
+            let cands = unmatchedSessions.filter { session in
+                guard sharesSameSideEndpoint(token, session) else { return false }
+                if token.startMinute != nil && token.endMinute != nil && session.startMinute != nil && session.endMinute != nil {
+                    return intervalsOverlap(token, session)
+                }
+                return true
+            }
+            anchorSessionsForToken[tIdx] = cands
+            for s in cands {
+                anchorTokensForSession[s.id, default: []].append(tIdx)
+            }
+        }
+
+        let allTokensUnique = unmatchedTokenIndices.allSatisfy { anchorSessionsForToken[$0]?.count == 1 }
+        let allSessionsUnique = unmatchedSessions.allSatisfy { anchorTokensForSession[$0.id]?.count == 1 }
+        if allTokensUnique && allSessionsUnique {
+            for tIdx in unmatchedTokenIndices {
+                matchedByTokenIdx[tIdx] = anchorSessionsForToken[tIdx]![0]
+            }
+            return .matched(matchedByTokenIdx)
+        }
+
+        _ = hasHeterogeneousMetadata
+        return .ambiguous(
+            "Bạn đang thay đổi nhiều khoảng giờ cùng lúc nên hệ thống không thể tự ghép an toàn với từng phiên cũ (tránh nhầm mã máy, công trình hoặc ghi chú). Hãy bấm \"Sửa\" ở từng phiên phía trên để chỉnh chính xác."
+        )
     }
 
     private static func recordAudit<T: Encodable>(
