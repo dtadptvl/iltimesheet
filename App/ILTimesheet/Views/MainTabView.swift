@@ -12,8 +12,18 @@ enum AppTab: Hashable {
 
 struct MainTabView: View {
     @EnvironmentObject private var store: AppStore
-    @State private var selectedTab: AppTab = .attendance
+    @State private var selectedTab: AppTab = Self.initialTabFromLaunchArgs()
     @State private var showSettings = false
+
+    private static func initialTabFromLaunchArgs() -> AppTab {
+        #if DEBUG
+        let args = ProcessInfo.processInfo.arguments
+        if args.contains("--tab-workers") { return .workers }
+        if args.contains("--tab-payroll") { return .payroll }
+        if args.contains("--tab-reports") { return .reports }
+        #endif
+        return .attendance
+    }
 
     var body: some View {
         ZStack(alignment: .top) {

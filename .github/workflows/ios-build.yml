@@ -56,18 +56,40 @@ jobs:
           APP_PATH="build/sim-derived/Build/Products/Debug-iphonesimulator/ILTimesheet.app"
           xcrun simctl install "$SIM_UDID" "$APP_PATH"
 
-          # Light Mode screenshot
+          # Light Mode screenshots across all 4 tabs
           xcrun simctl ui "$SIM_UDID" appearance light
           xcrun simctl launch "$SIM_UDID" com.dtadptvl.iltimesheet --synthetic-demo
-          sleep 4
+          sleep 3
           xcrun simctl io "$SIM_UDID" screenshot build/screenshots/01_attendance_light.png
-
-          # Dark Mode screenshot
-          xcrun simctl ui "$SIM_UDID" appearance dark
-          sleep 2
-          xcrun simctl io "$SIM_UDID" screenshot build/screenshots/02_attendance_dark.png
-
           xcrun simctl terminate "$SIM_UDID" com.dtadptvl.iltimesheet || true
+
+          xcrun simctl launch "$SIM_UDID" com.dtadptvl.iltimesheet --synthetic-demo --tab-workers
+          sleep 3
+          xcrun simctl io "$SIM_UDID" screenshot build/screenshots/02_workers_light.png
+          xcrun simctl terminate "$SIM_UDID" com.dtadptvl.iltimesheet || true
+
+          xcrun simctl launch "$SIM_UDID" com.dtadptvl.iltimesheet --synthetic-demo --tab-payroll
+          sleep 3
+          xcrun simctl io "$SIM_UDID" screenshot build/screenshots/03_payroll_light.png
+          xcrun simctl terminate "$SIM_UDID" com.dtadptvl.iltimesheet || true
+
+          xcrun simctl launch "$SIM_UDID" com.dtadptvl.iltimesheet --synthetic-demo --tab-reports
+          sleep 3
+          xcrun simctl io "$SIM_UDID" screenshot build/screenshots/04_reports_light.png
+          xcrun simctl terminate "$SIM_UDID" com.dtadptvl.iltimesheet || true
+
+          # Dark Mode screenshots
+          xcrun simctl ui "$SIM_UDID" appearance dark
+          xcrun simctl launch "$SIM_UDID" com.dtadptvl.iltimesheet --synthetic-demo
+          sleep 3
+          xcrun simctl io "$SIM_UDID" screenshot build/screenshots/05_attendance_dark.png
+          xcrun simctl terminate "$SIM_UDID" com.dtadptvl.iltimesheet || true
+
+          xcrun simctl launch "$SIM_UDID" com.dtadptvl.iltimesheet --synthetic-demo --tab-payroll
+          sleep 3
+          xcrun simctl io "$SIM_UDID" screenshot build/screenshots/06_payroll_dark.png
+          xcrun simctl terminate "$SIM_UDID" com.dtadptvl.iltimesheet || true
+
           xcrun simctl shutdown "$SIM_UDID" || true
           ls -lh build/screenshots/
 

@@ -42,14 +42,13 @@ final class AppStore: ObservableObject {
         self.localStore = LocalDatabaseStore(directoryURL: appDir)
         self.auth = GoogleOAuthManager()
 
-        let loaded = (try? localStore.load()) ?? DatabaseSnapshot()
-        self.db = loaded
-
+        var loaded = (try? localStore.load()) ?? DatabaseSnapshot()
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("--synthetic-demo") && self.db.workers.isEmpty {
-            self.db = Self.makeSyntheticDemoSnapshot()
+        if ProcessInfo.processInfo.arguments.contains("--synthetic-demo") && loaded.workers.isEmpty {
+            loaded = Self.makeSyntheticDemoSnapshot()
         }
         #endif
+        self.db = loaded
 
         let savedSheet = UserDefaults.standard.string(forKey: Self.spreadsheetIdKey)
         let bundleSheet = (Bundle.main.object(forInfoDictionaryKey: "ILDefaultSpreadsheetID") as? String)?
