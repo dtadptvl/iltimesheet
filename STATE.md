@@ -3,7 +3,7 @@
 Last updated: 2026-12-24 (Asia/Ho_Chi_Minh)
 
 ## 1. Current Implementation Status
-- **Phase**: M13 — IL Timesheet V2 Shift Persistence, Checkout Safety & Overnight Integrity (**v2.0.0 Build 9**) — **COMPLETED, DEPLOYED TO MINIPC (SCHEMA v3), VISUALLY VERIFIED ON LOCAL SIMULATOR, BUILT LOCALLY WITH XCODE 26.3 & READY FOR TELEGRAM DELIVERY**.
+- **Phase**: M13 — IL Timesheet V2 Shift Persistence, Checkout Safety & Overnight Integrity (**v2.0.0 Build 9**) — **COMPLETED, DEPLOYED TO MINIPC (SCHEMA v3), VISUALLY VERIFIED ON LOCAL SIMULATOR, BUILT LOCALLY WITH XCODE 26.3 & DELIVERED VIA TELEGRAM**.
 - **Completed & Verified in M13 (Build 9)**:
   - **P1-1 Durable Synchronized Evening Shift Schedules (`ShiftScheduleConfig`)**:
     - Upgraded `backend/server` SQLite schema to **`SCHEMA_VERSION = 3`** adding `shift_schedules` (`work_date UNIQUE`, `evening_start_minute`, `evening_end_minute`, optimistic `revision`, `applied_operations` idempotency, cross-record `work_date` conflict detection, and Build 8 pull capability guard `?capabilities=shift_schedules` so un-upgraded Build 8 devices never fail JSON decoding).
@@ -19,7 +19,7 @@ Last updated: 2026-12-24 (Asia/Ho_Chi_Minh)
 ## 2. Repositories, Commits & Build Provenance
 - **Application & Backend Repo (`dtadptvl/iltimesheet`, `main`)**:
   - Previous V2 (`2.0.0`, Build 8) implementation commit: `ce3691949cb0705140d59ef6be67be22f84eeb5e` (`STATE.md` commit `bd3c5c30339517f87f2038c7f47a9a934af8ac27`)
-  - V2 (`2.0.0`, Build 9) implementation commit: pending push
+  - V2 (`2.0.0`, Build 9) implementation commit: `c3c7de5e5143e2bcb77289f9fa86f6c51e1a9c87`
 - **Local Xcode 26.3 v2.0.0 (Build 9) Unsigned ARM64 IPA**:
   - Local path: `dist/ILTimesheet-unsigned.ipa`
   - Toolchain: `Xcode 26.3 (17C529)`, `iphoneos26.2` SDK, persistent incremental `build/DerivedData` (`scripts/build_unsigned_ipa.sh`)
@@ -29,7 +29,7 @@ Last updated: 2026-12-24 (Asia/Ho_Chi_Minh)
   - Architecture: `Mach-O 64-bit executable arm64` (non-fat) | Signing: unsigned (`code object is not signed at all`)
   - File size: `2,005,188 bytes` (`1.91 MiB`)
   - SHA-256: `fe23d4fffa965e66768a4f32b37a04e758a629f192608601f98b39e508c88a7e`
-- **Telegram Delivery**: Pending
+- **Telegram Delivery**: **SUCCESS** (`ok: true`, `message_id: 89`, `file_name: ILTimesheet-unsigned.ipa`, `file_size: 2005188`).
 - **Production Backend (`https://il.esma.eu.org`)**:
   - Deployed `backend/server` schema v3 (`minipc-il-timesheet` healthy: `{"ok":true,"db":"ok","service":"il-timesheet","version":"1.0.0","schemaVersion":3}`; unauthorized `/api/v1/sync/pull` returns `401`).
   - Verified pre-deploy & post-deploy record parity (`workers: 17`, `sessions: 48`, `activeSessions: 15`, `equipment: 6`, `assignments: 16`, `payments: 0`, `shiftSchedules: 0`, `devicesActive: 1`, `latestSeq: 122`, `integrity: ok`, `fkViolations: 0`).
