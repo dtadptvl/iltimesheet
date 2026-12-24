@@ -79,6 +79,14 @@ struct WorkersTabView: View {
             }
             .alert("Thêm mã máy", isPresented: $showAddEquipment) {
                 TextField("Mã máy (VD: IL-001, M01)", text: $newEquipmentCode)
+                    .textInputAutocapitalization(.characters)
+                    .autocorrectionDisabled()
+                    .onChange(of: newEquipmentCode) { _, newValue in
+                        let upper = Equipment.uppercaseInput(newValue)
+                        if upper != newValue {
+                            newEquipmentCode = upper
+                        }
+                    }
                 Button("Lưu") {
                     _ = store.findOrCreateEquipment(code: newEquipmentCode)
                     newEquipmentCode = ""

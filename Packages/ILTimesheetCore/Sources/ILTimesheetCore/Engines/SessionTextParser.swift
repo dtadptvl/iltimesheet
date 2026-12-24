@@ -7,8 +7,10 @@ public struct ParsedSessionToken: Sendable, Equatable {
     public let isIncomplete: Bool
     /// True when the token specifies a valid start time with no end time (e.g. "13h", "13h-", "13h-?", "13h-đang làm").
     public let isStartOnlyOpen: Bool
-    /// True when the token explicitly states active status (e.g. "13h-đang làm").
+    /// True when the token explicitly states active status (e.g. "13h-đang làm" or "13h – Đang làm").
     public let isExplicitActive: Bool
+    /// True when the token explicitly marks missing end time with "?" (e.g. "13h-?"), keeping it `.incomplete`.
+    public let isExplicitIncompleteMarker: Bool
     public let rawText: String
     public let validationIssue: String?
 
@@ -19,6 +21,7 @@ public struct ParsedSessionToken: Sendable, Equatable {
         isIncomplete: Bool = false,
         isStartOnlyOpen: Bool = false,
         isExplicitActive: Bool = false,
+        isExplicitIncompleteMarker: Bool = false,
         rawText: String,
         validationIssue: String? = nil
     ) {
@@ -28,6 +31,7 @@ public struct ParsedSessionToken: Sendable, Equatable {
         self.isIncomplete = isIncomplete
         self.isStartOnlyOpen = isStartOnlyOpen
         self.isExplicitActive = isExplicitActive
+        self.isExplicitIncompleteMarker = isExplicitIncompleteMarker
         self.rawText = rawText
         self.validationIssue = validationIssue
     }
@@ -126,7 +130,7 @@ public enum SessionTextParser {
         return SessionParseResult(tokens: parsedTokens, errors: errors, warnings: warnings)
     }
 
-    /// Formats sessions for a single date into clean canonical Vietnamese text.
+    /// Formats sessions for a single date into clean read-only Vietnamese text (comma-separated).
     public static func formatSessions(_ sessions: [AttendanceSession]) -> String {
         let activeOrValid = sessions
             .filter { !$0.isDeleted }
@@ -138,6 +142,21 @@ public enum SessionTextParser {
             }
 
         return activeOrValid.map(\.formattedRangeVietnamese).joined(separator: ", ")
+    }
+
+    /// Formats sessions for a single date into concise multi-line editable text (one session per line)
+    /// that guarantees 100% lossless round-tripping through `SessionTextParser.parse`.
+    public static func formatSessionsForEditing(_ sessions: [AttendanceSession]) -> String {
+        let activeOrValid = sessions
+            .filter { !$0.isDeleted }
+            .sorted { lhs, rhs in
+                let ls = lhs.startMinute ?? Int.max
+                let rs = rhs.startMinute ?? Int.max
+                if ls != rs { return ls < rs }
+                return (lhs.endMinute ?? Int.max) < (rhs.endMinute ?? Int.max)
+            }
+
+        return activeOrValid.map(\.formattedEditableVietnamese).joined(separator: "\n")
     }
 
     /// Checks whether a candidate interval [start, end) overlaps any existing non-deleted completed session.
@@ -167,7 +186,8 @@ public enum SessionTextParser {
         // Then split space-separated ranges like "6h-9h30 10h-11h" while keeping "6h - 9h30" intact.
         var chunks: [String] = []
         for part in primaryParts {
-            // Collapse spaces around hyphens so "6h - 9h30 10h - 11h" becomes "6h-9h30 10h-11h".
+            // Collapse spaces around hyphens so "6h - 9h30 10h - 11h" becomes "6h-9h30 10h-11h"
+            // and "13h – Đang làm" becomes "13h-Đang làm".
             var compact = part
             while compact.contains(" -") {
                 compact = compact.replacingOccurrences(of: " -", with: "-")
@@ -178,9 +198,15 @@ public enum SessionTextParser {
             compact = compact
                 .replacingOccurrences(of: " (+1)", with: "+1")
                 .replacingOccurrences(of: " +1", with: "+1")
+            // Preserve two-word "-đang làm" / "-dang lam" active suffix across whitespace splitting!
+            let activeSuffixPatterns = ["-đang làm", "-Đang làm", "-ĐANG LÀM", "-dang lam", "-Dang lam", "-DANG LAM"]
+            for pattern in activeSuffixPatterns {
+                compact = compact.replacingOccurrences(of: pattern, with: "-__ACTIVE__", options: .caseInsensitive)
+            }
             let subParts = compact
                 .components(separatedBy: .whitespaces)
                 .filter { !$0.isEmpty }
+                .map { $0.replacingOccurrences(of: "-__ACTIVE__", with: "-đang làm") }
             chunks.append(contentsOf: subParts)
         }
         return chunks
@@ -247,13 +273,15 @@ public enum SessionTextParser {
         if !left.isEmpty && (right.isEmpty || right == "?" || foldedRight == "dang lam") {
             if let startMin = parseTimePoint(left, allow24Hour: false) {
                 let explicitActive = (foldedRight == "dang lam")
+                let explicitIncomplete = (right == "?")
                 return ParsedSessionToken(
                     startMinute: startMin,
                     endMinute: nil,
                     crossesMidnight: false,
                     isIncomplete: !explicitActive,
-                    isStartOnlyOpen: true,
+                    isStartOnlyOpen: !explicitIncomplete,
                     isExplicitActive: explicitActive,
+                    isExplicitIncompleteMarker: explicitIncomplete,
                     rawText: trimmed,
                     validationIssue: explicitActive ? nil : "Thiếu giờ kết thúc cho \"\(trimmed)\""
                 )

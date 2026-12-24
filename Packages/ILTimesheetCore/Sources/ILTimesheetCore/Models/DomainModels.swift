@@ -77,10 +77,10 @@ public struct Equipment: Identifiable, Codable, Sendable, Equatable {
         deletedAt: Date? = nil,
         revision: Int = 1
     ) {
-        let cleaned = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        let canonical = Equipment.normalize(code)
         self.id = id
-        self.code = cleaned
-        self.normalizedCode = Equipment.normalize(cleaned)
+        self.code = canonical
+        self.normalizedCode = canonical
         self.notes = notes
         self.isActive = isActive
         self.lastUsedAt = lastUsedAt
@@ -96,7 +96,12 @@ public struct Equipment: Identifiable, Codable, Sendable, Equatable {
             .components(separatedBy: .whitespacesAndNewlines)
             .filter { !$0.isEmpty }
             .joined(separator: " ")
-        return collapsed.uppercased()
+        return collapsed.uppercased(with: Locale(identifier: "vi_VN"))
+    }
+
+    /// Uppercases equipment input text for live paste normalization without stripping trailing spaces or hyphens.
+    public static func uppercaseInput(_ raw: String) -> String {
+        raw.uppercased(with: Locale(identifier: "vi_VN"))
     }
 
     public var isDeleted: Bool { deletedAt != nil }
@@ -268,6 +273,7 @@ public struct AttendanceSession: Identifiable, Codable, Sendable, Equatable {
         return end - start
     }
 
+    /// Read-only display string (e.g. "7h30-11h30" or "13h – Đang làm").
     public var formattedRangeVietnamese: String {
         switch state {
         case .completed:
@@ -277,7 +283,7 @@ public struct AttendanceSession: Identifiable, Codable, Sendable, Equatable {
             return rawInputText ?? "?"
         case .active:
             if let s = startMinute {
-                return "\(MinuteFormatter.formatClockVietnamese(s))-đang làm"
+                return "\(MinuteFormatter.formatClockVietnamese(s)) – Đang làm"
             }
             return "Đang làm"
         case .incomplete:
@@ -291,6 +297,31 @@ public struct AttendanceSession: Identifiable, Codable, Sendable, Equatable {
                 return "?-\(MinuteFormatter.formatClockVietnamese(e))"
             }
             return "Thiếu giờ"
+        }
+    }
+
+    /// Concise canonical editable representation that always round-trips through `SessionTextParser`
+    /// (e.g. "7h30-11h30", "13h-" for active sessions, "17h-?" for incomplete sessions).
+    public var formattedEditableVietnamese: String {
+        switch state {
+        case .completed:
+            if let s = startMinute, let e = endMinute {
+                return "\(MinuteFormatter.formatClockVietnamese(s))-\(MinuteFormatter.formatClockVietnamese(e))"
+            }
+            return rawInputText ?? "?"
+        case .active:
+            if let s = startMinute {
+                return "\(MinuteFormatter.formatClockVietnamese(s))-"
+            }
+            return "Đang làm"
+        case .incomplete:
+            if let s = startMinute, endMinute == nil {
+                return "\(MinuteFormatter.formatClockVietnamese(s))-?"
+            }
+            if startMinute == nil, let e = endMinute {
+                return "?-\(MinuteFormatter.formatClockVietnamese(e))"
+            }
+            return rawInputText ?? "Thiếu giờ"
         }
     }
 }

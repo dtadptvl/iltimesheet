@@ -123,7 +123,7 @@ struct AttendanceTabView: View {
             }
             .sheet(item: $customCheckoutTarget) { session in
                 if let worker = store.worker(by: session.workerId) {
-                    EditSingleSessionSheet(worker: worker, session: session) {}
+                    EditSingleSessionSheet(worker: worker, session: session, initialForceCompleted: true) {}
                         .environmentObject(store)
                 }
             }
@@ -519,6 +519,19 @@ private struct DailyWorkerRow: View {
     }
 }
 
+// MARK: - Shared Check-In Time Mode
+
+private enum CheckInTimeMode: String, CaseIterable, Identifiable {
+    case current = "Giờ hiện tại"
+    case custom = "Chọn giờ vào"
+    var id: String { rawValue }
+}
+
+private func anchoredStartTime(for date: WorkDate, pickerTime: Date) -> Date {
+    let minute = MinuteFormatter.minuteOfDay(from: pickerTime)
+    return date.toStartOfDayDate().addingTimeInterval(TimeInterval(minute * 60))
+}
+
 // MARK: - Quick Start New Session Sheet (Select Available Equipment When Returning to Work)
 
 struct QuickStartSessionSheet: View {
@@ -532,6 +545,8 @@ struct QuickStartSessionSheet: View {
     @State private var selectedSiteId: UUID? = nil
     @State private var newEquipmentCode = ""
     @State private var query = ""
+    @State private var timeMode: CheckInTimeMode = .current
+    @State private var customStartTime = Date()
 
     private var availability: (available: [Equipment], occupied: [(equipment: Equipment, holder: Worker, session: AttendanceSession, assignment: EquipmentAssignment?)]) {
         AttendanceService.equipmentAvailability(in: store.db)
@@ -552,10 +567,43 @@ struct QuickStartSessionSheet: View {
                     LabeledContent("Họ và tên", value: worker.displayNameWithBirthYear)
                 }
 
+                Section("Giờ bắt đầu ca") {
+                    Picker("Thời điểm vào ca", selection: $timeMode) {
+                        ForEach(CheckInTimeMode.allCases) { option in
+                            Text(option.rawValue).tag(option)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+
+                    if timeMode == .custom {
+                        DatePicker(
+                            "Giờ vào thực tế",
+                            selection: $customStartTime,
+                            in: WorkDate.today().toStartOfDayDate()...Date(),
+                            displayedComponents: .hourAndMinute
+                        )
+                        .environment(\.locale, Locale(identifier: "vi_VN"))
+                        Text("Tạo phiên đang làm bắt đầu từ giờ bạn chọn (không vượt quá giờ hiện tại).")
+                            .font(.caption)
+                            .foregroundStyle(Color.secondary)
+                    } else {
+                        Text("Tự động ghi nhận giờ hiện tại ngay khi nhấn Bắt đầu.")
+                            .font(.caption)
+                            .foregroundStyle(Color.secondary)
+                    }
+                }
+
                 Section("Nhận mã máy cho phiên mới (bắt buộc)") {
                     HStack {
                         TextField("Nhập mã máy mới (VD: IL-015)", text: $newEquipmentCode)
                             .textInputAutocapitalization(.characters)
+                            .autocorrectionDisabled()
+                            .onChange(of: newEquipmentCode) { _, newValue in
+                                let upper = Equipment.uppercaseInput(newValue)
+                                if upper != newValue {
+                                    newEquipmentCode = upper
+                                }
+                            }
                         Button("Thêm & chọn") {
                             if let eq = store.findOrCreateEquipment(code: newEquipmentCode) {
                                 selectedEquipmentId = eq.id
@@ -566,6 +614,8 @@ struct QuickStartSessionSheet: View {
                     }
 
                     TextField("Tìm nhanh mã máy sẵn sàng...", text: $query)
+                        .textInputAutocapitalization(.characters)
+                        .autocorrectionDisabled()
 
                     if filteredAvailable.isEmpty {
                         Text("Chưa có mã máy sẵn sàng. Hãy nhập mã máy mới ở trên.")
@@ -623,6 +673,7 @@ struct QuickStartSessionSheet: View {
             .navigationTitle("Giao máy & Bắt đầu ca")
             .onAppear {
                 selectedSiteId = defaultSiteId
+                customStartTime = Date()
                 if selectedEquipmentId == nil {
                     selectedEquipmentId = suggestedIds.first
                 }
@@ -631,7 +682,15 @@ struct QuickStartSessionSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Hủy") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Bắt đầu") {
-                        if store.startSession(workerId: worker.id, equipmentId: selectedEquipmentId, siteId: selectedSiteId) {
+                        let startTime: Date? = timeMode == .custom
+                            ? anchoredStartTime(for: .today(), pickerTime: customStartTime)
+                            : nil
+                        if store.startSession(
+                            workerId: worker.id,
+                            equipmentId: selectedEquipmentId,
+                            siteId: selectedSiteId,
+                            startTime: startTime
+                        ) {
                             dismiss()
                         }
                     }
@@ -653,7 +712,9 @@ struct AddAttendanceSheet: View {
     @State private var workerQuery = ""
     @State private var selectedWorkerIds: Set<UUID> = []
     @State private var mode: EntryMode = .realtime
-    @State private var manualText = "7h-11h30, 13h-17h"
+    @State private var checkInTimeMode: CheckInTimeMode = .current
+    @State private var customStartTime = Date()
+    @State private var manualText = "7h30-11h30\n13h-"
     @State private var equipmentByWorker: [UUID: UUID] = [:]
     @State private var manualEquipmentId: UUID? = nil
     @State private var newEquipmentCode = ""
@@ -730,27 +791,45 @@ struct AddAttendanceSheet: View {
             .onAppear {
                 if workDate != .today() {
                     mode = .manual
+                    customStartTime = workDate.toStartOfDayDate().addingTimeInterval(7 * 3600)
+                } else {
+                    customStartTime = Date()
                 }
             }
 
             if mode == .manual {
-                TextField("Ví dụ: 6h-9h30, 10h-11h, 11h30-12h15", text: $manualText)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
+                TextField(
+                    "Mỗi phiên một dòng, VD:\n7h30-10h10\n10h30-11h30\n13h-",
+                    text: $manualText,
+                    axis: .vertical
+                )
+                .lineLimit(3...8)
+                .font(.body.monospacedDigit())
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
 
-                if !manualText.trimmingCharacters(in: .whitespaces).isEmpty {
+                Text("Hỗ trợ h, g, : (VD: 7h30-11h30, 7g30-11g30, 7:30-11:30). Nhập riêng giờ vào (VD: 13h hoặc 13h-) để tạo phiên Đang làm.")
+                    .font(.caption2)
+                    .foregroundStyle(Color.secondary)
+
+                if !manualText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     if !parsePreview.errors.isEmpty {
                         Text(parsePreview.errors.joined(separator: "\n"))
                             .font(.caption)
                             .foregroundStyle(Color.red)
                     } else {
                         let mins = parsePreview.totalCompletedMinutes
+                        let activeCount = parsePreview.tokens.filter { $0.startMinute != nil && $0.endMinute == nil && !$0.isExplicitIncompleteMarker }.count
                         let wage = PayrollEngine.dailyWageVND(
                             totalMinutes: mins,
                             rule: PayrollEngine.rule(for: workDate, rules: store.db.payrollRules)
                         )
                         HStack {
-                            Text("\(parsePreview.tokens.count) phiên · \(MinuteFormatter.formatDurationCompact(mins))")
+                            Text(
+                                activeCount > 0
+                                    ? "\(parsePreview.tokens.count) phiên (\(activeCount) đang làm) · \(MinuteFormatter.formatDurationCompact(mins))"
+                                    : "\(parsePreview.tokens.count) phiên · \(MinuteFormatter.formatDurationCompact(mins))"
+                            )
                             Spacer()
                             Text(CurrencyFormatter.formatVND(wage))
                                 .bold()
@@ -760,6 +839,23 @@ struct AddAttendanceSheet: View {
                     }
                 }
             } else {
+                Picker("Giờ vào ca", selection: $checkInTimeMode) {
+                    ForEach(CheckInTimeMode.allCases) { option in
+                        Text(option.rawValue).tag(option)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                if checkInTimeMode == .custom {
+                    DatePicker(
+                        "Giờ vào thực tế",
+                        selection: $customStartTime,
+                        in: workDate == .today() ? (workDate.toStartOfDayDate()...Date()) : (workDate.toStartOfDayDate()...workDate.toStartOfDayDate().addingTimeInterval(23 * 3600 + 59 * 60)),
+                        displayedComponents: .hourAndMinute
+                    )
+                    .environment(\.locale, Locale(identifier: "vi_VN"))
+                }
+
                 Text("Mỗi nhân công vào ca bắt buộc nhận 1 mã máy riêng đang sẵn sàng. Khi kết thúc ca, máy tự động trả về kho.")
                     .font(.caption)
                     .foregroundStyle(Color.secondary)
@@ -773,6 +869,13 @@ struct AddAttendanceSheet: View {
             HStack {
                 TextField("Thêm mã máy mới (VD: IL-001)", text: $newEquipmentCode)
                     .textInputAutocapitalization(.characters)
+                    .autocorrectionDisabled()
+                    .onChange(of: newEquipmentCode) { _, newValue in
+                        let upper = Equipment.uppercaseInput(newValue)
+                        if upper != newValue {
+                            newEquipmentCode = upper
+                        }
+                    }
                 Button("Thêm") {
                     if let eq = store.findOrCreateEquipment(code: newEquipmentCode) {
                         if mode == .manual {
@@ -920,7 +1023,15 @@ struct AddAttendanceSheet: View {
     private func submit() {
         let ids = Array(selectedWorkerIds)
         if mode == .realtime {
-            let res = store.bulkCheckIn(workerIds: ids, equipmentByWorker: equipmentByWorker, siteId: selectedSiteId)
+            let startTime: Date? = checkInTimeMode == .custom
+                ? anchoredStartTime(for: workDate, pickerTime: customStartTime)
+                : nil
+            let res = store.bulkCheckIn(
+                workerIds: ids,
+                equipmentByWorker: equipmentByWorker,
+                siteId: selectedSiteId,
+                startTime: startTime
+            )
             if res.failures.isEmpty {
                 dismiss()
             }
@@ -952,15 +1063,18 @@ struct EditDayAttendanceSheet: View {
     let workDate: WorkDate
 
     @State private var quickText = ""
+    @State private var didLoadInitialFields = false
     @State private var selectedEquipmentId: UUID? = nil
     @State private var selectedSiteId: UUID? = nil
 
     @State private var editingSession: AttendanceSession? = nil
     @State private var showStructuredAdd = false
+    @State private var structIsActive = false
     @State private var structStart = Date()
     @State private var structEnd = Date()
     @State private var structOvernight = false
     @State private var structEquipmentId: UUID? = nil
+    @State private var structNewEquipmentCode = ""
     @State private var structSiteId: UUID? = nil
 
     private var summary: DailyAttendanceSummary {
@@ -972,16 +1086,24 @@ struct EditDayAttendanceSheet: View {
         )
     }
 
-    private var distinctEquipmentIds: Set<UUID> {
-        Set(summary.sessions.compactMap(\.equipmentId))
+    private var distinctEquipmentIds: Set<UUID?> {
+        Set(summary.sessions.map(\.equipmentId))
     }
 
-    private var distinctSiteIds: Set<UUID> {
-        Set(summary.sessions.compactMap(\.siteId))
+    private var distinctSiteIds: Set<UUID?> {
+        Set(summary.sessions.map(\.siteId))
     }
 
     private var hasHeterogeneousMetadata: Bool {
         distinctEquipmentIds.count > 1 || distinctSiteIds.count > 1
+    }
+
+    private var quickParsePreview: SessionParseResult {
+        SessionTextParser.parse(quickText)
+    }
+
+    private var availableEquipment: [Equipment] {
+        AttendanceService.equipmentAvailability(in: store.db).available
     }
 
     private var workerDayAuditEvents: [AuditEvent] {
@@ -1068,49 +1190,136 @@ struct EditDayAttendanceSheet: View {
                     }
 
                     if showStructuredAdd {
-                        DatePicker("Giờ vào", selection: $structStart, displayedComponents: .hourAndMinute)
-                        DatePicker("Giờ ra", selection: $structEnd, displayedComponents: .hourAndMinute)
-                        Toggle("Làm qua nửa đêm (+1 ngày)", isOn: $structOvernight)
-                        Picker("Mã máy phiên này", selection: $structEquipmentId) {
-                            Text("Không chọn").tag(UUID?.none)
-                            ForEach(VietnameseSearch.searchEquipment(query: "", in: store.db.equipment)) { eq in
+                        Picker("Trạng thái phiên", selection: $structIsActive) {
+                            Text("Đang làm").tag(true)
+                            Text("Hoàn tất").tag(false)
+                        }
+                        .pickerStyle(.segmented)
+
+                        DatePicker(
+                            "Giờ vào",
+                            selection: $structStart,
+                            displayedComponents: .hourAndMinute
+                        )
+                        .environment(\.locale, Locale(identifier: "vi_VN"))
+
+                        if !structIsActive {
+                            DatePicker(
+                                "Giờ ra",
+                                selection: $structEnd,
+                                displayedComponents: .hourAndMinute
+                            )
+                            .environment(\.locale, Locale(identifier: "vi_VN"))
+                            Toggle("Làm qua nửa đêm (+1 ngày)", isOn: $structOvernight)
+                        } else {
+                            Text("Phiên đang làm chỉ cần giờ vào và mã máy đang sẵn sàng.")
+                                .font(.caption)
+                                .foregroundStyle(Color.secondary)
+                        }
+
+                        HStack {
+                            TextField("Thêm mã máy mới (VD: IL-020)", text: $structNewEquipmentCode)
+                                .textInputAutocapitalization(.characters)
+                                .autocorrectionDisabled()
+                                .onChange(of: structNewEquipmentCode) { _, newValue in
+                                    let upper = Equipment.uppercaseInput(newValue)
+                                    if upper != newValue {
+                                        structNewEquipmentCode = upper
+                                    }
+                                }
+                            Button("Thêm") {
+                                if let eq = store.findOrCreateEquipment(code: structNewEquipmentCode) {
+                                    structEquipmentId = eq.id
+                                    structNewEquipmentCode = ""
+                                }
+                            }
+                            .disabled(structNewEquipmentCode.trimmingCharacters(in: .whitespaces).isEmpty)
+                        }
+
+                        let structEquipmentChoices = structIsActive
+                            ? availableEquipment
+                            : VietnameseSearch.searchEquipment(query: "", in: store.db.equipment)
+                        Picker(structIsActive ? "Mã máy (bắt buộc)" : "Mã máy phiên này", selection: $structEquipmentId) {
+                            Text(structIsActive ? "— Chọn mã máy —" : "Không chọn").tag(UUID?.none)
+                            ForEach(structEquipmentChoices) { eq in
                                 Text(eq.code).tag(UUID?.some(eq.id))
                             }
                         }
+
                         Picker("Công trình phiên này", selection: $structSiteId) {
                             Text("Không chọn").tag(UUID?.none)
                             ForEach(VietnameseSearch.searchSites(query: "", in: store.db.sites)) { site in
                                 Text(site.name).tag(UUID?.some(site.id))
                             }
                         }
+
                         Button("Thêm phiên này") {
                             let sMin = MinuteFormatter.minuteOfDay(from: structStart)
-                            let eMin = MinuteFormatter.minuteOfDay(from: structEnd)
+                            let eMin: Int? = structIsActive ? nil : MinuteFormatter.minuteOfDay(from: structEnd)
                             if store.upsertStructuredSession(
                                 workerId: worker.id,
                                 workDate: workDate,
                                 startMinute: sMin,
                                 endMinute: eMin,
-                                crossesMidnight: structOvernight,
+                                crossesMidnight: structIsActive ? false : structOvernight,
                                 equipmentId: structEquipmentId,
-                                siteId: structSiteId
+                                siteId: structSiteId,
+                                requireEquipmentForNewActive: true
                             ) {
                                 showStructuredAdd = false
                                 syncFieldsFromCurrentSummary()
                             }
                         }
                         .buttonStyle(.borderedProminent)
+                        .disabled(structIsActive && structEquipmentId == nil)
                     }
                 }
 
                 Section("Nhập nhanh cả ngày (dạng văn bản)") {
-                    TextField("VD: 6h-9h30, 10h-11h, 11h30-12h15", text: $quickText)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
+                    TextField(
+                        "Mỗi phiên một dòng, VD:\n7h30-10h10\n10h30-11h30\n13h-15h30\n15h50-",
+                        text: $quickText,
+                        axis: .vertical
+                    )
+                    .lineLimit(4...10)
+                    .font(.body.monospacedDigit())
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+
+                    Text("Hỗ trợ h, g, : và mỗi phiên một dòng (hoặc phẩy/gạch chéo). Nhập giờ vào không có giờ ra (VD: 13h hoặc 13h-) cho phiên đang làm.")
+                        .font(.caption2)
+                        .foregroundStyle(Color.secondary)
+
+                    if !quickText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        if !quickParsePreview.errors.isEmpty {
+                            Text(quickParsePreview.errors.joined(separator: "\n"))
+                                .font(.caption)
+                                .foregroundStyle(Color.red)
+                        } else {
+                            let mins = quickParsePreview.totalCompletedMinutes
+                            let activeSessionsCount = quickParsePreview.tokens.filter { $0.startMinute != nil && $0.endMinute == nil && !$0.isExplicitIncompleteMarker }.count
+                            let wage = PayrollEngine.dailyWageVND(
+                                totalMinutes: mins,
+                                rule: PayrollEngine.rule(for: workDate, rules: store.db.payrollRules)
+                            )
+                            HStack {
+                                Text(
+                                    activeSessionsCount > 0
+                                        ? "\(quickParsePreview.tokens.count) phiên (\(activeSessionsCount) đang làm) · \(MinuteFormatter.formatDurationCompact(mins))"
+                                        : "\(quickParsePreview.tokens.count) phiên · \(MinuteFormatter.formatDurationCompact(mins))"
+                                )
+                                Spacer()
+                                Text(CurrencyFormatter.formatVND(wage))
+                                    .bold()
+                                    .foregroundStyle(Color.accentColor)
+                            }
+                            .font(.caption)
+                        }
+                    }
 
                     if hasHeterogeneousMetadata {
                         Label(
-                            "Ngày này có nhiều mã máy/công trình khác nhau. Chỉnh chuỗi giờ giữ nguyên số phiên sẽ tự bảo toàn mã máy và công trình từng phiên; nếu muốn thêm/bớt phiên hãy chỉnh ở danh sách từng phiên phía trên.",
+                            "Ngày này có nhiều mã máy/công trình khác nhau (hoặc xen kẽ phiên chưa có mã máy). Chỉnh chuỗi giờ giữ nguyên số phiên sẽ tự bảo toàn thông tin từng phiên; nếu muốn thêm/bớt phiên hãy chỉnh ở danh sách từng phiên phía trên.",
                             systemImage: "info.circle"
                         )
                         .font(.caption)
@@ -1177,23 +1386,31 @@ struct EditDayAttendanceSheet: View {
                 .environmentObject(store)
             }
             .onAppear {
-                syncFieldsFromCurrentSummary()
-                let base = workDate.toStartOfDayDate()
-                structStart = base.addingTimeInterval(7 * 3600)
-                structEnd = base.addingTimeInterval(11 * 3600)
+                if !didLoadInitialFields {
+                    syncFieldsFromCurrentSummary()
+                    let base = workDate.toStartOfDayDate()
+                    if workDate == .today() {
+                        structStart = Date()
+                    } else {
+                        structStart = base.addingTimeInterval(7 * 3600)
+                    }
+                    structEnd = base.addingTimeInterval(11 * 3600)
+                    structIsActive = false
+                    didLoadInitialFields = true
+                }
             }
         }
     }
 
     private func syncFieldsFromCurrentSummary() {
-        quickText = SessionTextParser.formatSessions(summary.sessions)
-        if distinctEquipmentIds.count <= 1 {
-            selectedEquipmentId = distinctEquipmentIds.first
+        quickText = SessionTextParser.formatSessionsForEditing(summary.sessions)
+        if distinctEquipmentIds.count == 1, let onlyEq = distinctEquipmentIds.first {
+            selectedEquipmentId = onlyEq
         } else {
             selectedEquipmentId = nil
         }
-        if distinctSiteIds.count <= 1 {
-            selectedSiteId = distinctSiteIds.first
+        if distinctSiteIds.count == 1, let onlySite = distinctSiteIds.first {
+            selectedSiteId = onlySite
         } else {
             selectedSiteId = nil
         }
@@ -1206,16 +1423,19 @@ struct EditDayAttendanceSheet: View {
     }
 }
 
-/// Dedicated per-session editor so historical corrections edit ONLY the selected session's
-/// start/end time, equipment, site, and notes without altering any other session on that day.
+/// Dedicated per-session editor so corrections edit ONLY the selected session's
+/// state (Đang làm vs Hoàn tất), start/end time, equipment, site, and notes
+/// without altering any other session on that day or fabricating an end time.
 struct EditSingleSessionSheet: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
 
     let worker: Worker
     let session: AttendanceSession
+    let initialForceCompleted: Bool
     let onSaved: () -> Void
 
+    @State private var isActiveSession: Bool
     @State private var startDate = Date()
     @State private var endDate = Date()
     @State private var crossesMidnight = false
@@ -1224,20 +1444,56 @@ struct EditSingleSessionSheet: View {
     @State private var notes = ""
     @State private var newEquipmentCode = ""
 
+    init(
+        worker: Worker,
+        session: AttendanceSession,
+        initialForceCompleted: Bool = false,
+        onSaved: @escaping () -> Void
+    ) {
+        self.worker = worker
+        self.session = session
+        self.initialForceCompleted = initialForceCompleted
+        self.onSaved = onSaved
+        _isActiveSession = State(initialValue: initialForceCompleted ? false : (session.state == .active))
+    }
+
     var body: some View {
         NavigationStack {
             Form {
                 Section("Phiên làm việc · \(worker.displayNameWithBirthYear)") {
                     LabeledContent("Ngày", value: session.workDate.displayDDMMYYYY)
+
+                    Picker("Trạng thái phiên", selection: $isActiveSession) {
+                        Text("Đang làm").tag(true)
+                        Text("Hoàn tất").tag(false)
+                    }
+                    .pickerStyle(.segmented)
+
                     DatePicker("Giờ vào", selection: $startDate, displayedComponents: .hourAndMinute)
-                    DatePicker("Giờ ra", selection: $endDate, displayedComponents: .hourAndMinute)
-                    Toggle("Làm qua nửa đêm (+1 ngày)", isOn: $crossesMidnight)
+                        .environment(\.locale, Locale(identifier: "vi_VN"))
+
+                    if !isActiveSession {
+                        DatePicker("Giờ ra", selection: $endDate, displayedComponents: .hourAndMinute)
+                            .environment(\.locale, Locale(identifier: "vi_VN"))
+                        Toggle("Làm qua nửa đêm (+1 ngày)", isOn: $crossesMidnight)
+                    } else {
+                        Text("Phiên đang làm không có giờ ra. Chuyển sang \"Hoàn tất\" khi muốn ghi nhận giờ kết thúc thực tế.")
+                            .font(.caption)
+                            .foregroundStyle(Color.secondary)
+                    }
                 }
 
                 Section("Mã máy & Công trình của riêng phiên này") {
                     HStack {
                         TextField("Thêm mã máy mới (VD: IL-020)", text: $newEquipmentCode)
                             .textInputAutocapitalization(.characters)
+                            .autocorrectionDisabled()
+                            .onChange(of: newEquipmentCode) { _, newValue in
+                                let upper = Equipment.uppercaseInput(newValue)
+                                if upper != newValue {
+                                    newEquipmentCode = upper
+                                }
+                            }
                         Button("Thêm") {
                             if let eq = store.findOrCreateEquipment(code: newEquipmentCode) {
                                 equipmentId = eq.id
@@ -1270,16 +1526,23 @@ struct EditSingleSessionSheet: View {
                 let sMin = session.startMinute ?? 7 * 60
                 let defaultEndMin: Int
                 if let existingEnd = session.endMinute {
-                    defaultEndMin = existingEnd
-                } else if session.state == .active && session.workDate == .today() {
+                    if existingEnd >= 1440 {
+                        crossesMidnight = true
+                        defaultEndMin = existingEnd - 1440
+                    } else {
+                        crossesMidnight = false
+                        defaultEndMin = existingEnd
+                    }
+                } else if session.workDate == .today() {
                     let nowMin = MinuteFormatter.minuteOfDay(from: Date())
                     defaultEndMin = nowMin > sMin ? nowMin : min(sMin + 60, 23 * 60 + 59)
+                    crossesMidnight = false
                 } else {
                     defaultEndMin = min(sMin + 60, 23 * 60 + 59)
+                    crossesMidnight = false
                 }
                 startDate = base.addingTimeInterval(TimeInterval(sMin * 60))
-                endDate = base.addingTimeInterval(TimeInterval(min(defaultEndMin, 23 * 60 + 59) * 60))
-                crossesMidnight = false
+                endDate = base.addingTimeInterval(TimeInterval(min(max(defaultEndMin, 0), 23 * 60 + 59) * 60))
                 equipmentId = session.equipmentId
                 siteId = session.siteId
                 notes = session.notes
@@ -1289,17 +1552,18 @@ struct EditSingleSessionSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Lưu phiên") {
                         let sMin = MinuteFormatter.minuteOfDay(from: startDate)
-                        let eMin = MinuteFormatter.minuteOfDay(from: endDate)
+                        let eMin: Int? = isActiveSession ? nil : MinuteFormatter.minuteOfDay(from: endDate)
                         if store.upsertStructuredSession(
                             sessionId: session.id,
                             workerId: worker.id,
                             workDate: session.workDate,
                             startMinute: sMin,
                             endMinute: eMin,
-                            crossesMidnight: crossesMidnight,
+                            crossesMidnight: isActiveSession ? false : crossesMidnight,
                             equipmentId: equipmentId,
                             siteId: siteId,
-                            notes: notes
+                            notes: notes,
+                            requireEquipmentForNewActive: true
                         ) {
                             onSaved()
                             dismiss()
@@ -1322,6 +1586,8 @@ struct BulkCheckInSheet: View {
     @State private var equipmentByWorker: [UUID: UUID] = [:]
     @State private var selectedSiteId: UUID? = nil
     @State private var newEquipmentCode = ""
+    @State private var checkInTimeMode: CheckInTimeMode = .current
+    @State private var customStartTime = Date()
 
     private var eligibleWorkers: [Worker] {
         let activeWorkerIds = Set(store.db.sessions.filter { !$0.isDeleted && $0.state == .active }.map(\.workerId))
@@ -1340,6 +1606,25 @@ struct BulkCheckInSheet: View {
     var body: some View {
         NavigationStack {
             List {
+                Section("Giờ vào ca") {
+                    Picker("Thời điểm vào ca", selection: $checkInTimeMode) {
+                        ForEach(CheckInTimeMode.allCases) { option in
+                            Text(option.rawValue).tag(option)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+
+                    if checkInTimeMode == .custom {
+                        DatePicker(
+                            "Giờ vào thực tế",
+                            selection: $customStartTime,
+                            in: WorkDate.today().toStartOfDayDate()...Date(),
+                            displayedComponents: .hourAndMinute
+                        )
+                        .environment(\.locale, Locale(identifier: "vi_VN"))
+                    }
+                }
+
                 Section("Công trình & Thêm mã máy") {
                     Picker("Công trình (tùy chọn)", selection: $selectedSiteId) {
                         Text("Không chọn").tag(UUID?.none)
@@ -1351,6 +1636,13 @@ struct BulkCheckInSheet: View {
                     HStack {
                         TextField("Thêm mã máy mới (VD: IL-010)", text: $newEquipmentCode)
                             .textInputAutocapitalization(.characters)
+                            .autocorrectionDisabled()
+                            .onChange(of: newEquipmentCode) { _, newValue in
+                                let upper = Equipment.uppercaseInput(newValue)
+                                if upper != newValue {
+                                    newEquipmentCode = upper
+                                }
+                            }
                         Button("Thêm") {
                             _ = store.findOrCreateEquipment(code: newEquipmentCode)
                             newEquipmentCode = ""
@@ -1406,11 +1698,22 @@ struct BulkCheckInSheet: View {
             }
             .searchable(text: $query, prompt: "Tìm nhân công...")
             .navigationTitle("Vào ca hàng loạt")
+            .onAppear {
+                customStartTime = Date()
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Hủy") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Vào ca (\(selectedIds.count))") {
-                        let res = store.bulkCheckIn(workerIds: Array(selectedIds), equipmentByWorker: equipmentByWorker, siteId: selectedSiteId)
+                        let startTime: Date? = checkInTimeMode == .custom
+                            ? anchoredStartTime(for: .today(), pickerTime: customStartTime)
+                            : nil
+                        let res = store.bulkCheckIn(
+                            workerIds: Array(selectedIds),
+                            equipmentByWorker: equipmentByWorker,
+                            siteId: selectedSiteId,
+                            startTime: startTime
+                        )
                         if res.failures.isEmpty { dismiss() }
                     }
                     .disabled(!allSelectedHaveEquipment)

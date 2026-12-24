@@ -270,9 +270,9 @@ final class AppStore: ObservableObject {
         }
     }
 
-    func startSession(workerId: UUID, equipmentId: UUID?, siteId: UUID? = nil, notes: String = "") -> Bool {
+    func startSession(workerId: UUID, equipmentId: UUID?, siteId: UUID? = nil, notes: String = "", startTime: Date? = nil) -> Bool {
         do {
-            _ = try AttendanceService.startRealTimeSession(in: &db, workerId: workerId, equipmentId: equipmentId, siteId: siteId, notes: notes)
+            _ = try AttendanceService.startRealTimeSession(in: &db, workerId: workerId, equipmentId: equipmentId, siteId: siteId, notes: notes, startTime: startTime)
             persist()
             scheduleAutoSync()
             let eqCode = equipment(by: equipmentId)?.code ?? ""
@@ -299,8 +299,8 @@ final class AppStore: ObservableObject {
         }
     }
 
-    func bulkCheckIn(workerIds: [UUID], equipmentByWorker: [UUID: UUID], siteId: UUID? = nil) -> BulkOperationResult {
-        let res = AttendanceService.bulkCheckIn(in: &db, workerIds: workerIds, equipmentByWorker: equipmentByWorker, siteId: siteId)
+    func bulkCheckIn(workerIds: [UUID], equipmentByWorker: [UUID: UUID], siteId: UUID? = nil, startTime: Date? = nil) -> BulkOperationResult {
+        let res = AttendanceService.bulkCheckIn(in: &db, workerIds: workerIds, equipmentByWorker: equipmentByWorker, siteId: siteId, startTime: startTime)
         persist()
         scheduleAutoSync()
         if !res.succeededWorkerIds.isEmpty {
@@ -359,11 +359,12 @@ final class AppStore: ObservableObject {
         workerId: UUID,
         workDate: WorkDate,
         startMinute: Int,
-        endMinute: Int,
+        endMinute: Int?,
         crossesMidnight: Bool = false,
         equipmentId: UUID? = nil,
         siteId: UUID? = nil,
-        notes: String = ""
+        notes: String = "",
+        requireEquipmentForNewActive: Bool = true
     ) -> Bool {
         do {
             _ = try AttendanceService.upsertStructuredSession(
@@ -376,7 +377,8 @@ final class AppStore: ObservableObject {
                 crossesMidnight: crossesMidnight,
                 equipmentId: equipmentId,
                 siteId: siteId,
-                notes: notes
+                notes: notes,
+                requireEquipmentForNewActive: requireEquipmentForNewActive
             )
             persist()
             scheduleAutoSync()

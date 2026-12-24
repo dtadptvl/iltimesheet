@@ -655,6 +655,186 @@ struct WorkflowAndReportingTests {
         }
     }
 
+    @Test("Build 6: structured active create/edit/complete, custom check-in time, uppercase equipment, lossless round-trip & mixed metadata guard")
+    func build6AttendanceInputAndEquipmentIntegrity() throws {
+        var db = DatabaseSnapshot()
+        let wA = try AttendanceService.createWorker(in: &db, fullName: "Nguyễn Văn An", birthYear: 1984).worker
+        let wB = try AttendanceService.createWorker(in: &db, fullName: "Trần Thị Bình", birthYear: 1989).worker
+        let wC = try AttendanceService.createWorker(in: &db, fullName: "Lê Văn Cường", birthYear: 1990).worker
+        let site1 = try AttendanceService.findOrCreateSite(in: &db, name: "Xưởng A")
+        let site2 = try AttendanceService.findOrCreateSite(in: &db, name: "Xưởng B")
+
+        // 1. Equipment uppercase normalization & case-insensitive deduplication
+        let eq43 = try AttendanceService.findOrCreateEquipment(in: &db, code: "il43")
+        #expect(eq43.code == "IL43")
+        let eq43Dup = try AttendanceService.findOrCreateEquipment(in: &db, code: "Il43")
+        #expect(eq43Dup.id == eq43.id)
+        #expect(eq43Dup.code == "IL43")
+        let eq020 = try AttendanceService.findOrCreateEquipment(in: &db, code: "il-020")
+        #expect(eq020.code == "IL-020")
+        let eqAbc = try AttendanceService.findOrCreateEquipment(in: &db, code: "abc123")
+        #expect(eqAbc.code == "ABC123")
+        #expect(Equipment.uppercaseInput("il-020") == "IL-020")
+        #expect(db.equipment.filter { !$0.isDeleted }.count == 3)
+
+        let day = WorkDate(year: 2026, month: 12, day: 24)
+        let now1612 = makeVNDate(2026, 12, 24, 16, 12)
+
+        // 2. Check-in using an earlier custom time (15:50 when current time is 16:12)
+        let customStart1550 = makeVNDate(2026, 12, 24, 15, 50)
+        let sCustom = try AttendanceService.startRealTimeSession(
+            in: &db,
+            workerId: wA.id,
+            equipmentId: eq43.id,
+            siteId: site1.id,
+            startTime: customStart1550,
+            now: now1612
+        )
+        #expect(sCustom.state == .active)
+        #expect(sCustom.startMinute == 15 * 60 + 50)
+        #expect(sCustom.endMinute == nil)
+        #expect(sCustom.workDate == day)
+        #expect(!AttendanceService.isEquipmentAvailable(eq43.id, in: db))
+
+        // Reject future check-in time (16:30 when now is 16:12)
+        let future1630 = makeVNDate(2026, 12, 24, 16, 30)
+        #expect(throws: DomainError.self) {
+            try AttendanceService.startRealTimeSession(
+                in: &db,
+                workerId: wB.id,
+                equipmentId: eq020.id,
+                startTime: future1630,
+                now: now1612
+            )
+        }
+
+        // 3. Edit active session WITHOUT ending it: change start time, equipment (IL43 -> IL-020), site & notes
+        // Must preserve ID, keep state == .active, update assignment in-place, and release IL43 immediately!
+        let editedActive = try AttendanceService.upsertStructuredSession(
+            in: &db,
+            sessionId: sCustom.id,
+            workerId: wA.id,
+            workDate: day,
+            startMinute: 15 * 60 + 40,
+            endMinute: nil,
+            equipmentId: eq020.id,
+            siteId: site2.id,
+            notes: "Đổi mã máy đúng",
+            now: now1612
+        )[0]
+        #expect(editedActive.id == sCustom.id)
+        #expect(editedActive.state == .active)
+        #expect(editedActive.startMinute == 15 * 60 + 40)
+        #expect(editedActive.endMinute == nil)
+        #expect(editedActive.equipmentId == eq020.id)
+        #expect(editedActive.siteId == site2.id)
+        #expect(AttendanceService.isEquipmentAvailable(eq43.id, in: db)) // Old incorrect equipment freed!
+        #expect(!AttendanceService.isEquipmentAvailable(eq020.id, in: db)) // Corrected equipment occupied!
+        let assignmentsForCustom = db.equipmentAssignments.filter { $0.deletedAt == nil && $0.sessionId == sCustom.id }
+        #expect(assignmentsForCustom.count == 1)
+        #expect(assignmentsForCustom[0].equipmentId == eq020.id)
+        #expect(assignmentsForCustom[0].returnedAt == nil)
+
+        // 4. Complete active session via structured editor (manual end time 17:10) -> same ID, zero duplicate, returns IL-020
+        let completedFromEditor = try AttendanceService.upsertStructuredSession(
+            in: &db,
+            sessionId: sCustom.id,
+            workerId: wA.id,
+            workDate: day,
+            startMinute: 15 * 60 + 40,
+            endMinute: 17 * 60 + 10,
+            equipmentId: eq020.id,
+            siteId: site2.id,
+            notes: "Hoàn tất",
+            now: makeVNDate(2026, 12, 24, 17, 15)
+        )[0]
+        #expect(completedFromEditor.id == sCustom.id)
+        #expect(completedFromEditor.state == .completed)
+        #expect(completedFromEditor.durationMinutes == 90)
+        #expect(AttendanceService.isEquipmentAvailable(eq020.id, in: db))
+        #expect(db.sessions.filter { !$0.isDeleted && $0.workerId == wA.id && $0.workDate == day }.count == 1)
+
+        // 5. Structured creation of a new active session (mandatory equipment enforced)
+        #expect(throws: DomainError.equipmentRequired) {
+            try AttendanceService.upsertStructuredSession(
+                in: &db,
+                workerId: wB.id,
+                workDate: day,
+                startMinute: 13 * 60,
+                endMinute: nil,
+                equipmentId: nil,
+                now: now1612
+            )
+        }
+        let sStructActive = try AttendanceService.upsertStructuredSession(
+            in: &db,
+            workerId: wB.id,
+            workDate: day,
+            startMinute: 13 * 60,
+            endMinute: nil,
+            equipmentId: eq43.id,
+            now: now1612
+        )[0]
+        #expect(sStructActive.state == .active && sStructActive.endMinute == nil && sStructActive.equipmentId == eq43.id)
+
+        // 6. Bulk check-in with custom start time (15:50)
+        _ = try AttendanceService.endRealTimeSession(in: &db, sessionId: sStructActive.id, now: now1612)
+        let bulkCustom = AttendanceService.bulkCheckIn(
+            in: &db,
+            workerIds: [wB.id, wC.id],
+            equipmentByWorker: [wB.id: eq43.id, wC.id: eqAbc.id],
+            siteId: site1.id,
+            startTime: makeVNDate(2026, 12, 24, 16, 15),
+            now: makeVNDate(2026, 12, 24, 16, 20)
+        )
+        #expect(bulkCustom.failures.isEmpty)
+        #expect(bulkCustom.succeededWorkerIds.count == 2)
+        #expect(db.sessions.first { !$0.isDeleted && $0.workerId == wC.id && $0.state == .active }?.startMinute == 16 * 60 + 15)
+
+        // 7. P1-1 Lossless round-trip & heterogeneous known/unknown equipment guard in saveDaySessionsFromText
+        let day2 = WorkDate(year: 2026, month: 12, day: 25)
+        let nowDay2 = makeVNDate(2026, 12, 25, 16, 0)
+        let s1 = try AttendanceService.upsertStructuredSession(
+            in: &db, workerId: wA.id, workDate: day2, startMinute: 450, endMinute: 690,
+            equipmentId: nil, siteId: site1.id, now: nowDay2 // unknown equipment!
+        )[0]
+        let s2 = try AttendanceService.upsertStructuredSession(
+            in: &db, workerId: wA.id, workDate: day2, startMinute: 780, endMinute: nil,
+            equipmentId: eq020.id, siteId: site2.id, now: nowDay2 // known equipment + active!
+        )[0]
+        db.pendingMutations.removeAll()
+
+        let day2Sessions = db.sessions.filter { !$0.isDeleted && $0.workerId == wA.id && $0.workDate == day2 }
+            .sorted { ($0.startMinute ?? 0) < ($1.startMinute ?? 0) }
+        let editableText = SessionTextParser.formatSessionsForEditing(day2Sessions)
+        #expect(editableText == "7h30-11h30\n13h-")
+
+        // Saving UNCHANGED text produces ZERO pending mutations and preserves IDs, equipment, sites & active state!
+        let unchanged = try AttendanceService.saveDaySessionsFromText(
+            in: &db, workerId: wA.id, workDate: day2, text: editableText,
+            equipmentId: nil, siteId: nil, allowIncomplete: true, now: nowDay2
+        )
+        #expect(unchanged.map(\.id) == [s1.id, s2.id])
+        #expect(unchanged[0].equipmentId == nil && unchanged[0].siteId == site1.id)
+        #expect(unchanged[1].equipmentId == eq020.id && unchanged[1].siteId == site2.id && unchanged[1].state == .active)
+        #expect(db.pendingMutations.isEmpty)
+
+        // Editing time on mixed [nil, IL-020] day preserves BOTH nil on s1 and IL-020 on s2; adding/removing throws!
+        let timeEdited = try AttendanceService.saveDaySessionsFromText(
+            in: &db, workerId: wA.id, workDate: day2, text: "7h30-11h35\n13g-",
+            equipmentId: eq020.id, siteId: site1.id, allowIncomplete: true, now: nowDay2
+        )
+        #expect(timeEdited[0].id == s1.id && timeEdited[0].endMinute == 695 && timeEdited[0].equipmentId == nil && timeEdited[0].siteId == site1.id)
+        #expect(timeEdited[1].id == s2.id && timeEdited[1].state == .active && timeEdited[1].equipmentId == eq020.id && timeEdited[1].siteId == site2.id)
+
+        #expect(throws: DomainError.self) {
+            try AttendanceService.saveDaySessionsFromText(
+                in: &db, workerId: wA.id, workDate: day2, text: "7h30-11h35",
+                equipmentId: eq020.id, siteId: site1.id, allowIncomplete: true, now: nowDay2
+            )
+        }
+    }
+
     private func makeVNDate(_ y: Int, _ m: Int, _ d: Int, _ h: Int, _ min: Int, _ sec: Int = 0) -> Date {
         var c = DateComponents()
         c.year = y; c.month = m; c.day = d; c.hour = h; c.minute = min; c.second = sec

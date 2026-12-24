@@ -492,11 +492,17 @@ public final class SelfHostedSyncEngine: Sendable {
             let lo = entityOrder(lhs.entity)
             let ro = entityOrder(rhs.entity)
             if lo != ro { return lo < ro }
-            // Within sessions and equipment assignments, release/close/delete operations ALWAYS precede active acquisitions
-            // so same-millisecond equipment handovers never collide on server unique active indexes.
+            // Within sessions and equipment assignments, release/close/delete operations ALWAYS precede active acquisitions,
+            // and updates to existing active records (baseRevision > 0, e.g. equipment code corrections) precede new creations
+            // so same-millisecond equipment handovers or corrections never collide on server unique active indexes.
             let la = isActiveAcquisition(entity: lhs.entity, entityId: lhs.entityId, in: db)
             let ra = isActiveAcquisition(entity: rhs.entity, entityId: rhs.entityId, in: db)
             if la != ra { return !la && ra }
+            if la && ra {
+                let lUpdate = lhs.baseRevision > 0
+                let rUpdate = rhs.baseRevision > 0
+                if lUpdate != rUpdate { return lUpdate && !rUpdate }
+            }
             return lhs.localUpdatedAt < rhs.localUpdatedAt
         }
 

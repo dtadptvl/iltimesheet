@@ -677,3 +677,87 @@ test('Schema v1 -> v2 migration preserves valid assignments and safely quarantin
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Build 6 P1-2: correcting active session equipment updates assignment in-place and immediately frees old equipment', async () => {
+  const dir = makeTempDir();
+  const dbPath = path.join(dir, 'active-equip-edit.db');
+  const app = buildApp({ dbPath, logger: false });
+
+  try {
+    const code = generatePairingCode(app.db, { label: 'test-b6', ttlMinutes: 10 });
+    const pair = (await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/pair',
+      payload: { pairingCode: code.pairingCode, deviceName: 'iPhone B6 Test' }
+    })).json();
+    const authHeaders = { authorization: `Bearer ${pair.token}` };
+
+    const wA = crypto.randomUUID().toUpperCase();
+    const wB = crypto.randomUUID().toUpperCase();
+    const eq1 = crypto.randomUUID().toUpperCase();
+    const eq20 = crypto.randomUUID().toUpperCase();
+    const sA = crypto.randomUUID().toUpperCase();
+    const aA = crypto.randomUUID().toUpperCase();
+    const sB = crypto.randomUUID().toUpperCase();
+    const aB = crypto.randomUUID().toUpperCase();
+    const t0 = '2026-12-24T06:00:00.000Z';
+    const t1 = '2026-12-24T06:15:00.000Z';
+
+    // 1. Seed workers, IL-001, IL-020, and Worker A active on IL-001
+    const seedRes = (await app.inject({
+      method: 'POST',
+      url: '/api/v1/sync/push',
+      headers: authHeaders,
+      payload: {
+        deviceId: pair.deviceId,
+        operations: [
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'worker', entityId: wA, baseRevision: 0, payload: { worker: { id: wA, fullName: 'Nguyễn Văn A', birthYear: 1984, isActive: true, notes: '', createdAt: t0, updatedAt: t0, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'worker', entityId: wB, baseRevision: 0, payload: { worker: { id: wB, fullName: 'Trần Văn B', birthYear: 1989, isActive: true, notes: '', createdAt: t0, updatedAt: t0, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipment', entityId: eq1, baseRevision: 0, payload: { equipment: { id: eq1, code: 'IL-001', normalizedCode: 'IL-001', isActive: true, notes: '', createdAt: t0, updatedAt: t0, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipment', entityId: eq20, baseRevision: 0, payload: { equipment: { id: eq20, code: 'IL-020', normalizedCode: 'IL-020', isActive: true, notes: '', createdAt: t0, updatedAt: t0, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: sA, baseRevision: 0, payload: { session: { id: sA, workerId: wA, workDate: '2026-12-24', startMinute: 360, endMinute: null, state: 'active', equipmentId: eq1, source: 'ios_app', notes: '', createdAt: t0, updatedAt: t0, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: aA, baseRevision: 0, payload: { equipmentAssignment: { id: aA, equipmentId: eq1, workerId: wA, workDate: '2026-12-24', sessionId: sA, assignedAt: t0, returnedAt: null, notes: '', updatedAt: t0, revision: 1 } } }
+        ]
+      }
+    })).json();
+    assert.ok(seedRes.results.every((r) => r.status === 'applied'));
+
+    // 2. Correct sA's equipment IL-001 -> IL-020 in-place (sA rev 1->2, aA rev 1->2)
+    //    AND immediately assign now-free IL-001 to Worker B (sB, aB) in the same batch!
+    const editRes = (await app.inject({
+      method: 'POST',
+      url: '/api/v1/sync/push',
+      headers: authHeaders,
+      payload: {
+        deviceId: pair.deviceId,
+        operations: [
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: sA, baseRevision: 1, payload: { session: { id: sA, workerId: wA, workDate: '2026-12-24', startMinute: 360, endMinute: null, state: 'active', equipmentId: eq20, source: 'ios_app', notes: 'Sửa mã máy', createdAt: t0, updatedAt: t1, revision: 2 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: sB, baseRevision: 0, payload: { session: { id: sB, workerId: wB, workDate: '2026-12-24', startMinute: 375, endMinute: null, state: 'active', equipmentId: eq1, source: 'ios_app', notes: '', createdAt: t1, updatedAt: t1, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: aA, baseRevision: 1, payload: { equipmentAssignment: { id: aA, equipmentId: eq20, workerId: wA, workDate: '2026-12-24', sessionId: sA, assignedAt: t0, returnedAt: null, notes: '', updatedAt: t1, revision: 2 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: aB, baseRevision: 0, payload: { equipmentAssignment: { id: aB, equipmentId: eq1, workerId: wB, workDate: '2026-12-24', sessionId: sB, assignedAt: t1, returnedAt: null, notes: '', updatedAt: t1, revision: 1 } } }
+        ]
+      }
+    })).json();
+    assert.ok(editRes.results.every((r) => r.status === 'applied'), `Active equipment correction failed: ${JSON.stringify(editRes.results)}`);
+
+    // Verify exact SQLite state: zero orphans, zero mismatches, zero FK violations
+    const rows = app.db.prepare('SELECT id, equipment_id, worker_id, session_id, returned_at, deleted_at FROM equipment_assignments ORDER BY id').all();
+    assert.equal(rows.length, 2);
+    const rowA = rows.find((r) => r.id === aA);
+    const rowB = rows.find((r) => r.id === aB);
+    assert.equal(rowA.equipment_id, eq20);
+    assert.equal(rowA.returned_at, null);
+    assert.equal(rowB.equipment_id, eq1);
+    assert.equal(rowB.returned_at, null);
+    assert.deepEqual(app.db.pragma('foreign_key_check'), []);
+
+    // Verify full snapshot recovery (since=0)
+    const snap = pullSince(app.db, 0);
+    assert.equal(snap.snapshot.equipmentAssignments.length, 2);
+    assert.equal(snap.snapshot.sessions.find((s) => s.id === sA).equipmentId, eq20);
+    assert.equal(snap.snapshot.sessions.find((s) => s.id === sB).equipmentId, eq1);
+  } finally {
+    await app.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

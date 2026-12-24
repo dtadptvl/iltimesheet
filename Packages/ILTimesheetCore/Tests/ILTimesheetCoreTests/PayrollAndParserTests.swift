@@ -192,4 +192,94 @@ struct PayrollAndParserTests {
         #expect(overnight.tokens[0].crossesMidnight)
         #expect(overnight.totalCompletedMinutes == 240)
     }
+
+    @Test("Build 6 flexible Vietnamese time grammar (h, g, :), start-only active tokens, multi-line & canonical round-trip")
+    func build6FlexibleTimeGrammarAndRoundTrip() {
+        // 1. Completed session equivalents across h, g, : and spacing
+        let completedVariants = [
+            "7h30-11h30",
+            "7g30-11g30",
+            "7:30-11:30",
+            "07h30 - 11h30",
+            "07g30 – 11:30"
+        ]
+        for input in completedVariants {
+            let parsed = SessionTextParser.parse(input)
+            #expect(parsed.errors.isEmpty, "Failed to parse \(input): \(parsed.errors)")
+            #expect(parsed.tokens.count == 1)
+            #expect(parsed.tokens[0].startMinute == 450)
+            #expect(parsed.tokens[0].endMinute == 690)
+            #expect(parsed.totalCompletedMinutes == 240)
+        }
+
+        // 2. Start-only active session equivalents (with and without trailing hyphen)
+        let activeVariants = [
+            "13h", "13h-", "13h00", "13h00-",
+            "13g", "13g-", "13g00", "13g00-",
+            "13:00", "13:00-"
+        ]
+        for input in activeVariants {
+            let parsed = SessionTextParser.parse(input)
+            #expect(parsed.errors.isEmpty, "Failed to parse active token \(input): \(parsed.errors)")
+            #expect(parsed.tokens.count == 1)
+            #expect(parsed.tokens[0].startMinute == 780)
+            #expect(parsed.tokens[0].endMinute == nil)
+            #expect(parsed.tokens[0].isExplicitIncompleteMarker == false)
+        }
+
+        // 3. Explicit incomplete marker stays distinguished from active start-only
+        let explicitIncomplete = SessionTextParser.parse("13h-?")
+        #expect(explicitIncomplete.errors.isEmpty)
+        #expect(explicitIncomplete.tokens.count == 1)
+        #expect(explicitIncomplete.tokens[0].startMinute == 780)
+        #expect(explicitIncomplete.tokens[0].endMinute == nil)
+        #expect(explicitIncomplete.tokens[0].isExplicitIncompleteMarker == true)
+
+        // 4. Mixed separators: "7h30-11:30 / 13g" -> 1 completed + 1 active
+        let mixed = SessionTextParser.parse("7h30-11:30 / 13g")
+        #expect(mixed.errors.isEmpty)
+        #expect(mixed.tokens.count == 2)
+        #expect(mixed.tokens[0].startMinute == 450 && mixed.tokens[0].endMinute == 690)
+        #expect(mixed.tokens[1].startMinute == 780 && mixed.tokens[1].endMinute == nil && !mixed.tokens[1].isExplicitIncompleteMarker)
+
+        // 5. Multi-line text input
+        let multiLine = """
+        7h30-10h10
+        10h30-11h30
+        13h-15h30
+        15h50-
+        """
+        let parsedMulti = SessionTextParser.parse(multiLine)
+        #expect(parsedMulti.errors.isEmpty)
+        #expect(parsedMulti.tokens.count == 4)
+        #expect(parsedMulti.totalCompletedMinutes == 160 + 60 + 150)
+        #expect(parsedMulti.tokens[3].startMinute == 15 * 60 + 50 && parsedMulti.tokens[3].endMinute == nil)
+
+        // 6. P1-1 Round-trip: canonical editable format, read-only display format, and legacy "13h-đang làm"
+        let workerId = UUID()
+        let day = WorkDate(year: 2026, month: 12, day: 24)
+        let sessions = [
+            AttendanceSession(workerId: workerId, workDate: day, startMinute: 450, endMinute: 690, state: .completed),
+            AttendanceSession(workerId: workerId, workDate: day, startMinute: 780, endMinute: nil, state: .active)
+        ]
+        let editable = SessionTextParser.formatSessionsForEditing(sessions)
+        #expect(editable == "7h30-11h30\n13h-")
+        let reparsedEditable = SessionTextParser.parse(editable)
+        #expect(reparsedEditable.errors.isEmpty)
+        #expect(reparsedEditable.tokens.count == 2)
+        #expect(reparsedEditable.tokens[0].startMinute == 450 && reparsedEditable.tokens[0].endMinute == 690)
+        #expect(reparsedEditable.tokens[1].startMinute == 780 && reparsedEditable.tokens[1].endMinute == nil)
+
+        let display = SessionTextParser.formatSessions(sessions)
+        #expect(display == "7h30-11h30, 13h – Đang làm")
+        let reparsedDisplay = SessionTextParser.parse(display)
+        #expect(reparsedDisplay.errors.isEmpty)
+        #expect(reparsedDisplay.tokens.count == 2)
+        #expect(reparsedDisplay.tokens[1].startMinute == 780 && reparsedDisplay.tokens[1].endMinute == nil)
+
+        let legacyBuild5 = SessionTextParser.parse("7h30-11h30, 13h-đang làm")
+        #expect(legacyBuild5.errors.isEmpty)
+        #expect(legacyBuild5.tokens.count == 2)
+        #expect(legacyBuild5.tokens[1].startMinute == 780 && legacyBuild5.tokens[1].endMinute == nil)
+    }
 }

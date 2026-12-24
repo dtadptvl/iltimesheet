@@ -729,6 +729,49 @@ struct SyncAndConflictTests {
         #expect(!freshInstall.sessions.contains(where: { $0.id == sB1.id }))
         #expect(freshInstall.equipmentAssignments.map(\.id) == [aA1.id])
         #expect(!freshInstall.equipmentAssignments.contains(where: { $0.id == aB1.id }))
+
+        // Build 6 P1-2: Correct Worker A's active equipment (IL-001 -> IL-020) AND immediately assign freed IL-001 to Worker B!
+        let eq20 = try AttendanceService.findOrCreateEquipment(in: &device1, code: "il-020")
+        #expect(eq20.code == "IL-020")
+        _ = try AttendanceService.upsertStructuredSession(
+            in: &device1,
+            sessionId: sA1.id,
+            workerId: wA.id,
+            workDate: sA1.workDate,
+            startMinute: 360,
+            endMinute: nil,
+            equipmentId: eq20.id,
+            now: makeVNDate(2026, 12, 21, 6, 45)
+        )
+        let sB2 = try AttendanceService.startRealTimeSession(
+            in: &device1,
+            workerId: wB.id,
+            equipmentId: eq1.id,
+            startTime: makeVNDate(2026, 12, 21, 6, 46),
+            now: makeVNDate(2026, 12, 21, 6, 50)
+        )
+        let aB2 = device1.equipmentAssignments.first { $0.sessionId == sB2.id }!
+
+        let editOutcome = try await engine.synchronize(db: &device1, deviceId: "live-dev-1")
+        #expect(editOutcome.conflictsDetected == 0)
+        #expect(device1.conflicts.isEmpty)
+        #expect(device1.pendingMutations.isEmpty)
+
+        // Fresh-install recovery after active equipment correction & immediate reuse of old code
+        var freshAfterEdit = DatabaseSnapshot()
+        _ = try await engine.synchronize(db: &freshAfterEdit, deviceId: "live-fresh-after-edit")
+        #expect(freshAfterEdit.sessions.filter { !$0.isDeleted }.count == 2)
+        let recoveredSA1 = freshAfterEdit.sessions.first { $0.id == sA1.id }!
+        let recoveredSB2 = freshAfterEdit.sessions.first { $0.id == sB2.id }!
+        #expect(recoveredSA1.state == .active && recoveredSA1.equipmentId == eq20.id)
+        #expect(recoveredSB2.state == .active && recoveredSB2.equipmentId == eq1.id)
+
+        let activeRecoveredAssignments = freshAfterEdit.equipmentAssignments.filter { $0.deletedAt == nil }
+        #expect(activeRecoveredAssignments.count == 2)
+        #expect(activeRecoveredAssignments.first { $0.id == aA1.id }?.equipmentId == eq20.id)
+        #expect(activeRecoveredAssignments.first { $0.id == aA1.id }?.returnedAt == nil)
+        #expect(activeRecoveredAssignments.first { $0.id == aB2.id }?.equipmentId == eq1.id)
+        #expect(activeRecoveredAssignments.first { $0.id == aB2.id }?.returnedAt == nil)
     }
 
     @Test("Lost HTTP response after server commit & retry produces ZERO duplicate records")
