@@ -319,6 +319,24 @@ public struct SyncRunOutcome: Sendable, Equatable {
     public let remainingSyncablePendingCount: Int
     public let unresolvedConflictCount: Int
 
+    public init(
+        pushedApplied: Int,
+        pushedDuplicates: Int,
+        conflictsDetected: Int,
+        pulledChanges: Int,
+        latestSeq: Int64,
+        remainingSyncablePendingCount: Int,
+        unresolvedConflictCount: Int
+    ) {
+        self.pushedApplied = pushedApplied
+        self.pushedDuplicates = pushedDuplicates
+        self.conflictsDetected = conflictsDetected
+        self.pulledChanges = pulledChanges
+        self.latestSeq = latestSeq
+        self.remainingSyncablePendingCount = remainingSyncablePendingCount
+        self.unresolvedConflictCount = unresolvedConflictCount
+    }
+
     public var hasRemainingPendingMutations: Bool {
         remainingSyncablePendingCount > 0
     }
