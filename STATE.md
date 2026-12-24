@@ -3,7 +3,7 @@
 Last updated: 2026-12-24 (Asia/Ho_Chi_Minh)
 
 ## 1. Current Implementation Status
-- **Phase**: M12 — IL Timesheet V2 Shift-First Workflow & Complete UI/UX Redesign (**v2.0.0 Build 8**) — **COMPLETED, VISUALLY VERIFIED ON LOCAL SIMULATOR, BUILT LOCALLY WITH XCODE 26.3 & READY FOR TELEGRAM DELIVERY**.
+- **Phase**: M12 — IL Timesheet V2 Shift-First Workflow & Complete UI/UX Redesign (**v2.0.0 Build 8**) — **COMPLETED, VISUALLY VERIFIED ON LOCAL SIMULATOR, BUILT LOCALLY WITH XCODE 26.3 & DELIVERED VIA TELEGRAM**.
 - **Completed & Verified in M12**:
   - **Design System (`ui-ux-pro-max` Workflow)**:
     - Executed `ui-ux-pro-max` CLI (`--design-system --density 7 --variance 3 --motion 2 --tokens dtcg --persist`, `--domain color`, `--domain ux`, `--stack swiftui`), persisted `design-system/il-timesheet/MASTER.md` and `design-system/il-timesheet/tokens.json`.
@@ -21,7 +21,7 @@ Last updated: 2026-12-24 (Asia/Ho_Chi_Minh)
 ## 2. Repositories, Commits & Build Provenance
 - **Application & Backend Repo (`dtadptvl/iltimesheet`, `main`)**:
   - Previous Build 7 commit: `4f0d9699beea897b734d202b1189062e8af81b36` (`STATE.md` commit `85b3b37283250ec596364d1a394dbeedc71b0f5e`)
-  - V2 (`2.0.0`, Build 8) implementation commit: *(pushed in M12 release commit)*
+  - V2 (`2.0.0`, Build 8) implementation commit: `ce3691949cb0705140d59ef6be67be22f84eeb5e`
 - **Local Xcode 26.3 v2.0.0 (Build 8) Unsigned ARM64 IPA**:
   - Local path: `dist/ILTimesheet-unsigned.ipa`
   - Toolchain: `Xcode 26.3 (17C529)`, `iphoneos26.2` SDK, persistent incremental `build/DerivedData` (`scripts/build_unsigned_ipa.sh`)
@@ -31,6 +31,7 @@ Last updated: 2026-12-24 (Asia/Ho_Chi_Minh)
   - Architecture: `Mach-O 64-bit executable arm64` (non-fat) | Signing: unsigned (`code object is not signed at all`)
   - File size: `1,955,310 bytes` (`1.86 MiB`)
   - SHA-256: `7bc71cebcbe2ef27d71e949d102fb8ec9908e7a79c781e7a6a049d0f996777d3`
+- **Telegram Delivery**: **SUCCESS** (`ok: true`, `message_id: 88`, `file_name: ILTimesheet-unsigned.ipa`, `file_size: 1955310`).
 - **Production Backend (`https://il.esma.eu.org`)**: Verified healthy (`{"ok":true,"db":"ok","service":"il-timesheet","version":"1.0.0","schemaVersion":2}`); zero backend redeployment or production data modification required.
 - **MiniPC Infrastructure Repo (`dtadptvl/minipc`, `main`)**: Unchanged at `30ef8398f5bd4a4734336428aeb93ee09d21b519`.
 
