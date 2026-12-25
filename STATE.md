@@ -3,44 +3,48 @@
 Last updated: 2026-12-25 (Asia/Ho_Chi_Minh)
 
 ## 1. Current Implementation Status
-- **Phase**: M20 — IL Timesheet **v2.2.1 — Build 16**: Compact UX Refinement (`D026`, under Fast Iteration `D023`) — **COMPLETED, PROPORTIONALLY VERIFIED, PACKAGED LOCALLY WITH XCODE 26.3 & DELIVERED VIA TELEGRAM**.
-- **Completed & Verified in M20 (v2.2.1 — Build 16)**:
-  - **Daily Worker Card Layout ([AttendanceTabView.swift](App/ILTimesheet/Views/AttendanceTabView.swift))**:
-    - Dedicated full-width wrapping row for worker full name and birth year (`fixedSize(horizontal: false, vertical: true)` — never truncated to fit badges or actions).
-    - Status badges (`Đang làm` / `Hoàn tất` / `Chưa chốt giờ`, `Thiếu mã máy`, `Đã xóa`) and Site positioned neatly beneath the identity row.
-    - Compact Stop, Plus, and Pencil action buttons aligned alongside daily totals (`Tổng` + daily wage) in the card footer.
-  - **Local Save/Discard in Attendance Details ([AttendanceSheets.swift](App/ILTimesheet/Views/AttendanceSheets.swift), [AppStore.swift](App/ILTimesheet/State/AppStore.swift))**:
-    - Removed global `Hủy` and `Xong` buttons from `EditDayAttendanceSheet` (`Chi tiết chấm công`), replacing them with a plain non-saving `Đóng` dismiss button.
-    - Removed `Thêm vào danh sách`; expanded `Thêm phiên mới` and `Nhập nhanh` (renamed from `Nhập nhanh dạng văn bản (nâng cao)`) each replace their collapse chevron with local **X** (discard unsaved input & collapse) and **Checkmark** (validate & save immediately via transactional `AppStore.commitTransaction`, refreshing session list, totals, payroll, and sync state immediately while preserving previously saved edits and preventing partial persistence on local disk errors).
-  - **Direct Returning-Worker Popup ([AttendanceSheets.swift](App/ILTimesheet/Views/AttendanceSheets.swift), [AttendanceTabView.swift](App/ILTimesheet/Views/AttendanceTabView.swift))**:
-    - Added compact `QuickAddWorkerSessionSheet` (`Thêm phiên mới`, `.presentationDetents([.medium, .large])`) opened directly when tapping `+` on a daily worker card, preselecting that worker & date and showing only `Giờ vào`, `Giờ ra`, `Mã máy`, `Site`, plus top-bar `X` (cancel) and `✓` (save immediately).
-  - **Two-Column Time Picker ([DesignSystem.swift](App/ILTimesheet/DesignSystem/DesignSystem.swift))**:
-    - Replaced nested Hour → Minute menus in `DSTimeMinuteDropdown` and `DSEndTimeDropdown` with `DSTwoColumnTimePickerSheet` — simultaneously visible, independently selectable native wheel columns (`00–23` hours + `00, 05, ..., 55` minutes) with 1-tap `Đang làm`, `Hiện tại`, `Gợi ý`, and `Phút lẻ` exact-minute toggle, applied consistently across check-in, checkout, adding/editing sessions, and bulk time overrides while preserving exact existing timestamps verbatim.
+- **Phase**: M21 — IL Timesheet **v2.2.2 — Build 17**: Quick-Text Safety & Equipment Uniqueness (`D027`, under Fast Iteration `D023`) — **COMPLETED, PROPORTIONALLY VERIFIED, BACKEND DEPLOYED, PRODUCTION RECONCILED, PACKAGED LOCALLY WITH XCODE 26.3 & DELIVERED VIA TELEGRAM**.
+- **Completed & Verified in M21 (v2.2.2 — Build 17)**:
+  - **Stale Quick-Text Overwrite Protection ([AttendanceService.swift](Packages/ILTimesheetCore/Sources/ILTimesheetCore/Engines/AttendanceService.swift), [AppStore.swift](App/ILTimesheet/State/AppStore.swift), [AttendanceSheets.swift](App/ILTimesheet/Views/AttendanceSheets.swift))**:
+    - Added optional `expectedBaselineRevisions: [UUID: Int]?` to `AttendanceService.saveDaySessionsFromText` and `AppStore.saveDaySessionsFromTextResult` so stale saves throw a clear Vietnamese `DomainError.invalidInput` before mutating local state or pending sync mutations.
+    - `EditDayAttendanceSheet` snapshots the day's `(sessionId -> revision)` map when `Nhập nhanh` opens (`prepareQuickTextDefaults()`), refuses to wipe unsaved text when other edits or background sync arrive, shows a clear Vietnamese warning/error banner with a one-tap `"Tải lại giờ mới nhất"` button, and prevents silently overwriting or deleting newly synchronized sessions.
+  - **End-to-End Equipment-Code Uniqueness ([db.mjs](backend/server/src/db.mjs), [sync.mjs](backend/server/src/sync.mjs), [AttendanceService.swift](Packages/ILTimesheetCore/Sources/ILTimesheetCore/Engines/AttendanceService.swift), [SelfHostedSyncEngine.swift](Packages/ILTimesheetCore/Sources/ILTimesheetCore/Sync/SelfHostedSyncEngine.swift), [AppStore.swift](App/ILTimesheet/State/AppStore.swift))**:
+    - Normalized equipment codes by trimming whitespace and uppercasing (`IL43` == `il43` == ` IL43 `; leading zeros preserved, e.g., `IL04`).
+    - Enforced server-side SQLite database uniqueness via `CREATE UNIQUE INDEX IF NOT EXISTS idx_equipment_unique_canonical_code ON equipment(UPPER(TRIM(normalized_code)))` plus canonical normalization & `business_rule_cross_record` conflict detection in `sync.mjs`.
+    - Enforced client-side uniqueness across `findOrCreateEquipment`, `restoreEquipment`, `SelfHostedSyncEngine.mergeSyncResults` (auto-remapping offline/concurrent duplicate creations — including creations matching a soft-deleted canonical server record — to the authoritative server UUID and refreshing dependent child mutations), and `SelfHostedSyncEngine.reconcileCanonicalEquipment` (startup + post-sync dedup).
+    - Preserved Day-First workflow, two-column wheel time picker, local X/Checkmark controls, rounding rules, payroll rules, and non-blocking equipment attendance-time reuse between workers.
+  - **Live Production Audit & Safe Reconciliation (`minipc-il-timesheet`, `https://il.esma.eu.org`)**:
+    - Audited all 23 production equipment rows: confirmed **1 exact canonical duplicate** (`IL43` existed under two active UUIDs: 1 primary UUID with 7 sessions / 7 assignments including 1 active session + 1 open custody, and 1 duplicate UUID with only 1 soft-deleted Dec 24 session and 1 soft-deleted returned assignment, 0 active custody).
+    - Verified pre-reconciliation encrypted R2 backup (`runId: 20261225T075005Z`, `hourly/il-timesheet-20261225T075005Z.tar.gz.enc`, SHA-256 `2bd6275850dc3eb8315aaf33af595f69d91cf2a9414140dc2ae32bb932a63253`).
+    - Atomically remapped the 1 soft-deleted session and 1 soft-deleted assignment from the duplicate `IL43` UUID to the canonical `IL43` UUID, appended `change_log` entries (including a soft-delete tombstone for incremental-pulling paired devices), removed the duplicate equipment row, deployed updated `db.mjs` + `sync.mjs` (`idx_equipment_unique_canonical_code` active), verified `PRAGMA integrity_check = ok`, `PRAGMA foreign_key_check = []`, `equipment_count = 22`, `https://il.esma.eu.org/health/ready` OK, and captured a post-reconciliation encrypted R2 backup (`runId: 20261225T075116Z`, SHA-256 `40c86a4c6d6ff252db521d7333b5aa0763a7cec6ad55f6c550a3627ad9fdc2a2`).
+    - Left 2 ambiguous soft-deleted numeric legacy codes (`116` vs `IL116`, `51` vs `IL51`; both soft-deleted with 0 session/assignment references) untouched and reported separately without guessing.
 
 ## 2. Repositories, Commits & Release Provenance
 - **Application & Backend Repo (`dtadptvl/iltimesheet`, `main`)**:
-  - Previous delivered release (`v2.2.0`, Build `15`): `9850d9f2c64f5b312615a553e04ed0c6b1500ab0` (provenance `cecc5eff283fc4071517318d87bcaa819f50d20d`)
-  - **Current delivered release (`v2.2.1`, Build `16`) implementation commit**: `a60e9ab8d4ec6b206022d3be52d10dbf78ca44b3`
-- **Local Xcode 26.3 v2.2.1 (Build 16) Unsigned ARM64 IPA**:
+  - Previous delivered release (`v2.2.1`, Build `16`): `a60e9ab8d4ec6b206022d3be52d10dbf78ca44b3` (provenance `9f804ea00837b57b45ac689548138b62570806c9`)
+  - **Current delivered release (`v2.2.2`, Build `17`) implementation commit**: `e3f4d981a447ba30297ec80e6471ff8b405a0709`
+- **Local Xcode 26.3 v2.2.2 (Build 17) Unsigned ARM64 IPA**:
   - Local path: `dist/ILTimesheet-unsigned.ipa`
   - Toolchain: `Xcode 26.3 (17C529)`, `iphoneos26.2` SDK, persistent incremental `build/DerivedData` (`scripts/build_unsigned_ipa.sh --release patch`)
   - App name: `IL Timesheet` | Bundle ID: `com.dtadptvl.iltimesheet`
-  - Version / Build: **`2.2.1`** / **`16`** (`MinimumOSVersion = 17.0`)
+  - Version / Build: **`2.2.2`** / **`17`** (`MinimumOSVersion = 17.0`)
   - Default API URL: `https://il.esma.eu.org`
   - Architecture: `Mach-O 64-bit executable arm64` (non-fat) | Signing: unsigned (`code object is not signed at all`)
-  - File size: `2,225,897 bytes` (`2.12 MiB`)
-  - SHA-256: `cc4fcfbfb2b252d81a77d4c843a4310228015ac7b67a5e73b2abc4d0981b23ff`
+  - File size: `2,253,680 bytes` (`2.15 MiB`)
+  - SHA-256: `bbd431e89e1c646b441ecfd915d03ed4a452cdbc1749f129aaf957319389a271`
 - **Telegram Delivery**:
-  - **v2.2.1 — Build 16 Unsigned IPA (`sendDocument`)**: **SUCCESS** (`ok: true`, `message_id: 98`, `file_name: ILTimesheet-unsigned.ipa`, `file_size: 2225897`).
+  - **v2.2.2 — Build 17 Unsigned IPA (`sendDocument`)**: **SUCCESS** (`ok: true`, `message_id: 99`, `file_name: ILTimesheet-unsigned.ipa`, `file_size: 2253680`).
 - **Production Backend (`https://il.esma.eu.org`)**:
-  - Unmodified and healthy on schema v3 (zero backend changes, zero redeployment, zero production data edits).
+  - Deployed & healthy (`minipc-il-timesheet`, `{"ok":true,"db":"ok","service":"il-timesheet","version":"1.0.0","schemaVersion":3}`), enforcing `idx_equipment_unique_canonical_code` on `equipment(UPPER(TRIM(normalized_code)))`.
 - **MiniPC Infrastructure Repo (`dtadptvl/minipc`, `main`)**: Unchanged at `30ef8398f5bd4a4734336428aeb93ee09d21b519`.
 
 ## 3. Actual Verification Results (Proportional — D023)
-- Focused Swift Core tests (`swift test --filter "dayFirstRoundingPayrollAndImmediateEquipmentReuse|localPersistenceFailureRollsBackCleanly|emptyAndSingleCompletedIntervalDrafts"`): **3/3 tests PASS** (`0.053s`).
-- Local Xcode 26.3 Release ARM64 IPA build (`scripts/build_unsigned_ipa.sh --release patch`): **BUILD SUCCEEDED** (`CFBundleShortVersionString = 2.2.1`, `CFBundleVersion = 16`, `Info.plist` & `Config/Default.xcconfig` parity PASS, `arm64`, unsigned, SHA-256 verified).
-- Intentionally skipped per Permanent Fast-Iteration Policy (`D023`): XCUITest, Simulator recordings/screenshots, untouched backend `npm test` / E2E suites, and GitHub Actions waits.
+- Focused Swift Core tests (`swift test --filter "staleQuickTextSaveProtection|equipmentCanonicalUniquenessAndRestoration|offlineAndConcurrentDuplicateEquipmentConvergesCleanly|offlineCreationMatchingSoftDeletedServerEquipmentRestoresCanonicalUUID|dayFirstRoundingPayrollAndImmediateEquipmentReuse"`): **5/5 tests PASS** (`0.082s`).
+- Targeted Backend SQLite integration tests (`cd backend/server && npm test`): **9/9 tests PASS** (`0.810s`), including canonical case/whitespace uniqueness, leading-zero preservation (`IL04`), soft-delete restoration, and raw SQLite `UNIQUE` index enforcement.
+- Live Production checks: `PRAGMA integrity_check = ok`, `PRAGMA foreign_key_check = []`, `remaining_canonical_dups = []`, `https://il.esma.eu.org/health/ready` HTTP 200 OK, pre/post encrypted R2 backups verified.
+- Local Xcode 26.3 Release ARM64 IPA build (`scripts/build_unsigned_ipa.sh --release patch`): **BUILD SUCCEEDED** (`CFBundleShortVersionString = 2.2.2`, `CFBundleVersion = 17`, `Info.plist` & `Config/Default.xcconfig` parity PASS, `arm64`, unsigned, SHA-256 verified).
+- Intentionally skipped per Permanent Fast-Iteration Policy (`D023`): XCUITest, Simulator recordings/screenshots, full E2E suites, and GitHub Actions waits.
 
 ## 4. Remaining Owner-Only Physical-Device Checks
-- Sign and install **IL Timesheet v2.2.1 (Build 16)** (`ILTimesheet-unsigned.ipa`) over the existing paired installation on **iPhone 16 Pro Max (iOS 27.0)** without reinstalling or re-pairing, confirming existing paired credentials and production data remain intact and Settings displays `v2.2.1 (Build 16)`.
-- Verify directly on iPhone: full-width worker card names without truncation, local X/Checkmark immediate save/discard for `Thêm phiên mới` and `Nhập nhanh` in `Chi tiết chấm công`, direct compact `+` popup for returning workers, and simultaneous two-column wheel time picker across all time selectors.
+- Sign and install **IL Timesheet v2.2.2 (Build 17)** (`ILTimesheet-unsigned.ipa`) over the existing paired installation on **iPhone 16 Pro Max (iOS 27.0)** without reinstalling or re-pairing, confirming existing paired credentials and production data remain intact and Settings displays `v2.2.2 (Build 17)`.
+- Verify directly on iPhone: only one `IL43` appears in equipment lists/pickers after launch & sync; creating `il43` or ` IL43 ` reuses existing `IL43` without duplicating; and `Nhập nhanh` preserves unsaved text and warns rather than overwriting if attendance changes concurrently.

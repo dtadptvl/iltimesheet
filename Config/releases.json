@@ -145,6 +145,15 @@
       "gitCommit": "a60e9ab8d4ec6b206022d3be52d10dbf78ca44b3",
       "ipaSha256": "cc4fcfbfb2b252d81a77d4c843a4310228015ac7b67a5e73b2abc4d0981b23ff",
       "notes": "v2.2.1 Build 16: Compact UX refinement (D026) — full-width worker card identity row, local X/Checkmark immediate transactional saves for Thêm phiên mới & Nhập nhanh, direct returning-worker + popup, and simultaneous two-column wheel time picker; Telegram message_id=98"
+    },
+    {
+      "marketingVersion": "2.2.2",
+      "buildNumber": 17,
+      "releaseType": "patch",
+      "date": "2026-12-25",
+      "gitCommit": "e3f4d981a447ba30297ec80e6471ff8b405a0709",
+      "ipaSha256": "bbd431e89e1c646b441ecfd915d03ed4a452cdbc1749f129aaf957319389a271",
+      "notes": "Quick-text stale overwrite revision guard, end-to-end client+server canonical equipment uniqueness & offline/concurrent auto-remap, production IL43 duplicate reconciliation; Telegram message_id 99"
     }
   ]
 }
