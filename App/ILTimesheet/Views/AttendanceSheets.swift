@@ -581,6 +581,7 @@ struct ShiftCheckInSheet: View {
                     maxMinute: 23 * 60 + 55,
                     blockedIntervals: selectedWorkerBlockedIntervals,
                     quickCurrentMinute: isToday ? nowMinute : nil,
+                    quickSuggestedMinute: isToday ? AttendanceService.suggestedRoundedStartMinute(forWorker: selectedWorkerId, on: selectedDate, in: store.db, now: Date()) : nil,
                     isCurrentTimeLive: isToday && useCurrentTimeForStart,
                     onSelectCurrentTime: {
                         useCurrentTimeForStart = true
@@ -838,6 +839,7 @@ struct ShiftCheckOutSheet: View {
                             minMinute: min(startMinute + 1, 23 * 60 + 55),
                             maxMinute: 23 * 60 + 55,
                             quickCurrentMinute: isToday ? nowMinute : nil,
+                            quickSuggestedMinute: isToday ? min(MinuteFormatter.suggestedRoundedEndMinute(from: Date()), 23 * 60 + 55) : nil,
                             isCurrentTimeLive: isToday && useCurrentTime,
                             onSelectCurrentTime: {
                                 useCurrentTime = true
@@ -1586,7 +1588,406 @@ struct BulkShiftCheckOutSheet: View {
     }
 }
 
-// MARK: - 5. Edit Day Attendance Sheet (Unified Hủy / Xong Draft Model, Pure Chronological Daily List)
+// MARK: - 5. Compact Returning-Worker Add Session Popup (`Thêm phiên mới` from Daily Card `+`)
+
+struct QuickAddWorkerSessionSheet: View {
+    @EnvironmentObject private var store: AppStore
+    @Environment(\.dismiss) private var dismiss
+
+    let worker: Worker
+    let workDate: WorkDate
+    var defaultSiteId: UUID? = nil
+
+    @State private var startMinute: Int = 7 * 60 + 30
+    @State private var useCurrentTimeForStart = false
+    @State private var endMinute: Int? = nil
+    @State private var selectedEquipmentId: UUID? = nil
+    @State private var newEquipmentCode = ""
+    @State private var selectedSiteId: UUID? = nil
+    @State private var transferAlertInfo: (equipmentId: UUID, code: String, holder: String)? = nil
+    @State private var localErrorMessage: String? = nil
+
+    private var isToday: Bool { workDate == .today() }
+    private var nowMinute: Int { MinuteFormatter.minuteOfDay(from: Date()) }
+    private var maxAuthorizedEndMinute: Int {
+        min(MinuteFormatter.suggestedRoundedEndMinute(from: Date()), 23 * 60 + 59)
+    }
+    private var isActiveEntry: Bool { endMinute == nil }
+
+    private var sameDaySessions: [AttendanceSession] {
+        store.db.sessions.filter { !$0.isDeleted && $0.workerId == worker.id && $0.workDate == workDate }
+    }
+
+    private var blockedIntervals: [DSBlockedTimeInterval] {
+        DSBlockedTimeInterval.from(sessions: sameDaySessions)
+    }
+
+    private var hasExistingActiveToday: Bool {
+        store.db.sessions.contains {
+            !$0.isDeleted && $0.workerId == worker.id && $0.state == .active &&
+            !ShiftEngine.isStalePreviousDayActive($0, schedules: store.db.shiftSchedules)
+        }
+    }
+
+    private func canBeActive(at startMin: Int) -> Bool {
+        !hasExistingActiveToday && DSTimeMenuCatalog.nextBlockedStart(after: startMin, blocked: blockedIntervals) == nil
+    }
+
+    private var liveAvailability: (available: [Equipment], occupied: [(equipment: Equipment, holder: Worker, session: AttendanceSession, assignment: EquipmentAssignment?)]) {
+        AttendanceService.equipmentAvailability(in: store.db)
+    }
+
+    private var equipmentChoices: [Equipment] {
+        if isActiveEntry {
+            return liveAvailability.available
+        }
+        return VietnameseSearch.searchEquipment(query: "", in: store.db.equipment)
+    }
+
+    private var validationError: String? {
+        let effStart = (isToday && useCurrentTimeForStart) ? nowMinute : startMinute
+        if isToday && effStart > nowMinute {
+            return "Giờ vào không được lớn hơn giờ hiện tại (\(MinuteFormatter.formatClockColon(nowMinute)))."
+        }
+        if let end = endMinute {
+            if end <= effStart {
+                return "Giờ ra phải sau giờ vào."
+            }
+            if isToday && end > maxAuthorizedEndMinute {
+                return "Giờ ra tối đa hiện tại là \(MinuteFormatter.formatClockColon(maxAuthorizedEndMinute))."
+            }
+            for b in blockedIntervals where effStart < b.endMinute && end > b.startMinute {
+                return "Trùng giờ với phiên \(MinuteFormatter.formatClockColon(b.startMinute))–\(MinuteFormatter.formatClockColon(b.endMinute))."
+            }
+        } else {
+            if selectedEquipmentId == nil {
+                return "Vui lòng chọn mã máy."
+            }
+            if hasExistingActiveToday {
+                return "Nhân công đang có phiên chạy. Hãy chọn giờ ra cụ thể."
+            }
+            for b in blockedIntervals where effStart < b.endMinute {
+                return "Giờ vào trùng phiên \(MinuteFormatter.formatClockColon(b.startMinute))–\(MinuteFormatter.formatClockColon(b.endMinute))."
+            }
+        }
+        return nil
+    }
+
+    private var canSave: Bool {
+        validationError == nil && (!isActiveEntry || selectedEquipmentId != nil)
+    }
+
+    private func suggestedConcreteEnd(forStart startMin: Int) -> Int? {
+        let nextBlocked = DSTimeMenuCatalog.nextBlockedStart(after: startMin, blocked: blockedIntervals)
+        let rawUpper = min(nextBlocked ?? (23 * 60 + 55), isToday ? maxAuthorizedEndMinute : (23 * 60 + 55))
+        guard rawUpper > startMin else { return nil }
+        let candidate: Int
+        if let nextB = nextBlocked, nextB == rawUpper, rawUpper - startMin >= 30 {
+            candidate = min(((rawUpper - 10) / 5) * 5, startMin + 240)
+        } else if rawUpper - startMin >= 5 {
+            candidate = min((rawUpper / 5) * 5, startMin + 240)
+        } else {
+            candidate = rawUpper
+        }
+        return (candidate > startMin && candidate <= rawUpper) ? candidate : rawUpper
+    }
+
+    private func applyDefaults() {
+        let now = Date()
+        let suggested = AttendanceService.suggestedRoundedStartMinute(
+            forWorker: worker.id,
+            on: workDate,
+            in: store.db,
+            now: now
+        )
+        startMinute = suggested
+        useCurrentTimeForStart = false
+        if isToday && canBeActive(at: suggested) {
+            endMinute = nil
+        } else {
+            endMinute = suggestedConcreteEnd(forStart: suggested)
+        }
+        if selectedSiteId == nil {
+            selectedSiteId = defaultSiteId ?? sameDaySessions.last?.siteId ?? store.ensureDefaultSiteId()
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: DSSpacing.md) {
+                    // Compact worker & date context
+                    HStack {
+                        Text(worker.displayNameWithBirthYear)
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(DSColor.inkPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer()
+                        Text(workDate.displayDDMMYYYY)
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(DSColor.inkSecondary)
+                    }
+                    .padding(.horizontal, 4)
+
+                    if let err = localErrorMessage ?? validationError {
+                        DSBanner(icon: "exclamationmark.triangle.fill", title: err, tone: localErrorMessage != nil ? .destructive : .warning)
+                    }
+
+                    // Giờ vào + Giờ ra (two-column pickers)
+                    DSCard(padding: DSSpacing.md) {
+                        VStack(spacing: DSSpacing.sm) {
+                            DSTimeMinuteDropdown(
+                                title: "Giờ vào",
+                                minute: $startMinute,
+                                minMinute: 0,
+                                maxMinute: 23 * 60 + 55,
+                                blockedIntervals: blockedIntervals,
+                                quickCurrentMinute: isToday ? nowMinute : nil,
+                                quickSuggestedMinute: isToday ? AttendanceService.suggestedRoundedStartMinute(forWorker: worker.id, on: workDate, in: store.db, now: Date()) : nil,
+                                isCurrentTimeLive: isToday && useCurrentTimeForStart,
+                                onSelectCurrentTime: {
+                                    useCurrentTimeForStart = true
+                                    localErrorMessage = nil
+                                },
+                                onUserChanged: {
+                                    useCurrentTimeForStart = false
+                                    localErrorMessage = nil
+                                    let activeOK = canBeActive(at: startMinute)
+                                    let nextB = DSTimeMenuCatalog.nextBlockedStart(after: startMinute, blocked: blockedIntervals)
+                                    if let curEnd = endMinute {
+                                        let exceedsNext = nextB.map { curEnd > $0 } ?? false
+                                        if curEnd <= startMinute || exceedsNext {
+                                            endMinute = (isToday && activeOK) ? nil : suggestedConcreteEnd(forStart: startMinute)
+                                        }
+                                    } else if !activeOK {
+                                        endMinute = suggestedConcreteEnd(forStart: startMinute)
+                                    }
+                                }
+                            )
+
+                            Divider()
+
+                            DSEndTimeDropdown(
+                                title: "Giờ ra",
+                                endMinute: $endMinute,
+                                startMinute: (isToday && useCurrentTimeForStart) ? nowMinute : startMinute,
+                                maxMinute: 23 * 60 + 55,
+                                blockedIntervals: blockedIntervals,
+                                allowActiveOption: canBeActive(at: (isToday && useCurrentTimeForStart) ? nowMinute : startMinute),
+                                quickCurrentMinute: isToday ? nowMinute : nil,
+                                onUserChanged: {
+                                    localErrorMessage = nil
+                                    if endMinute != nil && useCurrentTimeForStart {
+                                        useCurrentTimeForStart = false
+                                    }
+                                }
+                            )
+                        }
+                    }
+
+                    // Mã máy + Site
+                    DSCard(padding: DSSpacing.md) {
+                        VStack(spacing: DSSpacing.sm) {
+                            HStack(spacing: DSSpacing.sm) {
+                                TextField("Thêm mã máy mới (VD: IL20)", text: $newEquipmentCode)
+                                    .textInputAutocapitalization(.characters)
+                                    .autocorrectionDisabled()
+                                    .padding(9)
+                                    .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 9))
+                                    .onChange(of: newEquipmentCode) { _, newValue in
+                                        let upper = Equipment.uppercaseInput(newValue)
+                                        if upper != newValue { newEquipmentCode = upper }
+                                    }
+                                Button("Thêm") {
+                                    if let eq = store.findOrCreateEquipment(code: newEquipmentCode) {
+                                        selectedEquipmentId = eq.id
+                                        newEquipmentCode = ""
+                                        localErrorMessage = nil
+                                    }
+                                }
+                                .buttonStyle(DSActionButtonStyle(variant: .compactPrimary))
+                                .disabled(newEquipmentCode.trimmingCharacters(in: .whitespaces).isEmpty)
+                            }
+
+                            HStack {
+                                Label(isActiveEntry ? "Mã máy" : "Mã máy", systemImage: "camera.fill")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(DSColor.inkPrimary)
+                                Spacer()
+                                Picker("Mã máy", selection: $selectedEquipmentId) {
+                                    Text(isActiveEntry ? "— Chọn máy —" : "Không chọn").tag(UUID?.none)
+                                    ForEach(equipmentChoices) { eq in
+                                        Text(eq.code).tag(UUID?.some(eq.id))
+                                    }
+                                }
+                                .labelsHidden()
+                                .onChange(of: selectedEquipmentId) { _, _ in localErrorMessage = nil }
+                            }
+
+                            if isActiveEntry && !liveAvailability.occupied.isEmpty {
+                                DisclosureGroup("Máy đang bận (\(liveAvailability.occupied.count))") {
+                                    VStack(spacing: 6) {
+                                        ForEach(liveAvailability.occupied, id: \.equipment.id) { item in
+                                            HStack {
+                                                Label(item.equipment.code, systemImage: "camera.fill")
+                                                    .font(.caption.weight(.bold))
+                                                    .foregroundStyle(DSColor.inkSecondary)
+                                                Spacer()
+                                                Text(item.holder.fullName)
+                                                    .font(.caption)
+                                                    .foregroundStyle(DSColor.inkMuted)
+                                                Button("Chuyển") {
+                                                    transferAlertInfo = (item.equipment.id, item.equipment.code, item.holder.displayNameWithBirthYear)
+                                                }
+                                                .font(.caption2.weight(.semibold))
+                                                .foregroundStyle(DSColor.warning)
+                                            }
+                                        }
+                                    }
+                                    .padding(.top, 4)
+                                }
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(DSColor.inkSecondary)
+                            }
+
+                            Divider()
+
+                            HStack {
+                                Label("Site", systemImage: "building.2")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(DSColor.inkPrimary)
+                                Spacer()
+                                Picker("Site", selection: $selectedSiteId) {
+                                    Text("Không chọn").tag(UUID?.none)
+                                    ForEach(VietnameseSearch.searchSites(query: "", in: store.db.sites)) { site in
+                                        Text(site.name).tag(UUID?.some(site.id))
+                                    }
+                                }
+                                .labelsHidden()
+                            }
+                        }
+                    }
+                }
+                .padding(DSSpacing.lg)
+            }
+            .background(DSColor.canvas)
+            .navigationTitle("Thêm phiên mới")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .accessibilityLabel("Hủy")
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button {
+                        save()
+                    } label: {
+                        Image(systemName: "checkmark")
+                            .font(.subheadline.weight(.bold))
+                    }
+                    .disabled(!canSave)
+                    .accessibilityLabel("Lưu phiên mới")
+                }
+            }
+            .onAppear {
+                applyDefaults()
+            }
+            .alert("Chuyển máy đang sử dụng?", isPresented: Binding(
+                get: { transferAlertInfo != nil },
+                set: { if !$0 { transferAlertInfo = nil } }
+            )) {
+                Button("Chuyển máy & vào ca") {
+                    if let info = transferAlertInfo {
+                        transferAlertInfo = nil
+                        performTransfer(equipmentId: info.equipmentId)
+                    }
+                }
+                Button("Hủy", role: .cancel) { transferAlertInfo = nil }
+            } message: {
+                if let info = transferAlertInfo {
+                    Text("Mã máy \(info.code) đang được \(info.holder) sử dụng. Chuyển máy sẽ gỡ mã máy khỏi phiên đang chạy của \(info.holder) và giao cho \(worker.displayNameWithBirthYear).")
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func save() {
+        localErrorMessage = nil
+        if let concreteEnd = endMinute {
+            let effStart = (isToday && useCurrentTimeForStart) ? MinuteFormatter.minuteOfDay(from: Date()) : startMinute
+            switch store.upsertStructuredSessionResult(
+                sessionId: nil,
+                workerId: worker.id,
+                workDate: workDate,
+                startMinute: effStart,
+                endMinute: concreteEnd,
+                crossesMidnight: false,
+                shift: nil,
+                updateShift: false,
+                equipmentId: selectedEquipmentId,
+                siteId: selectedSiteId,
+                requireEquipmentForNewActive: true,
+                allowEquipmentTimeOverlap: true
+            ) {
+            case .success:
+                DSHaptics.success()
+                dismiss()
+            case .failure(let error):
+                localErrorMessage = error.localizedDescription
+            }
+        } else {
+            let startDate: Date? = (isToday && useCurrentTimeForStart)
+                ? nil
+                : workDate.toStartOfDayDate().addingTimeInterval(TimeInterval(startMinute * 60))
+            switch store.startSessionResult(
+                workerId: worker.id,
+                equipmentId: selectedEquipmentId,
+                siteId: selectedSiteId,
+                shift: nil,
+                startTime: startDate,
+                allowEquipmentTimeOverlap: true
+            ) {
+            case .success:
+                DSHaptics.success()
+                dismiss()
+            case .failure(let error):
+                if case let DomainError.equipmentOccupied(code, holder) = error, let eqId = selectedEquipmentId {
+                    transferAlertInfo = (eqId, code, holder)
+                    return
+                }
+                localErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func performTransfer(equipmentId: UUID) {
+        localErrorMessage = nil
+        let startDate: Date? = (isToday && useCurrentTimeForStart)
+            ? nil
+            : workDate.toStartOfDayDate().addingTimeInterval(TimeInterval(startMinute * 60))
+        switch store.transferActiveEquipmentResult(
+            equipmentId: equipmentId,
+            toWorkerId: worker.id,
+            siteId: selectedSiteId,
+            shift: nil,
+            startTime: startDate
+        ) {
+        case .success:
+            DSHaptics.success()
+            dismiss()
+        case .failure(let error):
+            localErrorMessage = error.localizedDescription
+        }
+    }
+}
+
+// MARK: - 6. Edit Day Attendance Sheet (Local Immediate Save/Discard per Section — No Global Hủy/Xong)
 
 struct EditDayAttendanceSheet: View {
     @EnvironmentObject private var store: AppStore
@@ -1595,27 +1996,25 @@ struct EditDayAttendanceSheet: View {
     let worker: Worker
     let workDate: WorkDate
 
-    @State private var draftSessions: [AttendanceSession] = []
-    @State private var initialSessions: [AttendanceSession] = []
-    @State private var baselineRevisions: [UUID: Int] = [:]
-    @State private var didLoadInitialDraft = false
-
-    @State private var quickText = ""
-    @State private var quickTextDirty = false
-    @State private var isSyncingQuickText = false
-    @State private var selectedEquipmentId: UUID? = nil
-    @State private var selectedSiteId: UUID? = nil
-    @State private var showAdvancedQuickText = false
-
     @State private var editingSession: AttendanceSession? = nil
-    @State private var showStructuredAdd = false
+
+    // Local collapsible "Thêm phiên mới" state (X discards & collapses; Checkmark validates & saves immediately)
+    @State private var showAddSession = false
     @State private var structStartMinute: Int = 7 * 60 + 30
     @State private var structEndMinute: Int? = nil
     @State private var structEquipmentId: UUID? = nil
     @State private var structNewEquipmentCode = ""
     @State private var structSiteId: UUID? = nil
+    @State private var addErrorMessage: String? = nil
 
-    @State private var localErrorMessage: String? = nil
+    // Local collapsible "Nhập nhanh" state (X discards & collapses; Checkmark validates & saves immediately)
+    @State private var showQuickText = false
+    @State private var quickText = ""
+    @State private var quickEquipmentId: UUID? = nil
+    @State private var quickSiteId: UUID? = nil
+    @State private var quickTextErrorMessage: String? = nil
+
+    @State private var generalErrorMessage: String? = nil
 
     private var isToday: Bool { workDate == .today() }
     private var nowMinute: Int { MinuteFormatter.minuteOfDay(from: Date()) }
@@ -1624,25 +2023,25 @@ struct EditDayAttendanceSheet: View {
     }
     private var structIsActive: Bool { structEndMinute == nil }
 
-    private var draftSummary: DailyAttendanceSummary {
+    private var summary: DailyAttendanceSummary {
         PayrollEngine.dailySummary(
             workerId: worker.id,
             date: workDate,
-            sessions: draftSessions,
+            sessions: store.db.sessions,
             rules: store.db.payrollRules
         )
     }
 
-    private var orderedDraftSessions: [AttendanceSession] {
-        draftSummary.sessions.sorted { ($0.startMinute ?? Int.max) < ($1.startMinute ?? Int.max) }
+    private var orderedSessions: [AttendanceSession] {
+        summary.sessions.sorted { ($0.startMinute ?? Int.max) < ($1.startMinute ?? Int.max) }
     }
 
-    private var draftBlockedIntervals: [DSBlockedTimeInterval] {
-        DSBlockedTimeInterval.from(sessions: draftSessions)
+    private var blockedIntervals: [DSBlockedTimeInterval] {
+        DSBlockedTimeInterval.from(sessions: orderedSessions)
     }
 
-    private var distinctEquipmentIds: Set<UUID?> { Set(draftSummary.sessions.map(\.equipmentId)) }
-    private var distinctSiteIds: Set<UUID?> { Set(draftSummary.sessions.map(\.siteId)) }
+    private var distinctEquipmentIds: Set<UUID?> { Set(orderedSessions.map(\.equipmentId)) }
+    private var distinctSiteIds: Set<UUID?> { Set(orderedSessions.map(\.siteId)) }
     private var hasHeterogeneousMetadata: Bool {
         distinctEquipmentIds.count > 1 || distinctSiteIds.count > 1
     }
@@ -1655,38 +2054,18 @@ struct EditDayAttendanceSheet: View {
 
     private var workerDayAuditEvents: [AuditEvent] {
         let prefix = "\(worker.id.uuidString)|\(workDate.isoString)"
-        let sessionIds = Set(initialSessions.map { $0.id.uuidString })
+        let sessionIds = Set(orderedSessions.map { $0.id.uuidString })
         return store.db.auditLog
             .filter { $0.entityId == prefix || sessionIds.contains($0.entityId) }
             .sorted { $0.timestamp > $1.timestamp }
     }
 
-    private var hasUnsavedChanges: Bool {
-        if quickTextDirty { return true }
-        guard draftSessions.count == initialSessions.count else { return true }
-        let lhs = draftSessions.sorted { $0.id.uuidString < $1.id.uuidString }
-        let rhs = initialSessions.sorted { $0.id.uuidString < $1.id.uuidString }
-        for (a, b) in zip(lhs, rhs) {
-            if a.id != b.id ||
-                a.startMinute != b.startMinute ||
-                a.endMinute != b.endMinute ||
-                a.state != b.state ||
-                a.shift != b.shift ||
-                a.equipmentId != b.equipmentId ||
-                a.siteId != b.siteId ||
-                a.notes != b.notes {
-                return true
-            }
-        }
-        return false
-    }
-
-    private var hasExistingActiveInDraft: Bool {
-        draftSessions.contains(where: { !$0.isDeleted && $0.state == .active })
+    private var hasExistingActiveSession: Bool {
+        orderedSessions.contains(where: { !$0.isDeleted && $0.state == .active })
     }
 
     private func canNewSessionBeActive(at startMinute: Int) -> Bool {
-        !hasExistingActiveInDraft && DSTimeMenuCatalog.nextBlockedStart(after: startMinute, blocked: draftBlockedIntervals) == nil
+        !hasExistingActiveSession && DSTimeMenuCatalog.nextBlockedStart(after: startMinute, blocked: blockedIntervals) == nil
     }
 
     private var structAddValidationError: String? {
@@ -1700,32 +2079,27 @@ struct EditDayAttendanceSheet: View {
             if isToday && end > maxAuthorizedEndMinute {
                 return "Giờ ra tối đa hiện tại là \(MinuteFormatter.formatClockColon(maxAuthorizedEndMinute))."
             }
-            for b in draftBlockedIntervals {
-                if structStartMinute < b.endMinute && end > b.startMinute {
-                    return "Khoảng giờ bị trùng với phiên \(MinuteFormatter.formatClockColon(b.startMinute))–\(MinuteFormatter.formatClockColon(b.endMinute))."
-                }
+            for b in blockedIntervals where structStartMinute < b.endMinute && end > b.startMinute {
+                return "Khoảng giờ bị trùng với phiên \(MinuteFormatter.formatClockColon(b.startMinute))–\(MinuteFormatter.formatClockColon(b.endMinute))."
             }
         } else {
             if structEquipmentId == nil {
                 return "Vui lòng chọn mã máy cho phiên đang làm."
             }
-            if hasExistingActiveInDraft {
-                return "Nhân công đã có phiên đang làm trong danh sách. Hãy chọn giờ ra cụ thể."
+            if hasExistingActiveSession {
+                return "Nhân công đã có phiên đang làm. Hãy chọn giờ ra cụ thể."
             }
-            for b in draftBlockedIntervals {
-                if structStartMinute < b.endMinute {
-                    return "Giờ vào đang trùng với phiên \(MinuteFormatter.formatClockColon(b.startMinute))–\(MinuteFormatter.formatClockColon(b.endMinute))."
-                }
+            for b in blockedIntervals where structStartMinute < b.endMinute {
+                return "Giờ vào đang trùng với phiên \(MinuteFormatter.formatClockColon(b.startMinute))–\(MinuteFormatter.formatClockColon(b.endMinute))."
             }
         }
         return nil
     }
 
     private func suggestedConcreteEndMinute(forStart startMinute: Int) -> Int? {
-        let nextBlocked = DSTimeMenuCatalog.nextBlockedStart(after: startMinute, blocked: draftBlockedIntervals)
+        let nextBlocked = DSTimeMenuCatalog.nextBlockedStart(after: startMinute, blocked: blockedIntervals)
         let rawUpper = min(nextBlocked ?? (23 * 60 + 55), isToday ? maxAuthorizedEndMinute : (23 * 60 + 55))
         guard rawUpper > startMinute else { return nil }
-
         let candidate: Int
         if let nextB = nextBlocked, nextB == rawUpper, rawUpper - startMinute >= 30 {
             candidate = min(((rawUpper - 10) / 5) * 5, startMinute + 240)
@@ -1734,56 +2108,42 @@ struct EditDayAttendanceSheet: View {
         } else {
             candidate = rawUpper
         }
-        if candidate > startMinute && candidate <= rawUpper {
-            return candidate
-        }
-        return rawUpper > startMinute ? rawUpper : nil
+        return (candidate > startMinute && candidate <= rawUpper) ? candidate : rawUpper
     }
 
-    private func suggestedStartMinuteFromDraft() -> Int {
-        let blocked = draftBlockedIntervals
+    private func suggestedStartMinute() -> Int {
+        let blocked = blockedIntervals
         let maxStart = isToday ? nowMinute : (23 * 60 + 50)
 
         func hasUsableRoom(startingAt minute: Int) -> Bool {
             guard minute >= 0 && minute <= maxStart else { return false }
             guard DSTimeMenuCatalog.isStartAvailable(minute, blocked: blocked) else { return false }
-            if canNewSessionBeActive(at: minute) {
-                return true
-            }
+            if canNewSessionBeActive(at: minute) { return true }
             let nextB = DSTimeMenuCatalog.nextBlockedStart(after: minute, blocked: blocked) ?? (23 * 60 + 55)
             let upper = min(nextB, isToday ? maxAuthorizedEndMinute : (23 * 60 + 55))
             return upper > minute
         }
 
-        if !hasExistingActiveInDraft && isToday {
+        if !hasExistingActiveSession && isToday {
             let roundedNow = MinuteFormatter.suggestedRoundedStartMinute(fromMinute: nowMinute)
-            if hasUsableRoom(startingAt: roundedNow) {
-                return roundedNow
-            }
+            if hasUsableRoom(startingAt: roundedNow) { return roundedNow }
         }
 
-        let completedEnds = draftSessions
+        let completedEnds = orderedSessions
             .filter { !$0.isDeleted && $0.state != .active }
             .compactMap(\.endMinute)
             .sorted()
 
         for endMin in completedEnds.reversed() {
             let nextFive = ((endMin / 5) + 1) * 5
-            if hasUsableRoom(startingAt: nextFive) {
-                return nextFive
-            }
+            if hasUsableRoom(startingAt: nextFive) { return nextFive }
             let nextOne = endMin + 1
-            if hasUsableRoom(startingAt: nextOne) {
-                return nextOne
-            }
+            if hasUsableRoom(startingAt: nextOne) { return nextOne }
         }
 
         for anchor in [7 * 60 + 30, 13 * 60, 18 * 60] {
-            if hasUsableRoom(startingAt: anchor) {
-                return anchor
-            }
+            if hasUsableRoom(startingAt: anchor) { return anchor }
         }
-
         for step in stride(from: 7 * 60, through: 23 * 60 + 50, by: 5) {
             if hasUsableRoom(startingAt: step) { return step }
         }
@@ -1793,36 +2153,47 @@ struct EditDayAttendanceSheet: View {
         return 7 * 60 + 30
     }
 
-    private func applySuggestedStructuredDefaults() {
-        let suggestedStart = suggestedStartMinuteFromDraft()
-        structStartMinute = suggestedStart
-        if isToday && canNewSessionBeActive(at: suggestedStart) {
+    private func prepareAddSessionDefaults() {
+        let suggested = suggestedStartMinute()
+        structStartMinute = suggested
+        if isToday && canNewSessionBeActive(at: suggested) {
             structEndMinute = nil
         } else {
-            structEndMinute = suggestedConcreteEndMinute(forStart: suggestedStart)
+            structEndMinute = suggestedConcreteEndMinute(forStart: suggested)
         }
+        structEquipmentId = (distinctEquipmentIds.count == 1 ? distinctEquipmentIds.first ?? nil : nil)
+        structSiteId = (distinctSiteIds.count == 1 ? distinctSiteIds.first ?? nil : nil) ?? store.ensureDefaultSiteId()
+        structNewEquipmentCode = ""
+        addErrorMessage = nil
+    }
+
+    private func prepareQuickTextDefaults() {
+        quickText = SessionTextParser.formatSessionsForEditing(orderedSessions)
+        quickEquipmentId = distinctEquipmentIds.count == 1 ? (distinctEquipmentIds.first ?? nil) : nil
+        quickSiteId = (distinctSiteIds.count == 1 ? (distinctSiteIds.first ?? nil) : nil) ?? store.ensureDefaultSiteId()
+        quickTextErrorMessage = nil
     }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: DSSpacing.lg) {
-                    if let err = localErrorMessage {
+                    if let err = generalErrorMessage {
                         DSBanner(icon: "exclamationmark.triangle.fill", title: err, tone: .destructive)
                     }
 
-                    // Daily Total Summary Card
+                    // Live Daily Total Summary Card
                     DSCard {
                         VStack(alignment: .leading, spacing: DSSpacing.sm) {
+                            Text(worker.displayNameWithBirthYear)
+                                .font(.headline)
+                                .foregroundStyle(DSColor.inkPrimary)
+                                .fixedSize(horizontal: false, vertical: true)
+
                             HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(worker.displayNameWithBirthYear)
-                                        .font(.headline)
-                                        .foregroundStyle(DSColor.inkPrimary)
-                                    Text("\(workDate.weekdayVietnamese), \(workDate.displayDDMMYYYY)")
-                                        .font(.caption)
-                                        .foregroundStyle(DSColor.inkSecondary)
-                                }
+                                Text("\(workDate.weekdayVietnamese), \(workDate.displayDDMMYYYY)")
+                                    .font(.caption)
+                                    .foregroundStyle(DSColor.inkSecondary)
                                 Spacer()
                                 statusPill
                             }
@@ -1830,13 +2201,13 @@ struct EditDayAttendanceSheet: View {
                             HStack(spacing: DSSpacing.sm) {
                                 DSMetricTile(
                                     title: "Tổng giờ ngày",
-                                    value: MinuteFormatter.formatDurationShortVietnamese(draftSummary.totalCompletedMinutes),
-                                    subtitle: draftSummary.totalCompletedMinutes >= 480 ? "Mức ≥8h (30.000đ/h)" : "Mức <8h (25.000đ/h)",
+                                    value: MinuteFormatter.formatDurationShortVietnamese(summary.totalCompletedMinutes),
+                                    subtitle: summary.totalCompletedMinutes >= 480 ? "Mức ≥8h (30.000đ/h)" : "Mức <8h (25.000đ/h)",
                                     tone: .completed
                                 )
                                 DSMetricTile(
                                     title: "Tiền công ngày",
-                                    value: CurrencyFormatter.formatVND(draftSummary.dailyWageVND),
+                                    value: CurrencyFormatter.formatVND(summary.dailyWageVND),
                                     subtitle: "Làm tròn lên 5.000 đ",
                                     tone: .active
                                 )
@@ -1844,19 +2215,19 @@ struct EditDayAttendanceSheet: View {
                         }
                     }
 
-                    // Chronological Daily Sessions List (NO shift grouping)
-                    DSSectionHeader(title: "Các phiên trong ngày", trailingText: "\(orderedDraftSessions.count) phiên")
+                    // Live Chronological Sessions List
+                    DSSectionHeader(title: "Các phiên trong ngày", trailingText: "\(orderedSessions.count) phiên")
 
-                    if orderedDraftSessions.isEmpty {
+                    if orderedSessions.isEmpty {
                         DSEmptyState(
                             icon: "clock",
                             title: "Chưa có phiên nào",
-                            message: "Thêm phiên mới bên dưới rồi bấm Xong để lưu."
+                            message: "Mở Thêm phiên mới bên dưới để ghi nhận giờ làm."
                         )
                     } else {
                         DSCard(padding: DSSpacing.md) {
                             VStack(spacing: 0) {
-                                ForEach(Array(orderedDraftSessions.enumerated()), id: \.element.id) { idx, session in
+                                ForEach(Array(orderedSessions.enumerated()), id: \.element.id) { idx, session in
                                     if idx > 0 { Divider().padding(.vertical, 4) }
                                     HStack(spacing: DSSpacing.sm) {
                                         VStack(alignment: .leading, spacing: 3) {
@@ -1888,17 +2259,19 @@ struct EditDayAttendanceSheet: View {
                                             accessibilityLabelText: "Sửa phiên",
                                             tone: .editSubtle
                                         ) {
-                                            if reconcileQuickTextIfDirty() {
-                                                editingSession = draftSessions.first(where: { $0.id == session.id }) ?? session
-                                            }
+                                            editingSession = session
                                         }
 
                                         Button(role: .destructive) {
-                                            if reconcileQuickTextIfDirty() {
+                                            generalErrorMessage = nil
+                                            switch store.deleteSessionResult(session.id) {
+                                            case .success:
                                                 DSHaptics.impactLight()
-                                                draftSessions.removeAll { $0.id == session.id }
-                                                syncQuickTextFromDraft()
-                                                localErrorMessage = nil
+                                                if showQuickText {
+                                                    quickText = SessionTextParser.formatSessionsForEditing(orderedSessions)
+                                                }
+                                            case .failure(let error):
+                                                generalErrorMessage = error.localizedDescription
                                             }
                                         } label: {
                                             Image(systemName: "trash")
@@ -1915,32 +2288,64 @@ struct EditDayAttendanceSheet: View {
                         }
                     }
 
-                    // Draft Add Session Card (ONLY Giờ vào, Giờ ra, Mã máy, Site)
+                    // Local Save/Discard "Thêm phiên mới" Card (X = discard & collapse, Checkmark = validate & save immediately)
                     DSCard {
                         VStack(alignment: .leading, spacing: DSSpacing.md) {
-                            Button {
-                                if !showStructuredAdd {
-                                    guard reconcileQuickTextIfDirty() else { return }
-                                    applySuggestedStructuredDefaults()
-                                    localErrorMessage = nil
-                                }
-                                showStructuredAdd.toggle()
-                            } label: {
-                                HStack {
+                            if showAddSession {
+                                HStack(spacing: 8) {
                                     Label("Thêm phiên mới", systemImage: "plus.circle.fill")
                                         .font(.subheadline.weight(.semibold))
                                         .foregroundStyle(DSColor.primaryText)
                                     Spacer()
-                                    Image(systemName: showStructuredAdd ? "chevron.up" : "chevron.down")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(DSColor.inkMuted)
-                                }
-                                .frame(minHeight: 36)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
+                                    Button {
+                                        DSHaptics.impactLight()
+                                        addErrorMessage = nil
+                                        showAddSession = false
+                                    } label: {
+                                        Image(systemName: "xmark")
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(DSColor.inkSecondary)
+                                            .frame(width: 36, height: 36)
+                                            .background(DSColor.surfaceMuted, in: Circle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("Hủy thêm phiên")
 
-                            if showStructuredAdd {
+                                    Button {
+                                        saveNewSessionImmediately()
+                                    } label: {
+                                        Image(systemName: "checkmark")
+                                            .font(.subheadline.weight(.bold))
+                                            .foregroundStyle(Color.white)
+                                            .frame(width: 36, height: 36)
+                                            .background(structAddValidationError == nil ? DSColor.primary : DSColor.inkMuted.opacity(0.4), in: Circle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(structAddValidationError != nil)
+                                    .accessibilityLabel("Lưu phiên mới")
+                                }
+                            } else {
+                                Button {
+                                    DSHaptics.selection()
+                                    prepareAddSessionDefaults()
+                                    showAddSession = true
+                                } label: {
+                                    HStack {
+                                        Label("Thêm phiên mới", systemImage: "plus.circle.fill")
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(DSColor.primaryText)
+                                        Spacer()
+                                        Image(systemName: "chevron.down")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(DSColor.inkMuted)
+                                    }
+                                    .frame(minHeight: 36)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                            }
+
+                            if showAddSession {
                                 Divider()
 
                                 DSTimeMinuteDropdown(
@@ -1948,12 +2353,13 @@ struct EditDayAttendanceSheet: View {
                                     minute: $structStartMinute,
                                     minMinute: 0,
                                     maxMinute: 23 * 60 + 55,
-                                    blockedIntervals: draftBlockedIntervals,
+                                    blockedIntervals: blockedIntervals,
                                     quickCurrentMinute: isToday ? nowMinute : nil,
+                                    quickSuggestedMinute: isToday ? MinuteFormatter.suggestedRoundedStartMinute(fromMinute: nowMinute) : nil,
                                     onUserChanged: {
-                                        localErrorMessage = nil
+                                        addErrorMessage = nil
                                         let canBeActive = canNewSessionBeActive(at: structStartMinute)
-                                        let nextBlocked = DSTimeMenuCatalog.nextBlockedStart(after: structStartMinute, blocked: draftBlockedIntervals)
+                                        let nextBlocked = DSTimeMenuCatalog.nextBlockedStart(after: structStartMinute, blocked: blockedIntervals)
                                         if let curEnd = structEndMinute {
                                             let exceedsNext = nextBlocked.map { curEnd > $0 } ?? false
                                             if curEnd <= structStartMinute || exceedsNext {
@@ -1970,11 +2376,11 @@ struct EditDayAttendanceSheet: View {
                                     endMinute: $structEndMinute,
                                     startMinute: structStartMinute,
                                     maxMinute: 23 * 60 + 55,
-                                    blockedIntervals: draftBlockedIntervals,
+                                    blockedIntervals: blockedIntervals,
                                     allowActiveOption: canNewSessionBeActive(at: structStartMinute),
                                     quickCurrentMinute: isToday ? nowMinute : nil,
                                     onUserChanged: {
-                                        localErrorMessage = nil
+                                        addErrorMessage = nil
                                     }
                                 )
 
@@ -1992,7 +2398,7 @@ struct EditDayAttendanceSheet: View {
                                         if let eq = store.findOrCreateEquipment(code: structNewEquipmentCode) {
                                             structEquipmentId = eq.id
                                             structNewEquipmentCode = ""
-                                            localErrorMessage = nil
+                                            addErrorMessage = nil
                                         }
                                     }
                                     .buttonStyle(DSActionButtonStyle(variant: .compactPrimary))
@@ -2013,7 +2419,7 @@ struct EditDayAttendanceSheet: View {
                                         }
                                     }
                                     .labelsHidden()
-                                    .onChange(of: structEquipmentId) { _, _ in localErrorMessage = nil }
+                                    .onChange(of: structEquipmentId) { _, _ in addErrorMessage = nil }
                                 }
 
                                 HStack {
@@ -2027,26 +2433,80 @@ struct EditDayAttendanceSheet: View {
                                         }
                                     }
                                     .labelsHidden()
-                                    .onChange(of: structSiteId) { _, _ in localErrorMessage = nil }
+                                    .onChange(of: structSiteId) { _, _ in addErrorMessage = nil }
                                 }
 
-                                if let addErr = structAddValidationError {
-                                    DSBanner(icon: "exclamationmark.triangle.fill", title: addErr, tone: .warning)
+                                if let err = addErrorMessage ?? structAddValidationError {
+                                    DSBanner(
+                                        icon: "exclamationmark.triangle.fill",
+                                        title: err,
+                                        tone: addErrorMessage != nil ? .destructive : .warning
+                                    )
                                 }
-
-                                Button("Thêm vào danh sách") {
-                                    appendDraftStructuredSession()
-                                }
-                                .buttonStyle(DSActionButtonStyle(variant: .secondary))
-                                .disabled(structAddValidationError != nil)
                             }
                         }
                     }
 
-                    // Optional Advanced Multi-Line Quick Text Entry (Committed on Xong)
+                    // Local Save/Discard "Nhập nhanh" Card (X = discard & collapse, Checkmark = validate & save immediately)
                     DSCard {
-                        DisclosureGroup("Nhập nhanh dạng văn bản (nâng cao)", isExpanded: $showAdvancedQuickText) {
-                            VStack(alignment: .leading, spacing: DSSpacing.md) {
+                        VStack(alignment: .leading, spacing: DSSpacing.md) {
+                            if showQuickText {
+                                HStack(spacing: 8) {
+                                    Text("Nhập nhanh")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(DSColor.inkPrimary)
+                                    Spacer()
+                                    Button {
+                                        DSHaptics.impactLight()
+                                        quickTextErrorMessage = nil
+                                        showQuickText = false
+                                    } label: {
+                                        Image(systemName: "xmark")
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(DSColor.inkSecondary)
+                                            .frame(width: 36, height: 36)
+                                            .background(DSColor.surfaceMuted, in: Circle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("Hủy nhập nhanh")
+
+                                    Button {
+                                        saveQuickTextImmediately()
+                                    } label: {
+                                        Image(systemName: "checkmark")
+                                            .font(.subheadline.weight(.bold))
+                                            .foregroundStyle(Color.white)
+                                            .frame(width: 36, height: 36)
+                                            .background(quickParsePreview.errors.isEmpty ? DSColor.primary : DSColor.inkMuted.opacity(0.4), in: Circle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(!quickParsePreview.errors.isEmpty)
+                                    .accessibilityLabel("Lưu nhập nhanh")
+                                }
+                            } else {
+                                Button {
+                                    DSHaptics.selection()
+                                    prepareQuickTextDefaults()
+                                    showQuickText = true
+                                } label: {
+                                    HStack {
+                                        Text("Nhập nhanh")
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(DSColor.inkPrimary)
+                                        Spacer()
+                                        Image(systemName: "chevron.down")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(DSColor.inkMuted)
+                                    }
+                                    .frame(minHeight: 36)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                            }
+
+                            if showQuickText {
+                                Divider()
+
                                 TextField(
                                     "Mỗi phiên một dòng, VD:\n7h30-11h30\n13h-",
                                     text: $quickText,
@@ -2058,12 +2518,7 @@ struct EditDayAttendanceSheet: View {
                                 .autocorrectionDisabled()
                                 .padding(10)
                                 .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 10))
-                                .onChange(of: quickText) { _, _ in
-                                    if !isSyncingQuickText {
-                                        quickTextDirty = true
-                                        localErrorMessage = nil
-                                    }
-                                }
+                                .onChange(of: quickText) { _, _ in quickTextErrorMessage = nil }
 
                                 if !quickText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                                     if !quickParsePreview.errors.isEmpty {
@@ -2097,7 +2552,7 @@ struct EditDayAttendanceSheet: View {
                                         Text("Mã máy mặc định")
                                             .font(.caption)
                                         Spacer()
-                                        Picker("Mã máy", selection: $selectedEquipmentId) {
+                                        Picker("Mã máy", selection: $quickEquipmentId) {
                                             Text("Không chọn").tag(UUID?.none)
                                             ForEach(VietnameseSearch.searchEquipment(query: "", in: store.db.equipment)) { eq in
                                                 Text(eq.code).tag(UUID?.some(eq.id))
@@ -2109,7 +2564,7 @@ struct EditDayAttendanceSheet: View {
                                         Text("Site")
                                             .font(.caption)
                                         Spacer()
-                                        Picker("Site", selection: $selectedSiteId) {
+                                        Picker("Site", selection: $quickSiteId) {
                                             Text("Không chọn").tag(UUID?.none)
                                             ForEach(VietnameseSearch.searchSites(query: "", in: store.db.sites)) { site in
                                                 Text(site.name).tag(UUID?.some(site.id))
@@ -2118,11 +2573,12 @@ struct EditDayAttendanceSheet: View {
                                         .labelsHidden()
                                     }
                                 }
+
+                                if let qErr = quickTextErrorMessage {
+                                    DSBanner(icon: "exclamationmark.triangle.fill", title: qErr, tone: .destructive)
+                                }
                             }
-                            .padding(.top, DSSpacing.md)
                         }
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(DSColor.inkPrimary)
                     }
 
                     if !workerDayAuditEvents.isEmpty {
@@ -2153,154 +2609,101 @@ struct EditDayAttendanceSheet: View {
             .navigationTitle("Chi tiết chấm công")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Hủy") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Xong") {
-                        commitAllDrafts()
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Đóng") {
+                        dismiss()
                     }
-                    .fontWeight(.semibold)
                 }
             }
             .sheet(item: $editingSession) { session in
                 EditSingleSessionSheet(
                     worker: worker,
                     session: session,
-                    blockedIntervals: DSBlockedTimeInterval.from(sessions: draftSessions, excludingSessionId: session.id),
-                    onDraftCommit: { updated in
-                        if let idx = draftSessions.firstIndex(where: { $0.id == updated.id }) {
-                            draftSessions[idx] = updated
-                            draftSessions.sort { ($0.startMinute ?? Int.max) < ($1.startMinute ?? Int.max) }
-                            syncQuickTextFromDraft()
-                            localErrorMessage = nil
+                    onSaved: {
+                        if showQuickText {
+                            quickText = SessionTextParser.formatSessionsForEditing(orderedSessions)
                         }
                     }
                 )
                 .environmentObject(store)
             }
-            .onAppear {
-                if !didLoadInitialDraft {
-                    loadInitialDraft()
-                    didLoadInitialDraft = true
-                }
-            }
         }
     }
 
-    private func loadInitialDraft() {
-        let current = store.db.sessions
-            .filter { !$0.isDeleted && $0.workerId == worker.id && $0.workDate == workDate }
-            .sorted { ($0.startMinute ?? Int.max) < ($1.startMinute ?? Int.max) }
-        initialSessions = current
-        draftSessions = current
-        baselineRevisions = Dictionary(uniqueKeysWithValues: current.map { ($0.id, $0.revision) })
-        syncQuickTextFromDraft()
-        if structSiteId == nil {
-            structSiteId = selectedSiteId ?? store.ensureDefaultSiteId()
+    private func saveNewSessionImmediately() {
+        addErrorMessage = nil
+        if let err = structAddValidationError {
+            addErrorMessage = err
+            return
         }
-        applySuggestedStructuredDefaults()
-    }
-
-    private func syncQuickTextFromDraft() {
-        isSyncingQuickText = true
-        quickText = SessionTextParser.formatSessionsForEditing(draftSessions)
-        quickTextDirty = false
-        if distinctEquipmentIds.count == 1, let onlyEq = distinctEquipmentIds.first {
-            selectedEquipmentId = onlyEq
-        } else {
-            selectedEquipmentId = nil
-        }
-        if distinctSiteIds.count == 1, let onlySite = distinctSiteIds.first {
-            selectedSiteId = onlySite
-        } else {
-            selectedSiteId = nil
-        }
-        if structEquipmentId == nil {
-            structEquipmentId = selectedEquipmentId
-        }
-        if structSiteId == nil {
-            structSiteId = selectedSiteId ?? store.ensureDefaultSiteId()
-        }
-        DispatchQueue.main.async {
-            isSyncingQuickText = false
-        }
-    }
-
-    @discardableResult
-    private func reconcileQuickTextIfDirty() -> Bool {
-        guard quickTextDirty else { return true }
-        do {
-            let reconciled = try AttendanceService.applyQuickTextToDraft(
-                text: quickText,
-                existingDraft: draftSessions,
+        let result: Result<Void, Error>
+        if let concreteEnd = structEndMinute {
+            switch store.upsertStructuredSessionResult(
+                sessionId: nil,
                 workerId: worker.id,
                 workDate: workDate,
-                defaultEquipmentId: hasHeterogeneousMetadata ? nil : selectedEquipmentId,
-                defaultSiteId: hasHeterogeneousMetadata ? nil : selectedSiteId,
-                schedules: store.db.shiftSchedules
-            )
-            draftSessions = reconciled
-            syncQuickTextFromDraft()
-            localErrorMessage = nil
-            return true
-        } catch {
-            localErrorMessage = error.localizedDescription
-            return false
+                startMinute: structStartMinute,
+                endMinute: concreteEnd,
+                crossesMidnight: false,
+                shift: nil,
+                updateShift: false,
+                equipmentId: structEquipmentId,
+                siteId: structSiteId,
+                requireEquipmentForNewActive: true,
+                allowEquipmentTimeOverlap: true
+            ) {
+            case .success: result = .success(())
+            case .failure(let err): result = .failure(err)
+            }
+        } else {
+            let startDate = workDate.toStartOfDayDate().addingTimeInterval(TimeInterval(structStartMinute * 60))
+            switch store.startSessionResult(
+                workerId: worker.id,
+                equipmentId: structEquipmentId,
+                siteId: structSiteId,
+                shift: nil,
+                startTime: startDate,
+                allowEquipmentTimeOverlap: true
+            ) {
+            case .success: result = .success(())
+            case .failure(let err): result = .failure(err)
+            }
+        }
+
+        switch result {
+        case .success:
+            DSHaptics.success()
+            showAddSession = false
+            if showQuickText {
+                quickText = SessionTextParser.formatSessionsForEditing(orderedSessions)
+            }
+        case .failure(let error):
+            addErrorMessage = error.localizedDescription
         }
     }
 
-    private func appendDraftStructuredSession() {
-        localErrorMessage = nil
-        if let err = structAddValidationError {
-            localErrorMessage = err
-            return
-        }
-        let newSession = AttendanceSession(
+    private func saveQuickTextImmediately() {
+        quickTextErrorMessage = nil
+        switch store.saveDaySessionsFromTextResult(
             workerId: worker.id,
             workDate: workDate,
-            startMinute: structStartMinute,
-            endMinute: structEndMinute,
-            state: structEndMinute == nil ? .active : .completed,
-            shift: nil,
-            equipmentId: structEquipmentId,
-            siteId: structSiteId,
-            source: .iosApp
-        )
-        draftSessions.append(newSession)
-        draftSessions.sort { ($0.startMinute ?? Int.max) < ($1.startMinute ?? Int.max) }
-        syncQuickTextFromDraft()
-        showStructuredAdd = false
-        DSHaptics.impactLight()
-    }
-
-    private func commitAllDrafts() {
-        localErrorMessage = nil
-        guard reconcileQuickTextIfDirty() else { return }
-
-        if !hasUnsavedChanges {
-            dismiss()
-            return
-        }
-
-        switch store.applyWorkerDayDraftResult(
-            workerId: worker.id,
-            workDate: workDate,
-            draftSessions: draftSessions,
-            baselineRevisions: baselineRevisions,
+            text: quickText,
+            equipmentId: hasHeterogeneousMetadata ? nil : quickEquipmentId,
+            siteId: hasHeterogeneousMetadata ? nil : quickSiteId,
+            allowIncomplete: true,
             allowEquipmentTimeOverlap: true
         ) {
         case .success:
             DSHaptics.success()
-            dismiss()
+            showQuickText = false
         case .failure(let error):
-            localErrorMessage = error.localizedDescription
+            quickTextErrorMessage = error.localizedDescription
         }
     }
 
     @ViewBuilder
     private var statusPill: some View {
-        switch draftSummary.status {
+        switch summary.status {
         case .active: DSStatusPill(text: "Đang làm", icon: "circle.fill", tone: .active)
         case .completed: DSStatusPill(text: "Hoàn tất", icon: "checkmark", tone: .completed)
         case .incomplete: DSStatusPill(text: "Chưa chốt giờ", icon: "exclamationmark.triangle.fill", tone: .warning)

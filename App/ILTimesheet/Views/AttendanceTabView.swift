@@ -213,9 +213,9 @@ struct AttendanceTabView: View {
                     .environmentObject(store)
                 }
                 .sheet(item: $returningCheckInWorker) { worker in
-                    ShiftCheckInSheet(
+                    QuickAddWorkerSessionSheet(
+                        worker: worker,
                         workDate: store.selectedDate,
-                        preselectedWorker: worker,
                         defaultSiteId: selectedSiteId
                     )
                     .environmentObject(store)
@@ -569,58 +569,32 @@ private struct DailyWorkerCard: View {
             padding: 12,
             borderColor: summary.hasActiveSession ? DSColor.success.opacity(0.45) : (summary.hasIncompleteSession ? DSColor.warning.opacity(0.5) : DSColor.border)
         ) {
-            VStack(alignment: .leading, spacing: 8) {
-                // Header: Name · Year + Status + Compact Actions (Stop or Returning +, plus Pencil)
-                HStack(alignment: .center, spacing: 6) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            Text(worker.displayNameWithBirthYear)
-                                .font(.subheadline.weight(.bold))
-                                .foregroundStyle(DSColor.inkPrimary)
-                                .lineLimit(1)
-                            if worker.isDeleted {
-                                DSStatusPill(text: "Đã xóa", tone: .neutral)
-                            }
-                        }
-                        if let site = siteLabel {
-                            Text(site)
-                                .font(.caption2)
-                                .foregroundStyle(DSColor.inkMuted)
-                        }
-                    }
+            VStack(alignment: .leading, spacing: 7) {
+                // Row 1: Dedicated full-width worker name + birth year (NEVER truncated to fit badges or buttons)
+                Text(worker.displayNameWithBirthYear)
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(DSColor.inkPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
 
-                    Spacer(minLength: 4)
-
+                // Row 2: Status pill + Site + secondary warnings below identity
+                HStack(spacing: 6) {
                     statusPill
-
-                    if let active = activeSession {
-                        DSIconButton(
-                            systemName: "stop.fill",
-                            accessibilityLabelText: "Ra ca cho \(worker.fullName)",
-                            tone: .stopDestructive
-                        ) {
-                            onCheckOut(active)
-                        }
-                    } else if !worker.isDeleted {
-                        DSIconButton(
-                            systemName: "plus",
-                            accessibilityLabelText: "Vào lại cho \(worker.fullName)",
-                            tone: .primarySoft
-                        ) {
-                            onAddReturnSession()
-                        }
+                    if worker.isDeleted {
+                        DSStatusPill(text: "Đã xóa", tone: .neutral)
                     }
-
-                    DSIconButton(
-                        systemName: "pencil",
-                        accessibilityLabelText: "Sửa chấm công \(worker.fullName)",
-                        tone: .editSubtle
-                    ) {
-                        onEdit()
+                    if hasMissingEquipment {
+                        DSStatusPill(text: "Thiếu mã máy", icon: "exclamationmark.circle.fill", tone: .warning)
                     }
+                    if let site = siteLabel {
+                        Text(site)
+                            .font(.caption)
+                            .foregroundStyle(DSColor.inkMuted)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
                 }
 
-                // Chronological session lines with per-session equipment code (NO shift labels)
+                // Row 3: Chronological session lines with per-session equipment code
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(orderedSessions) { session in
                         HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -643,22 +617,46 @@ private struct DailyWorkerCard: View {
                     }
                 }
 
-                // Footer: Total Completed Duration + Daily Wage
-                HStack(alignment: .firstTextBaseline, spacing: DSSpacing.sm) {
-                    Text("Tổng: \(MinuteFormatter.formatDurationShortVietnamese(summary.totalCompletedMinutes))")
-                        .font(.footnote.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(DSColor.inkSecondary)
+                // Row 4: Daily totals + compact action buttons (Stop / Plus / Pencil)
+                HStack(alignment: .center, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Tổng: \(MinuteFormatter.formatDurationShortVietnamese(summary.totalCompletedMinutes))")
+                            .font(.footnote.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(DSColor.inkSecondary)
 
-                    if hasMissingEquipment {
-                        DSStatusPill(text: "Thiếu mã máy", icon: "exclamationmark.circle.fill", tone: .warning)
+                        if summary.dailyWageVND > 0 {
+                            Text(CurrencyFormatter.formatVND(summary.dailyWageVND))
+                                .font(.subheadline.bold().monospacedDigit())
+                                .foregroundStyle(DSColor.primaryText)
+                        }
                     }
 
-                    Spacer()
+                    Spacer(minLength: 6)
 
-                    if summary.dailyWageVND > 0 {
-                        Text(CurrencyFormatter.formatVND(summary.dailyWageVND))
-                            .font(.subheadline.bold().monospacedDigit())
-                            .foregroundStyle(DSColor.primaryText)
+                    if let active = activeSession {
+                        DSIconButton(
+                            systemName: "stop.fill",
+                            accessibilityLabelText: "Ra ca cho \(worker.fullName)",
+                            tone: .stopDestructive
+                        ) {
+                            onCheckOut(active)
+                        }
+                    } else if !worker.isDeleted {
+                        DSIconButton(
+                            systemName: "plus",
+                            accessibilityLabelText: "Thêm phiên mới cho \(worker.fullName)",
+                            tone: .primarySoft
+                        ) {
+                            onAddReturnSession()
+                        }
+                    }
+
+                    DSIconButton(
+                        systemName: "pencil",
+                        accessibilityLabelText: "Sửa chấm công \(worker.fullName)",
+                        tone: .editSubtle
+                    ) {
+                        onEdit()
                     }
                 }
             }

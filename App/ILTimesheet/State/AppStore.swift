@@ -123,6 +123,21 @@ final class AppStore: ObservableObject {
         syncCoordinator?.refreshDerivedState()
     }
 
+    /// Applies a domain mutation on a candidate snapshot and commits to live `db` ONLY after
+    /// durable local disk persistence succeeds. On failure, live `db`, payroll, and outbox stay untouched.
+    private func commitTransaction<T>(_ mutate: (inout DatabaseSnapshot) throws -> T) throws -> T {
+        var candidate = db
+        let value = try mutate(&candidate)
+        do {
+            try localStore.save(candidate)
+        } catch {
+            throw DomainError.invalidInput("Không thể lưu dữ liệu vào thiết bị. Dữ liệu cũ vẫn được giữ nguyên. (\(error.localizedDescription))")
+        }
+        db = candidate
+        syncCoordinator?.refreshDerivedState()
+        return value
+    }
+
     func setAppActive(_ active: Bool) {
         isAppActive = active
         if active {
@@ -426,17 +441,18 @@ final class AppStore: ObservableObject {
         allowEquipmentTimeOverlap: Bool = true
     ) -> Result<AttendanceSession, Error> {
         do {
-            let session = try AttendanceService.startRealTimeSession(
-                in: &db,
-                workerId: workerId,
-                equipmentId: equipmentId,
-                siteId: siteId,
-                shift: shift,
-                notes: notes,
-                startTime: startTime,
-                allowEquipmentTimeOverlap: allowEquipmentTimeOverlap
-            )
-            persist()
+            let session = try commitTransaction { candidate in
+                try AttendanceService.startRealTimeSession(
+                    in: &candidate,
+                    workerId: workerId,
+                    equipmentId: equipmentId,
+                    siteId: siteId,
+                    shift: shift,
+                    notes: notes,
+                    startTime: startTime,
+                    allowEquipmentTimeOverlap: allowEquipmentTimeOverlap
+                )
+            }
             scheduleAutoSync()
             let eqCode = equipment(by: equipmentId)?.code ?? ""
             showToast(eqCode.isEmpty ? "Đã chấm công vào" : "Đã vào · máy \(eqCode)")
@@ -456,17 +472,18 @@ final class AppStore: ObservableObject {
         allowEquipmentTimeOverlap: Bool = true
     ) -> Result<AttendanceSession, Error> {
         do {
-            let session = try AttendanceService.transferActiveEquipment(
-                in: &db,
-                equipmentId: equipmentId,
-                toWorkerId: toWorkerId,
-                siteId: siteId,
-                shift: shift,
-                notes: notes,
-                startTime: startTime,
-                allowEquipmentTimeOverlap: allowEquipmentTimeOverlap
-            )
-            persist()
+            let session = try commitTransaction { candidate in
+                try AttendanceService.transferActiveEquipment(
+                    in: &candidate,
+                    equipmentId: equipmentId,
+                    toWorkerId: toWorkerId,
+                    siteId: siteId,
+                    shift: shift,
+                    notes: notes,
+                    startTime: startTime,
+                    allowEquipmentTimeOverlap: allowEquipmentTimeOverlap
+                )
+            }
             scheduleAutoSync()
             let eqCode = equipment(by: equipmentId)?.code ?? ""
             showToast("Đã chuyển máy \(eqCode) & vào ca")
@@ -512,13 +529,14 @@ final class AppStore: ObservableObject {
     ) -> Result<[AttendanceSession], Error> {
         let eqCode = db.sessions.first(where: { $0.id == sessionId }).flatMap { equipment(by: $0.equipmentId)?.code }
         do {
-            let ended = try AttendanceService.endRealTimeSession(
-                in: &db,
-                sessionId: sessionId,
-                endTime: endTime,
-                allowEquipmentTimeOverlap: allowEquipmentTimeOverlap
-            )
-            persist()
+            let ended = try commitTransaction { candidate in
+                try AttendanceService.endRealTimeSession(
+                    in: &candidate,
+                    sessionId: sessionId,
+                    endTime: endTime,
+                    allowEquipmentTimeOverlap: allowEquipmentTimeOverlap
+                )
+            }
             scheduleAutoSync()
             showToast(eqCode.map { "Đã ra ca & trả máy \($0)" } ?? "Đã kết thúc phiên làm việc")
             return .success(ended)
@@ -647,17 +665,18 @@ final class AppStore: ObservableObject {
         allowEquipmentTimeOverlap: Bool = true
     ) -> Result<[AttendanceSession], Error> {
         do {
-            let saved = try AttendanceService.saveDaySessionsFromText(
-                in: &db,
-                workerId: workerId,
-                workDate: workDate,
-                text: text,
-                equipmentId: equipmentId,
-                siteId: siteId,
-                allowIncomplete: allowIncomplete,
-                allowEquipmentTimeOverlap: allowEquipmentTimeOverlap
-            )
-            persist()
+            let saved = try commitTransaction { candidate in
+                try AttendanceService.saveDaySessionsFromText(
+                    in: &candidate,
+                    workerId: workerId,
+                    workDate: workDate,
+                    text: text,
+                    equipmentId: equipmentId,
+                    siteId: siteId,
+                    allowIncomplete: allowIncomplete,
+                    allowEquipmentTimeOverlap: allowEquipmentTimeOverlap
+                )
+            }
             scheduleAutoSync()
             showToast("Đã lưu chấm công")
             return .success(saved)
@@ -708,23 +727,24 @@ final class AppStore: ObservableObject {
         allowEquipmentTimeOverlap: Bool = true
     ) -> Result<[AttendanceSession], Error> {
         do {
-            let saved = try AttendanceService.upsertStructuredSession(
-                in: &db,
-                sessionId: sessionId,
-                workerId: workerId,
-                workDate: workDate,
-                startMinute: startMinute,
-                endMinute: endMinute,
-                crossesMidnight: crossesMidnight,
-                shift: shift,
-                updateShift: updateShift,
-                equipmentId: equipmentId,
-                siteId: siteId,
-                notes: notes,
-                requireEquipmentForNewActive: requireEquipmentForNewActive,
-                allowEquipmentTimeOverlap: allowEquipmentTimeOverlap
-            )
-            persist()
+            let saved = try commitTransaction { candidate in
+                try AttendanceService.upsertStructuredSession(
+                    in: &candidate,
+                    sessionId: sessionId,
+                    workerId: workerId,
+                    workDate: workDate,
+                    startMinute: startMinute,
+                    endMinute: endMinute,
+                    crossesMidnight: crossesMidnight,
+                    shift: shift,
+                    updateShift: updateShift,
+                    equipmentId: equipmentId,
+                    siteId: siteId,
+                    notes: notes,
+                    requireEquipmentForNewActive: requireEquipmentForNewActive,
+                    allowEquipmentTimeOverlap: allowEquipmentTimeOverlap
+                )
+            }
             scheduleAutoSync()
             showToast("Đã lưu phiên làm việc")
             return .success(saved)
@@ -799,13 +819,21 @@ final class AppStore: ObservableObject {
         }
     }
 
-    func deleteSession(_ sessionId: UUID) {
+    func deleteSessionResult(_ sessionId: UUID) -> Result<Void, Error> {
         do {
-            try AttendanceService.deleteSession(in: &db, sessionId: sessionId)
-            persist()
+            try commitTransaction { candidate in
+                try AttendanceService.deleteSession(in: &candidate, sessionId: sessionId)
+            }
             scheduleAutoSync()
             showToast("Đã xóa phiên")
+            return .success(())
         } catch {
+            return .failure(error)
+        }
+    }
+
+    func deleteSession(_ sessionId: UUID) {
+        if case .failure(let error) = deleteSessionResult(sessionId) {
             errorBanner = error.localizedDescription
         }
     }
