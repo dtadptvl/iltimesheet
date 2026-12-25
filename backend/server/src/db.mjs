@@ -4,6 +4,13 @@ import path from 'node:path';
 
 export const SCHEMA_VERSION = 3;
 
+export function normalizeEquipmentCode(raw) {
+  return String(raw ?? '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toUpperCase();
+}
+
 export function openDatabase(dbPath) {
   const dir = path.dirname(dbPath);
   if (dir && dir !== '.' && !fs.existsSync(dir)) {
@@ -264,6 +271,24 @@ function migrate(db) {
 
     CREATE INDEX IF NOT EXISTS idx_shift_schedules_date
       ON shift_schedules(work_date);
+  `);
+
+  // Normalize any legacy non-canonical equipment normalized_code entries before enforcing uniqueness.
+  const eqRows = db.prepare('SELECT id, normalized_code, payload_json FROM equipment').all();
+  const updateNormalized = db.prepare('UPDATE equipment SET normalized_code = ?, payload_json = ? WHERE id = ?');
+  for (const row of eqRows) {
+    const parsed = JSON.parse(row.payload_json);
+    const canonical = normalizeEquipmentCode(parsed.code || row.normalized_code);
+    if (canonical && (row.normalized_code !== canonical || parsed.code !== canonical || parsed.normalizedCode !== canonical)) {
+      parsed.code = canonical;
+      parsed.normalizedCode = canonical;
+      updateNormalized.run(canonical, JSON.stringify(parsed), row.id);
+    }
+  }
+
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_equipment_unique_canonical_code
+      ON equipment(UPPER(TRIM(normalized_code)));
   `);
 
   db.prepare(`INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)`).run(String(SCHEMA_VERSION));

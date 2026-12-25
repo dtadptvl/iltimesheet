@@ -1099,3 +1099,119 @@ test('Build 10: Build 8->10 shiftSchedule backfill, stale previous-day transitio
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Build 17: canonical equipment uniqueness across case/whitespace, leading zeros, soft-delete restoration, and SQLite index', async () => {
+  const dir = makeTempDir();
+  const app = buildApp({ dbPath: path.join(dir, 'test.db') });
+  const { pairingCode } = generatePairingCode(app.db, { label: 'Build17Test', ttlMinutes: 10 });
+  const pair = (await app.inject({ method: 'POST', url: '/api/v1/auth/pair', payload: { pairingCode, deviceName: 'iPhone B17' } })).json();
+  const authHeaders = { authorization: `Bearer ${pair.token}` };
+  try {
+    const t0 = '2026-12-25T02:00:00.000Z';
+    const eq43Id = crypto.randomUUID().toUpperCase();
+    const eq04Id = crypto.randomUUID().toUpperCase();
+    const eq43DupLowerId = crypto.randomUUID().toUpperCase();
+    const eq43DupSpaceId = crypto.randomUUID().toUpperCase();
+
+    // 1. Create " il43 " and " il04 " -> canonicalized to "IL43" and "IL04" (preserving leading zero)
+    const createRes = (await app.inject({
+      method: 'POST',
+      url: '/api/v1/sync/push',
+      headers: authHeaders,
+      payload: {
+        deviceId: pair.deviceId,
+        operations: [
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipment', entityId: eq43Id, baseRevision: 0, payload: { equipment: { id: eq43Id, code: ' il43 ', normalizedCode: 'il43', notes: '', isActive: true, createdAt: t0, updatedAt: t0, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipment', entityId: eq04Id, baseRevision: 0, payload: { equipment: { id: eq04Id, code: ' il04 ', normalizedCode: 'il04', notes: '', isActive: true, createdAt: t0, updatedAt: t0, revision: 1 } } }
+        ]
+      }
+    })).json();
+    assert.ok(createRes.results.every((r) => r.status === 'applied'));
+
+    const stored43 = JSON.parse(app.db.prepare('SELECT payload_json FROM equipment WHERE id = ?').get(eq43Id).payload_json);
+    const stored04 = JSON.parse(app.db.prepare('SELECT payload_json FROM equipment WHERE id = ?').get(eq04Id).payload_json);
+    assert.equal(stored43.code, 'IL43');
+    assert.equal(stored04.code, 'IL04');
+
+    // 2. Concurrent/offline duplicate UUIDs ("il43" and "  IL43  ") MUST be rejected with business_rule_cross_record carrying eq43Id
+    const dupRes = (await app.inject({
+      method: 'POST',
+      url: '/api/v1/sync/push',
+      headers: authHeaders,
+      payload: {
+        deviceId: pair.deviceId,
+        operations: [
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipment', entityId: eq43DupLowerId, baseRevision: 0, payload: { equipment: { id: eq43DupLowerId, code: 'il43', normalizedCode: 'IL43', notes: '', isActive: true, createdAt: t0, updatedAt: t0, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipment', entityId: eq43DupSpaceId, baseRevision: 0, payload: { equipment: { id: eq43DupSpaceId, code: '  IL43  ', normalizedCode: 'IL43', notes: '', isActive: true, createdAt: t0, updatedAt: t0, revision: 1 } } }
+        ]
+      }
+    })).json();
+    for (const r of dupRes.results) {
+      assert.equal(r.status, 'conflict');
+      assert.equal(r.conflictKind, 'business_rule_cross_record');
+      assert.equal(r.conflictingEntityId, eq43Id);
+      assert.equal(r.serverPayload.equipment.id, eq43Id);
+      assert.equal(r.serverPayload.equipment.code, 'IL43');
+    }
+
+    // 3. Soft-delete eq43Id -> new UUID with "IL43" is STILL rejected with eq43Id; restoring eq43Id succeeds!
+    const tDel = '2026-12-25T03:00:00.000Z';
+    const delRes = (await app.inject({
+      method: 'POST',
+      url: '/api/v1/sync/push',
+      headers: authHeaders,
+      payload: {
+        deviceId: pair.deviceId,
+        operations: [
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipment', entityId: eq43Id, baseRevision: 1, payload: { equipment: { id: eq43Id, code: 'IL43', normalizedCode: 'IL43', notes: '', isActive: false, createdAt: t0, updatedAt: tDel, deletedAt: tDel, revision: 2 } } }
+        ]
+      }
+    })).json();
+    assert.equal(delRes.results[0].status, 'applied');
+
+    const dupDeletedId = crypto.randomUUID().toUpperCase();
+    const dupAfterDel = (await app.inject({
+      method: 'POST',
+      url: '/api/v1/sync/push',
+      headers: authHeaders,
+      payload: {
+        deviceId: pair.deviceId,
+        operations: [
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipment', entityId: dupDeletedId, baseRevision: 0, payload: { equipment: { id: dupDeletedId, code: 'il43', normalizedCode: 'IL43', notes: '', isActive: true, createdAt: tDel, updatedAt: tDel, revision: 1 } } }
+        ]
+      }
+    })).json();
+    assert.equal(dupAfterDel.results[0].status, 'conflict');
+    assert.equal(dupAfterDel.results[0].conflictingEntityId, eq43Id);
+    assert.equal(dupAfterDel.results[0].serverPayload.equipment.deletedAt, tDel);
+
+    const tRestore = '2026-12-25T04:00:00.000Z';
+    const restoreRes = (await app.inject({
+      method: 'POST',
+      url: '/api/v1/sync/push',
+      headers: authHeaders,
+      payload: {
+        deviceId: pair.deviceId,
+        operations: [
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipment', entityId: eq43Id, baseRevision: 2, payload: { equipment: { id: eq43Id, code: 'IL43', normalizedCode: 'IL43', notes: '', isActive: true, createdAt: t0, updatedAt: tRestore, deletedAt: null, revision: 3 } } }
+        ]
+      }
+    })).json();
+    assert.equal(restoreRes.results[0].status, 'applied');
+    assert.equal(restoreRes.results[0].serverRevision, 3);
+
+    // 4. Direct SQLite UNIQUE INDEX enforcement rejects raw duplicate inserts
+    assert.throws(() => {
+      app.db.prepare(`
+        INSERT INTO equipment (id, normalized_code, revision, deleted_at, updated_at, payload_json)
+        VALUES (?, ?, 1, NULL, ?, '{}')
+      `).run(crypto.randomUUID().toUpperCase(), ' il43 ', tRestore);
+    }, /UNIQUE constraint failed/);
+
+    assert.equal(app.db.prepare('SELECT COUNT(*) AS c FROM equipment').get().c, 2);
+    assert.deepEqual(app.db.pragma('foreign_key_check'), []);
+  } finally {
+    await app.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

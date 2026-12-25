@@ -2010,6 +2010,8 @@ struct EditDayAttendanceSheet: View {
     // Local collapsible "Nhập nhanh" state (X discards & collapses; Checkmark validates & saves immediately)
     @State private var showQuickText = false
     @State private var quickText = ""
+    @State private var quickTextInitialSnapshot = ""
+    @State private var quickTextBaselineRevisions: [UUID: Int] = [:]
     @State private var quickEquipmentId: UUID? = nil
     @State private var quickSiteId: UUID? = nil
     @State private var quickTextErrorMessage: String? = nil
@@ -2034,6 +2036,18 @@ struct EditDayAttendanceSheet: View {
 
     private var orderedSessions: [AttendanceSession] {
         summary.sessions.sorted { ($0.startMinute ?? Int.max) < ($1.startMinute ?? Int.max) }
+    }
+
+    private var currentDayRevisionMap: [UUID: Int] {
+        Dictionary(uniqueKeysWithValues: orderedSessions.map { ($0.id, $0.revision) })
+    }
+
+    private var hasUnsavedQuickTextEdits: Bool {
+        quickText != quickTextInitialSnapshot
+    }
+
+    private var isQuickTextBaselineStale: Bool {
+        showQuickText && currentDayRevisionMap != quickTextBaselineRevisions
     }
 
     private var blockedIntervals: [DSBlockedTimeInterval] {
@@ -2168,10 +2182,20 @@ struct EditDayAttendanceSheet: View {
     }
 
     private func prepareQuickTextDefaults() {
-        quickText = SessionTextParser.formatSessionsForEditing(orderedSessions)
+        let formatted = SessionTextParser.formatSessionsForEditing(orderedSessions)
+        quickText = formatted
+        quickTextInitialSnapshot = formatted
+        quickTextBaselineRevisions = currentDayRevisionMap
         quickEquipmentId = distinctEquipmentIds.count == 1 ? (distinctEquipmentIds.first ?? nil) : nil
         quickSiteId = (distinctSiteIds.count == 1 ? (distinctSiteIds.first ?? nil) : nil) ?? store.ensureDefaultSiteId()
         quickTextErrorMessage = nil
+    }
+
+    private func syncQuickTextAfterLocalChange() {
+        guard showQuickText else { return }
+        if !hasUnsavedQuickTextEdits {
+            prepareQuickTextDefaults()
+        }
     }
 
     var body: some View {
@@ -2267,9 +2291,7 @@ struct EditDayAttendanceSheet: View {
                                             switch store.deleteSessionResult(session.id) {
                                             case .success:
                                                 DSHaptics.impactLight()
-                                                if showQuickText {
-                                                    quickText = SessionTextParser.formatSessionsForEditing(orderedSessions)
-                                                }
+                                                syncQuickTextAfterLocalChange()
                                             case .failure(let error):
                                                 generalErrorMessage = error.localizedDescription
                                             }
@@ -2574,8 +2596,34 @@ struct EditDayAttendanceSheet: View {
                                     }
                                 }
 
+                                if isQuickTextBaselineStale && quickTextErrorMessage == nil {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        DSBanner(
+                                            icon: "exclamationmark.triangle.fill",
+                                            title: "Chấm công ngày này vừa thay đổi (từ đồng bộ hoặc chỉnh sửa khác). Nội dung bạn đang nhập được giữ lại để tránh ghi đè.",
+                                            tone: .warning
+                                        )
+                                        Button("Tải lại giờ mới nhất") {
+                                            DSHaptics.selection()
+                                            prepareQuickTextDefaults()
+                                        }
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(DSColor.primaryText)
+                                    }
+                                }
+
                                 if let qErr = quickTextErrorMessage {
-                                    DSBanner(icon: "exclamationmark.triangle.fill", title: qErr, tone: .destructive)
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        DSBanner(icon: "exclamationmark.triangle.fill", title: qErr, tone: .destructive)
+                                        if isQuickTextBaselineStale {
+                                            Button("Tải lại giờ mới nhất") {
+                                                DSHaptics.selection()
+                                                prepareQuickTextDefaults()
+                                            }
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(DSColor.primaryText)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -2620,9 +2668,7 @@ struct EditDayAttendanceSheet: View {
                     worker: worker,
                     session: session,
                     onSaved: {
-                        if showQuickText {
-                            quickText = SessionTextParser.formatSessionsForEditing(orderedSessions)
-                        }
+                        syncQuickTextAfterLocalChange()
                     }
                 )
                 .environmentObject(store)
@@ -2674,9 +2720,7 @@ struct EditDayAttendanceSheet: View {
         case .success:
             DSHaptics.success()
             showAddSession = false
-            if showQuickText {
-                quickText = SessionTextParser.formatSessionsForEditing(orderedSessions)
-            }
+            syncQuickTextAfterLocalChange()
         case .failure(let error):
             addErrorMessage = error.localizedDescription
         }
@@ -2691,10 +2735,13 @@ struct EditDayAttendanceSheet: View {
             equipmentId: hasHeterogeneousMetadata ? nil : quickEquipmentId,
             siteId: hasHeterogeneousMetadata ? nil : quickSiteId,
             allowIncomplete: true,
-            allowEquipmentTimeOverlap: true
+            allowEquipmentTimeOverlap: true,
+            expectedBaselineRevisions: quickTextBaselineRevisions
         ) {
         case .success:
             DSHaptics.success()
+            quickTextBaselineRevisions = currentDayRevisionMap
+            quickTextInitialSnapshot = quickText
             showQuickText = false
         case .failure(let error):
             quickTextErrorMessage = error.localizedDescription

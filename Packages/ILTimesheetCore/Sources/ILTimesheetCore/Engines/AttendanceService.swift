@@ -276,15 +276,23 @@ public enum AttendanceService {
         guard !normalized.isEmpty else {
             throw DomainError.invalidInput("Mã máy không được để trống.")
         }
-        if let idx = db.equipment.firstIndex(where: { !$0.isDeleted && $0.normalizedCode == normalized }) {
+        if let idx = db.equipment.firstIndex(where: {
+            !$0.isDeleted && (Equipment.normalize($0.code) == normalized || Equipment.normalize($0.normalizedCode) == normalized)
+        }) {
+            db.equipment[idx].code = normalized
+            db.equipment[idx].normalizedCode = normalized
             db.equipment[idx].lastUsedAt = now
             db.equipment[idx].isActive = true
             return db.equipment[idx]
         }
         // Restore previously soft-deleted canonical code instead of creating a duplicate UUID!
-        if let deletedIdx = db.equipment.firstIndex(where: { $0.isDeleted && $0.normalizedCode == normalized }) {
+        if let deletedIdx = db.equipment.firstIndex(where: {
+            $0.isDeleted && (Equipment.normalize($0.code) == normalized || Equipment.normalize($0.normalizedCode) == normalized)
+        }) {
             let before = db.equipment[deletedIdx]
             var restored = before
+            restored.code = normalized
+            restored.normalizedCode = normalized
             restored.deletedAt = nil
             restored.isActive = true
             restored.lastUsedAt = now
@@ -382,7 +390,16 @@ public enum AttendanceService {
             throw DomainError.equipmentNotFound(equipmentId)
         }
         let before = db.equipment[idx]
+        let canonical = Equipment.normalize(before.code)
+        if db.equipment.contains(where: {
+            $0.id != equipmentId && !$0.isDeleted
+                && (Equipment.normalize($0.code) == canonical || Equipment.normalize($0.normalizedCode) == canonical)
+        }) {
+            throw DomainError.invalidInput("Mã máy \(canonical) đã tồn tại trong danh sách đang hoạt động.")
+        }
         var updated = before
+        updated.code = canonical
+        updated.normalizedCode = canonical
         updated.deletedAt = nil
         updated.isActive = true
         updated.updatedAt = now
@@ -1683,6 +1700,7 @@ public enum AttendanceService {
         allowIncomplete: Bool = false,
         treatStartOnlyAsActive: Bool? = nil,
         allowEquipmentTimeOverlap: Bool = true,
+        expectedBaselineRevisions: [UUID: Int]? = nil,
         now: Date = Date(),
         source: RecordSource = .iosApp
     ) throws -> [AttendanceSession] {
@@ -1704,6 +1722,15 @@ public enum AttendanceService {
                 return (lhs.endMinute ?? Int.max) < (rhs.endMinute ?? Int.max)
             }
         let previousIds = Set(previousSessions.map(\.id))
+
+        if let expectedBaseline = expectedBaselineRevisions {
+            let currentRevisions = Dictionary(uniqueKeysWithValues: previousSessions.map { ($0.id, $0.revision) })
+            if currentRevisions != expectedBaseline {
+                throw DomainError.invalidInput(
+                    "Dữ liệu chấm công ngày \(workDate.displayDDMM) đã thay đổi sau khi mở Nhập nhanh (do đồng bộ hoặc chỉnh sửa khác). Nội dung bạn đang nhập vẫn được giữ lại — vui lòng kiểm tra hoặc tải lại giờ mới nhất trước khi lưu."
+                )
+            }
+        }
 
         // Deliberately entered start-only sessions for today's active work (or explicitly marked "đang làm",
         // or matching an already-active session) represent a currently working (.active) session;

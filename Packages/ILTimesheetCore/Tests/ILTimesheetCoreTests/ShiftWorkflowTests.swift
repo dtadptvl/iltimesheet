@@ -1456,6 +1456,96 @@ struct ShiftWorkflowTests {
         #expect(daily.dailyWageVND == 240_000)
     }
 
+    @Test("v2.2.2 Build 17: Stale quick-text save is rejected without overwriting concurrent or newly synced sessions")
+    func staleQuickTextSaveProtection() throws {
+        var db = DatabaseSnapshot()
+        let dec24 = WorkDate(year: 2026, month: 12, day: 24)
+        let now = makeVNDate(2026, 12, 25, 10, 0)
+        let worker = try AttendanceService.createWorker(in: &db, fullName: "Nguyễn Thị An", birthYear: 1991, now: now).worker
+        let eq14 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL14", now: now)
+        let site = try AttendanceService.findOrCreateSite(in: &db, name: "Trịnh Xá", now: now)
+
+        let s1 = try AttendanceService.upsertStructuredSession(
+            in: &db, workerId: worker.id, workDate: dec24,
+            startMinute: 7 * 60 + 30, endMinute: 11 * 60 + 30,
+            equipmentId: eq14.id, siteId: site.id, now: now
+        )[0]
+
+        // Capture baseline revision map when Nhập nhanh opens
+        let baseline: [UUID: Int] = [s1.id: s1.revision]
+
+        // 1. Unchanged baseline -> normal save succeeds!
+        let saved = try AttendanceService.saveDaySessionsFromText(
+            in: &db, workerId: worker.id, workDate: dec24,
+            text: "7h30-11h45",
+            equipmentId: eq14.id, siteId: site.id,
+            expectedBaselineRevisions: baseline, now: now
+        )
+        #expect(saved.count == 1 && saved[0].id == s1.id && saved[0].endMinute == 11 * 60 + 45)
+        let newBaseline: [UUID: Int] = [saved[0].id: saved[0].revision]
+
+        // 2. Simulate newly synchronized afternoon session arriving while Nhập nhanh is open
+        let s2Synced = try AttendanceService.upsertStructuredSession(
+            in: &db, workerId: worker.id, workDate: dec24,
+            startMinute: 13 * 60, endMinute: 17 * 60,
+            equipmentId: eq14.id, siteId: site.id, now: now
+        )[0]
+        let pendingCountBeforeStaleAttempt = db.pendingMutations.count
+
+        // Stale save carrying old baseline MUST throw and MUST NOT delete s2Synced or mutate s1
+        do {
+            _ = try AttendanceService.saveDaySessionsFromText(
+                in: &db, workerId: worker.id, workDate: dec24,
+                text: "7h30-11h30",
+                equipmentId: eq14.id, siteId: site.id,
+                expectedBaselineRevisions: newBaseline, now: now
+            )
+            Issue.record("Expected stale quick-text save to throw DomainError.invalidInput")
+        } catch let err as DomainError {
+            if case .invalidInput(let msg) = err {
+                #expect(msg.contains("đã thay đổi"))
+            } else {
+                Issue.record("Unexpected DomainError: \(err)")
+            }
+        }
+
+        let liveDaySessions = db.sessions.filter { !$0.isDeleted && $0.workerId == worker.id && $0.workDate == dec24 }
+        let keptSynced = liveDaySessions.first(where: { $0.id == s2Synced.id })
+        let keptFirst = liveDaySessions.first(where: { $0.id == s1.id })
+        #expect(liveDaySessions.count == 2)
+        #expect(keptSynced?.startMinute == 13 * 60)
+        #expect(keptSynced?.endMinute == 17 * 60)
+        #expect(keptFirst?.endMinute == 11 * 60 + 45)
+        #expect(db.pendingMutations.count == pendingCountBeforeStaleAttempt)
+    }
+
+    @Test("v2.2.2 Build 17: Canonical equipment uniqueness, leading zeros, and soft-delete restoration reuse UUID")
+    func equipmentCanonicalUniquenessAndRestoration() throws {
+        var db = DatabaseSnapshot()
+        let now = makeVNDate(2026, 12, 25, 10, 0)
+
+        let eq43 = try AttendanceService.findOrCreateEquipment(in: &db, code: "  il43  ", now: now)
+        #expect(eq43.code == "IL43" && eq43.normalizedCode == "IL43")
+        let eq43Upper = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL43", now: now)
+        let eq43Mixed = try AttendanceService.findOrCreateEquipment(in: &db, code: "Il43\n", now: now)
+        #expect(eq43Upper.id == eq43.id && eq43Mixed.id == eq43.id)
+
+        // Leading zero preservation: IL04 != IL4, IL04 keeps exact "IL04"
+        let eq04 = try AttendanceService.findOrCreateEquipment(in: &db, code: " il04 ", now: now)
+        #expect(eq04.code == "IL04" && eq04.normalizedCode == "IL04")
+        #expect(db.equipment.count == 2)
+
+        // Soft-delete IL43 then recreate with lowercase + spaces -> MUST restore original UUID!
+        _ = try AttendanceService.softDeleteEquipment(in: &db, equipmentId: eq43.id, now: now)
+        #expect(db.equipment.first(where: { $0.id == eq43.id })?.isDeleted == true)
+
+        let restoredViaFindOrCreate = try AttendanceService.findOrCreateEquipment(in: &db, code: " il43 ", now: now)
+        #expect(restoredViaFindOrCreate.id == eq43.id)
+        #expect(restoredViaFindOrCreate.isDeleted == false)
+        #expect(restoredViaFindOrCreate.code == "IL43")
+        #expect(db.equipment.count == 2)
+    }
+
     private func makeVNDate(_ y: Int, _ m: Int, _ d: Int, _ h: Int, _ min: Int, _ sec: Int = 0) -> Date {
         var c = DateComponents()
         c.year = y; c.month = m; c.day = d; c.hour = h; c.minute = min; c.second = sec

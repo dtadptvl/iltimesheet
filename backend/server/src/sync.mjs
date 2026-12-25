@@ -1,4 +1,4 @@
-import { getLatestSeq } from './db.mjs';
+import { getLatestSeq, normalizeEquipmentCode } from './db.mjs';
 
 const ENTITY_CONFIG = Object.freeze({
   worker: { table: 'workers', payloadField: 'worker' },
@@ -46,7 +46,10 @@ function upsertEntityRow(db, entity, record, serverRevision) {
       `).run(updated.id, serverRevision, updated.deletedAt ?? null, updated.updatedAt ?? nowIso, payloadJson);
       break;
 
-    case 'equipment':
+    case 'equipment': {
+      const canonicalCode = normalizeEquipmentCode(updated.code || updated.normalizedCode);
+      const canonicalRecord = { ...updated, code: canonicalCode, normalizedCode: canonicalCode };
+      const canonicalJson = JSON.stringify(canonicalRecord);
       db.prepare(`
         INSERT INTO equipment (id, normalized_code, revision, deleted_at, updated_at, payload_json)
         VALUES (?, ?, ?, ?, ?, ?)
@@ -57,14 +60,15 @@ function upsertEntityRow(db, entity, record, serverRevision) {
           updated_at = excluded.updated_at,
           payload_json = excluded.payload_json
       `).run(
-        updated.id,
-        String(updated.normalizedCode || updated.code || '').trim().toUpperCase(),
+        canonicalRecord.id,
+        canonicalCode,
         serverRevision,
-        updated.deletedAt ?? null,
-        updated.updatedAt ?? nowIso,
-        payloadJson
+        canonicalRecord.deletedAt ?? null,
+        canonicalRecord.updatedAt ?? nowIso,
+        canonicalJson
       );
-      break;
+      return canonicalRecord;
+    }
 
     case 'workSite':
       db.prepare(`
@@ -292,6 +296,46 @@ export function applyPushOperations(db, deviceId, operations) {
     }
 
     // 3. Domain invariant checks before commit (cross-record conflicts!)
+    if (entity === 'equipment') {
+      const canonicalCode = normalizeEquipmentCode(record.code || record.normalizedCode);
+      if (!canonicalCode) {
+        return {
+          operationId,
+          entity,
+          entityId,
+          status: 'conflict',
+          conflictKind: existing ? 'same_record_revision' : 'rejected_local_creation',
+          conflictingEntityId: existing ? entityId : null,
+          serverRevision: currentRev,
+          conflictingServerRevision: existing ? currentRev : null,
+          seq: null,
+          reason: 'Mã máy không được để trống',
+          serverPayload: existing ? wrapPayload('equipment', JSON.parse(existing.payload_json)) : null
+        };
+      }
+
+      const existingByCode = db.prepare(`
+        SELECT id, revision, payload_json
+        FROM equipment
+        WHERE UPPER(TRIM(normalized_code)) = ? AND id != ?
+      `).get(canonicalCode, entityId);
+      if (existingByCode) {
+        return {
+          operationId,
+          entity,
+          entityId,
+          status: 'conflict',
+          conflictKind: 'business_rule_cross_record',
+          conflictingEntityId: existingByCode.id,
+          serverRevision: currentRev,
+          conflictingServerRevision: Number(existingByCode.revision),
+          seq: null,
+          reason: `Mã máy ${canonicalCode} đã tồn tại trên máy chủ`,
+          serverPayload: wrapPayload('equipment', JSON.parse(existingByCode.payload_json))
+        };
+      }
+    }
+
     if (entity === 'session' && record.state === 'active' && !record.deletedAt) {
       if (record.equipmentId) {
         const eqHolder = db.prepare(`

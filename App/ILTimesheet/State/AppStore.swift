@@ -35,6 +35,7 @@ final class AppStore: ObservableObject {
 
         var loaded = (try? localStore.load()) ?? DatabaseSnapshot()
         let migratedPending = !loaded.pendingMutations.isEmpty && loaded.shiftSchedules.contains(where: { !$0.isDeleted })
+        let mergedDuplicateEquipment = SelfHostedSyncEngine.reconcileCanonicalEquipment(in: &loaded) > 0
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--synthetic-demo") && loaded.workers.isEmpty {
             loaded = Self.makeSyntheticDemoSnapshot()
@@ -44,7 +45,7 @@ final class AppStore: ObservableObject {
             loaded.syncMetadata.serverBaseURL = self.auth.serverBaseURLString
         }
         self.db = loaded
-        if migratedPending {
+        if migratedPending || mergedDuplicateEquipment {
             try? localStore.save(loaded)
         }
         self.defaultSiteId = Self.resolveInitialDefaultSiteId(in: loaded)
@@ -662,7 +663,8 @@ final class AppStore: ObservableObject {
         equipmentId: UUID?,
         siteId: UUID?,
         allowIncomplete: Bool = false,
-        allowEquipmentTimeOverlap: Bool = true
+        allowEquipmentTimeOverlap: Bool = true,
+        expectedBaselineRevisions: [UUID: Int]? = nil
     ) -> Result<[AttendanceSession], Error> {
         do {
             let saved = try commitTransaction { candidate in
@@ -674,7 +676,8 @@ final class AppStore: ObservableObject {
                     equipmentId: equipmentId,
                     siteId: siteId,
                     allowIncomplete: allowIncomplete,
-                    allowEquipmentTimeOverlap: allowEquipmentTimeOverlap
+                    allowEquipmentTimeOverlap: allowEquipmentTimeOverlap,
+                    expectedBaselineRevisions: expectedBaselineRevisions
                 )
             }
             scheduleAutoSync()
@@ -692,7 +695,8 @@ final class AppStore: ObservableObject {
         equipmentId: UUID?,
         siteId: UUID?,
         allowIncomplete: Bool = false,
-        allowEquipmentTimeOverlap: Bool = true
+        allowEquipmentTimeOverlap: Bool = true,
+        expectedBaselineRevisions: [UUID: Int]? = nil
     ) -> Bool {
         switch saveDaySessionsFromTextResult(
             workerId: workerId,
@@ -701,7 +705,8 @@ final class AppStore: ObservableObject {
             equipmentId: equipmentId,
             siteId: siteId,
             allowIncomplete: allowIncomplete,
-            allowEquipmentTimeOverlap: allowEquipmentTimeOverlap
+            allowEquipmentTimeOverlap: allowEquipmentTimeOverlap,
+            expectedBaselineRevisions: expectedBaselineRevisions
         ) {
         case .success:
             return true

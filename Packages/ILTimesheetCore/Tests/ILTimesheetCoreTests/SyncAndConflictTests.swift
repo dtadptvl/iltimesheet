@@ -128,6 +128,46 @@ private actor MockSelfHostedServer: HTTPTransport {
                 }
 
                 // Cross-record business rule checks mirroring backend/server/src/sync.mjs
+                if op.entity == .equipment, let eq = op.payload.equipment {
+                    let canonical = Equipment.normalize(eq.code)
+                    if let dupEq = store.values.first(where: {
+                        $0.entity == .equipment &&
+                        $0.entityId != op.entityId &&
+                        Equipment.normalize($0.payload.equipment?.code ?? "") == canonical
+                    }) {
+                        results.append(SyncPushOperationResult(
+                            operationId: op.operationId,
+                            entity: op.entity,
+                            entityId: op.entityId,
+                            status: .conflict,
+                            conflictKind: .businessRuleCrossRecord,
+                            conflictingEntityId: dupEq.entityId,
+                            serverRevision: currentRev,
+                            conflictingServerRevision: dupEq.revision,
+                            reason: "Mã máy \(canonical) đã tồn tại trên máy chủ",
+                            serverPayload: dupEq.payload
+                        ))
+                        continue
+                    }
+                }
+
+                if op.entity == .session, let s = op.payload.session, !s.isDeleted {
+                    if let eqId = s.equipmentId, store["equipment|\(eqId.uuidString)"] == nil {
+                        results.append(SyncPushOperationResult(
+                            operationId: op.operationId,
+                            entity: op.entity,
+                            entityId: op.entityId,
+                            status: .conflict,
+                            conflictKind: .rejectedLocalCreation,
+                            conflictingEntityId: nil,
+                            serverRevision: 0,
+                            reason: "Ràng buộc dữ liệu máy chủ (SQLITE_CONSTRAINT_FOREIGNKEY)",
+                            serverPayload: nil
+                        ))
+                        continue
+                    }
+                }
+
                 if op.entity == .session, let s = op.payload.session, s.state == .active, !s.isDeleted {
                     // Reject FK violation if worker doesn't exist on server (rejected_local_creation)
                     if store["worker|\(s.workerId.uuidString)"] == nil {
@@ -1201,6 +1241,93 @@ struct SyncAndConflictTests {
         let recovered = try await engine.synchronize(db: &db, deviceId: "iphone-1")
         #expect(recovered.pushedApplied == 1)
         #expect(db.pendingMutations.isEmpty)
+    }
+
+    @Test("v2.2.2 Build 17: Offline & concurrent duplicate equipment creation converges to single canonical UUID")
+    func offlineAndConcurrentDuplicateEquipmentConvergesCleanly() async throws {
+        let server = MockSelfHostedServer()
+        let api = SelfHostedAPIClient(baseURL: URL(string: "https://il.esma.eu.org")!, transport: server, tokenProvider: StaticTokenProvider(token: "valid-device-token"))
+        let engine = SelfHostedSyncEngine(api: api)
+        let dec25 = WorkDate(year: 2026, month: 12, day: 25)
+
+        // Device A creates worker + IL43 (canonical UUID U_A) and syncs to server
+        var deviceA = DatabaseSnapshot()
+        let wA = try AttendanceService.createWorker(in: &deviceA, fullName: "Lê Thị Lan", birthYear: 1988).worker
+        let wB = try AttendanceService.createWorker(in: &deviceA, fullName: "Trần Văn Minh", birthYear: 1990).worker
+        let eqA = try AttendanceService.findOrCreateEquipment(in: &deviceA, code: "IL43")
+        let sA = try AttendanceService.startRealTimeSession(in: &deviceA, workerId: wA.id, equipmentId: eqA.id, now: makeVNDate(2026, 12, 25, 7, 30))
+        _ = try AttendanceService.endRealTimeSession(in: &deviceA, sessionId: sA.id, now: makeVNDate(2026, 12, 25, 11, 30))
+        _ = try await engine.synchronize(db: &deviceA, deviceId: "iphone-A")
+
+        // Device B starts offline with workers (synced before IL43 existed) and creates " il43 " (different UUID U_B) + session!
+        var deviceB = DatabaseSnapshot()
+        deviceB.workers = deviceA.workers
+        let eqB = try AttendanceService.findOrCreateEquipment(in: &deviceB, code: " il43 ")
+        #expect(eqB.id != eqA.id)
+        let sB = try AttendanceService.upsertStructuredSession(
+            in: &deviceB, workerId: wB.id, workDate: dec25,
+            startMinute: 11 * 60 + 25, endMinute: 15 * 60,
+            equipmentId: eqB.id, siteId: nil,
+            allowEquipmentTimeOverlap: true,
+            now: makeVNDate(2026, 12, 25, 15, 0)
+        )[0]
+
+        // Pass 1: Device B pushes U_B -> server rejects with canonical U_A -> client remaps U_B -> U_A automatically!
+        let pass1 = try await engine.synchronize(db: &deviceB, deviceId: "iphone-B")
+        #expect(deviceB.conflicts.isEmpty)
+        #expect(deviceB.equipment.filter { $0.normalizedCode == "IL43" }.count == 1)
+        #expect(deviceB.equipment.first(where: { $0.normalizedCode == "IL43" })?.id == eqA.id)
+        #expect(deviceB.sessions.first(where: { $0.id == sB.id })?.equipmentId == eqA.id)
+        #expect(pass1.remainingSyncablePendingCount > 0)
+
+        // Pass 2: Remapped session sB + assignment commit cleanly under canonical U_A!
+        let pass2 = try await engine.synchronize(db: &deviceB, deviceId: "iphone-B")
+        #expect(pass2.conflictsDetected == 0)
+        #expect(deviceB.conflicts.isEmpty)
+        #expect(deviceB.pendingMutations.isEmpty)
+
+        // Verify server has ONLY ONE IL43 (eqA.id) and BOTH sessions reference eqA.id
+        let serverEqs = await server.store.values.filter { $0.entity == .equipment }
+        #expect(serverEqs.count == 1 && serverEqs[0].entityId == eqA.id)
+        let serverSessionB = await server.store["session|\(sB.id.uuidString)"]?.payload.session
+        #expect(serverSessionB?.equipmentId == eqA.id)
+    }
+
+    @Test("v2.2.2 Build 17: Offline creation matching soft-deleted server equipment restores canonical UUID")
+    func offlineCreationMatchingSoftDeletedServerEquipmentRestoresCanonicalUUID() async throws {
+        let server = MockSelfHostedServer()
+        let api = SelfHostedAPIClient(baseURL: URL(string: "https://il.esma.eu.org")!, transport: server, tokenProvider: StaticTokenProvider(token: "valid-device-token"))
+        let engine = SelfHostedSyncEngine(api: api)
+
+        // Device A creates and soft-deletes IL04 on server
+        var deviceA = DatabaseSnapshot()
+        let w = try AttendanceService.createWorker(in: &deviceA, fullName: "Phạm Thị Hoa", birthYear: 1986).worker
+        let eq04 = try AttendanceService.findOrCreateEquipment(in: &deviceA, code: "IL04")
+        _ = try await engine.synchronize(db: &deviceA, deviceId: "iphone-A")
+        _ = try AttendanceService.softDeleteEquipment(in: &deviceA, equipmentId: eq04.id)
+        _ = try await engine.synchronize(db: &deviceA, deviceId: "iphone-A")
+
+        // Offline Device B (unaware of IL04) creates "il04" with a new UUID and checks in worker w
+        var deviceB = DatabaseSnapshot()
+        deviceB.workers = deviceA.workers
+        let eqB = try AttendanceService.findOrCreateEquipment(in: &deviceB, code: "il04")
+        #expect(eqB.id != eq04.id && eqB.code == "IL04")
+        let sB = try AttendanceService.startRealTimeSession(in: &deviceB, workerId: w.id, equipmentId: eqB.id, now: makeVNDate(2026, 12, 25, 8, 0))
+
+        // Pass 1 remaps eqB -> eq04 and schedules restoration of eq04; Pass 2 commits restoration + sB + assignment!
+        _ = try await engine.synchronize(db: &deviceB, deviceId: "iphone-B")
+        let pass2 = try await engine.synchronize(db: &deviceB, deviceId: "iphone-B")
+        #expect(pass2.conflictsDetected == 0)
+        #expect(deviceB.conflicts.isEmpty)
+        #expect(deviceB.pendingMutations.isEmpty)
+
+        let serverEqs = await server.store.values.filter { $0.entity == .equipment }
+        #expect(serverEqs.count == 1)
+        #expect(serverEqs[0].entityId == eq04.id)
+        #expect(serverEqs[0].payload.equipment?.code == "IL04")
+        #expect(serverEqs[0].payload.equipment?.isDeleted == false)
+        let serverSB = await server.store["session|\(sB.id.uuidString)"]?.payload.session
+        #expect(serverSB?.equipmentId == eq04.id)
     }
 
     private func makeVNDate(_ y: Int, _ m: Int, _ d: Int, _ h: Int, _ min: Int, _ sec: Int = 0) -> Date {

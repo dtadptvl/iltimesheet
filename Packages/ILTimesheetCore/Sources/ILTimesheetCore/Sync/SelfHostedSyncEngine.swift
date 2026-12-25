@@ -671,6 +671,7 @@ public final class SelfHostedSyncEngine: Sendable {
 
         let sentOpsById = Dictionary(uniqueKeysWithValues: batch.operations.map { ($0.operationId, $0) })
         var serverAcknowledgedKeys = Set<String>()
+        var remappedDuplicateEquipmentIds: [UUID: UUID] = [:]
 
         if let pushResponse {
             for res in pushResponse.results {
@@ -736,6 +737,47 @@ public final class SelfHostedSyncEngine: Sendable {
                     } else {
                         resolvedKind = .sameRecordRevision
                         resolvedSelfServerRevision = res.serverRevision
+                    }
+
+                    // If an equipment creation collided with an existing canonical equipment code on server
+                    // (e.g. offline/concurrent creation of `il43` vs authoritative `IL43`), automatically coalesce
+                    // the duplicate local UUID into the authoritative server UUID and refresh dependent child ops
+                    // so the next pass pushes them cleanly with zero duplicate UUIDs and zero orphaned records.
+                    if res.entity == .equipment,
+                       resolvedKind == .businessRuleCrossRecord,
+                       let canonicalServerEq = res.serverPayload?.equipment,
+                       canonicalServerEq.id != res.entityId {
+                        let localEq = liveDB.equipment.first(where: { $0.id == res.entityId }) ?? localPayload?.equipment
+                        let serverCode = Equipment.normalize(canonicalServerEq.code)
+                        let localCode = localEq.map { Equipment.normalize($0.code) } ?? serverCode
+                        if !serverCode.isEmpty && serverCode == localCode {
+                            let wantsActive = localEq.map { !$0.isDeleted } ?? true
+                            remapEquipmentIdentity(
+                                from: res.entityId,
+                                to: canonicalServerEq,
+                                restoreIfServerDeleted: wantsActive,
+                                in: &liveDB,
+                                now: now
+                            )
+                            remappedDuplicateEquipmentIds[res.entityId] = canonicalServerEq.id
+                            continue
+                        }
+                    }
+
+                    // If a child session or equipmentAssignment in the SAME batch failed FK solely because
+                    // its newly-created local equipment UUID was just remapped to the canonical server UUID,
+                    // skip creating a false conflict card — its refreshed pending mutation will push on pass 2.
+                    if resolvedKind == .rejectedLocalCreation {
+                        if res.entity == .session,
+                           let sentEqId = localPayload?.session?.equipmentId,
+                           remappedDuplicateEquipmentIds[sentEqId] != nil {
+                            continue
+                        }
+                        if res.entity == .equipmentAssignment,
+                           let sentEqId = localPayload?.equipmentAssignment?.equipmentId,
+                           remappedDuplicateEquipmentIds[sentEqId] != nil {
+                            continue
+                        }
                     }
 
                     // If an equipmentAssignment creation was rejected solely because its parent session
@@ -844,6 +886,8 @@ public final class SelfHostedSyncEngine: Sendable {
         if liveDB.payrollRules.isEmpty {
             liveDB.payrollRules = [.v1Default]
         }
+
+        _ = reconcileCanonicalEquipment(in: &liveDB, now: now)
 
         let remainingSyncable = syncablePendingCount(in: liveDB)
 
@@ -997,6 +1041,168 @@ public final class SelfHostedSyncEngine: Sendable {
         }
 
         db.conflicts.remove(at: idx)
+    }
+
+    // MARK: - Canonical Equipment Deduplication & Remapping
+
+    /// Coalesces any duplicate equipment records sharing the same canonical code (`Equipment.normalize(code)`)
+    /// into a single authoritative UUID while preserving all local sessions, assignments, and pending sync ops.
+    @discardableResult
+    public static func reconcileCanonicalEquipment(
+        in db: inout DatabaseSnapshot,
+        now: Date = Date()
+    ) -> Int {
+        // Normalize stored codes first
+        for idx in db.equipment.indices {
+            let canonical = Equipment.normalize(db.equipment[idx].code)
+            if !canonical.isEmpty {
+                db.equipment[idx].code = canonical
+                db.equipment[idx].normalizedCode = canonical
+            }
+        }
+
+        let grouped = Dictionary(grouping: db.equipment, by: { Equipment.normalize($0.code) })
+        let unpushedEquipmentIds = Set(
+            db.pendingMutations
+                .filter { $0.entity == .equipment && $0.baseRevision == 0 }
+                .map(\.entityId)
+        )
+        var mergedCount = 0
+
+        for (canonical, group) in grouped where !canonical.isEmpty && group.count > 1 {
+            // Pick authoritative keeper:
+            // 1. Server-acknowledged (not an unpushed baseRevision==0 local creation)
+            // 2. Non-deleted over soft-deleted
+            // 3. Higher reference count across sessions + assignments
+            // 4. Earlier createdAt
+            // 5. Deterministic UUID tie-breaker
+            let refCounts: [UUID: Int] = Dictionary(uniqueKeysWithValues: group.map { eq in
+                let sCount = db.sessions.filter { $0.equipmentId == eq.id }.count
+                let aCount = db.equipmentAssignments.filter { $0.equipmentId == eq.id }.count
+                return (eq.id, sCount + aCount)
+            })
+            let sorted = group.sorted { lhs, rhs in
+                let lLocalOnly = unpushedEquipmentIds.contains(lhs.id)
+                let rLocalOnly = unpushedEquipmentIds.contains(rhs.id)
+                if lLocalOnly != rLocalOnly { return !lLocalOnly && rLocalOnly }
+                if lhs.isDeleted != rhs.isDeleted { return !lhs.isDeleted && rhs.isDeleted }
+                let lRefs = refCounts[lhs.id] ?? 0
+                let rRefs = refCounts[rhs.id] ?? 0
+                if lRefs != rRefs { return lRefs > rRefs }
+                if lhs.createdAt != rhs.createdAt { return lhs.createdAt < rhs.createdAt }
+                return lhs.id.uuidString < rhs.id.uuidString
+            }
+            guard let keeper = sorted.first else { continue }
+            for dup in sorted.dropFirst() {
+                let wantsActive = !dup.isDeleted && unpushedEquipmentIds.contains(dup.id)
+                remapEquipmentIdentity(
+                    from: dup.id,
+                    to: keeper,
+                    restoreIfServerDeleted: wantsActive,
+                    in: &db,
+                    now: now
+                )
+                mergedCount += 1
+            }
+        }
+
+        return mergedCount
+    }
+
+    private static func remapEquipmentIdentity(
+        from duplicateId: UUID,
+        to canonicalEquipment: Equipment,
+        restoreIfServerDeleted: Bool,
+        in db: inout DatabaseSnapshot,
+        now: Date
+    ) {
+        var canonical = canonicalEquipment
+        let normalized = Equipment.normalize(canonical.code)
+        if !normalized.isEmpty {
+            canonical.code = normalized
+            canonical.normalizedCode = normalized
+        }
+
+        // Ensure canonical record is present in db.equipment
+        if let existingIdx = db.equipment.firstIndex(where: { $0.id == canonical.id }) {
+            if canonical.revision >= db.equipment[existingIdx].revision {
+                db.equipment[existingIdx] = canonical
+            } else {
+                canonical = db.equipment[existingIdx]
+            }
+        } else {
+            db.equipment.append(canonical)
+        }
+
+        // If the authoritative server equipment was soft-deleted while the local device actively created/used it,
+        // restore the authoritative equipment UUID in place instead of spawning a second UUID!
+        if restoreIfServerDeleted && canonical.isDeleted,
+           let idx = db.equipment.firstIndex(where: { $0.id == canonical.id }) {
+            let baseRev = db.equipment[idx].revision
+            db.equipment[idx].deletedAt = nil
+            db.equipment[idx].isActive = true
+            db.equipment[idx].lastUsedAt = now
+            db.equipment[idx].updatedAt = now
+            db.equipment[idx].revision = baseRev + 1
+            if let mIdx = db.pendingMutations.firstIndex(where: { $0.entity == .equipment && $0.entityId == canonical.id }) {
+                db.pendingMutations[mIdx].operationId = UUID()
+                db.pendingMutations[mIdx].localUpdatedAt = now
+            } else {
+                db.pendingMutations.append(PendingMutation(
+                    operationId: UUID(),
+                    entity: .equipment,
+                    entityId: canonical.id,
+                    baseRevision: baseRev,
+                    localUpdatedAt: now
+                ))
+            }
+        }
+
+        // Remap all sessions referencing duplicateId -> canonical.id
+        var remappedSessionIds = Set<UUID>()
+        for idx in db.sessions.indices where db.sessions[idx].equipmentId == duplicateId {
+            db.sessions[idx].equipmentId = canonical.id
+            remappedSessionIds.insert(db.sessions[idx].id)
+        }
+
+        // Remap all equipmentAssignments referencing duplicateId -> canonical.id
+        var remappedAssignmentIds = Set<UUID>()
+        for idx in db.equipmentAssignments.indices where db.equipmentAssignments[idx].equipmentId == duplicateId {
+            db.equipmentAssignments[idx].equipmentId = canonical.id
+            remappedAssignmentIds.insert(db.equipmentAssignments[idx].id)
+        }
+
+        // Refresh pending mutations on remapped children so next sync pass pushes them with the canonical UUID
+        for idx in db.pendingMutations.indices {
+            let m = db.pendingMutations[idx]
+            if (m.entity == .session && remappedSessionIds.contains(m.entityId))
+                || (m.entity == .equipmentAssignment && remappedAssignmentIds.contains(m.entityId)) {
+                db.pendingMutations[idx].operationId = UUID()
+                db.pendingMutations[idx].localUpdatedAt = now
+            }
+        }
+
+        // Remove temporary rejectedLocalCreation conflicts on remapped children (caused solely by missing duplicate FK)
+        db.conflicts.removeAll { c in
+            c.conflictKind == .rejectedLocalCreation && (
+                (c.entity == .session && remappedSessionIds.contains(c.entityId))
+                || (c.entity == .equipmentAssignment && remappedAssignmentIds.contains(c.entityId))
+            )
+        }
+
+        // Remove duplicate equipment record, its pending mutation, and any conflict on it
+        db.equipment.removeAll { $0.id == duplicateId }
+        db.pendingMutations.removeAll { $0.entity == .equipment && $0.entityId == duplicateId }
+        db.conflicts.removeAll { $0.entity == .equipment && $0.entityId == duplicateId }
+
+        db.auditLog.append(AuditEvent(
+            entityType: "equipment",
+            entityId: canonical.id.uuidString,
+            action: "equipment_canonical_remap",
+            timestamp: now,
+            source: .server,
+            summary: "Hợp nhất mã máy trùng \(canonical.code) về định danh chuẩn (\(remappedSessionIds.count) phiên, \(remappedAssignmentIds.count) lượt giao máy)"
+        ))
     }
 
     // MARK: - Private Merge, Discard & Extraction Helpers
