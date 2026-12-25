@@ -2556,9 +2556,11 @@ public enum AttendanceService {
             throw DomainError.invalidInput("Mỗi nhân công chỉ có thể có một phiên đang làm trong cùng thời điểm.")
         }
         completedIntervals.sort { $0.start < $1.start }
-        for i in 1..<completedIntervals.count {
-            if completedIntervals[i].start < completedIntervals[i - 1].end {
-                throw DomainError.overlappingSession(existingRange: completedIntervals[i - 1].label)
+        if completedIntervals.count >= 2 {
+            for i in 1..<completedIntervals.count {
+                if completedIntervals[i].start < completedIntervals[i - 1].end {
+                    throw DomainError.overlappingSession(existingRange: completedIntervals[i - 1].label)
+                }
             }
         }
         if let active = activeStarts.first {
@@ -2658,6 +2660,42 @@ public enum AttendanceService {
         return db.sessions
             .filter { !$0.isDeleted && $0.workerId == workerId && $0.workDate == workDate }
             .sorted { ($0.startMinute ?? Int.max) < ($1.startMinute ?? Int.max) }
+    }
+
+    /// Transactional draft commit with durable persistence guarantee:
+    /// Applies `applyWorkerDayDraft` on a candidate copy, persists via `persistSnapshot`, and ONLY commits
+    /// to `db` if persistence succeeds. If persistence throws, `db`, payroll, and `pendingMutations` remain
+    /// 100% untouched.
+    @discardableResult
+    public static func commitWorkerDayDraft(
+        in db: inout DatabaseSnapshot,
+        workerId: UUID,
+        workDate: WorkDate,
+        draftSessions: [AttendanceSession],
+        baselineRevisions: [UUID: Int],
+        allowEquipmentTimeOverlap: Bool = false,
+        now: Date = Date(),
+        source: RecordSource = .iosApp,
+        persistSnapshot: (DatabaseSnapshot) throws -> Void
+    ) throws -> [AttendanceSession] {
+        var candidate = db
+        let saved = try applyWorkerDayDraft(
+            in: &candidate,
+            workerId: workerId,
+            workDate: workDate,
+            draftSessions: draftSessions,
+            baselineRevisions: baselineRevisions,
+            allowEquipmentTimeOverlap: allowEquipmentTimeOverlap,
+            now: now,
+            source: source
+        )
+        do {
+            try persistSnapshot(candidate)
+        } catch {
+            throw DomainError.invalidInput("Không thể lưu dữ liệu vào thiết bị. Dữ liệu cũ vẫn được giữ nguyên. (\(error.localizedDescription))")
+        }
+        db = candidate
+        return saved
     }
 
     /// Reconciles edited quick-text attendance against an in-memory draft session list (order-independent,

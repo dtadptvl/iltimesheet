@@ -847,6 +847,7 @@ struct ShiftCheckInSheet: View {
                     startMinute: (isToday && useCurrentTimeForStart) ? nowMinute : startMinute,
                     maxMinute: 23 * 60 + 55,
                     blockedIntervals: selectedWorkerBlockedIntervals,
+                    allowActiveOption: selectedWorkerId.map { genuineActiveSessionByWorker[$0] == nil } ?? true,
                     quickCurrentMinute: isToday ? nowMinute : nil,
                     quickStandardEndMinute: clampedStandardEnd,
                     onUserChanged: {
@@ -2114,13 +2115,12 @@ struct EditDayAttendanceSheet: View {
         return false
     }
 
-    private var autoClassifiedNewShift: WorkShift? {
-        ShiftEngine.classifyShift(
-            startMinute: structStartMinute,
-            endMinute: structEndMinute,
-            on: workDate,
-            schedules: store.db.shiftSchedules
-        )
+    private var hasExistingActiveInDraft: Bool {
+        draftSessions.contains(where: { !$0.isDeleted && $0.state == .active })
+    }
+
+    private func canNewSessionBeActive(at startMinute: Int) -> Bool {
+        !hasExistingActiveInDraft && DSTimeMenuCatalog.nextBlockedStart(after: startMinute, blocked: draftBlockedIntervals) == nil
     }
 
     private var structAddValidationError: String? {
@@ -2143,8 +2143,8 @@ struct EditDayAttendanceSheet: View {
             if structEquipmentId == nil {
                 return "Vui lòng chọn mã máy cho phiên đang làm."
             }
-            if draftSessions.contains(where: { !$0.isDeleted && $0.state == .active }) {
-                return "Nhân công đã có phiên đang làm trong danh sách."
+            if hasExistingActiveInDraft {
+                return "Nhân công đã có phiên đang làm trong danh sách. Hãy chọn giờ ra cụ thể."
             }
             for b in draftBlockedIntervals {
                 if structStartMinute < b.endMinute {
@@ -2155,72 +2155,90 @@ struct EditDayAttendanceSheet: View {
         return nil
     }
 
+    private func suggestedConcreteEndMinute(forStart startMinute: Int) -> Int? {
+        let nextBlocked = DSTimeMenuCatalog.nextBlockedStart(after: startMinute, blocked: draftBlockedIntervals)
+        let rawUpper = min(nextBlocked ?? (23 * 60 + 55), isToday ? nowMinute : (23 * 60 + 55))
+        guard rawUpper > startMinute else { return nil }
+
+        // If bounded by a subsequent session (e.g., 12:40 active after 11:05 start), pick a clean 5-min end inside the gap
+        let candidate: Int
+        if let nextB = nextBlocked, nextB == rawUpper, rawUpper - startMinute >= 30 {
+            candidate = min(((rawUpper - 10) / 5) * 5, startMinute + 240)
+        } else if rawUpper - startMinute >= 5 {
+            candidate = min((rawUpper / 5) * 5, startMinute + 240)
+        } else {
+            candidate = rawUpper
+        }
+        if candidate > startMinute && candidate <= rawUpper {
+            return candidate
+        }
+        return rawUpper > startMinute ? rawUpper : nil
+    }
+
     private func suggestedStartMinuteFromDraft() -> Int {
-        let sh = preferredShift ?? ShiftEngine.suggestedShift(schedules: store.db.shiftSchedules)
-        let win = store.shiftWindow(for: sh, on: workDate)
         let blocked = draftBlockedIntervals
+        let maxStart = isToday ? nowMinute : (23 * 60 + 50)
 
-        func isFree(_ minute: Int) -> Bool {
-            guard minute >= 0 && minute <= 23 * 60 + 55 else { return false }
-            return !blocked.contains { minute >= $0.startMinute && minute < $0.endMinute }
+        func hasUsableRoom(startingAt minute: Int) -> Bool {
+            guard minute >= 0 && minute <= maxStart else { return false }
+            guard DSTimeMenuCatalog.isStartAvailable(minute, blocked: blocked) else { return false }
+            if canNewSessionBeActive(at: minute) {
+                return true
+            }
+            // Requires a concrete end strictly after `minute` before any next session & <= now (if today)
+            let nextB = DSTimeMenuCatalog.nextBlockedStart(after: minute, blocked: blocked) ?? (23 * 60 + 55)
+            let upper = min(nextB, isToday ? nowMinute : (23 * 60 + 55))
+            return upper > minute
         }
 
-        if let latestEnd = draftSessions.compactMap(\.endMinute).max() {
-            let nextAfternoon = store.shiftWindow(for: .afternoon, on: workDate).startMinute
-            let nextEvening = store.shiftWindow(for: .evening, on: workDate).startMinute
-            let candidates: [Int]
-            if isToday {
-                let flooredNow = (nowMinute / 5) * 5
-                candidates = [flooredNow, latestEnd, nextAfternoon, nextEvening]
-            } else {
-                candidates = [
-                    latestEnd <= nextAfternoon ? nextAfternoon : latestEnd,
-                    latestEnd,
-                    nextEvening,
-                    win.startMinute
-                ]
-            }
-            for c in candidates where isFree(c) && (!isToday || c <= nowMinute) {
-                return c
-            }
-        }
+        // 1. Check regular 5-minute step immediately after each existing completed session (supports gaps like 07:00-11:00 -> 11:05 before 12:40 active)
+        let completedEnds = draftSessions
+            .filter { !$0.isDeleted && $0.state != .active }
+            .compactMap(\.endMinute)
+            .sorted()
 
-        if isToday {
+        if !hasExistingActiveInDraft && isToday {
             let flooredNow = (nowMinute / 5) * 5
-            if isFree(flooredNow) { return flooredNow }
-        }
-        if isFree(win.startMinute) && (!isToday || win.startMinute <= nowMinute) {
-            return win.startMinute
-        }
-        for step in stride(from: 7 * 60, through: 23 * 60 + 50, by: 5) {
-            if isFree(step) && (!isToday || step <= nowMinute) {
-                return step
+            if hasUsableRoom(startingAt: flooredNow) {
+                return flooredNow
             }
         }
-        return win.startMinute
+
+        for endMin in completedEnds.reversed() {
+            let nextFive = ((endMin / 5) + 1) * 5
+            if hasUsableRoom(startingAt: nextFive) {
+                return nextFive
+            }
+            let nextOne = endMin + 1
+            if hasUsableRoom(startingAt: nextOne) {
+                return nextOne
+            }
+        }
+
+        // 2. Fallback to standard daytime anchors (07:30, 13:00, 18:00) if free
+        for anchor in [7 * 60 + 30, 13 * 60, 18 * 60] {
+            if hasUsableRoom(startingAt: anchor) {
+                return anchor
+            }
+        }
+
+        // 3. Scan 5-minute grid across full day (preferring daytime 07:00..23:50 first, then 00:00..06:55)
+        for step in stride(from: 7 * 60, through: 23 * 60 + 50, by: 5) {
+            if hasUsableRoom(startingAt: step) { return step }
+        }
+        for step in stride(from: 0, through: 6 * 60 + 55, by: 5) {
+            if hasUsableRoom(startingAt: step) { return step }
+        }
+        return 7 * 60 + 30
     }
 
     private func applySuggestedStructuredDefaults() {
         let suggestedStart = suggestedStartMinuteFromDraft()
         structStartMinute = suggestedStart
-        if isToday {
+        if isToday && canNewSessionBeActive(at: suggestedStart) {
             structEndMinute = nil
         } else {
-            let detected = ShiftEngine.classifyShift(startMinute: suggestedStart, endMinute: nil, on: workDate, schedules: store.db.shiftSchedules)
-                ?? preferredShift
-                ?? .morning
-            let win = store.shiftWindow(for: detected, on: workDate)
-            let nextBlockedStart = draftBlockedIntervals
-                .filter { $0.startMinute > suggestedStart }
-                .map(\.startMinute)
-                .min() ?? (23 * 60 + 55)
-            let desiredEnd = min(win.endMinute, nextBlockedStart, 23 * 60 + 55)
-            if desiredEnd > suggestedStart {
-                structEndMinute = desiredEnd
-            } else {
-                let fallback = min(suggestedStart + 60, nextBlockedStart, 23 * 60 + 55)
-                structEndMinute = fallback > suggestedStart ? fallback : nil
-            }
+            structEndMinute = suggestedConcreteEndMinute(forStart: suggestedStart)
         }
     }
 
@@ -2391,23 +2409,6 @@ struct EditDayAttendanceSheet: View {
                             if showStructuredAdd {
                                 Divider()
 
-                                let detectedShift = autoClassifiedNewShift ?? preferredShift ?? ShiftEngine.suggestedShift(schedules: store.db.shiftSchedules)
-                                let shiftWin = store.shiftWindow(for: detectedShift, on: workDate)
-
-                                if let autoShift = autoClassifiedNewShift {
-                                    HStack {
-                                        Text("Phân ca tự động")
-                                            .font(.caption)
-                                            .foregroundStyle(DSColor.inkSecondary)
-                                        Spacer()
-                                        DSStatusPill(
-                                            text: autoShift.displayNameVietnamese,
-                                            icon: autoShift.symbolName,
-                                            tone: autoShift == .evening ? .evening : .completed
-                                        )
-                                    }
-                                }
-
                                 DSTimeMinuteDropdown(
                                     title: "Giờ vào",
                                     minute: $structStartMinute,
@@ -2415,11 +2416,17 @@ struct EditDayAttendanceSheet: View {
                                     maxMinute: 23 * 60 + 55,
                                     blockedIntervals: draftBlockedIntervals,
                                     quickCurrentMinute: isToday ? nowMinute : nil,
-                                    quickStandardMinute: shiftWin.startMinute,
                                     onUserChanged: {
                                         localErrorMessage = nil
-                                        if let curEnd = structEndMinute, curEnd <= structStartMinute {
-                                            structEndMinute = nil
+                                        let canBeActive = canNewSessionBeActive(at: structStartMinute)
+                                        let nextBlocked = DSTimeMenuCatalog.nextBlockedStart(after: structStartMinute, blocked: draftBlockedIntervals)
+                                        if let curEnd = structEndMinute {
+                                            let exceedsNext = nextBlocked.map { curEnd > $0 } ?? false
+                                            if curEnd <= structStartMinute || exceedsNext {
+                                                structEndMinute = (isToday && canBeActive) ? nil : suggestedConcreteEndMinute(forStart: structStartMinute)
+                                            }
+                                        } else if !canBeActive {
+                                            structEndMinute = suggestedConcreteEndMinute(forStart: structStartMinute)
                                         }
                                     }
                                 )
@@ -2430,8 +2437,8 @@ struct EditDayAttendanceSheet: View {
                                     startMinute: structStartMinute,
                                     maxMinute: 23 * 60 + 55,
                                     blockedIntervals: draftBlockedIntervals,
+                                    allowActiveOption: canNewSessionBeActive(at: structStartMinute),
                                     quickCurrentMinute: isToday ? nowMinute : nil,
-                                    quickStandardEndMinute: min(shiftWin.endMinute, 23 * 60 + 55),
                                     onUserChanged: {
                                         localErrorMessage = nil
                                     }
@@ -2879,8 +2886,22 @@ struct EditSingleSessionSheet: View {
                         quickStandardMinute: shiftWin?.startMinute,
                         onUserChanged: {
                             localErrorMessage = nil
-                            if let curEnd = endMinute, curEnd <= startMinute {
-                                endMinute = nil
+                            let canBeActive = !effectiveBlockedIntervals.contains(where: { $0.isActive }) &&
+                                DSTimeMenuCatalog.nextBlockedStart(after: startMinute, blocked: effectiveBlockedIntervals) == nil
+                            let nextBlocked = DSTimeMenuCatalog.nextBlockedStart(after: startMinute, blocked: effectiveBlockedIntervals)
+                            if let curEnd = endMinute {
+                                let exceedsNext = nextBlocked.map { curEnd > $0 } ?? false
+                                if curEnd <= startMinute || exceedsNext {
+                                    if canBeActive {
+                                        endMinute = nil
+                                    } else {
+                                        let upper = min(nextBlocked ?? (23 * 60 + 55), isToday ? nowMinute : (23 * 60 + 55))
+                                        endMinute = upper > startMinute ? upper : nil
+                                    }
+                                }
+                            } else if !canBeActive {
+                                let upper = min(nextBlocked ?? (23 * 60 + 55), isToday ? nowMinute : (23 * 60 + 55))
+                                endMinute = upper > startMinute ? upper : nil
                             }
                             if !didManuallyChangeShift {
                                 selectedShift = ShiftEngine.classifyShift(
@@ -2899,6 +2920,7 @@ struct EditSingleSessionSheet: View {
                         startMinute: startMinute,
                         maxMinute: 23 * 60 + 55,
                         blockedIntervals: effectiveBlockedIntervals,
+                        allowActiveOption: !effectiveBlockedIntervals.contains(where: { $0.isActive }),
                         quickCurrentMinute: isToday ? nowMinute : nil,
                         quickStandardEndMinute: shiftWin.map { min($0.endMinute, 23 * 60 + 55) },
                         onUserChanged: {

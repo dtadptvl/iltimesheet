@@ -942,19 +942,50 @@ struct ShiftWorkflowTests {
         #expect(exactPreserved.startMinute == 420 && exactPreserved.endMinute == 608 && exactPreserved.notes == "Giữ nguyên phút lẻ")
     }
 
-    @Test("Build 13: Alphabetical Vietnamese worker sorting and natural equipment code sorting (no recent-usage shuffling)")
+    @Test("Build 14: Vietnamese given-name-first worker sorting (Tên → Tên đệm → Họ → năm sinh) & natural equipment sorting")
     func alphabeticalWorkersAndNaturalEquipmentSorting() throws {
         var db = DatabaseSnapshot()
-        let w1 = Worker(fullName: "Trần Thị Bình", birthYear: 1990)
-        let w2 = Worker(fullName: "An Văn Cường", birthYear: 1985)
-        let w3 = Worker(fullName: "Đặng Thị Dung", birthYear: 1992)
-        let w4 = Worker(fullName: "Dương Văn An", birthYear: 1988)
-        let w5 = Worker(fullName: "Nguyễn Thị Ánh", birthYear: 1991)
-        db.workers = [w1, w2, w3, w4, w5]
+        // Synthetic names testing: Given name (Tên) primary, Vietnamese diacritics & Đ, middle name tie-break, family name tie-break, birth year tie-break
+        let wHoa = Worker(fullName: "Phạm Văn Hoa", birthYear: 1988)
+        let wHien = Worker(fullName: "Lê Văn Hiến", birthYear: 1986)
+        let wHang = Worker(fullName: "Trần Thị Hằng", birthYear: 1991)
+        let wHai = Worker(fullName: "Vũ Thị Hải", birthYear: 1993)
+        let wDat = Worker(fullName: "Hoàng Văn Đạt", birthYear: 1989)
+        let wDung = Worker(fullName: "Đặng Thị Dung", birthYear: 1992)
+        let wCuong = Worker(fullName: "An Văn Cường", birthYear: 1985)
+        let wBinh = Worker(fullName: "Trần Thị Bình", birthYear: 1990)
+        let wAnOlder = Worker(fullName: "Bùi Thị An", birthYear: 1984)
+        let wAnYounger = Worker(fullName: "Bùi Thị An", birthYear: 1995)
+        let wAnFamilyTie = Worker(fullName: "Đỗ Thị An", birthYear: 1987)
+        let wAnMiddleTie = Worker(fullName: "Dương Văn An", birthYear: 1988)
+        let wAnh = Worker(fullName: "Nguyễn Thị Ánh", birthYear: 1991)
+
+        db.workers = [wHoa, wHien, wHang, wHai, wDat, wDung, wCuong, wBinh, wAnYounger, wAnMiddleTie, wAnFamilyTie, wAnOlder, wAnh]
 
         let sortedWorkers = VietnameseSearch.searchWorkers(query: "", in: db.workers)
-        let names = sortedWorkers.map(\.fullName)
-        #expect(names == ["An Văn Cường", "Dương Văn An", "Đặng Thị Dung", "Nguyễn Thị Ánh", "Trần Thị Bình"])
+        let namesAndYears = sortedWorkers.map { "\($0.fullName) (\($0.birthYear ?? 0))" }
+        #expect(namesAndYears == [
+            "Bùi Thị An (1984)",      // Tên: An, Đệm: Thị, Họ: Bùi, 1984
+            "Bùi Thị An (1995)",      // Tên: An, Đệm: Thị, Họ: Bùi, 1995
+            "Đỗ Thị An (1987)",       // Tên: An, Đệm: Thị, Họ: Đỗ
+            "Dương Văn An (1988)",    // Tên: An, Đệm: Văn
+            "Nguyễn Thị Ánh (1991)",  // Tên: Ánh
+            "Trần Thị Bình (1990)",   // Tên: Bình
+            "An Văn Cường (1985)",    // Tên: Cường (even though family name is "An"!)
+            "Đặng Thị Dung (1992)",   // Tên: Dung (D < Đ)
+            "Hoàng Văn Đạt (1989)",   // Tên: Đạt
+            "Vũ Thị Hải (1993)",      // Tên: Hải (a < ă in vi_VN)
+            "Trần Thị Hằng (1991)",   // Tên: Hằng
+            "Lê Văn Hiến (1986)",     // Tên: Hiến
+            "Phạm Văn Hoa (1988)"     // Tên: Hoa
+        ])
+
+        // Search results also sort by given-name-first (not family-name prefix)
+        let searchAn = VietnameseSearch.searchWorkers(query: "an", in: db.workers)
+        #expect(searchAn.first?.fullName == "Bùi Thị An")
+        let idxGivenAn = try #require(searchAn.firstIndex(where: { $0.fullName == "Dương Văn An" }))
+        let idxFamilyAn = try #require(searchAn.firstIndex(where: { $0.fullName == "An Văn Cường" }))
+        #expect(idxGivenAn < idxFamilyAn)
 
         // Natural ascending equipment order regardless of lastUsedAt or preferredEquipmentIds
         let rawCodes = ["IL148", "IL13", "IL04", "IL116", "IL09", "IL75", "IL129", "IL43"]
@@ -1121,6 +1152,194 @@ struct ShiftWorkflowTests {
         #expect(recEvening.id == newEve.id)
         #expect(recEvening.notes == "Tối mới")
         #expect(recEvening.shift == WorkShift.evening)
+    }
+
+    @Test("Build 14: Insert completed session in gap between completed (07:00-11:00) and active (12:40-Đang làm) sessions")
+    func insertCompletedSessionBetweenCompletedAndActive() throws {
+        var db = DatabaseSnapshot()
+        let dec25 = WorkDate(year: 2026, month: 12, day: 25)
+        let nowDec25 = makeVNDate(2026, 12, 25, 13, 30)
+
+        let worker = try AttendanceService.createWorker(in: &db, fullName: "Phạm Quốc Bảo", birthYear: 1989).worker
+        let eq04 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL04")
+        let site = try AttendanceService.findOrCreateSite(in: &db, name: "Trịnh Xá")
+
+        // Morning completed: 07:00–11:00 (240 min)
+        let morning = try AttendanceService.upsertStructuredSession(
+            in: &db, workerId: worker.id, workDate: dec25,
+            startMinute: 7 * 60, endMinute: 11 * 60,
+            shift: .morning, updateShift: true,
+            equipmentId: eq04.id, siteId: site.id, now: nowDec25
+        )[0]
+        // Afternoon active: 12:40–Đang làm
+        let activeAfternoon = try AttendanceService.startRealTimeSession(
+            in: &db, workerId: worker.id, equipmentId: eq04.id, siteId: site.id,
+            shift: .afternoon, startTime: makeVNDate(2026, 12, 25, 12, 40), now: nowDec25
+        )
+
+        let baseline = [morning.id: morning.revision, activeAfternoon.id: activeAfternoon.revision]
+
+        // 1. Overlapping gap session (11:05–12:45 crosses 12:40 active start) MUST be rejected!
+        let overlappingGap = AttendanceSession(
+            workerId: worker.id, workDate: dec25,
+            startMinute: 11 * 60 + 5, endMinute: 12 * 60 + 45,
+            state: .completed, shift: nil, equipmentId: eq04.id, siteId: site.id
+        )
+        #expect(throws: DomainError.self) {
+            _ = try AttendanceService.applyWorkerDayDraft(
+                in: &db, workerId: worker.id, workDate: dec25,
+                draftSessions: [morning, overlappingGap, activeAfternoon],
+                baselineRevisions: baseline, now: nowDec25
+            )
+        }
+
+        // 2. Valid gap session (11:05–12:30, 85 min) before active 12:40 MUST SUCCEED!
+        let validGap = AttendanceSession(
+            workerId: worker.id, workDate: dec25,
+            startMinute: 11 * 60 + 5, endMinute: 12 * 60 + 30,
+            state: .completed, shift: nil, equipmentId: eq04.id, siteId: site.id
+        )
+        let saved = try AttendanceService.applyWorkerDayDraft(
+            in: &db, workerId: worker.id, workDate: dec25,
+            draftSessions: [morning, validGap, activeAfternoon],
+            baselineRevisions: baseline, now: nowDec25
+        )
+        #expect(saved.count == 3)
+        let gapStart = 11 * 60 + 5
+        let gapEnd = 12 * 60 + 30
+        let activeStart = 12 * 60 + 40
+        let inserted = try #require(saved.first(where: { $0.startMinute == gapStart }))
+        #expect(inserted.endMinute == gapEnd)
+        #expect(inserted.state == SessionState.completed)
+        let keptActive = try #require(saved.first(where: { $0.id == activeAfternoon.id }))
+        #expect(keptActive.state == SessionState.active)
+        #expect(keptActive.startMinute == activeStart)
+
+        // Payroll includes both completed sessions (240 + 85 = 325 min) while active session stays active
+        let summary = PayrollEngine.dailySummary(workerId: worker.id, date: dec25, sessions: db.sessions, rules: db.payrollRules)
+        #expect(summary.totalCompletedMinutes == 325)
+        #expect(summary.status == .active)
+    }
+
+    @Test("Build 14: Empty and single completed-interval draft handling (no 1..<0 crash)")
+    func emptyAndSingleCompletedIntervalDrafts() throws {
+        var db = DatabaseSnapshot()
+        let dec25 = WorkDate(year: 2026, month: 12, day: 25)
+        let nowDec25 = makeVNDate(2026, 12, 25, 13, 30)
+
+        let worker = try AttendanceService.createWorker(in: &db, fullName: "Võ Thanh Tùng", birthYear: 1994).worker
+        let eq09 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL09")
+        let site = try AttendanceService.findOrCreateSite(in: &db, name: "Trịnh Xá")
+
+        // Case 1: Adding the first active session (0 completed intervals!)
+        let firstActive = AttendanceSession(
+            workerId: worker.id, workDate: dec25,
+            startMinute: 8 * 60, endMinute: nil,
+            state: .active, shift: nil, equipmentId: eq09.id, siteId: site.id
+        )
+        let afterAddActive = try AttendanceService.applyWorkerDayDraft(
+            in: &db, workerId: worker.id, workDate: dec25,
+            draftSessions: [firstActive], baselineRevisions: [:], now: nowDec25
+        )
+        #expect(afterAddActive.count == 1 && afterAddActive[0].state == .active)
+
+        // Case 2: Editing a day containing ONLY an active session (0 completed intervals!)
+        var editedActive = afterAddActive[0]
+        editedActive.startMinute = 8 * 60 + 15
+        let afterEditActive = try AttendanceService.applyWorkerDayDraft(
+            in: &db, workerId: worker.id, workDate: dec25,
+            draftSessions: [editedActive],
+            baselineRevisions: [afterAddActive[0].id: afterAddActive[0].revision],
+            now: nowDec25
+        )
+        #expect(afterEditActive.count == 1 && afterEditActive[0].startMinute == 8 * 60 + 15 && afterEditActive[0].state == .active)
+
+        // Case 3: Saving an empty draft after deleting all sessions (0 completed, 0 active!)
+        let afterDeleteAll = try AttendanceService.applyWorkerDayDraft(
+            in: &db, workerId: worker.id, workDate: dec25,
+            draftSessions: [],
+            baselineRevisions: [afterEditActive[0].id: afterEditActive[0].revision],
+            now: nowDec25
+        )
+        #expect(afterDeleteAll.isEmpty)
+        #expect(AttendanceService.isEquipmentAvailable(eq09.id, in: db))
+
+        // Case 4: Day containing exactly ONE completed session (1 completed interval!)
+        let singleCompleted = AttendanceSession(
+            workerId: worker.id, workDate: dec25,
+            startMinute: 7 * 60 + 30, endMinute: 11 * 60 + 30,
+            state: .completed, shift: nil, equipmentId: eq09.id, siteId: site.id
+        )
+        let afterSingleCompleted = try AttendanceService.applyWorkerDayDraft(
+            in: &db, workerId: worker.id, workDate: dec25,
+            draftSessions: [singleCompleted], baselineRevisions: [:], now: nowDec25
+        )
+        #expect(afterSingleCompleted.count == 1 && afterSingleCompleted[0].durationMinutes == 240)
+    }
+
+    @Test("Build 14: Local persistence failure rolls back completely without corrupting DB, payroll, or sync queue")
+    func localPersistenceFailureRollsBackCleanly() throws {
+        struct SimulatedDiskError: LocalizedError {
+            var errorDescription: String? { "Ổ đĩa đầy" }
+        }
+
+        var db = DatabaseSnapshot()
+        let dec24 = WorkDate(year: 2026, month: 12, day: 24)
+        let nowDec25 = makeVNDate(2026, 12, 25, 13, 30)
+
+        let worker = try AttendanceService.createWorker(in: &db, fullName: "Ngô Minh Quân", birthYear: 1990).worker
+        let eq13 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL13")
+        let site = try AttendanceService.findOrCreateSite(in: &db, name: "Trịnh Xá")
+
+        let originalSession = try AttendanceService.upsertStructuredSession(
+            in: &db, workerId: worker.id, workDate: dec24,
+            startMinute: 7 * 60 + 30, endMinute: 11 * 60 + 30,
+            shift: .morning, updateShift: true,
+            equipmentId: eq13.id, siteId: site.id, now: nowDec25
+        )[0]
+
+        let originalPendingCount = db.pendingMutations.count
+        let originalPayroll = PayrollEngine.dailySummary(workerId: worker.id, date: dec24, sessions: db.sessions, rules: db.payrollRules)
+        let baseline = [originalSession.id: originalSession.revision]
+
+        // Draft adds afternoon 13:00–17:00
+        let addedAfternoon = AttendanceSession(
+            workerId: worker.id, workDate: dec24,
+            startMinute: 13 * 60, endMinute: 17 * 60,
+            state: .completed, shift: nil, equipmentId: eq13.id, siteId: site.id
+        )
+        let draft = [originalSession, addedAfternoon]
+
+        // 1. Persistence fails -> MUST throw error AND preserve original DB, payroll, and sync outbox!
+        #expect(throws: DomainError.self) {
+            _ = try AttendanceService.commitWorkerDayDraft(
+                in: &db, workerId: worker.id, workDate: dec24,
+                draftSessions: draft, baselineRevisions: baseline, now: nowDec25,
+                persistSnapshot: { _ in throw SimulatedDiskError() }
+            )
+        }
+        #expect(db.sessions.filter { !$0.isDeleted && $0.workerId == worker.id && $0.workDate == dec24 }.count == 1)
+        #expect(db.pendingMutations.count == originalPendingCount)
+        let payrollAfterFailure = PayrollEngine.dailySummary(workerId: worker.id, date: dec24, sessions: db.sessions, rules: db.payrollRules)
+        #expect(payrollAfterFailure.totalCompletedMinutes == originalPayroll.totalCompletedMinutes)
+        #expect(payrollAfterFailure.dailyWageVND == originalPayroll.dailyWageVND)
+
+        // 2. Retry when persistence succeeds -> commits cleanly to both store and in-memory DB!
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("il-build14-persist-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let store = LocalDatabaseStore(directoryURL: tmpDir)
+
+        let committed = try AttendanceService.commitWorkerDayDraft(
+            in: &db, workerId: worker.id, workDate: dec24,
+            draftSessions: draft, baselineRevisions: baseline, now: nowDec25,
+            persistSnapshot: { candidate in try store.save(candidate) }
+        )
+        #expect(committed.count == 2)
+        let reloaded = try store.load()
+        #expect(reloaded.sessions.filter { !$0.isDeleted && $0.workerId == worker.id && $0.workDate == dec24 }.count == 2)
+        let payrollAfterSuccess = PayrollEngine.dailySummary(workerId: worker.id, date: dec24, sessions: reloaded.sessions, rules: reloaded.payrollRules)
+        #expect(payrollAfterSuccess.totalCompletedMinutes == 480)
+        #expect(payrollAfterSuccess.dailyWageVND == 240_000)
     }
 
     private func makeVNDate(_ y: Int, _ m: Int, _ d: Int, _ h: Int, _ min: Int, _ sec: Int = 0) -> Date {

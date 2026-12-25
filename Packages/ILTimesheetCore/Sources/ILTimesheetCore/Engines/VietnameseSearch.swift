@@ -89,11 +89,32 @@ public enum VietnameseSearch {
         return tokens.allSatisfy { t.contains($0) }
     }
 
-    /// Alphabetical Vietnamese collation comparator for workers (with birth year & UUID tie-breakers).
+    /// Extracts `(givenName, middleName, familyName)` from a Vietnamese full name.
+    /// - 1 word: `("An", "", "")`
+    /// - 2 words: `("An", "", "Nguyễn")`
+    /// - 3+ words: `("Hằng", "Thị", "Nguyễn")` or `("Linh", "Thị Ngọc", "Trần")`
+    public static func vietnameseNameParts(_ fullName: String) -> (given: String, middle: String, family: String) {
+        let words = fullName.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard let given = words.last else { return ("", "", "") }
+        if words.count == 1 { return (given, "", "") }
+        let family = words.first ?? ""
+        let middle = words.count > 2 ? words[1..<(words.count - 1)].joined(separator: " ") : ""
+        return (given, middle, family)
+    }
+
+    /// Vietnamese personal-name collation comparator for workers:
+    /// 1. Given name (Tên)
+    /// 2. Middle name (Tên đệm)
+    /// 3. Family name (Họ)
+    /// 4. Full name, birth year, and stable UUID as final tie-breakers.
     public static func compareWorkers(_ lhs: Worker, _ rhs: Worker) -> Bool {
-        let cmp = lhs.fullName.compare(rhs.fullName, options: [.caseInsensitive, .numeric], range: nil, locale: vietnameseLocale)
-        if cmp != .orderedSame {
-            return cmp == .orderedAscending
+        let lp = vietnameseNameParts(lhs.fullName)
+        let rp = vietnameseNameParts(rhs.fullName)
+        for (a, b) in [(lp.given, rp.given), (lp.middle, rp.middle), (lp.family, rp.family), (lhs.fullName, rhs.fullName)] {
+            let cmp = a.compare(b, options: [.caseInsensitive, .numeric], range: nil, locale: vietnameseLocale)
+            if cmp != .orderedSame {
+                return cmp == .orderedAscending
+            }
         }
         let ly = lhs.birthYear ?? Int.max
         let ry = rhs.birthYear ?? Int.max
@@ -137,14 +158,7 @@ public enum VietnameseSearch {
             }
         }
 
-        return filtered.sorted { lhs, rhs in
-            if !q.isEmpty {
-                let lhsPrefix = fold(lhs.fullName).hasPrefix(q)
-                let rhsPrefix = fold(rhs.fullName).hasPrefix(q)
-                if lhsPrefix != rhsPrefix { return lhsPrefix }
-            }
-            return compareWorkers(lhs, rhs)
-        }
+        return filtered.sorted(by: compareWorkers)
     }
 
     /// Finds potential duplicate workers without blocking creation.

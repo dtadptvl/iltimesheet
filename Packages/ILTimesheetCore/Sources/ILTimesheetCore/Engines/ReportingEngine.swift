@@ -327,7 +327,8 @@ public enum ReportingEngine {
             let paid = workerPaidMap[workerId] ?? 0
             let outstanding = wage - paid
             let hasInc = list.contains(where: \.hasIncomplete)
-            let eqCodes = Array(Set(list.flatMap(\.equipmentIds).compactMap { equipmentById[$0] })).sorted()
+            let eqCodes = Array(Set(list.flatMap(\.equipmentIds).compactMap { equipmentById[$0] }))
+                .sorted(by: VietnameseSearch.compareEquipmentCodes)
             let sNames = Array(Set(list.flatMap(\.siteIds).compactMap { sitesById[$0] })).sorted()
 
             if daysCount > 0 || paid > 0 {
@@ -349,7 +350,7 @@ public enum ReportingEngine {
             if lhs.totalPayrollVND != rhs.totalPayrollVND {
                 return lhs.totalPayrollVND > rhs.totalPayrollVND
             }
-            return VietnameseSearch.fold(lhs.worker.fullName) < VietnameseSearch.fold(rhs.worker.fullName)
+            return VietnameseSearch.compareWorkers(lhs.worker, rhs.worker)
         }
 
         // Build time series buckets

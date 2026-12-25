@@ -781,15 +781,18 @@ final class AppStore: ObservableObject {
         allowEquipmentTimeOverlap: Bool = false
     ) -> Result<[AttendanceSession], Error> {
         do {
-            let saved = try AttendanceService.applyWorkerDayDraft(
+            let saved = try AttendanceService.commitWorkerDayDraft(
                 in: &db,
                 workerId: workerId,
                 workDate: workDate,
                 draftSessions: draftSessions,
                 baselineRevisions: baselineRevisions,
-                allowEquipmentTimeOverlap: allowEquipmentTimeOverlap
+                allowEquipmentTimeOverlap: allowEquipmentTimeOverlap,
+                persistSnapshot: { candidate in
+                    try self.localStore.save(candidate)
+                }
             )
-            persist()
+            syncCoordinator?.refreshDerivedState()
             scheduleAutoSync()
             showToast("Đã lưu chấm công")
             return .success(saved)
