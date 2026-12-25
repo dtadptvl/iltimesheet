@@ -149,12 +149,7 @@ public enum VietnameseSearch {
             filtered = active
         } else {
             filtered = active.filter { worker in
-                let searchable = [
-                    worker.fullName,
-                    worker.birthYear.map(String.init) ?? "",
-                    worker.notes
-                ].joined(separator: " ")
-                return matches(query: q, target: searchable)
+                matches(query: q, target: worker.searchableText)
             }
         }
 
@@ -162,18 +157,25 @@ public enum VietnameseSearch {
     }
 
     /// Finds potential duplicate workers without blocking creation.
+    /// Exact CCCD collisions are rejected directly in `AttendanceService`.
     public static func potentialDuplicates(
         fullName: String,
         birthYear: Int?,
+        cccd: String? = nil,
         excludingId: UUID? = nil,
         in workers: [Worker]
     ) -> [Worker] {
         let foldedName = fold(fullName)
         guard !foldedName.isEmpty else { return [] }
+        let normalizedCccd = Worker.normalizeCCCD(cccd)
         return workers.filter { worker in
             guard !worker.isDeleted, worker.id != excludingId else { return false }
             let sameName = fold(worker.fullName) == foldedName
             if !sameName { return false }
+            // Different non-nil CCCDs belong to different individuals even if names match.
+            if let c1 = normalizedCccd, let c2 = worker.cccd, c1 != c2 {
+                return false
+            }
             if let birthYear, let existingYear = worker.birthYear {
                 return birthYear == existingYear
             }

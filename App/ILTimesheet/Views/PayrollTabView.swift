@@ -48,7 +48,7 @@ struct PayrollTabView: View {
 
     private var filteredPayrolls: [WeeklyWorkerPayroll] {
         allWeekPayrolls.filter { p in
-            if !searchText.isEmpty && !VietnameseSearch.matches(query: searchText, target: "\(p.worker.fullName) \(p.worker.birthYear ?? 0)") {
+            if !searchText.isEmpty && !VietnameseSearch.matches(query: searchText, target: p.worker.searchableText) {
                 return false
             }
             switch filter {

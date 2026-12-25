@@ -1,4 +1,4 @@
-import { getLatestSeq, normalizeEquipmentCode } from './db.mjs';
+import { getLatestSeq, normalizeEquipmentCode, normalizeWorkerCCCD, isValidWorkerCCCD } from './db.mjs';
 
 const ENTITY_CONFIG = Object.freeze({
   worker: { table: 'workers', payloadField: 'worker' },
@@ -34,17 +34,29 @@ function upsertEntityRow(db, entity, record, serverRevision) {
   const nowIso = new Date().toISOString();
 
   switch (entity) {
-    case 'worker':
+    case 'worker': {
+      const normalizedCccd = normalizeWorkerCCCD(updated.cccd);
+      const canonicalWorker = { ...updated, cccd: normalizedCccd };
+      const workerJson = JSON.stringify(canonicalWorker);
       db.prepare(`
-        INSERT INTO workers (id, revision, deleted_at, updated_at, payload_json)
-        VALUES (?, ?, ?, ?, ?)
+        INSERT INTO workers (id, cccd, revision, deleted_at, updated_at, payload_json)
+        VALUES (?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
+          cccd = excluded.cccd,
           revision = excluded.revision,
           deleted_at = excluded.deleted_at,
           updated_at = excluded.updated_at,
           payload_json = excluded.payload_json
-      `).run(updated.id, serverRevision, updated.deletedAt ?? null, updated.updatedAt ?? nowIso, payloadJson);
-      break;
+      `).run(
+        canonicalWorker.id,
+        normalizedCccd,
+        serverRevision,
+        canonicalWorker.deletedAt ?? null,
+        canonicalWorker.updatedAt ?? nowIso,
+        workerJson
+      );
+      return canonicalWorker;
+    }
 
     case 'equipment': {
       const canonicalCode = normalizeEquipmentCode(updated.code || updated.normalizedCode);
@@ -295,7 +307,78 @@ export function applyPushOperations(db, deviceId, operations) {
       };
     }
 
-    // 3. Domain invariant checks before commit (cross-record conflicts!)
+    // 3. Domain invariant checks before commit (cross-record conflicts & backward compatibility!)
+    let effectiveRecord = record;
+
+    if (entity === 'worker') {
+      const existingPayload = existing ? JSON.parse(existing.payload_json) : null;
+      const hasExplicitCccdKey = Object.prototype.hasOwnProperty.call(record, 'cccd');
+      // Protect against older iOS clients (Build <= 17) that omit the `cccd` key silently wiping stored CCCD!
+      const resolvedCccd = hasExplicitCccdKey
+        ? normalizeWorkerCCCD(record.cccd)
+        : normalizeWorkerCCCD(existingPayload?.cccd);
+
+      if (resolvedCccd !== null && !isValidWorkerCCCD(resolvedCccd)) {
+        return {
+          operationId,
+          entity,
+          entityId,
+          status: 'conflict',
+          conflictKind: existing ? 'same_record_revision' : 'rejected_local_creation',
+          conflictingEntityId: existing ? entityId : null,
+          serverRevision: currentRev,
+          conflictingServerRevision: existing ? currentRev : null,
+          seq: null,
+          reason: 'Số CCCD phải gồm đúng 12 chữ số',
+          serverPayload: existingPayload ? wrapPayload('worker', existingPayload) : null
+        };
+      }
+
+      if (record.birthYear !== null && record.birthYear !== undefined) {
+        const y = Number(record.birthYear);
+        if (!Number.isInteger(y) || y < 1920 || y > 2026) {
+          return {
+            operationId,
+            entity,
+            entityId,
+            status: 'conflict',
+            conflictKind: existing ? 'same_record_revision' : 'rejected_local_creation',
+            conflictingEntityId: existing ? entityId : null,
+            serverRevision: currentRev,
+            conflictingServerRevision: existing ? currentRev : null,
+            seq: null,
+            reason: 'Năm sinh không hợp lệ',
+            serverPayload: existingPayload ? wrapPayload('worker', existingPayload) : null
+          };
+        }
+      }
+
+      if (resolvedCccd !== null) {
+        const dupByCccd = db.prepare(`
+          SELECT id, revision, payload_json
+          FROM workers
+          WHERE cccd = ? AND id != ?
+        `).get(resolvedCccd, entityId);
+        if (dupByCccd) {
+          return {
+            operationId,
+            entity,
+            entityId,
+            status: 'conflict',
+            conflictKind: 'business_rule_cross_record',
+            conflictingEntityId: dupByCccd.id,
+            serverRevision: currentRev,
+            conflictingServerRevision: Number(dupByCccd.revision),
+            seq: null,
+            reason: `Số CCCD ••••••••${resolvedCccd.slice(-4)} đã thuộc về nhân công khác trên máy chủ`,
+            serverPayload: wrapPayload('worker', JSON.parse(dupByCccd.payload_json))
+          };
+        }
+      }
+
+      effectiveRecord = { ...record, cccd: resolvedCccd };
+    }
+
     if (entity === 'equipment') {
       const canonicalCode = normalizeEquipmentCode(record.code || record.normalizedCode);
       if (!canonicalCode) {
@@ -589,7 +672,7 @@ export function applyPushOperations(db, deviceId, operations) {
     // 4. Atomic commit: upsert entity + append change_log + record applied_operations
     const nextRevision = currentRev + 1;
     const nowIso = new Date().toISOString();
-    const savedRecord = upsertEntityRow(db, entity, record, nextRevision);
+    const savedRecord = upsertEntityRow(db, entity, effectiveRecord, nextRevision);
     const wrapped = wrapPayload(entity, savedRecord);
 
     const logInfo = db.prepare(`

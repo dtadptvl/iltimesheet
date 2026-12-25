@@ -86,6 +86,7 @@ public enum AttendanceService {
         in db: inout DatabaseSnapshot,
         fullName: String,
         birthYear: Int?,
+        cccd: String? = nil,
         notes: String = "",
         now: Date = Date(),
         source: RecordSource = .iosApp
@@ -94,19 +95,31 @@ public enum AttendanceService {
         guard !trimmed.isEmpty else {
             throw DomainError.invalidInput("Họ và tên không được để trống.")
         }
-        if let birthYear, !(1920...2025).contains(birthYear) {
+        if let birthYear, !(1920...2026).contains(birthYear) {
             throw DomainError.invalidInput("Năm sinh không hợp lệ (\(birthYear)).")
+        }
+        let normalizedCccd = Worker.normalizeCCCD(cccd)
+        if let normalizedCccd {
+            guard Worker.isValidCCCD(normalizedCccd) else {
+                throw DomainError.invalidInput("Số CCCD phải gồm đúng 12 chữ số.")
+            }
+            if let existing = db.workers.first(where: { $0.cccd == normalizedCccd }) {
+                let statusSuffix = existing.isDeleted ? " (trong danh sách đã xóa)" : ""
+                throw DomainError.invalidInput("Số CCCD \(Worker.maskCCCD(normalizedCccd)) đã thuộc về nhân công \(existing.fullName)\(statusSuffix).")
+            }
         }
 
         let duplicates = VietnameseSearch.potentialDuplicates(
             fullName: trimmed,
             birthYear: birthYear,
+            cccd: normalizedCccd,
             in: db.workers
         )
 
         let worker = Worker(
             fullName: trimmed,
             birthYear: birthYear,
+            cccd: normalizedCccd,
             notes: notes,
             isActive: true,
             lastUsedAt: now,
@@ -125,7 +138,7 @@ public enum AttendanceService {
             source: source,
             summary: "Thêm nhân công \(worker.displayNameWithBirthYear)",
             before: Optional<Worker>.none,
-            after: worker
+            after: worker.redactedForAudit
         )
         return WorkerCreationResult(worker: worker, duplicateWarnings: duplicates)
     }
@@ -135,6 +148,8 @@ public enum AttendanceService {
         workerId: UUID,
         fullName: String,
         birthYear: Int?,
+        cccd: String? = nil,
+        updateCCCD: Bool = false,
         notes: String,
         isActive: Bool,
         now: Date = Date(),
@@ -147,14 +162,26 @@ public enum AttendanceService {
         guard !trimmed.isEmpty else {
             throw DomainError.invalidInput("Họ và tên không được để trống.")
         }
-        if let birthYear, !(1920...2025).contains(birthYear) {
+        if let birthYear, !(1920...2026).contains(birthYear) {
             throw DomainError.invalidInput("Năm sinh không hợp lệ (\(birthYear)).")
         }
 
         let before = db.workers[idx]
+        let targetCccd = updateCCCD ? Worker.normalizeCCCD(cccd) : before.cccd
+        if let targetCccd {
+            guard Worker.isValidCCCD(targetCccd) else {
+                throw DomainError.invalidInput("Số CCCD phải gồm đúng 12 chữ số.")
+            }
+            if let existing = db.workers.first(where: { $0.id != workerId && $0.cccd == targetCccd }) {
+                let statusSuffix = existing.isDeleted ? " (trong danh sách đã xóa)" : ""
+                throw DomainError.invalidInput("Số CCCD \(Worker.maskCCCD(targetCccd)) đã thuộc về nhân công \(existing.fullName)\(statusSuffix).")
+            }
+        }
+
         var updated = before
         updated.fullName = trimmed
         updated.birthYear = birthYear
+        updated.cccd = targetCccd
         updated.notes = notes
         updated.isActive = isActive
         updated.updatedAt = now
@@ -170,8 +197,8 @@ public enum AttendanceService {
             now: now,
             source: source,
             summary: "Cập nhật nhân công \(updated.displayNameWithBirthYear)",
-            before: before,
-            after: updated
+            before: before.redactedForAudit,
+            after: updated.redactedForAudit
         )
         return updated
     }

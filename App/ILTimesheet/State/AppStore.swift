@@ -244,9 +244,9 @@ final class AppStore: ObservableObject {
     // MARK: - Domain Mutations (Auto-Persist + Trigger Non-Stalling Sync)
 
     @discardableResult
-    func createWorker(fullName: String, birthYear: Int?, notes: String = "") -> WorkerCreationResult? {
+    func createWorker(fullName: String, birthYear: Int?, cccd: String? = nil, notes: String = "") -> WorkerCreationResult? {
         do {
-            let res = try AttendanceService.createWorker(in: &db, fullName: fullName, birthYear: birthYear, notes: notes)
+            let res = try AttendanceService.createWorker(in: &db, fullName: fullName, birthYear: birthYear, cccd: cccd, notes: notes)
             persist()
             scheduleAutoSync()
             return res
@@ -305,9 +305,9 @@ final class AppStore: ObservableObject {
         return snapshot.sites.first(where: { !$0.isDeleted && $0.isActive && $0.normalizedName == foldedDefault })?.id
     }
 
-    func updateWorker(id: UUID, fullName: String, birthYear: Int?, notes: String, isActive: Bool) -> Bool {
+    func updateWorker(id: UUID, fullName: String, birthYear: Int?, cccd: String? = nil, updateCCCD: Bool = false, notes: String, isActive: Bool) -> Bool {
         do {
-            _ = try AttendanceService.updateWorker(in: &db, workerId: id, fullName: fullName, birthYear: birthYear, notes: notes, isActive: isActive)
+            _ = try AttendanceService.updateWorker(in: &db, workerId: id, fullName: fullName, birthYear: birthYear, cccd: cccd, updateCCCD: updateCCCD, notes: notes, isActive: isActive)
             persist()
             scheduleAutoSync()
             showToast("Đã cập nhật nhân công")

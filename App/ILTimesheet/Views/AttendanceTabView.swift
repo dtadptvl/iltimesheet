@@ -88,7 +88,7 @@ struct AttendanceTabView: View {
         let candidateWorkers = store.db.workers.filter { workersWithSessions.contains($0.id) }
         let filteredWorkers = searchText.isEmpty
             ? candidateWorkers
-            : candidateWorkers.filter { VietnameseSearch.matches(query: searchText, target: "\($0.fullName) \($0.birthYear ?? 0)") }
+            : candidateWorkers.filter { VietnameseSearch.matches(query: searchText, target: $0.searchableText) }
 
         var allEntries: [(Worker, DailyAttendanceSummary)] = []
         for worker in filteredWorkers {

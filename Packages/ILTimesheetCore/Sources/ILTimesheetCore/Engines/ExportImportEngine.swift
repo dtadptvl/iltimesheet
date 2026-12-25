@@ -98,7 +98,7 @@ public enum ReportExporter {
         let days = monday.weekDays()
         var lines: [String] = []
 
-        var header = ["Họ và tên", "Năm sinh", "Mã máy", "Công trình"]
+        var header = ["Họ và tên", "Năm sinh / CCCD", "Mã máy", "Site"]
         for d in days {
             header.append("\(d.weekdayVietnamese) (\(d.displayDDMM))")
         }
@@ -121,7 +121,7 @@ public enum ReportExporter {
         for row in payrolls {
             var cols: [String] = [
                 row.worker.fullName,
-                row.worker.birthYear.map(String.init) ?? "",
+                row.worker.displayIdentifier ?? "",
                 row.equipmentCodesUsed.joined(separator: ", "),
                 row.siteNamesUsed.joined(separator: ", ")
             ]
@@ -156,12 +156,12 @@ public enum ReportExporter {
         lines.append(["Số nhân công", String(report.uniqueWorkerCount), "Tổng ngày công", String(report.attendanceDayCount), "Tổng giờ", MinuteFormatter.formatDurationColon(report.totalMinutes)].map(csvEscape).joined(separator: ","))
         lines.append(["Tổng lương (đ)", String(report.totalPayrollVND), "Đã trả (đ)", String(report.totalPaidVND), "Còn lại (đ)", String(report.outstandingVND)].map(csvEscape).joined(separator: ","))
         lines.append("")
-        lines.append(["Họ và tên", "Năm sinh", "Mã máy", "Công trình", "Số ngày công", "Tổng giờ", "Tổng lương (đ)", "Đã trả (đ)", "Còn lại (đ)", "Thiếu giờ"].map(csvEscape).joined(separator: ","))
+        lines.append(["Họ và tên", "Năm sinh / CCCD", "Mã máy", "Site", "Số ngày công", "Tổng giờ", "Tổng lương (đ)", "Đã trả (đ)", "Còn lại (đ)", "Thiếu giờ"].map(csvEscape).joined(separator: ","))
 
         for r in report.workerRows {
             let cols = [
                 r.worker.fullName,
-                r.worker.birthYear.map(String.init) ?? "",
+                r.worker.displayIdentifier ?? "",
                 r.equipmentCodes.joined(separator: ", "),
                 r.siteNames.joined(separator: ", "),
                 String(r.attendanceDayCount),
@@ -200,7 +200,7 @@ public enum ReportExporter {
         ])
         rows.append([])
 
-        var header: [XLSXCellValue] = [.string("Họ và tên"), .string("Năm sinh"), .string("Mã máy"), .string("Công trình")]
+        var header: [XLSXCellValue] = [.string("Họ và tên"), .string("Năm sinh / CCCD"), .string("Mã máy"), .string("Site")]
         for d in days { header.append(.string("\(d.weekdayVietnamese) \(d.displayDDMM)")) }
         for d in days { header.append(.string("Giờ \(d.shortWeekdayVietnamese)")) }
         for d in days { header.append(.string("Lương \(d.shortWeekdayVietnamese)")) }
@@ -217,7 +217,7 @@ public enum ReportExporter {
         for p in payrolls {
             var r: [XLSXCellValue] = [
                 .string(p.worker.fullName),
-                p.worker.birthYear.map { .number(Double($0)) } ?? .string(""),
+                .string(p.worker.displayIdentifier ?? ""),
                 .string(p.equipmentCodesUsed.joined(separator: ", ")),
                 .string(p.siteNamesUsed.joined(separator: ", "))
             ]
@@ -254,13 +254,13 @@ public enum ReportExporter {
             [.string("Tổng giờ làm"), .string(MinuteFormatter.formatDurationColon(report.totalMinutes)), .string("Tổng chi phí lương (đ)"), .number(Double(report.totalPayrollVND))],
             [.string("Đã thanh toán (đ)"), .number(Double(report.totalPaidVND)), .string("Còn phải trả (đ)"), .number(Double(report.outstandingVND))],
             [],
-            [.string("Họ và tên"), .string("Năm sinh"), .string("Mã máy"), .string("Công trình"), .string("Ngày công"), .string("Tổng giờ"), .string("Tổng lương (đ)"), .string("Đã trả (đ)"), .string("Còn lại (đ)"), .string("Cảnh báo")]
+            [.string("Họ và tên"), .string("Năm sinh / CCCD"), .string("Mã máy"), .string("Site"), .string("Ngày công"), .string("Tổng giờ"), .string("Tổng lương (đ)"), .string("Đã trả (đ)"), .string("Còn lại (đ)"), .string("Cảnh báo")]
         ]
 
         for row in report.workerRows {
             summaryRows.append([
                 .string(row.worker.fullName),
-                row.worker.birthYear.map { .number(Double($0)) } ?? .string(""),
+                .string(row.worker.displayIdentifier ?? ""),
                 .string(row.equipmentCodes.joined(separator: ", ")),
                 .string(row.siteNames.joined(separator: ", ")),
                 .number(Double(row.attendanceDayCount)),

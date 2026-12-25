@@ -112,10 +112,18 @@ public struct ShiftScheduleConfig: Identifiable, Codable, Sendable, Equatable {
     }
 }
 
+public enum ParsedWorkerIdentifier: Sendable, Equatable {
+    case empty
+    case birthYear(Int)
+    case cccd(String)
+}
+
 public struct Worker: Identifiable, Codable, Sendable, Equatable {
     public let id: UUID
     public var fullName: String
     public var birthYear: Int?
+    /// Optional 12-digit Vietnamese citizen identification number (CCCD), stored as String to preserve leading zeros.
+    public var cccd: String?
     public var notes: String
     public var isActive: Bool
     public var lastUsedAt: Date?
@@ -128,6 +136,7 @@ public struct Worker: Identifiable, Codable, Sendable, Equatable {
         id: UUID = UUID(),
         fullName: String,
         birthYear: Int? = nil,
+        cccd: String? = nil,
         notes: String = "",
         isActive: Bool = true,
         lastUsedAt: Date? = nil,
@@ -139,6 +148,7 @@ public struct Worker: Identifiable, Codable, Sendable, Equatable {
         self.id = id
         self.fullName = fullName.trimmingCharacters(in: .whitespacesAndNewlines)
         self.birthYear = birthYear
+        self.cccd = Worker.normalizeCCCD(cccd)
         self.notes = notes
         self.isActive = isActive
         self.lastUsedAt = lastUsedAt
@@ -148,11 +158,126 @@ public struct Worker: Identifiable, Codable, Sendable, Equatable {
         self.revision = revision
     }
 
+    private enum CodingKeys: String, CodingKey {
+        case id, fullName, birthYear, cccd, notes, isActive, lastUsedAt, createdAt, updatedAt, deletedAt, revision
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(UUID.self, forKey: .id)
+        self.fullName = try c.decode(String.self, forKey: .fullName)
+        self.birthYear = try c.decodeIfPresent(Int.self, forKey: .birthYear)
+        self.cccd = Worker.normalizeCCCD(try c.decodeIfPresent(String.self, forKey: .cccd))
+        self.notes = try c.decodeIfPresent(String.self, forKey: .notes) ?? ""
+        self.isActive = try c.decodeIfPresent(Bool.self, forKey: .isActive) ?? true
+        self.lastUsedAt = try c.decodeIfPresent(Date.self, forKey: .lastUsedAt)
+        self.createdAt = try c.decode(Date.self, forKey: .createdAt)
+        self.updatedAt = try c.decode(Date.self, forKey: .updatedAt)
+        self.deletedAt = try c.decodeIfPresent(Date.self, forKey: .deletedAt)
+        self.revision = try c.decodeIfPresent(Int.self, forKey: .revision) ?? 1
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(fullName, forKey: .fullName)
+        try c.encodeIfPresent(birthYear, forKey: .birthYear)
+        // Always encode `cccd` explicitly (including JSON `null` when absent) so the server
+        // can distinguish older Build <=17 clients (key omitted -> preserve stored CCCD)
+        // from Build 18+ / Web clients intentionally clearing CCCD.
+        try c.encode(cccd, forKey: .cccd)
+        try c.encode(notes, forKey: .notes)
+        try c.encode(isActive, forKey: .isActive)
+        try c.encodeIfPresent(lastUsedAt, forKey: .lastUsedAt)
+        try c.encode(createdAt, forKey: .createdAt)
+        try c.encode(updatedAt, forKey: .updatedAt)
+        try c.encodeIfPresent(deletedAt, forKey: .deletedAt)
+        try c.encode(revision, forKey: .revision)
+    }
+
+    public static func normalizeCCCD(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    public static func isValidCCCD(_ value: String) -> Bool {
+        value.count == 12 && value.allSatisfy(\.isASCII) && value.allSatisfy(\.isNumber)
+    }
+
+    public static func parseIdentifier(_ raw: String) -> Result<ParsedWorkerIdentifier, DomainError> {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            return .success(.empty)
+        }
+        guard trimmed.allSatisfy({ $0.isASCII && $0.isNumber }) else {
+            return .failure(.invalidInput("Năm sinh / CCCD chỉ gồm chữ số: nhập 4 chữ số năm sinh hoặc 12 chữ số CCCD."))
+        }
+        if trimmed.count == 4, let year = Int(trimmed) {
+            guard (1920...2026).contains(year) else {
+                return .failure(.invalidInput("Năm sinh không hợp lệ (\(year))."))
+            }
+            return .success(.birthYear(year))
+        }
+        if trimmed.count == 12 {
+            return .success(.cccd(trimmed))
+        }
+        return .failure(.invalidInput("Nhập năm sinh (4 chữ số) hoặc số CCCD (12 chữ số), hoặc để trống."))
+    }
+
+    public static func maskCCCD(_ cccd: String) -> String {
+        let trimmed = cccd.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 4 else { return "••••" }
+        return "••••••••\(trimmed.suffix(4))"
+    }
+
+    public var maskedCCCD: String? {
+        guard let cccd, !cccd.isEmpty else { return nil }
+        return Worker.maskCCCD(cccd)
+    }
+
+    public var displayIdentifier: String? {
+        switch (birthYear, maskedCCCD) {
+        case (let year?, let masked?):
+            return "\(year) · CCCD \(masked)"
+        case (let year?, nil):
+            return String(year)
+        case (nil, let masked?):
+            return "CCCD \(masked)"
+        case (nil, nil):
+            return nil
+        }
+    }
+
+    public var editableIdentifierText: String {
+        if let cccd, !cccd.isEmpty { return cccd }
+        if let birthYear { return String(birthYear) }
+        return ""
+    }
+
+    public var searchableText: String {
+        [
+            fullName,
+            birthYear.map(String.init) ?? "",
+            cccd ?? "",
+            notes
+        ].joined(separator: " ")
+    }
+
     public var displayNameWithBirthYear: String {
-        if let birthYear {
-            return "\(fullName) · \(birthYear)"
+        if let idLabel = displayIdentifier {
+            return "\(fullName) · \(idLabel)"
         }
         return fullName
+    }
+
+    /// Returns a copy with CCCD masked so audit logs never persist raw citizen ID numbers.
+    public var redactedForAudit: Worker {
+        var copy = self
+        if let masked = maskedCCCD {
+            copy.cccd = masked
+        }
+        return copy
     }
 
     public var isDeleted: Bool { deletedAt != nil }

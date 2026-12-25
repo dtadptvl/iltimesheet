@@ -1,6 +1,8 @@
+import fs from 'node:fs';
 import Database from 'better-sqlite3';
 import { openDatabase, getLatestSeq } from './db.mjs';
 import { generatePairingCode, listDeviceTokens, revokeDeviceToken } from './auth.mjs';
+import { hashWebPasscode } from './webAuth.mjs';
 
 const dbPath = process.env.DB_PATH || '/app/data/il_timesheet.db';
 const args = process.argv.slice(2);
@@ -20,10 +22,21 @@ Usage:
   node src/cli.mjs pair-code create [--ttl-minutes 30] [--label "iPhone 16 Pro Max"]
   node src/cli.mjs tokens list
   node src/cli.mjs tokens revoke <deviceId|all>
+  node src/cli.mjs hash-passcode              (reads passcode from stdin)
   node src/cli.mjs backup <destPath>
   node src/cli.mjs stats
 `);
     process.exit(0);
+  }
+
+  if (group === 'hash-passcode') {
+    const raw = fs.readFileSync(0, 'utf8').trim();
+    if (!raw) {
+      console.error('Provide the passcode on stdin, e.g.: printf "%s" "<passcode>" | node src/cli.mjs hash-passcode');
+      process.exit(1);
+    }
+    console.log(hashWebPasscode(raw));
+    return;
   }
 
   const db = openDatabase(dbPath);

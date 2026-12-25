@@ -325,7 +325,7 @@ struct ShiftCheckInSheet: View {
                                     if normalized != newValue { newWorkerName = normalized }
                                 }
                             HStack(spacing: DSSpacing.sm) {
-                                TextField("Năm sinh (VD: 1984)", text: $newWorkerBirthYear)
+                                TextField("Năm sinh / CCCD", text: $newWorkerBirthYear)
                                     .keyboardType(.numberPad)
                                     .padding(10)
                                     .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 9))
@@ -345,7 +345,7 @@ struct ShiftCheckInSheet: View {
                         HStack(spacing: 6) {
                             Image(systemName: "magnifyingglass")
                                 .foregroundStyle(DSColor.inkMuted)
-                            TextField("Tìm tên hoặc năm sinh...", text: $workerQuery)
+                            TextField("Tìm tên, năm sinh hoặc CCCD...", text: $workerQuery)
                                 .submitLabel(.search)
                             if !workerQuery.isEmpty {
                                 Button {
@@ -665,21 +665,41 @@ struct ShiftCheckInSheet: View {
     }
 
     private func createInlineWorker(forceAllowDuplicate: Bool) {
-        let year = Int(newWorkerBirthYear.trimmingCharacters(in: .whitespaces))
+        localErrorMessage = nil
+        let parsed: ParsedWorkerIdentifier
+        switch Worker.parseIdentifier(newWorkerBirthYear) {
+        case .success(let value):
+            parsed = value
+        case .failure(let err):
+            localErrorMessage = err.localizedDescription
+            return
+        }
+        let year: Int?
+        let cccd: String?
+        switch parsed {
+        case .empty:
+            year = nil; cccd = nil
+        case .birthYear(let y):
+            year = y; cccd = nil
+        case .cccd(let digits):
+            year = nil; cccd = digits
+        }
         if !forceAllowDuplicate {
-            let dups = VietnameseSearch.potentialDuplicates(fullName: newWorkerName, birthYear: year, in: store.db.workers)
+            let dups = VietnameseSearch.potentialDuplicates(fullName: newWorkerName, birthYear: year, cccd: cccd, in: store.db.workers)
             if !dups.isEmpty {
                 duplicateConfirmWorkers = dups
                 showDuplicateAlert = true
                 return
             }
         }
-        if let created = store.createWorker(fullName: newWorkerName, birthYear: year) {
+        if let created = store.createWorker(fullName: newWorkerName, birthYear: year, cccd: cccd) {
             selectedWorkerId = created.worker.id
             workerQuery = ""
             newWorkerName = ""
             newWorkerBirthYear = ""
             showInlineNewWorker = false
+        } else {
+            localErrorMessage = store.errorBanner
         }
     }
 

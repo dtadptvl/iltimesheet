@@ -38,6 +38,7 @@ dist/
 
 # Node backend runtime & SQLite databases
 node_modules/
+backend/server/public/
 *.db
 *.db-wal
 *.db-shm

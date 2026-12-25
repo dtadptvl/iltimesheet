@@ -220,7 +220,7 @@ struct WorkersTabView: View {
 
     private var searchPrompt: String {
         switch section {
-        case .workers: return "Tìm tên hoặc năm sinh..."
+        case .workers: return "Tìm tên, năm sinh hoặc CCCD..."
         case .equipment: return "Tìm mã máy..."
         case .sites: return "Tìm Site..."
         }
@@ -515,16 +515,17 @@ struct WorkerEditorSheet: View {
 
     let existing: Worker?
     @State private var fullName: String
-    @State private var birthYearText: String
+    @State private var identifierText: String
     @State private var notes: String
     @State private var isActive: Bool
     @State private var duplicateWarnings: [Worker] = []
     @State private var showDuplicateAlert = false
+    @State private var validationError: String? = nil
 
     init(existing: Worker?) {
         self.existing = existing
         _fullName = State(initialValue: existing?.fullName ?? "")
-        _birthYearText = State(initialValue: existing?.birthYear.map(String.init) ?? "")
+        _identifierText = State(initialValue: existing?.editableIdentifierText ?? "")
         _notes = State(initialValue: existing?.notes ?? "")
         _isActive = State(initialValue: existing?.isActive ?? true)
     }
@@ -539,8 +540,19 @@ struct WorkerEditorSheet: View {
                             let normalized = VietnameseSearch.normalizePastedWorkerName(oldValue: oldValue, newValue: newValue)
                             if normalized != newValue { fullName = normalized }
                         }
-                    TextField("Năm sinh (VD: 1966)", text: $birthYearText)
+                    TextField("Năm sinh / CCCD", text: $identifierText)
                         .keyboardType(.numberPad)
+                        .onChange(of: identifierText) { _, _ in validationError = nil }
+                    if let existing, let year = existing.birthYear, existing.cccd != nil {
+                        Text("Năm sinh đang lưu: \(year)")
+                            .font(.caption)
+                            .foregroundStyle(DSColor.inkSecondary)
+                    }
+                    if let err = validationError {
+                        Text(err)
+                            .font(.caption)
+                            .foregroundStyle(DSColor.destructive)
+                    }
                     TextField("Ghi chú (tùy chọn)", text: $notes)
                     if existing != nil {
                         Toggle("Đang hoạt động", isOn: $isActive)
@@ -566,11 +578,36 @@ struct WorkerEditorSheet: View {
     }
 
     private func save(forceDuplicate: Bool) {
-        let year = Int(birthYearText.trimmingCharacters(in: .whitespaces))
+        validationError = nil
+        let parsed: ParsedWorkerIdentifier
+        switch Worker.parseIdentifier(identifierText) {
+        case .success(let value):
+            parsed = value
+        case .failure(let err):
+            validationError = err.localizedDescription
+            return
+        }
+
+        let resolvedYear: Int?
+        let resolvedCCCD: String?
+        switch parsed {
+        case .empty:
+            resolvedYear = nil
+            resolvedCCCD = nil
+        case .birthYear(let year):
+            resolvedYear = year
+            resolvedCCCD = nil
+        case .cccd(let digits):
+            // Preserve existing birthYear when adding/updating CCCD on an existing worker
+            resolvedYear = existing?.birthYear
+            resolvedCCCD = digits
+        }
+
         if !forceDuplicate {
             let dups = VietnameseSearch.potentialDuplicates(
                 fullName: fullName,
-                birthYear: year,
+                birthYear: resolvedYear,
+                cccd: resolvedCCCD,
                 excludingId: existing?.id,
                 in: store.db.workers
             )
@@ -582,15 +619,27 @@ struct WorkerEditorSheet: View {
         }
 
         if let existing {
-            if store.updateWorker(id: existing.id, fullName: fullName, birthYear: year, notes: notes, isActive: isActive) {
+            if store.updateWorker(
+                id: existing.id,
+                fullName: fullName,
+                birthYear: resolvedYear,
+                cccd: resolvedCCCD,
+                updateCCCD: true,
+                notes: notes,
+                isActive: isActive
+            ) {
                 DSHaptics.success()
                 dismiss()
+            } else {
+                validationError = store.errorBanner
             }
         } else {
-            if store.createWorker(fullName: fullName, birthYear: year, notes: notes) != nil {
+            if store.createWorker(fullName: fullName, birthYear: resolvedYear, cccd: resolvedCCCD, notes: notes) != nil {
                 DSHaptics.success()
                 store.showToast("Đã thêm nhân công")
                 dismiss()
+            } else {
+                validationError = store.errorBanner
             }
         }
     }
@@ -603,6 +652,7 @@ struct WorkerDetailView: View {
     @State private var showEdit = false
     @State private var showQuickCheckIn = false
     @State private var showDeleteConfirm = false
+    @State private var revealFullCCCD = false
     @State private var editAttendanceDate: WorkDate? = nil
     @State private var checkoutSession: AttendanceSession? = nil
 
@@ -644,6 +694,19 @@ struct WorkerDetailView: View {
                                     Text(worker.displayNameWithBirthYear)
                                         .font(.title3.bold())
                                         .foregroundStyle(DSColor.inkPrimary)
+                                    if let cccd = worker.cccd {
+                                        HStack(spacing: 8) {
+                                            Text("CCCD: \(revealFullCCCD ? cccd : Worker.maskCCCD(cccd))")
+                                                .font(.caption.monospacedDigit())
+                                                .foregroundStyle(DSColor.inkSecondary)
+                                            Button(revealFullCCCD ? "Ẩn" : "Xem đủ") {
+                                                revealFullCCCD.toggle()
+                                            }
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(DSColor.primaryText)
+                                            .buttonStyle(.plain)
+                                        }
+                                    }
                                     if !worker.notes.isEmpty {
                                         Text(worker.notes)
                                             .font(.subheadline)

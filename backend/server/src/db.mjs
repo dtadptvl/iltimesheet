@@ -11,6 +11,16 @@ export function normalizeEquipmentCode(raw) {
     .toUpperCase();
 }
 
+export function normalizeWorkerCCCD(raw) {
+  if (raw === null || raw === undefined) return null;
+  const trimmed = String(raw).trim();
+  return trimmed.length === 0 ? null : trimmed;
+}
+
+export function isValidWorkerCCCD(value) {
+  return typeof value === 'string' && /^\d{12}$/.test(value);
+}
+
 export function openDatabase(dbPath) {
   const dir = path.dirname(dbPath);
   if (dir && dir !== '.' && !fs.existsSync(dir)) {
@@ -160,7 +170,41 @@ function migrate(db) {
       consumed_at TEXT,
       consumed_by_device_id TEXT
     );
+
+    CREATE TABLE IF NOT EXISTS web_sessions (
+      token_hash TEXT PRIMARY KEY,
+      csrf_token TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      last_seen_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      revoked_at TEXT,
+      ip_hint TEXT,
+      ua_hash TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS web_login_failures (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      ip_hash TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
   `);
+
+  // Additive migration: workers.cccd column + unique index (preserves leading zeros as TEXT)
+  const workerCols = db.prepare('PRAGMA table_info(workers)').all();
+  if (!workerCols.some((c) => c.name === 'cccd')) {
+    db.exec('ALTER TABLE workers ADD COLUMN cccd TEXT;');
+    const existingWorkers = db.prepare('SELECT id, payload_json FROM workers').all();
+    const updateWorkerCccd = db.prepare('UPDATE workers SET cccd = ? WHERE id = ?');
+    for (const row of existingWorkers) {
+      try {
+        const parsed = JSON.parse(row.payload_json);
+        const cccd = normalizeWorkerCCCD(parsed?.cccd);
+        if (cccd) updateWorkerCccd.run(cccd, row.id);
+      } catch {
+        // ignore malformed legacy json
+      }
+    }
+  }
 
   // Schema v1 -> v2 upgrade: enforce FOREIGN KEY (session_id) REFERENCES attendance_sessions(id)
   // on pre-existing databases while preserving valid historical records and quarantining any orphans.
@@ -289,6 +333,13 @@ function migrate(db) {
   db.exec(`
     CREATE UNIQUE INDEX IF NOT EXISTS idx_equipment_unique_canonical_code
       ON equipment(UPPER(TRIM(normalized_code)));
+
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_workers_unique_cccd
+      ON workers(cccd)
+      WHERE cccd IS NOT NULL;
+
+    CREATE INDEX IF NOT EXISTS idx_web_login_failures_time
+      ON web_login_failures(created_at);
   `);
 
   db.prepare(`INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)`).run(String(SCHEMA_VERSION));

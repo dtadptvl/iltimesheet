@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import Fastify from 'fastify';
 import { openDatabase, checkDatabaseReady, SCHEMA_VERSION } from './db.mjs';
 import {
@@ -7,15 +9,102 @@ import {
   PairingRateLimiter
 } from './auth.mjs';
 import { applyPushOperations, pullSince } from './sync.mjs';
+import {
+  verifyWebPasscode,
+  checkWebLoginRateLimit,
+  recordWebLoginFailure,
+  clearWebLoginFailuresForIp,
+  createWebSession,
+  authenticateWebSession,
+  revokeWebSession,
+  verifyCsrfToken,
+  buildWebSessionCookie
+} from './webAuth.mjs';
+import { generateCSV, generateXLSX } from './export.mjs';
+
+const STATIC_MIME_TYPES = Object.freeze({
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
+  '.txt': 'text/plain; charset=utf-8'
+});
+
+const CSP_HEADER = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data:",
+  "font-src 'self' data:",
+  "connect-src 'self'",
+  "object-src 'none'",
+  "frame-ancestors 'none'",
+  "base-uri 'self'",
+  "form-action 'self'"
+].join('; ');
+
+function resolveConfiguredPasscodeHash({ webPasscodeHash, webPasscodeHashFile }) {
+  if (webPasscodeHashFile && fs.existsSync(webPasscodeHashFile)) {
+    try {
+      const fromFile = fs.readFileSync(webPasscodeHashFile, 'utf8').trim();
+      if (fromFile) return fromFile;
+    } catch {
+      // fall through to env value
+    }
+  }
+  return String(webPasscodeHash || '').trim();
+}
+
+function isRequestSecure(request, forceSecureCookie) {
+  if (typeof forceSecureCookie === 'boolean') return forceSecureCookie;
+  const proto = String(request.headers['x-forwarded-proto'] || request.protocol || '').split(',')[0].trim().toLowerCase();
+  if (proto === 'https') return true;
+  if (process.env.NODE_ENV === 'production') return true;
+  return false;
+}
+
+function isSameOriginMutationAllowed(request) {
+  const secFetchSite = String(request.headers['sec-fetch-site'] || '').trim().toLowerCase();
+  if (secFetchSite && !['same-origin', 'none'].includes(secFetchSite)) {
+    return false;
+  }
+  const origin = String(request.headers.origin || '').trim();
+  if (!origin) return true;
+  const host = String(request.headers['x-forwarded-host'] || request.headers.host || '').split(',')[0].trim();
+  if (!host) return false;
+  try {
+    const parsed = new URL(origin);
+    return parsed.host.toLowerCase() === host.toLowerCase();
+  } catch {
+    return false;
+  }
+}
 
 export function buildApp({
   dbPath = process.env.DB_PATH || '/app/data/il_timesheet.db',
   logger = false,
   pairingMaxAttempts = 12,
-  pairingWindowMs = 15 * 60 * 1000
+  pairingWindowMs = 15 * 60 * 1000,
+  webPasscodeHash = process.env.WEB_PASSCODE_HASH || '',
+  webPasscodeHashFile = process.env.WEB_PASSCODE_HASH_FILE || '/app/secrets/web_passcode.hash',
+  webLoginPerIpMax = 5,
+  webLoginGlobalMax = 15,
+  webLoginWindowMs = 15 * 60 * 1000,
+  webLoginFailureDelayMs = 200,
+  webSessionIdleMs = 4 * 60 * 60 * 1000,
+  webSessionMaxAgeMs = 12 * 60 * 60 * 1000,
+  forceSecureCookie = undefined,
+  staticDir = process.env.WEB_DIST_DIR || path.resolve(import.meta.dirname, '../public')
 } = {}) {
   const db = openDatabase(dbPath);
   const rateLimiter = new PairingRateLimiter({ maxAttempts: pairingMaxAttempts, windowMs: pairingWindowMs });
+  const resolvedStaticDir = staticDir ? path.resolve(staticDir) : null;
 
   const app = Fastify({
     logger,
@@ -25,10 +114,18 @@ export function buildApp({
 
   app.decorate('db', db);
 
-  app.addHook('onSend', async (_req, reply, payload) => {
+  app.addHook('onSend', async (request, reply, payload) => {
     reply.header('X-Content-Type-Options', 'nosniff');
     reply.header('X-Frame-Options', 'DENY');
-    reply.header('Cache-Control', 'no-store');
+    reply.header('Referrer-Policy', 'no-referrer');
+    reply.header('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    reply.header('Content-Security-Policy', CSP_HEADER);
+    if (isRequestSecure(request, forceSecureCookie)) {
+      reply.header('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+    if (!reply.getHeader('Cache-Control')) {
+      reply.header('Cache-Control', 'no-store, private');
+    }
     return payload;
   });
 
@@ -40,6 +137,10 @@ export function buildApp({
       // ignore close errors during shutdown
     }
   });
+
+  function getClientIp(request) {
+    return String(request.headers['cf-connecting-ip'] || request.ip || 'unknown');
+  }
 
   function requireDeviceAuth(request, reply) {
     const device = authenticateBearerToken(db, request.headers.authorization);
@@ -53,11 +154,42 @@ export function buildApp({
     return device;
   }
 
+  function requireWebAuth(request, reply, { requireCsrf = false } = {}) {
+    const session = authenticateWebSession(db, request.headers.cookie, {
+      idleTimeoutMs: webSessionIdleMs
+    });
+    if (!session) {
+      reply.code(401).send({
+        error: 'unauthorized',
+        message: 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.'
+      });
+      return null;
+    }
+    if (requireCsrf) {
+      if (!isSameOriginMutationAllowed(request)) {
+        reply.code(403).send({
+          error: 'csrf_origin_mismatch',
+          message: 'Yêu cầu không hợp lệ (nguồn gốc không khớp).'
+        });
+        return null;
+      }
+      const submittedCsrf = String(request.headers['x-csrf-token'] || '');
+      if (!verifyCsrfToken(session, submittedCsrf)) {
+        reply.code(403).send({
+          error: 'csrf_invalid',
+          message: 'Phiên bảo mật không hợp lệ. Vui lòng tải lại trang.'
+        });
+        return null;
+      }
+    }
+    return session;
+  }
+
   // Health & readiness probes (no sensitive business data)
   app.get('/health/live', async () => ({
     ok: true,
     service: 'il-timesheet',
-    version: '1.0.0'
+    version: '2.3.0'
   }));
 
   app.get('/health/ready', async (_request, reply) => {
@@ -70,7 +202,7 @@ export function buildApp({
         ok: true,
         db: 'ok',
         service: 'il-timesheet',
-        version: '1.0.0',
+        version: '2.3.0',
         schemaVersion: SCHEMA_VERSION
       };
     } catch {
@@ -78,9 +210,12 @@ export function buildApp({
     }
   });
 
-  // Device pairing (exchanges single-use short-lived pairing code for revocable bearer token)
+  // ============================================================
+  // Native iOS API (/api/v1/*) — Unchanged Bearer Token Auth
+  // ============================================================
+
   app.post('/api/v1/auth/pair', async (request, reply) => {
-    const clientIp = request.headers['cf-connecting-ip'] || request.ip || 'unknown';
+    const clientIp = getClientIp(request);
     if (!rateLimiter.checkAndConsume(clientIp)) {
       return reply.code(429).send({
         error: 'rate_limited',
@@ -109,14 +244,12 @@ export function buildApp({
     };
   });
 
-  // Authenticated device identity check
   app.get('/api/v1/auth/me', async (request, reply) => {
     const device = requireDeviceAuth(request, reply);
     if (!device) return;
     return device;
   });
 
-  // Revoke current or specified device token
   app.post('/api/v1/auth/revoke', async (request, reply) => {
     const device = requireDeviceAuth(request, reply);
     if (!device) return;
@@ -128,7 +261,6 @@ export function buildApp({
     };
   });
 
-  // Transactional, idempotent outbox push
   app.post('/api/v1/sync/push', async (request, reply) => {
     const device = requireDeviceAuth(request, reply);
     if (!device) return;
@@ -148,11 +280,9 @@ export function buildApp({
       });
     }
 
-    const response = applyPushOperations(db, device.deviceId, operations);
-    return response;
+    return applyPushOperations(db, device.deviceId, operations);
   });
 
-  // Authoritative delta or full-snapshot pull
   app.get('/api/v1/sync/pull', async (request, reply) => {
     const device = requireDeviceAuth(request, reply);
     if (!device) return;
@@ -176,8 +306,227 @@ export function buildApp({
     return pullSince(db, since, { includeShiftSchedules, backfillShiftSchedules });
   });
 
-  // Reject any unexpected routes cleanly (no web admin UI)
-  app.setNotFoundHandler((_request, reply) => {
+  // ============================================================
+  // Web Application API (/api/web/*) — HttpOnly Cookie + CSRF
+  // ============================================================
+
+  app.get('/api/web/auth/session', async (request) => {
+    const session = authenticateWebSession(db, request.headers.cookie, {
+      idleTimeoutMs: webSessionIdleMs
+    });
+    if (!session) {
+      return { authenticated: false };
+    }
+    return {
+      authenticated: true,
+      csrfToken: session.csrfToken,
+      expiresAt: session.expiresAt
+    };
+  });
+
+  app.post('/api/web/auth/login', async (request, reply) => {
+    if (!isSameOriginMutationAllowed(request)) {
+      return reply.code(403).send({
+        error: 'csrf_origin_mismatch',
+        message: 'Yêu cầu đăng nhập không hợp lệ.'
+      });
+    }
+
+    const activeHash = resolveConfiguredPasscodeHash({ webPasscodeHash, webPasscodeHashFile });
+    if (!activeHash) {
+      return reply.code(503).send({
+        error: 'web_auth_not_configured',
+        message: 'Chưa cấu hình mật khẩu web trên máy chủ.'
+      });
+    }
+
+    const clientIp = getClientIp(request);
+    const limit = checkWebLoginRateLimit(db, clientIp, {
+      perIpMax: webLoginPerIpMax,
+      globalMax: webLoginGlobalMax,
+      windowMs: webLoginWindowMs
+    });
+    if (!limit.allowed) {
+      reply.header('Retry-After', String(limit.retryAfterSeconds));
+      const waitMin = Math.max(1, Math.ceil(limit.retryAfterSeconds / 60));
+      return reply.code(429).send({
+        error: 'rate_limited',
+        retryAfterSeconds: limit.retryAfterSeconds,
+        message: `Quá nhiều lần nhập sai mật khẩu. Vui lòng thử lại sau ${waitMin} phút.`
+      });
+    }
+
+    const submitted = typeof request.body?.passcode === 'string' ? request.body.passcode.trim() : '';
+    const valid = submitted.length > 0 && submitted.length <= 128 && verifyWebPasscode(submitted, activeHash);
+    if (!valid) {
+      recordWebLoginFailure(db, clientIp);
+      if (webLoginFailureDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, webLoginFailureDelayMs));
+      }
+      return reply.code(401).send({
+        error: 'invalid_credentials',
+        message: 'Mật khẩu không đúng.'
+      });
+    }
+
+    // Rotate any prior session cookie cleanly on login
+    const prior = authenticateWebSession(db, request.headers.cookie, { idleTimeoutMs: webSessionIdleMs });
+    if (prior) {
+      revokeWebSession(db, prior.tokenHash);
+    }
+    clearWebLoginFailuresForIp(db, clientIp);
+
+    const session = createWebSession(db, {
+      clientIp,
+      userAgent: request.headers['user-agent'] || '',
+      maxAgeMs: webSessionMaxAgeMs
+    });
+    const secure = isRequestSecure(request, forceSecureCookie);
+    reply.header(
+      'Set-Cookie',
+      buildWebSessionCookie(session.token, {
+        secure,
+        clear: false,
+        maxAgeSeconds: Math.floor(webSessionMaxAgeMs / 1000)
+      })
+    );
+
+    return {
+      authenticated: true,
+      csrfToken: session.csrfToken,
+      expiresAt: session.expiresAt
+    };
+  });
+
+  app.post('/api/web/auth/logout', async (request, reply) => {
+    const session = requireWebAuth(request, reply, { requireCsrf: true });
+    if (!session) return;
+    revokeWebSession(db, session.tokenHash);
+    const secure = isRequestSecure(request, forceSecureCookie);
+    reply.header('Set-Cookie', buildWebSessionCookie('', { secure, clear: true }));
+    return { ok: true, authenticated: false };
+  });
+
+  app.get('/api/web/sync/pull', async (request, reply) => {
+    const session = requireWebAuth(request, reply);
+    if (!session) return;
+    const since = request.query?.since ?? 0;
+    return pullSince(db, since, { includeShiftSchedules: true, backfillShiftSchedules: false });
+  });
+
+  app.post('/api/web/sync/push', async (request, reply) => {
+    const session = requireWebAuth(request, reply, { requireCsrf: true });
+    if (!session) return;
+
+    const body = request.body || {};
+    const operations = Array.isArray(body.operations) ? body.operations : null;
+    if (!operations) {
+      return reply.code(400).send({
+        error: 'invalid_request',
+        message: 'Danh sách operations không hợp lệ.'
+      });
+    }
+    if (operations.length > 500) {
+      return reply.code(400).send({
+        error: 'batch_too_large',
+        message: 'Mỗi lần lưu tối đa 500 thao tác.'
+      });
+    }
+
+    return applyPushOperations(db, 'web-operator', operations);
+  });
+
+  function parseExportQuery(query) {
+    const mode = query?.mode === 'weekly' ? 'weekly' : 'period';
+    const isoRe = /^\d{4}-\d{2}-\d{2}$/;
+    const todayVN = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date());
+    const startDate = isoRe.test(String(query?.startDate || '')) ? String(query.startDate) : todayVN;
+    const endDate = isoRe.test(String(query?.endDate || '')) ? String(query.endDate) : startDate;
+    const weekStart = isoRe.test(String(query?.weekStart || '')) ? String(query.weekStart) : startDate;
+    const siteId = typeof query?.siteId === 'string' && query.siteId.trim() ? query.siteId.trim() : null;
+    const workerId = typeof query?.workerId === 'string' && query.workerId.trim() ? query.workerId.trim() : null;
+    const includeFullCccd = String(query?.includeFullCccd || '') === '1' || String(query?.includeFullCccd || '').toLowerCase() === 'true';
+    return { mode, startDate, endDate, weekStart, siteId, workerId, includeFullCccd };
+  }
+
+  app.get('/api/web/export/csv', async (request, reply) => {
+    const session = requireWebAuth(request, reply);
+    if (!session) return;
+    const params = parseExportQuery(request.query || {});
+    const buf = generateCSV(db, params);
+    const filename = params.mode === 'weekly'
+      ? `IL_Timesheet_Tuan_${params.weekStart}.csv`
+      : `IL_Timesheet_${params.startDate}_${params.endDate}.csv`;
+    reply.header('Content-Type', 'text/csv; charset=utf-8');
+    reply.header('Content-Disposition', `attachment; filename="${filename}"`);
+    reply.header('Cache-Control', 'no-store, private');
+    return reply.send(buf);
+  });
+
+  app.get('/api/web/export/xlsx', async (request, reply) => {
+    const session = requireWebAuth(request, reply);
+    if (!session) return;
+    const params = parseExportQuery(request.query || {});
+    const buf = generateXLSX(db, params);
+    const filename = params.mode === 'weekly'
+      ? `IL_Timesheet_Tuan_${params.weekStart}.xlsx`
+      : `IL_Timesheet_${params.startDate}_${params.endDate}.xlsx`;
+    reply.header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    reply.header('Content-Disposition', `attachment; filename="${filename}"`);
+    reply.header('Cache-Control', 'no-store, private');
+    return reply.send(buf);
+  });
+
+  // ============================================================
+  // Static Responsive Web Frontend (Served from backend/server/public)
+  // ============================================================
+
+  function tryServeStatic(request, reply) {
+    if (!resolvedStaticDir) return false;
+    const indexPath = path.join(resolvedStaticDir, 'index.html');
+    if (!fs.existsSync(indexPath)) return false;
+
+    const rawUrl = String(request.url || '/').split('?')[0];
+    let decodedPath = '/';
+    try {
+      decodedPath = decodeURIComponent(rawUrl);
+    } catch {
+      return false;
+    }
+
+    const relPath = decodedPath.replace(/^\/+/, '');
+    if (relPath && !relPath.includes('\0')) {
+      const candidate = path.resolve(resolvedStaticDir, relPath);
+      if (candidate.startsWith(resolvedStaticDir + path.sep) && fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+        const ext = path.extname(candidate).toLowerCase();
+        reply.header('Content-Type', STATIC_MIME_TYPES[ext] || 'application/octet-stream');
+        if (relPath.startsWith('assets/')) {
+          reply.header('Cache-Control', 'public, max-age=31536000, immutable');
+        } else {
+          reply.header('Cache-Control', 'no-store, private');
+        }
+        reply.send(fs.readFileSync(candidate));
+        return true;
+      }
+    }
+
+    // SPA fallback for client-side routes (never for /api/* or /health/* or missing /assets/*)
+    if (decodedPath.startsWith('/assets/')) {
+      return false;
+    }
+    reply.header('Content-Type', 'text/html; charset=utf-8');
+    reply.header('Cache-Control', 'no-store, private');
+    reply.send(fs.readFileSync(indexPath));
+    return true;
+  }
+
+  app.setNotFoundHandler((request, reply) => {
+    const pathname = String(request.url || '/').split('?')[0];
+    if (request.method === 'GET' && !pathname.startsWith('/api/') && !pathname.startsWith('/health/')) {
+      if (tryServeStatic(request, reply)) {
+        return;
+      }
+    }
     reply.code(404).send({
       error: 'not_found',
       message: 'Endpoint not found.'

@@ -9,6 +9,7 @@ import Database from 'better-sqlite3';
 import { buildApp } from '../src/app.mjs';
 import { generatePairingCode } from '../src/auth.mjs';
 import { openDatabase, SCHEMA_VERSION } from '../src/db.mjs';
+import { hashWebPasscode } from '../src/webAuth.mjs';
 import { pullSince } from '../src/sync.mjs';
 import { dailyWageVND, hourlyRateVND, weeklyWageVND } from '../src/payroll.mjs';
 
@@ -1210,6 +1211,234 @@ test('Build 17: canonical equipment uniqueness across case/whitespace, leading z
 
     assert.equal(app.db.prepare('SELECT COUNT(*) AS c FROM equipment').get().c, 2);
     assert.deepEqual(app.db.pragma('foreign_key_check'), []);
+  } finally {
+    await app.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Build 18: Web auth, cookies, CSRF, per-IP + global rate limit, CCCD backward-compat & bidirectional iOS<->Web sync + exports', async () => {
+  const dir = makeTempDir();
+  const testPasscode = '246810';
+  const webPasscodeHash = hashWebPasscode(testPasscode);
+  const app = buildApp({
+    dbPath: path.join(dir, 'build18.db'),
+    webPasscodeHash,
+    webPasscodeHashFile: '',
+    webLoginPerIpMax: 3,
+    webLoginGlobalMax: 5,
+    webLoginFailureDelayMs: 0,
+    forceSecureCookie: true
+  });
+
+  try {
+    // 1. Unauthenticated access to private web endpoints MUST be rejected (401)
+    const unauthPull = await app.inject({ method: 'GET', url: '/api/web/sync/pull?since=0' });
+    assert.equal(unauthPull.statusCode, 401);
+    const unauthExport = await app.inject({ method: 'GET', url: '/api/web/export/csv?startDate=2026-12-25&endDate=2026-12-25' });
+    assert.equal(unauthExport.statusCode, 401);
+    const unauthSession = (await app.inject({ method: 'GET', url: '/api/web/auth/session' })).json();
+    assert.equal(unauthSession.authenticated, false);
+
+    // 2. Per-IP AND global rate limiting across multiple IPs
+    for (let i = 0; i < 3; i++) {
+      const bad = await app.inject({
+        method: 'POST',
+        url: '/api/web/auth/login',
+        headers: { 'cf-connecting-ip': '198.51.100.1' },
+        payload: { passcode: '000000' }
+      });
+      assert.equal(bad.statusCode, 401);
+    }
+    const ipLocked = await app.inject({
+      method: 'POST',
+      url: '/api/web/auth/login',
+      headers: { 'cf-connecting-ip': '198.51.100.1' },
+      payload: { passcode: testPasscode }
+    });
+    assert.equal(ipLocked.statusCode, 429);
+
+    // Distributed second IP hits global limit (3 + 2 = 5 failures)
+    for (let i = 0; i < 2; i++) {
+      const bad2 = await app.inject({
+        method: 'POST',
+        url: '/api/web/auth/login',
+        headers: { 'cf-connecting-ip': '198.51.100.2' },
+        payload: { passcode: '111111' }
+      });
+      assert.equal(bad2.statusCode, 401);
+    }
+    const globalLocked = await app.inject({
+      method: 'POST',
+      url: '/api/web/auth/login',
+      headers: { 'cf-connecting-ip': '198.51.100.3' },
+      payload: { passcode: testPasscode }
+    });
+    assert.equal(globalLocked.statusCode, 429);
+
+    // Clear test failure table and log in cleanly
+    app.db.prepare('DELETE FROM web_login_failures').run();
+    const loginRes = await app.inject({
+      method: 'POST',
+      url: '/api/web/auth/login',
+      headers: { 'cf-connecting-ip': '203.0.113.10' },
+      payload: { passcode: testPasscode }
+    });
+    assert.equal(loginRes.statusCode, 200);
+    const setCookie = String(loginRes.headers['set-cookie'] || '');
+    assert.ok(setCookie.includes('il_session='), 'Expected session cookie');
+    assert.ok(setCookie.includes('HttpOnly'), 'Expected HttpOnly cookie');
+    assert.ok(setCookie.includes('SameSite=Strict'), 'Expected SameSite=Strict cookie');
+    assert.ok(setCookie.includes('Secure'), 'Expected Secure cookie');
+    const cookiePair = setCookie.split(';')[0];
+    const { csrfToken } = loginRes.json();
+    assert.ok(csrfToken && csrfToken.length >= 20);
+
+    // 3. CSRF protection rejects missing/bad CSRF token and cross-site Origin
+    const noCsrf = await app.inject({
+      method: 'POST',
+      url: '/api/web/sync/push',
+      headers: { cookie: cookiePair },
+      payload: { operations: [] }
+    });
+    assert.equal(noCsrf.statusCode, 403);
+
+    const badOrigin = await app.inject({
+      method: 'POST',
+      url: '/api/web/sync/push',
+      headers: { cookie: cookiePair, 'x-csrf-token': csrfToken, origin: 'https://evil.example.com', host: 'il.esma.eu.org' },
+      payload: { operations: [] }
+    });
+    assert.equal(badOrigin.statusCode, 403);
+
+    // 4. Pair an iOS device; check-in worker with CCCD (leading zeros) on iPhone -> visible on Web -> checkout on Web -> iPhone receives update!
+    const { pairingCode } = generatePairingCode(app.db, { label: 'iPhone B18', ttlMinutes: 10 });
+    const pair = (await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/pair',
+      payload: { pairingCode, deviceName: 'iPhone B18' }
+    })).json();
+    const iosHeaders = { authorization: `Bearer ${pair.token}` };
+    const webPostHeaders = { cookie: cookiePair, 'x-csrf-token': csrfToken };
+
+    const t0 = '2026-12-25T01:00:00.000Z';
+    const w1 = crypto.randomUUID().toUpperCase();
+    const eq1 = crypto.randomUUID().toUpperCase();
+    const s1 = crypto.randomUUID().toUpperCase();
+    const a1 = crypto.randomUUID().toUpperCase();
+
+    const iosPush = (await app.inject({
+      method: 'POST',
+      url: '/api/v1/sync/push',
+      headers: iosHeaders,
+      payload: {
+        deviceId: pair.deviceId,
+        operations: [
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'worker', entityId: w1, baseRevision: 0, payload: { worker: { id: w1, fullName: 'Nguyễn Văn Thử', birthYear: null, cccd: '001092012345', notes: '', isActive: true, createdAt: t0, updatedAt: t0, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipment', entityId: eq1, baseRevision: 0, payload: { equipment: { id: eq1, code: 'IL04', normalizedCode: 'IL04', notes: '', isActive: true, createdAt: t0, updatedAt: t0, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: s1, baseRevision: 0, payload: { session: { id: s1, workerId: w1, workDate: '2026-12-25', startMinute: 450, endMinute: null, state: 'active', equipmentId: eq1, siteId: null, notes: '', source: 'ios_app', createdAt: t0, updatedAt: t0, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: a1, baseRevision: 0, payload: { equipmentAssignment: { id: a1, equipmentId: eq1, workerId: w1, workDate: '2026-12-25', sessionId: s1, assignedAt: t0, returnedAt: null, siteId: null, notes: '', updatedAt: t0, revision: 1 } } }
+        ]
+      }
+    })).json();
+    assert.ok(iosPush.results.every((r) => r.status === 'applied'));
+    const seqAfterIos = iosPush.latestSeq;
+
+    // Duplicate CCCD under another worker UUID MUST be rejected
+    const wDup = crypto.randomUUID().toUpperCase();
+    const dupCccdPush = (await app.inject({
+      method: 'POST',
+      url: '/api/web/sync/push',
+      headers: webPostHeaders,
+      payload: {
+        operations: [
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'worker', entityId: wDup, baseRevision: 0, payload: { worker: { id: wDup, fullName: 'Người Khác', birthYear: null, cccd: '001092012345', notes: '', isActive: true, createdAt: t0, updatedAt: t0, revision: 1 } } }
+        ]
+      }
+    })).json();
+    assert.equal(dupCccdPush.results[0].status, 'conflict');
+    assert.equal(dupCccdPush.results[0].conflictKind, 'business_rule_cross_record');
+    assert.equal(dupCccdPush.results[0].conflictingEntityId, w1);
+
+    // Older iOS client (Build <=17) updates worker notes WITHOUT sending `cccd` key -> stored CCCD MUST be preserved!
+    const legacyIosEdit = (await app.inject({
+      method: 'POST',
+      url: '/api/v1/sync/push',
+      headers: iosHeaders,
+      payload: {
+        deviceId: pair.deviceId,
+        operations: [
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'worker', entityId: w1, baseRevision: 1, payload: { worker: { id: w1, fullName: 'Nguyễn Văn Thử', birthYear: null, notes: 'Sửa từ Build 17', isActive: true, createdAt: t0, updatedAt: t0, revision: 2 } } }
+        ]
+      }
+    })).json();
+    assert.equal(legacyIosEdit.results[0].status, 'applied');
+    const storedWorker = JSON.parse(app.db.prepare('SELECT payload_json FROM workers WHERE id = ?').get(w1).payload_json);
+    assert.equal(storedWorker.cccd, '001092012345', 'Older iOS client omitting cccd MUST NOT wipe stored CCCD');
+
+    // Web sees active session from iPhone and checks out worker
+    const webPull = (await app.inject({ method: 'GET', url: '/api/web/sync/pull?since=0', headers: { cookie: cookiePair } })).json();
+    assert.equal(webPull.snapshot.sessions.length, 1);
+    assert.equal(webPull.snapshot.sessions[0].state, 'active');
+
+    const tEnd = '2026-12-25T04:30:00.000Z';
+    const webCheckout = (await app.inject({
+      method: 'POST',
+      url: '/api/web/sync/push',
+      headers: webPostHeaders,
+      payload: {
+        operations: [
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: s1, baseRevision: 1, payload: { session: { id: s1, workerId: w1, workDate: '2026-12-25', startMinute: 450, endMinute: 690, state: 'completed', equipmentId: eq1, siteId: null, notes: '', source: 'web_app', createdAt: t0, updatedAt: tEnd, revision: 2 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: a1, baseRevision: 1, payload: { equipmentAssignment: { id: a1, equipmentId: eq1, workerId: w1, workDate: '2026-12-25', sessionId: s1, assignedAt: t0, returnedAt: tEnd, siteId: null, notes: '', updatedAt: tEnd, revision: 2 } } }
+        ]
+      }
+    })).json();
+    assert.ok(webCheckout.results.every((r) => r.status === 'applied'));
+
+    // iPhone pulls delta and receives completed session + returned equipment!
+    const iosDelta = (await app.inject({
+      method: 'GET',
+      url: `/api/v1/sync/pull?since=${seqAfterIos}&capabilities=shift_schedules`,
+      headers: iosHeaders
+    })).json();
+    assert.ok(iosDelta.changes.some((c) => c.entity === 'session' && c.entityId === s1 && c.payload.session.state === 'completed'));
+    assert.ok(iosDelta.changes.some((c) => c.entity === 'equipmentAssignment' && c.entityId === a1 && c.payload.equipmentAssignment.returnedAt === tEnd));
+
+    // 5. CSV & XLSX exports: routine export masks CCCD, explicit opt-in includes full CCCD
+    const csvMasked = await app.inject({
+      method: 'GET',
+      url: '/api/web/export/csv?startDate=2026-12-25&endDate=2026-12-25',
+      headers: { cookie: cookiePair }
+    });
+    assert.equal(csvMasked.statusCode, 200);
+    assert.ok(csvMasked.body.includes('••••••••2345'));
+    assert.ok(!csvMasked.body.includes('001092012345'), 'Routine export MUST NOT leak full CCCD');
+
+    const csvFull = await app.inject({
+      method: 'GET',
+      url: '/api/web/export/csv?startDate=2026-12-25&endDate=2026-12-25&includeFullCccd=1',
+      headers: { cookie: cookiePair }
+    });
+    assert.equal(csvFull.statusCode, 200);
+    assert.ok(csvFull.body.includes('001092012345'));
+
+    const xlsxRes = await app.inject({
+      method: 'GET',
+      url: '/api/web/export/xlsx?startDate=2026-12-25&endDate=2026-12-25',
+      headers: { cookie: cookiePair }
+    });
+    assert.equal(xlsxRes.statusCode, 200);
+    assert.equal(xlsxRes.rawPayload.slice(0, 2).toString('utf8'), 'PK'); // valid ZIP/XLSX signature
+
+    // 6. Logout revokes session and rejects subsequent requests
+    const logoutRes = await app.inject({
+      method: 'POST',
+      url: '/api/web/auth/logout',
+      headers: webPostHeaders
+    });
+    assert.equal(logoutRes.statusCode, 200);
+    const afterLogout = await app.inject({ method: 'GET', url: '/api/web/sync/pull?since=0', headers: { cookie: cookiePair } });
+    assert.equal(afterLogout.statusCode, 401);
   } finally {
     await app.close();
     fs.rmSync(dir, { recursive: true, force: true });

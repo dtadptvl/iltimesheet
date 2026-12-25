@@ -1546,6 +1546,75 @@ struct ShiftWorkflowTests {
         #expect(db.equipment.count == 2)
     }
 
+    @Test("v2.3.0 Build 18: Năm sinh / CCCD parsing, leading zeros, masking, duplicate prevention, search & backward-compat encoding")
+    func workerIdentifierCCCDAndBirthYear() throws {
+        // 1. Single-field parsing
+        #expect(try Worker.parseIdentifier("").get() == .empty)
+        #expect(try Worker.parseIdentifier("1988").get() == .birthYear(1988))
+        #expect(try Worker.parseIdentifier("001088012345").get() == .cccd("001088012345"))
+        if case .success = Worker.parseIdentifier("12345") {
+            Issue.record("Expected 5-digit input to fail")
+        }
+        if case .success = Worker.parseIdentifier("00108801234A") {
+            Issue.record("Expected non-numeric input to fail")
+        }
+
+        var db = DatabaseSnapshot()
+        let now = makeVNDate(2026, 12, 25, 10, 0)
+        let wCccd = try AttendanceService.createWorker(
+            in: &db,
+            fullName: "Lê Văn An",
+            birthYear: nil,
+            cccd: "001088012345",
+            now: now
+        ).worker
+        #expect(wCccd.cccd == "001088012345") // preserves leading zeros
+        #expect(wCccd.maskedCCCD == "••••••••2345")
+        #expect(wCccd.displayNameWithBirthYear == "Lê Văn An · CCCD ••••••••2345")
+
+        // Search by full CCCD and last 4 digits works
+        #expect(VietnameseSearch.searchWorkers(query: "001088012345", in: db.workers).map(\.id) == [wCccd.id])
+        #expect(VietnameseSearch.searchWorkers(query: "2345", in: db.workers).map(\.id) == [wCccd.id])
+
+        // Duplicate CCCD MUST be rejected
+        #expect(throws: DomainError.self) {
+            _ = try AttendanceService.createWorker(in: &db, fullName: "Lê Văn Khác", birthYear: nil, cccd: "001088012345", now: now)
+        }
+
+        // Adding CCCD to an existing birth-year worker preserves its UUID & birthYear
+        let wYear = try AttendanceService.createWorker(in: &db, fullName: "Trần Thị Bình", birthYear: 1990, now: now).worker
+        let updated = try AttendanceService.updateWorker(
+            in: &db,
+            workerId: wYear.id,
+            fullName: wYear.fullName,
+            birthYear: wYear.birthYear,
+            cccd: "002090098765",
+            updateCCCD: true,
+            notes: "",
+            isActive: true,
+            now: now
+        )
+        #expect(updated.id == wYear.id)
+        #expect(updated.birthYear == 1990)
+        #expect(updated.cccd == "002090098765")
+        #expect(updated.displayNameWithBirthYear == "Trần Thị Bình · 1990 · CCCD ••••••••8765")
+
+        // Explicit JSON encoding includes `"cccd":null` when cleared so server distinguishes Build 18+ from Build <=17
+        let cleared = try AttendanceService.updateWorker(
+            in: &db,
+            workerId: wYear.id,
+            fullName: wYear.fullName,
+            birthYear: 1990,
+            cccd: nil,
+            updateCCCD: true,
+            notes: "",
+            isActive: true,
+            now: now
+        )
+        let encodedJSON = String(data: try SelfHostedJSONCodec.makeEncoder().encode(cleared), encoding: .utf8) ?? ""
+        #expect(encodedJSON.contains("\"cccd\":null"))
+    }
+
     private func makeVNDate(_ y: Int, _ m: Int, _ d: Int, _ h: Int, _ min: Int, _ sec: Int = 0) -> Date {
         var c = DateComponents()
         c.year = y; c.month = m; c.day = d; c.hour = h; c.minute = min; c.second = sec

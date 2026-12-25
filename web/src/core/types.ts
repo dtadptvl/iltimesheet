@@ -1,0 +1,172 @@
+export type SessionState = 'active' | 'completed' | 'incomplete';
+export type RecordSource = 'ios_app' | 'web_app' | 'xlsx_import' | 'server_reconcile';
+
+export interface Worker {
+  id: string;
+  fullName: string;
+  birthYear: number | null;
+  cccd: string | null;
+  notes: string;
+  isActive: boolean;
+  lastUsedAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  deletedAt?: string | null;
+  revision: number;
+}
+
+export interface Equipment {
+  id: string;
+  code: string;
+  normalizedCode: string;
+  notes: string;
+  isActive: boolean;
+  lastUsedAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  deletedAt?: string | null;
+  revision: number;
+}
+
+export interface WorkSite {
+  id: string;
+  name: string;
+  normalizedName: string;
+  isActive: boolean;
+  lastUsedAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  deletedAt?: string | null;
+  revision: number;
+}
+
+export interface PayrollRule {
+  id: string;
+  effectiveFrom: string; // YYYY-MM-DD
+  thresholdMinutes: number;
+  rateBelowThresholdVND: number;
+  rateAtOrAboveThresholdVND: number;
+  roundingStepVND: number;
+  revision: number;
+  updatedAt: string;
+}
+
+export interface AttendanceSession {
+  id: string;
+  workerId: string;
+  workDate: string; // YYYY-MM-DD
+  startMinute: number | null;
+  endMinute: number | null;
+  state: SessionState;
+  equipmentId: string | null;
+  siteId: string | null;
+  shift?: string | null;
+  shiftDate?: string | null;
+  splitGroupId?: string | null;
+  validationIssue?: string | null;
+  notes: string;
+  source: string;
+  createdAt: string;
+  updatedAt: string;
+  deletedAt?: string | null;
+  revision: number;
+}
+
+export interface EquipmentAssignment {
+  id: string;
+  equipmentId: string;
+  workerId: string;
+  workDate: string;
+  sessionId: string | null;
+  assignedAt: string;
+  returnedAt: string | null;
+  siteId: string | null;
+  notes: string;
+  updatedAt: string;
+  deletedAt?: string | null;
+  revision: number;
+}
+
+export interface PaymentRecord {
+  id: string;
+  workerId: string;
+  weekStart: string; // YYYY-MM-DD (Monday)
+  amountVND: number;
+  paidAt: string;
+  note: string;
+  idempotencyKey: string;
+  isVoided: boolean;
+  voidedAt?: string | null;
+  voidReason?: string | null;
+  updatedAt: string;
+  revision: number;
+}
+
+export interface AppDataset {
+  workers: Worker[];
+  equipment: Equipment[];
+  equipmentAssignments: EquipmentAssignment[];
+  sites: WorkSite[];
+  sessions: AttendanceSession[];
+  payments: PaymentRecord[];
+  payrollRules: PayrollRule[];
+  latestSeq: number;
+}
+
+export type SyncEntity =
+  | 'worker'
+  | 'equipment'
+  | 'equipmentAssignment'
+  | 'workSite'
+  | 'session'
+  | 'payment'
+  | 'payrollRule'
+  | 'shiftSchedule';
+
+export interface SyncPushOperation {
+  operationId: string;
+  entity: SyncEntity;
+  entityId: string;
+  baseRevision: number;
+  payload: Record<string, unknown>;
+}
+
+export interface SyncPushOperationResult {
+  operationId: string;
+  entity: SyncEntity;
+  entityId: string;
+  status: 'applied' | 'duplicate' | 'conflict';
+  conflictKind?: string | null;
+  conflictingEntityId?: string | null;
+  serverRevision: number;
+  reason?: string | null;
+  serverPayload?: Record<string, unknown> | null;
+}
+
+export interface SyncPushResponse {
+  results: SyncPushOperationResult[];
+  latestSeq: number;
+  serverTime: string;
+}
+
+export interface SyncPullResponse {
+  fullSnapshot: boolean;
+  snapshot: {
+    workers: Worker[];
+    equipment: Equipment[];
+    equipmentAssignments: EquipmentAssignment[];
+    sites: WorkSite[];
+    sessions: AttendanceSession[];
+    payments: PaymentRecord[];
+    payrollRules: PayrollRule[];
+  } | null;
+  changes: Array<{
+    seq: number;
+    entity: SyncEntity;
+    entityId: string;
+    revision: number;
+    payload: Record<string, unknown>;
+  }>;
+  latestSeq: number;
+  serverTime: string;
+}

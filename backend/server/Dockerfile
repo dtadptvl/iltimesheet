@@ -10,14 +10,17 @@ FROM node:22-bookworm-slim
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     PORT=3002 \
-    DB_PATH=/app/data/il_timesheet.db
+    DB_PATH=/app/data/il_timesheet.db \
+    WEB_DIST_DIR=/app/public \
+    WEB_PASSCODE_HASH_FILE=/app/secrets/web_passcode.hash
 
 WORKDIR /app
 COPY --from=builder /app/node_modules ./node_modules
 COPY package.json ./
 COPY src ./src
+COPY public ./public
 
-RUN mkdir -p /app/data && chown -R node:node /app
+RUN mkdir -p /app/data /app/secrets && chown -R node:node /app
 
 USER node
 EXPOSE 3002
