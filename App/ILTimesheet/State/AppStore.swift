@@ -504,10 +504,16 @@ final class AppStore: ObservableObject {
     }
 
     /// Ends an active work session and ALWAYS returns its assigned equipment immediately.
-    func endSession(sessionId: UUID, endTime: Date? = nil, allowEquipmentTimeOverlap: Bool = false) -> Bool {
+    /// Returns typed `Result` so checkout sheets can surface explicit confirmation for genuinely new
+    /// unapproved equipment-time conflicts while preserving previously approved check-in exceptions.
+    func endSessionResult(
+        sessionId: UUID,
+        endTime: Date? = nil,
+        allowEquipmentTimeOverlap: Bool = false
+    ) -> Result<[AttendanceSession], Error> {
         let eqCode = db.sessions.first(where: { $0.id == sessionId }).flatMap { equipment(by: $0.equipmentId)?.code }
         do {
-            _ = try AttendanceService.endRealTimeSession(
+            let ended = try AttendanceService.endRealTimeSession(
                 in: &db,
                 sessionId: sessionId,
                 endTime: endTime,
@@ -516,8 +522,17 @@ final class AppStore: ObservableObject {
             persist()
             scheduleAutoSync()
             showToast(eqCode.map { "Đã ra ca & trả máy \($0)" } ?? "Đã kết thúc phiên làm việc")
-            return true
+            return .success(ended)
         } catch {
+            return .failure(error)
+        }
+    }
+
+    func endSession(sessionId: UUID, endTime: Date? = nil, allowEquipmentTimeOverlap: Bool = false) -> Bool {
+        switch endSessionResult(sessionId: sessionId, endTime: endTime, allowEquipmentTimeOverlap: allowEquipmentTimeOverlap) {
+        case .success:
+            return true
+        case .failure(let error):
             errorBanner = error.localizedDescription
             return false
         }
@@ -560,7 +575,8 @@ final class AppStore: ObservableObject {
         operationalDate: WorkDate? = nil,
         shift: WorkShift? = nil,
         endTime: Date? = nil,
-        endTimeByWorker: [UUID: Date] = [:]
+        endTimeByWorker: [UUID: Date] = [:],
+        allowEquipmentTimeOverlap: Bool = false
     ) -> BulkOperationResult {
         let res = AttendanceService.bulkCheckOut(
             in: &db,
@@ -568,7 +584,8 @@ final class AppStore: ObservableObject {
             operationalDate: operationalDate,
             shift: shift,
             endTime: endTime,
-            endTimeByWorker: endTimeByWorker
+            endTimeByWorker: endTimeByWorker,
+            allowEquipmentTimeOverlap: allowEquipmentTimeOverlap
         )
         persist()
         scheduleAutoSync()
@@ -898,54 +915,83 @@ final class AppStore: ObservableObject {
             }
         }
 
-        if workers.count >= 12 && eqIds.count >= 20 {
-            let activeShift = ShiftEngine.suggestedShift(at: nowReal, schedules: demo.shiftSchedules)
+        if workers.count >= 20 && eqIds.count >= 25 {
             let nowMin = MinuteFormatter.minuteOfDay(from: nowReal)
-            let activeStartMin = max(0, nowMin - 68)
-            let activeStartDate = today.toStartOfDayDate().addingTimeInterval(TimeInterval(activeStartMin * 60))
+            let isTransitionDemo = ProcessInfo.processInfo.arguments.contains("--demo-transition-recording")
+            let activeShift: WorkShift = isTransitionDemo ? .morning : ShiftEngine.suggestedShift(at: nowReal, schedules: demo.shiftSchedules)
 
-            // Active workers today (for compact active cards + bulk checkout)
-            for i in 0..<4 {
-                let startOffset = activeStartDate.addingTimeInterval(TimeInterval(-i * 15 * 60))
+            // Match physical-device scenario: 19 participating workers on Today Morning (18 active, 1 completed)
+            // with the SAME worker identities having completed historical multi-shift attendance + DIFFERENT equipment on Yesterday!
+            let activeCount = isTransitionDemo ? 18 : 4
+            let safeMorningStartMin = min(7 * 60 + 30, max(0, nowMin - 65))
+            let baseActiveStart = today.toStartOfDayDate().addingTimeInterval(TimeInterval(safeMorningStartMin * 60))
+
+            for i in 0..<activeCount {
+                let jitterMinutes = (i % 4) * 5
+                let proposedStart = baseActiveStart.addingTimeInterval(TimeInterval(jitterMinutes * 60))
+                let safeStart = min(proposedStart, nowReal.addingTimeInterval(-10 * 60))
                 _ = try? AttendanceService.startRealTimeSession(
                     in: &demo,
                     workerId: workers[i].id,
                     equipmentId: eqIds[i],
                     siteId: siteTrinhXa,
                     shift: activeShift,
-                    startTime: startOffset,
+                    startTime: safeStart,
                     now: nowReal
                 )
             }
 
-            // Completed workers today in current shift (with 0 adj, -0.5h, +15p, -1.5h)
-            let todayAnchor = today.toStartOfDayDate()
             let maxSafeEnd = max(60, nowMin - 5)
-            if maxSafeEnd >= 11 * 60 + 30 {
+            if isTransitionDemo {
+                // 1 completed worker today in Morning shift -> total 19 participating (18 active, 1 completed)
+                let compStart = max(0, min(7 * 60 + 30, maxSafeEnd - 90))
+                let compEnd = max(compStart + 45, min(11 * 60 + 30, maxSafeEnd))
+                _ = try? AttendanceService.upsertStructuredSession(
+                    in: &demo,
+                    workerId: workers[18].id,
+                    workDate: today,
+                    startMinute: compStart,
+                    endMinute: compEnd,
+                    shift: .morning,
+                    updateShift: true,
+                    equipmentId: eqIds[18],
+                    siteId: siteTrinhXa,
+                    now: nowReal
+                )
+            } else if maxSafeEnd >= 11 * 60 + 30 {
                 _ = try? AttendanceService.upsertStructuredSession(in: &demo, workerId: workers[4].id, workDate: today, startMinute: 7 * 60 + 30, endMinute: 11 * 60 + 30, shift: .morning, updateShift: true, equipmentId: eqIds[4], siteId: siteTrinhXa, now: nowReal)
                 _ = try? AttendanceService.upsertStructuredSession(in: &demo, workerId: workers[5].id, workDate: today, startMinute: 7 * 60, endMinute: 11 * 60 + 30, shift: .morning, updateShift: true, equipmentId: eqIds[5], siteId: siteTrinhXa, now: nowReal)
                 _ = try? AttendanceService.upsertStructuredSession(in: &demo, workerId: workers[6].id, workDate: today, startMinute: 7 * 60 + 45, endMinute: 10 * 60, shift: .morning, updateShift: true, equipmentId: eqIds[6], siteId: siteB, now: nowReal)
-                // Exact non-5-minute historical timestamps (08:03-10:17)
                 _ = try? AttendanceService.upsertStructuredSession(in: &demo, workerId: workers[7].id, workDate: today, startMinute: 8 * 60 + 3, endMinute: 10 * 60 + 17, shift: .morning, updateShift: true, equipmentId: eqIds[7], siteId: siteTrinhXa, now: nowReal)
             } else {
                 _ = try? AttendanceService.upsertStructuredSession(in: &demo, workerId: workers[4].id, workDate: today, startMinute: max(0, maxSafeEnd - 90), endMinute: maxSafeEnd, shift: activeShift, updateShift: true, equipmentId: eqIds[4], siteId: siteTrinhXa, now: nowReal)
             }
-            _ = todayAnchor
 
-            // Rich historical day (yesterday) for unified All-Day view verification
-            _ = try? AttendanceService.upsertStructuredSession(in: &demo, workerId: workers[0].id, workDate: yesterday, startMinute: 7 * 60 + 30, endMinute: 11 * 60 + 30, shift: .morning, updateShift: true, equipmentId: eqIds[8], siteId: siteTrinhXa, now: demoNow)
-            _ = try? AttendanceService.upsertStructuredSession(in: &demo, workerId: workers[0].id, workDate: yesterday, startMinute: 13 * 60, endMinute: 17 * 60 + 40, shift: .afternoon, updateShift: true, equipmentId: eqIds[9], siteId: siteTrinhXa, now: demoNow)
+            // Yesterday: 18 completed overlapping workers (workers[0..<18]) with DIFFERENT equipment codes, Sites, and Morning+Afternoon intervals!
+            for i in 0..<18 {
+                let yMorningEq = eqIds[(i + 7) % 25]
+                let yAfternoonEq = eqIds[(i + 13) % 25]
+                let ySite = (i % 3 == 2) ? siteB : siteTrinhXa
+                if i == 7 {
+                    // Exact non-5-minute historical session (08:03-10:17)
+                    _ = try? AttendanceService.upsertStructuredSession(in: &demo, workerId: workers[i].id, workDate: yesterday, startMinute: 8 * 60 + 3, endMinute: 10 * 60 + 17, shift: .morning, updateShift: true, equipmentId: yMorningEq, siteId: ySite, now: demoNow)
+                    _ = try? AttendanceService.upsertStructuredSession(in: &demo, workerId: workers[i].id, workDate: yesterday, startMinute: 13 * 60, endMinute: 17 * 60, shift: .afternoon, updateShift: true, equipmentId: yAfternoonEq, siteId: ySite, now: demoNow)
+                } else if i % 4 == 0 {
+                    // Afternoon-only completed shift (like Chu Thi Binh 13:00-17:00)
+                    _ = try? AttendanceService.upsertStructuredSession(in: &demo, workerId: workers[i].id, workDate: yesterday, startMinute: 13 * 60, endMinute: 17 * 60, shift: .afternoon, updateShift: true, equipmentId: yAfternoonEq, siteId: ySite, now: demoNow)
+                } else {
+                    // Full Morning + Afternoon completed shifts (e.g. 07:30-11:30 & 13:00-17:40)
+                    let mStart = 7 * 60 + 30 + (i % 2) * 15
+                    let aEnd = 17 * 60 + (i % 3) * 20
+                    _ = try? AttendanceService.upsertStructuredSession(in: &demo, workerId: workers[i].id, workDate: yesterday, startMinute: mStart, endMinute: 11 * 60 + 30, shift: .morning, updateShift: true, equipmentId: yMorningEq, siteId: ySite, now: demoNow)
+                    _ = try? AttendanceService.upsertStructuredSession(in: &demo, workerId: workers[i].id, workDate: yesterday, startMinute: 13 * 60, endMinute: aEnd, shift: .afternoon, updateShift: true, equipmentId: yAfternoonEq, siteId: ySite, now: demoNow)
+                }
+            }
 
-            _ = try? AttendanceService.upsertStructuredSession(in: &demo, workerId: workers[1].id, workDate: yesterday, startMinute: 7 * 60 + 30, endMinute: 11 * 60 + 30, shift: .morning, updateShift: true, equipmentId: eqIds[10], siteId: siteTrinhXa, now: demoNow)
-            _ = try? AttendanceService.upsertStructuredSession(in: &demo, workerId: workers[1].id, workDate: yesterday, startMinute: 13 * 60, endMinute: 17 * 60, shift: .afternoon, updateShift: true, equipmentId: eqIds[10], siteId: siteTrinhXa, now: demoNow)
-
-            _ = try? AttendanceService.upsertStructuredSession(in: &demo, workerId: workers[2].id, workDate: yesterday, startMinute: 7 * 60 + 45, endMinute: 11 * 60 + 30, shift: .morning, updateShift: true, equipmentId: eqIds[11], siteId: siteB, now: demoNow)
-            _ = try? AttendanceService.upsertStructuredSession(in: &demo, workerId: workers[2].id, workDate: yesterday, startMinute: 13 * 60, endMinute: 16 * 60 + 30, shift: .afternoon, updateShift: true, equipmentId: eqIds[12], siteId: siteB, now: demoNow)
-            // Exact non-5-minute historical session on yesterday (08:03-10:17)
-            _ = try? AttendanceService.upsertStructuredSession(in: &demo, workerId: workers[7].id, workDate: yesterday, startMinute: 8 * 60 + 3, endMinute: 10 * 60 + 17, shift: .morning, updateShift: true, equipmentId: eqIds[7], siteId: siteTrinhXa, now: demoNow)
-
-            // Unresolved historical record on yesterday (Chưa chốt giờ)
-            _ = try? AttendanceService.saveDaySessionsFromText(in: &demo, workerId: workers[3].id, workDate: yesterday, text: "13h-?", equipmentId: eqIds[13], siteId: siteTrinhXa, allowIncomplete: true, treatStartOnlyAsActive: false, now: demoNow)
+            if !isTransitionDemo {
+                // Unresolved historical record on yesterday (Chưa chốt giờ) for worker 19
+                _ = try? AttendanceService.saveDaySessionsFromText(in: &demo, workerId: workers[19].id, workDate: yesterday, text: "13h-?", equipmentId: eqIds[24], siteId: siteTrinhXa, allowIncomplete: true, treatStartOnlyAsActive: false, now: demoNow)
+            }
 
             if monday <= yesterday {
                 _ = try? AttendanceService.recordPayment(in: &demo, workerId: workers[0].id, weekStart: monday, amountVND: 200_000, note: "Tạm ứng", now: demoNow)

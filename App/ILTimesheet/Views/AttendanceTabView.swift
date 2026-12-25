@@ -1,6 +1,84 @@
 import SwiftUI
 import ILTimesheetCore
 
+private struct AttendanceEditTarget: Identifiable {
+    let worker: Worker
+    let workDate: WorkDate
+    let preferredShift: WorkShift?
+    var id: String { "\(workDate.isoString)|\(worker.id.uuidString)" }
+}
+
+private struct AttendanceShiftRowItem: Identifiable {
+    let id: String
+    let workDate: WorkDate
+    let shift: WorkShift
+    let worker: Worker
+    let summary: WorkerShiftSummary
+    let equipmentLabel: String?
+    let siteLabel: String?
+}
+
+private struct AttendanceAllDayRowItem: Identifiable {
+    let id: String
+    let workDate: WorkDate
+    let worker: Worker
+    let summary: DailyAttendanceSummary
+    let siteLabel: String?
+}
+
+private struct AttendanceDisplaySnapshot {
+    let workDate: WorkDate
+    let scope: AttendanceScope
+    let shiftFilter: AttendanceTabView.ShiftStatusFilter
+    let selectedSiteId: UUID?
+    let searchText: String
+    let activeCountsByShift: [WorkShift: Int]
+    let stalePreviousDaySessions: [AttendanceSession]
+    let shiftOverview: ShiftOverviewMetrics?
+    let shiftRows: [AttendanceShiftRowItem]
+    let notStartedWorkers: [Worker]
+    let allDayRows: [AttendanceAllDayRowItem]
+    let allDayActiveCount: Int
+    let allDayCompletedCount: Int
+    let allDayIncompleteCount: Int
+    let allDayTotalMinutes: Int
+    let allDayTotalWageVND: Int
+    let activeCountForCheckoutButton: Int
+
+    /// Deterministic container identity scoped to the active date, shift/all-day mode, filter, and Site.
+    /// Forces SwiftUI to discard any previous date/scope card subtree atomically on navigation so stale
+    /// cards or stale action closures from another date/scope can NEVER persist across transitions.
+    var listIdentity: String {
+        "\(workDate.isoString)|\(scope.id)|\(shiftFilter.rawValue)|\(selectedSiteId?.uuidString ?? "all")"
+    }
+
+    var availableFilterOptions: [AttendanceTabView.ShiftStatusFilter] {
+        scope.shiftValue != nil
+            ? [.all, .active, .completed, .notStarted, .incomplete]
+            : [.all, .active, .completed, .incomplete]
+    }
+
+    func badgeCount(for filter: AttendanceTabView.ShiftStatusFilter) -> Int? {
+        if let ov = shiftOverview {
+            switch filter {
+            case .all: return ov.participatingWorkerCount
+            case .active: return ov.activeWorkerCount
+            case .completed: return ov.completedWorkerCount
+            case .notStarted: return notStartedWorkers.count
+            case .incomplete: return ov.incompleteWorkerCount > 0 ? ov.incompleteWorkerCount : nil
+            }
+        } else {
+            switch filter {
+            case .all: return allDayRows.count
+            case .active: return allDayActiveCount
+            case .completed: return allDayCompletedCount
+            case .incomplete: return allDayIncompleteCount > 0 ? allDayIncompleteCount : nil
+            case .notStarted: return nil
+            }
+        }
+    }
+}
+
 struct AttendanceTabView: View {
     @EnvironmentObject private var store: AppStore
     let onOpenSettings: () -> Void
@@ -19,7 +97,7 @@ struct AttendanceTabView: View {
 
     @State private var quickCheckInWorker: Worker? = nil
     @State private var checkoutTarget: (worker: Worker, session: AttendanceSession)? = nil
-    @State private var editingWorker: Worker? = nil
+    @State private var editingTarget: AttendanceEditTarget? = nil
     @State private var directEditSingleTarget: (worker: Worker, session: AttendanceSession)? = nil
 
     enum ShiftStatusFilter: String, CaseIterable, Identifiable {
@@ -38,201 +116,258 @@ struct AttendanceTabView: View {
         }
     }
 
-    private var activeWorkersDirectory: [Worker] {
-        store.db.workers.filter { !$0.isDeleted && $0.isActive }
-    }
-
-    private var daySessions: [AttendanceSession] {
-        store.db.sessions.filter { !$0.isDeleted && $0.workDate == store.selectedDate }
-    }
-
-    private var operationalShiftSessions: [AttendanceSession] {
-        store.db.sessions.filter { !$0.isDeleted && $0.effectiveShiftDate == store.selectedDate }
-    }
-
-    private var stalePreviousDaySessions: [AttendanceSession] {
-        ShiftEngine.staleActiveSessions(in: store.db)
-    }
-
-    private var activeCountsByShift: [WorkShift: Int] {
-        var counts: [WorkShift: Int] = [:]
-        for s in operationalShiftSessions where s.state == .active {
-            if let sh = ShiftEngine.resolvedShift(for: s, schedules: store.db.shiftSchedules) {
-                counts[sh, default: 0] += 1
-            }
-        }
-        return counts
-    }
-
     private var currentShiftForActions: WorkShift {
         scope.shiftValue ?? ShiftEngine.suggestedShift(schedules: store.db.shiftSchedules)
     }
 
-    // MARK: - Shift-Scoped Computed Rows
+    // MARK: - Single Coherent Per-Render Snapshot (Header, Filters, Actions & Rows Derived Together)
 
-    private var shiftOverview: ShiftOverviewMetrics? {
-        guard let sh = scope.shiftValue else { return nil }
-        return ShiftEngine.shiftOverview(
-            shift: sh,
-            date: store.selectedDate,
-            sessions: store.db.sessions,
-            schedules: store.db.shiftSchedules
-        )
-    }
+    private func buildSnapshot() -> AttendanceDisplaySnapshot {
+        let targetDate = store.selectedDate
+        let activeScope = scope
+        let activeWorkersDirectory = store.db.workers.filter { !$0.isDeleted && $0.isActive }
+        let daySessions = store.db.sessions.filter { !$0.isDeleted && $0.workDate == targetDate }
+        let operationalShiftSessions = store.db.sessions.filter { !$0.isDeleted && $0.effectiveShiftDate == targetDate }
+        let staleSessions = ShiftEngine.staleActiveSessions(in: store.db)
 
-    private var participatingShiftRows: [(worker: Worker, summary: WorkerShiftSummary)] {
-        guard let sh = scope.shiftValue else { return [] }
-        // Include any worker (even soft-deleted) who actually has sessions on this historical date/shift!
-        let participatingIds = Set(
-            operationalShiftSessions
-                .filter { ShiftEngine.resolvedShift(for: $0, schedules: store.db.shiftSchedules) == sh }
-                .map(\.workerId)
-        )
-        let candidateWorkers = store.db.workers.filter { participatingIds.contains($0.id) }
-        let filteredDirectory = searchText.isEmpty
-            ? candidateWorkers
-            : candidateWorkers.filter { VietnameseSearch.matches(query: searchText, target: "\($0.fullName) \($0.birthYear ?? 0)") }
-
-        var rows: [(Worker, WorkerShiftSummary)] = []
-        for worker in filteredDirectory {
-            let sum = ShiftEngine.workerShiftSummary(
-                workerId: worker.id,
-                shift: sh,
-                date: store.selectedDate,
-                sessions: store.db.sessions,
-                schedules: store.db.shiftSchedules
-            )
-            guard sum.participated else { continue }
-            if let siteFilter = selectedSiteId, !sum.sessions.contains(where: { $0.siteId == siteFilter }) {
-                continue
+        var countsByShift: [WorkShift: Int] = [:]
+        for s in operationalShiftSessions where s.state == .active {
+            if let sh = ShiftEngine.resolvedShift(for: s, schedules: store.db.shiftSchedules) {
+                countsByShift[sh, default: 0] += 1
             }
-            switch shiftFilter {
-            case .all: break
-            case .active: if sum.status != .active { continue }
-            case .completed: if sum.status != .completed { continue }
-            case .incomplete: if sum.status != .incomplete { continue }
-            case .notStarted: continue
-            }
-            rows.append((worker, sum))
-        }
-        return rows.sorted { lhs, rhs in
-            let lp = priority(for: lhs.1.status)
-            let rp = priority(for: rhs.1.status)
-            if lp != rp { return lp < rp }
-            return VietnameseSearch.fold(lhs.0.fullName) < VietnameseSearch.fold(rhs.0.fullName)
-        }
-    }
-
-    private var notStartedWorkersInShift: [Worker] {
-        guard let sh = scope.shiftValue else { return [] }
-        let participatingIds = Set(
-            operationalShiftSessions
-                .filter { ShiftEngine.resolvedShift(for: $0, schedules: store.db.shiftSchedules) == sh }
-                .map(\.workerId)
-        )
-        return VietnameseSearch.searchWorkers(query: searchText, in: activeWorkersDirectory)
-            .filter { !participatingIds.contains($0.id) }
-    }
-
-    // MARK: - All-Day Computed Rows (Strictly One Unified Daily Card Per Participating Worker)
-
-    private var allDayEntries: [(worker: Worker, summary: DailyAttendanceSummary)] {
-        let workersWithSessions = Set(daySessions.map(\.workerId))
-        let candidateWorkers = store.db.workers.filter { workersWithSessions.contains($0.id) }
-        let filteredWorkers = searchText.isEmpty
-            ? candidateWorkers
-            : candidateWorkers.filter { VietnameseSearch.matches(query: searchText, target: "\($0.fullName) \($0.birthYear ?? 0)") }
-
-        var list: [(Worker, DailyAttendanceSummary)] = []
-        for w in filteredWorkers {
-            let summary = PayrollEngine.dailySummary(
-                workerId: w.id,
-                date: store.selectedDate,
-                sessions: daySessions,
-                rules: store.db.payrollRules
-            )
-            if let siteFilter = selectedSiteId, !summary.sessions.contains(where: { $0.siteId == siteFilter }) {
-                continue
-            }
-            switch shiftFilter {
-            case .all, .notStarted: break
-            case .active: if !summary.hasActiveSession { continue }
-            case .completed: if summary.status != .completed { continue }
-            case .incomplete: if !summary.hasIncompleteSession { continue }
-            }
-            list.append((w, summary))
         }
 
-        return list.sorted { lhs, rhs in
-            let lp = lhs.1.hasIncompleteSession ? 0 : (lhs.1.hasActiveSession ? 1 : 2)
-            let rp = rhs.1.hasIncompleteSession ? 0 : (rhs.1.hasActiveSession ? 1 : 2)
-            if lp != rp { return lp < rp }
-            return VietnameseSearch.fold(lhs.0.fullName) < VietnameseSearch.fold(rhs.0.fullName)
-        }
-    }
-
-    private var allDayActiveCount: Int {
-        allDayEntries.filter { $0.summary.hasActiveSession }.count
-    }
-
-    private var allDayCompletedCount: Int {
-        allDayEntries.filter { $0.summary.status == .completed }.count
-    }
-
-    private var allDayIncompleteCount: Int {
-        allDayEntries.filter { $0.summary.hasIncompleteSession }.count
-    }
-
-    private var allDayTotalMinutes: Int {
-        allDayEntries.reduce(0) { $0 + $1.summary.totalCompletedMinutes }
-    }
-
-    private var availableFilterOptions: [ShiftStatusFilter] {
-        scope.shiftValue != nil
-            ? [.all, .active, .completed, .notStarted, .incomplete]
-            : [.all, .active, .completed, .incomplete]
-    }
-
-    /// Eligible active workers strictly scoped to `store.selectedDate` (and selected shift if in shift mode).
-    private var activeCountForCheckoutButton: Int {
-        let eligibleSessions = operationalShiftSessions.filter { session in
+        let eligibleCheckoutSessions = operationalShiftSessions.filter { session in
             guard session.state == .active else { return false }
-            if let sh = scope.shiftValue {
+            if let sh = activeScope.shiftValue {
                 return ShiftEngine.resolvedShift(for: session, schedules: store.db.shiftSchedules) == sh
             }
             return true
         }
-        return Set(eligibleSessions.map(\.workerId)).count
+        let checkoutCount = Set(eligibleCheckoutSessions.map(\.workerId)).count
+
+        if let sh = activeScope.shiftValue {
+            let overview = ShiftEngine.shiftOverview(
+                shift: sh,
+                date: targetDate,
+                sessions: store.db.sessions,
+                schedules: store.db.shiftSchedules
+            )
+
+            let participatingIds = Set(
+                operationalShiftSessions
+                    .filter { ShiftEngine.resolvedShift(for: $0, schedules: store.db.shiftSchedules) == sh }
+                    .map(\.workerId)
+            )
+            let candidateWorkers = store.db.workers.filter { participatingIds.contains($0.id) }
+            let filteredDirectory = searchText.isEmpty
+                ? candidateWorkers
+                : candidateWorkers.filter { VietnameseSearch.matches(query: searchText, target: "\($0.fullName) \($0.birthYear ?? 0)") }
+
+            var rows: [AttendanceShiftRowItem] = []
+            for worker in filteredDirectory {
+                let sum = ShiftEngine.workerShiftSummary(
+                    workerId: worker.id,
+                    shift: sh,
+                    date: targetDate,
+                    sessions: store.db.sessions,
+                    schedules: store.db.shiftSchedules
+                )
+                guard sum.participated else { continue }
+                if let siteFilter = selectedSiteId, !sum.sessions.contains(where: { $0.siteId == siteFilter }) {
+                    continue
+                }
+                switch shiftFilter {
+                case .all: break
+                case .active: if sum.status != .active { continue }
+                case .completed: if sum.status != .completed { continue }
+                case .incomplete: if sum.status != .incomplete { continue }
+                case .notStarted: continue
+                }
+                rows.append(AttendanceShiftRowItem(
+                    id: "\(targetDate.isoString)|\(sh.rawValue)|\(worker.id.uuidString)",
+                    workDate: targetDate,
+                    shift: sh,
+                    worker: worker,
+                    summary: sum,
+                    equipmentLabel: equipmentLabel(for: sum.sessions),
+                    siteLabel: siteLabel(for: sum.sessions)
+                ))
+            }
+            rows.sort { lhs, rhs in
+                let lp = priority(for: lhs.summary.status)
+                let rp = priority(for: rhs.summary.status)
+                if lp != rp { return lp < rp }
+                return VietnameseSearch.fold(lhs.worker.fullName) < VietnameseSearch.fold(rhs.worker.fullName)
+            }
+
+            let notStarted = VietnameseSearch.searchWorkers(query: searchText, in: activeWorkersDirectory)
+                .filter { !participatingIds.contains($0.id) }
+
+            return AttendanceDisplaySnapshot(
+                workDate: targetDate,
+                scope: activeScope,
+                shiftFilter: shiftFilter,
+                selectedSiteId: selectedSiteId,
+                searchText: searchText,
+                activeCountsByShift: countsByShift,
+                stalePreviousDaySessions: staleSessions,
+                shiftOverview: overview,
+                shiftRows: rows,
+                notStartedWorkers: notStarted,
+                allDayRows: [],
+                allDayActiveCount: 0,
+                allDayCompletedCount: 0,
+                allDayIncompleteCount: 0,
+                allDayTotalMinutes: 0,
+                allDayTotalWageVND: 0,
+                activeCountForCheckoutButton: checkoutCount
+            )
+        } else {
+            let workersWithSessions = Set(daySessions.map(\.workerId))
+            let candidateWorkers = store.db.workers.filter { workersWithSessions.contains($0.id) }
+            let filteredWorkers = searchText.isEmpty
+                ? candidateWorkers
+                : candidateWorkers.filter { VietnameseSearch.matches(query: searchText, target: "\($0.fullName) \($0.birthYear ?? 0)") }
+
+            var unfilteredEntries: [(Worker, DailyAttendanceSummary)] = []
+            for w in filteredWorkers {
+                let summary = PayrollEngine.dailySummary(
+                    workerId: w.id,
+                    date: targetDate,
+                    sessions: daySessions,
+                    rules: store.db.payrollRules
+                )
+                if let siteFilter = selectedSiteId, !summary.sessions.contains(where: { $0.siteId == siteFilter }) {
+                    continue
+                }
+                unfilteredEntries.append((w, summary))
+            }
+
+            let activeCount = unfilteredEntries.filter { $0.1.hasActiveSession }.count
+            let completedCount = unfilteredEntries.filter { $0.1.status == .completed }.count
+            let incompleteCount = unfilteredEntries.filter { $0.1.hasIncompleteSession }.count
+            let totalMinutes = unfilteredEntries.reduce(0) { $0 + $1.1.totalCompletedMinutes }
+            let totalWage = unfilteredEntries.reduce(0) { $0 + $1.1.dailyWageVND }
+
+            var visibleRows: [AttendanceAllDayRowItem] = []
+            for (w, summary) in unfilteredEntries {
+                switch shiftFilter {
+                case .all, .notStarted: break
+                case .active: if !summary.hasActiveSession { continue }
+                case .completed: if summary.status != .completed { continue }
+                case .incomplete: if !summary.hasIncompleteSession { continue }
+                }
+                visibleRows.append(AttendanceAllDayRowItem(
+                    id: "\(targetDate.isoString)|allDay|\(w.id.uuidString)",
+                    workDate: targetDate,
+                    worker: w,
+                    summary: summary,
+                    siteLabel: siteLabel(for: summary.sessions)
+                ))
+            }
+            visibleRows.sort { lhs, rhs in
+                let lp = lhs.summary.hasIncompleteSession ? 0 : (lhs.summary.hasActiveSession ? 1 : 2)
+                let rp = rhs.summary.hasIncompleteSession ? 0 : (rhs.summary.hasActiveSession ? 1 : 2)
+                if lp != rp { return lp < rp }
+                return VietnameseSearch.fold(lhs.worker.fullName) < VietnameseSearch.fold(rhs.worker.fullName)
+            }
+
+            return AttendanceDisplaySnapshot(
+                workDate: targetDate,
+                scope: activeScope,
+                shiftFilter: shiftFilter,
+                selectedSiteId: selectedSiteId,
+                searchText: searchText,
+                activeCountsByShift: countsByShift,
+                stalePreviousDaySessions: staleSessions,
+                shiftOverview: nil,
+                shiftRows: [],
+                notStartedWorkers: [],
+                allDayRows: visibleRows,
+                allDayActiveCount: activeCount,
+                allDayCompletedCount: completedCount,
+                allDayIncompleteCount: incompleteCount,
+                allDayTotalMinutes: totalMinutes,
+                allDayTotalWageVND: totalWage,
+                activeCountForCheckoutButton: checkoutCount
+            )
+        }
     }
 
-    // MARK: - Date Navigation Rule (Sec 4)
+    // MARK: - Atomic Date Navigation (Build 11 P1-1)
 
     private func navigateToDate(_ newDate: WorkDate) {
         let today = WorkDate.today()
-        store.selectedDate = newDate
-        if newDate < today {
-            scope = .allDay
-        } else if newDate == today {
-            scope = .shift(ShiftEngine.suggestedShift(schedules: store.db.shiftSchedules))
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        withTransaction(tx) {
+            store.selectedDate = newDate
+            if newDate < today {
+                scope = .allDay
+                if shiftFilter == .notStarted {
+                    shiftFilter = .all
+                }
+            } else if newDate == today {
+                let suggested = ShiftEngine.suggestedShift(schedules: store.db.shiftSchedules)
+                scope = .shift(suggested)
+                store.selectedShift = suggested
+            }
+            isFabMenuExpanded = false
+            checkoutTarget = nil
+            editingTarget = nil
+            quickCheckInWorker = nil
         }
-        isFabMenuExpanded = false
+    }
+
+    private func openCheckoutSafely(worker: Worker, session: AttendanceSession, expectedDate: WorkDate) {
+        guard expectedDate == store.selectedDate else { return }
+        guard let liveSession = store.db.sessions.first(where: {
+            $0.id == session.id && !$0.isDeleted && $0.state == .active && $0.effectiveShiftDate == expectedDate
+        }) else {
+            return
+        }
+        checkoutTarget = (worker, liveSession)
+    }
+
+    private func openEditSafely(worker: Worker, expectedDate: WorkDate, preferredShift: WorkShift?) {
+        guard expectedDate == store.selectedDate else { return }
+        editingTarget = AttendanceEditTarget(worker: worker, workDate: expectedDate, preferredShift: preferredShift)
     }
 
     var body: some View {
+        let snapshot = buildSnapshot()
+
         NavigationStack {
             ZStack(alignment: .bottomTrailing) {
-                ScrollView {
-                    LazyVStack(spacing: DSSpacing.sm) {
-                        workspaceHeaderCard
-                        bannersStack
-                        filterStrip
-                        contentSection
+                ScrollViewReader { scrollProxy in
+                    ScrollView {
+                        VStack(spacing: DSSpacing.sm) {
+                            Color.clear
+                                .frame(height: 0)
+                                .id("attendance-top-anchor")
+
+                            workspaceHeaderCard(snapshot: snapshot)
+                            bannersStack(snapshot: snapshot)
+                            filterStrip(snapshot: snapshot)
+                            contentSection(snapshot: snapshot)
+                                .id(snapshot.listIdentity)
+                                .transaction { $0.animation = nil }
+                        }
+                        .padding(.horizontal, DSSpacing.lg)
+                        .padding(.top, DSSpacing.sm)
+                        .padding(.bottom, 152) // Safe clearance for bottom-right floating buttons
                     }
-                    .padding(.horizontal, DSSpacing.lg)
-                    .padding(.top, DSSpacing.sm)
-                    .padding(.bottom, 152) // Safe clearance for bottom-right floating buttons
+                    .background(DSColor.canvas)
+                    .onChange(of: snapshot.listIdentity) { _, _ in
+                        scrollProxy.scrollTo("attendance-top-anchor", anchor: .top)
+                    }
+                    #if DEBUG
+                    .task {
+                        await runDebugDemoWalkthroughIfRequested(scrollProxy: scrollProxy)
+                    }
+                    #endif
                 }
-                .background(DSColor.canvas)
 
                 if isFabMenuExpanded {
                     Color.black.opacity(0.001)
@@ -245,7 +380,7 @@ struct AttendanceTabView: View {
                 }
 
                 DSFloatingActionCluster(
-                    bulkCheckOutCount: activeCountForCheckoutButton,
+                    bulkCheckOutCount: snapshot.activeCountForCheckoutButton,
                     isMenuExpanded: $isFabMenuExpanded,
                     onSingleCheckIn: { showCheckInSheet = true },
                     onBulkCheckIn: { showBulkCheckIn = true },
@@ -346,11 +481,11 @@ struct AttendanceTabView: View {
                         .environmentObject(store)
                 }
             }
-            .sheet(item: $editingWorker) { worker in
+            .sheet(item: $editingTarget) { target in
                 EditDayAttendanceSheet(
-                    worker: worker,
-                    workDate: store.selectedDate,
-                    preferredShift: scope.shiftValue
+                    worker: target.worker,
+                    workDate: target.workDate,
+                    preferredShift: target.preferredShift
                 )
                 .environmentObject(store)
             }
@@ -363,50 +498,111 @@ struct AttendanceTabView: View {
                         .environmentObject(store)
                 }
             }
-            #if DEBUG
-            .task {
-                let args = ProcessInfo.processInfo.arguments
-                if args.contains("--demo-all-day") {
-                    navigateToDate(WorkDate.today().addingDays(-1))
-                } else if args.contains("--demo-overnight-evening") {
-                    scope = .shift(.evening)
-                }
-                try? await Task.sleep(for: .milliseconds(450))
-                if args.contains("--demo-fab-menu") {
-                    withAnimation(.easeOut(duration: 0.18)) {
-                        isFabMenuExpanded = true
-                    }
-                } else if args.contains("--demo-open-checkin") {
-                    showCheckInSheet = true
-                } else if args.contains("--demo-open-evening-config") {
-                    scope = .shift(.evening)
-                    showEveningConfig = true
-                } else if args.contains("--demo-open-checkout") {
-                    if let active = store.db.sessions.first(where: { !$0.isDeleted && $0.state == .active }),
-                       let w = store.worker(by: active.workerId) {
-                        checkoutTarget = (w, active)
-                    }
-                } else if args.contains("--demo-open-edit-exact") {
-                    if let exact = store.db.sessions.first(where: { !$0.isDeleted && ($0.startMinute ?? 0) % 5 != 0 }),
-                       let w = store.worker(by: exact.workerId) {
-                        directEditSingleTarget = (w, exact)
-                    }
-                }
-            }
-            #endif
         }
     }
 
+    #if DEBUG
+    @MainActor
+    private func runDebugDemoWalkthroughIfRequested(scrollProxy: ScrollViewProxy) async {
+        let args = ProcessInfo.processInfo.arguments
+        if args.contains("--demo-transition-recording") {
+            // Live in-process walkthrough without relaunching (19 overlapping workers: 18 active + 1 completed today vs 18 completed yesterday):
+            // 1. Today Morning (scroll down & back up)
+            // 2. Yesterday -> auto Cả ngày (scroll down & back up)
+            // 3. Today Morning (verify zero stale historical cards)
+            // 4. Switch scopes: Afternoon -> Evening -> All-Day -> Morning
+            // 5. Apply & clear status filter (.completed -> .all)
+            // 6. Repeat Yesterday -> Today Morning transition
+            let today = WorkDate.today()
+            let yesterday = today.addingDays(-1)
+            navigateToDate(today)
+            scope = .shift(.morning)
+            try? await Task.sleep(for: .milliseconds(1600))
+            if let lastId = buildSnapshot().shiftRows.last?.id {
+                withAnimation(.easeInOut(duration: 0.7)) { scrollProxy.scrollTo(lastId, anchor: .bottom) }
+            }
+            try? await Task.sleep(for: .milliseconds(1200))
+            withAnimation(.easeInOut(duration: 0.5)) { scrollProxy.scrollTo("attendance-top-anchor", anchor: .top) }
+            try? await Task.sleep(for: .milliseconds(1100))
+
+            // Navigate to Yesterday (auto-selects Cả ngày)
+            navigateToDate(yesterday)
+            try? await Task.sleep(for: .milliseconds(1600))
+            if let lastYestId = buildSnapshot().allDayRows.last?.id {
+                withAnimation(.easeInOut(duration: 0.7)) { scrollProxy.scrollTo(lastYestId, anchor: .bottom) }
+            }
+            try? await Task.sleep(for: .milliseconds(1200))
+            withAnimation(.easeInOut(duration: 0.5)) { scrollProxy.scrollTo("attendance-top-anchor", anchor: .top) }
+            try? await Task.sleep(for: .milliseconds(1100))
+
+            // Return to Today Morning
+            navigateToDate(today)
+            scope = .shift(.morning)
+            try? await Task.sleep(for: .milliseconds(1500))
+
+            // Switch scopes on Today: Afternoon -> Evening -> All-Day -> Morning
+            scope = .shift(.afternoon)
+            try? await Task.sleep(for: .milliseconds(900))
+            scope = .shift(.evening)
+            try? await Task.sleep(for: .milliseconds(900))
+            scope = .allDay
+            try? await Task.sleep(for: .milliseconds(1200))
+            scope = .shift(.morning)
+            try? await Task.sleep(for: .milliseconds(1000))
+
+            // Status filter: Completed -> All
+            shiftFilter = .completed
+            try? await Task.sleep(for: .milliseconds(1100))
+            shiftFilter = .all
+            try? await Task.sleep(for: .milliseconds(900))
+
+            // Repeat Yesterday -> Today transition once more to prove deterministic zero-stale rendering
+            navigateToDate(yesterday)
+            try? await Task.sleep(for: .milliseconds(1500))
+            navigateToDate(today)
+            scope = .shift(.morning)
+            return
+        }
+
+        if args.contains("--demo-all-day") {
+            navigateToDate(WorkDate.today().addingDays(-1))
+        } else if args.contains("--demo-overnight-evening") {
+            scope = .shift(.evening)
+        }
+        try? await Task.sleep(for: .milliseconds(450))
+        if args.contains("--demo-fab-menu") {
+            withAnimation(.easeOut(duration: 0.18)) {
+                isFabMenuExpanded = true
+            }
+        } else if args.contains("--demo-open-checkin") {
+            showCheckInSheet = true
+        } else if args.contains("--demo-open-evening-config") {
+            scope = .shift(.evening)
+            showEveningConfig = true
+        } else if args.contains("--demo-open-checkout") {
+            if let active = store.db.sessions.first(where: { !$0.isDeleted && $0.state == .active }),
+               let w = store.worker(by: active.workerId) {
+                checkoutTarget = (w, active)
+            }
+        } else if args.contains("--demo-open-edit-exact") {
+            if let exact = store.db.sessions.first(where: { !$0.isDeleted && ($0.startMinute ?? 0) % 5 != 0 }),
+               let w = store.worker(by: exact.workerId) {
+                directEditSingleTarget = (w, exact)
+            }
+        }
+    }
+    #endif
+
     // MARK: - Top Shift Workspace Header Card (Compact, No Oversized Action Buttons)
 
-    private var workspaceHeaderCard: some View {
+    private func workspaceHeaderCard(snapshot: AttendanceDisplaySnapshot) -> some View {
         DSCard(padding: DSSpacing.md) {
             VStack(spacing: DSSpacing.sm) {
                 // Date Navigator
                 HStack {
                     Button {
                         DSHaptics.selection()
-                        navigateToDate(store.selectedDate.addingDays(-1))
+                        navigateToDate(snapshot.workDate.addingDays(-1))
                     } label: {
                         Image(systemName: "chevron.left")
                             .font(.subheadline.weight(.bold))
@@ -424,14 +620,14 @@ struct AttendanceTabView: View {
                     } label: {
                         VStack(spacing: 1) {
                             HStack(spacing: 5) {
-                                Text("\(store.selectedDate.weekdayVietnamese), \(store.selectedDate.displayDDMMYYYY)")
+                                Text("\(snapshot.workDate.weekdayVietnamese), \(snapshot.workDate.displayDDMMYYYY)")
                                     .font(.headline)
                                     .foregroundStyle(DSColor.inkPrimary)
                                 Image(systemName: "calendar")
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(DSColor.primaryText)
                             }
-                            if store.selectedDate == .today() {
+                            if snapshot.workDate == .today() {
                                 Text("Hôm nay")
                                     .font(.caption2.weight(.semibold))
                                     .foregroundStyle(DSColor.primaryText)
@@ -445,7 +641,7 @@ struct AttendanceTabView: View {
 
                     Button {
                         DSHaptics.selection()
-                        navigateToDate(store.selectedDate.addingDays(1))
+                        navigateToDate(snapshot.workDate.addingDays(1))
                     } label: {
                         Image(systemName: "chevron.right")
                             .font(.subheadline.weight(.bold))
@@ -458,11 +654,11 @@ struct AttendanceTabView: View {
                 }
 
                 // 4-Segment Shift Selector
-                DSShiftSelectorBar(selection: $scope, activeCounts: activeCountsByShift)
+                DSShiftSelectorBar(selection: $scope, activeCounts: snapshot.activeCountsByShift)
 
                 // Active Shift Hours Context Row
-                if let sh = scope.shiftValue {
-                    let win = store.shiftWindow(for: sh, on: store.selectedDate)
+                if let sh = snapshot.scope.shiftValue {
+                    let win = store.shiftWindow(for: sh, on: snapshot.workDate)
                     HStack(spacing: DSSpacing.sm) {
                         Image(systemName: sh.symbolName)
                             .font(.subheadline.weight(.semibold))
@@ -488,11 +684,11 @@ struct AttendanceTabView: View {
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(DSColor.primaryText)
                             .accessibilityHidden(true)
-                        Text("Cả ngày \(store.selectedDate.displayDDMMYYYY)")
+                        Text("Cả ngày \(snapshot.workDate.displayDDMMYYYY)")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(DSColor.inkPrimary)
                         Spacer()
-                        Text(CurrencyFormatter.formatVND(allDayEntries.reduce(0) { $0 + $1.summary.dailyWageVND }))
+                        Text(CurrencyFormatter.formatVND(snapshot.allDayTotalWageVND))
                             .font(.subheadline.bold().monospacedDigit())
                             .foregroundStyle(DSColor.primaryText)
                     }
@@ -502,7 +698,7 @@ struct AttendanceTabView: View {
                 }
 
                 // Compact Operational Metrics
-                if let ov = shiftOverview {
+                if let ov = snapshot.shiftOverview {
                     HStack(spacing: DSSpacing.xs) {
                         DSMetricTile(title: "Tham gia", value: "\(ov.participatingWorkerCount)", tone: .completed)
                         DSMetricTile(title: "Đang làm", value: "\(ov.activeWorkerCount)", tone: ov.activeWorkerCount > 0 ? .active : .neutral)
@@ -511,10 +707,10 @@ struct AttendanceTabView: View {
                     }
                 } else {
                     HStack(spacing: DSSpacing.xs) {
-                        DSMetricTile(title: "Đi làm", value: "\(allDayEntries.count)", tone: .completed)
-                        DSMetricTile(title: "Đang làm", value: "\(allDayActiveCount)", tone: allDayActiveCount > 0 ? .active : .neutral)
-                        DSMetricTile(title: "Hoàn tất", value: "\(allDayCompletedCount)", tone: .neutral)
-                        DSMetricTile(title: "Tổng giờ", value: MinuteFormatter.formatDurationShortVietnamese(allDayTotalMinutes), tone: .neutral)
+                        DSMetricTile(title: "Đi làm", value: "\(snapshot.allDayActiveCount + snapshot.allDayCompletedCount + snapshot.allDayIncompleteCount)", tone: .completed)
+                        DSMetricTile(title: "Đang làm", value: "\(snapshot.allDayActiveCount)", tone: snapshot.allDayActiveCount > 0 ? .active : .neutral)
+                        DSMetricTile(title: "Hoàn tất", value: "\(snapshot.allDayCompletedCount)", tone: .neutral)
+                        DSMetricTile(title: "Tổng giờ", value: MinuteFormatter.formatDurationShortVietnamese(snapshot.allDayTotalMinutes), tone: .neutral)
                     }
                 }
             }
@@ -524,7 +720,7 @@ struct AttendanceTabView: View {
     // MARK: - Operational Banners (Non-Blocking)
 
     @ViewBuilder
-    private var bannersStack: some View {
+    private func bannersStack(snapshot: AttendanceDisplaySnapshot) -> some View {
         if !store.isOnline {
             DSBanner(
                 icon: "wifi.slash",
@@ -534,9 +730,9 @@ struct AttendanceTabView: View {
             )
         }
 
-        if store.selectedDate == .today() && !stalePreviousDaySessions.isEmpty {
-            let count = stalePreviousDaySessions.count
-            let oldestDate = stalePreviousDaySessions.first?.effectiveShiftDate ?? store.selectedDate.addingDays(-1)
+        if snapshot.workDate == .today() && !snapshot.stalePreviousDaySessions.isEmpty {
+            let count = snapshot.stalePreviousDaySessions.count
+            let oldestDate = snapshot.stalePreviousDaySessions.first?.effectiveShiftDate ?? snapshot.workDate.addingDays(-1)
             DSBanner(
                 icon: "clock.badge.exclamationmark",
                 title: "\(count) phiên ngày cũ chưa chốt giờ",
@@ -548,7 +744,7 @@ struct AttendanceTabView: View {
             }
         }
 
-        if let ov = shiftOverview, ov.unclassifiedSessionCount > 0 {
+        if let ov = snapshot.shiftOverview, ov.unclassifiedSessionCount > 0 {
             DSBanner(
                 icon: "questionmark.folder.fill",
                 title: "Có \(ov.unclassifiedSessionCount) phiên chưa phân ca",
@@ -560,7 +756,7 @@ struct AttendanceTabView: View {
             }
         }
 
-        let incompleteAlertCount = shiftOverview?.incompleteWorkerCount ?? allDayIncompleteCount
+        let incompleteAlertCount = snapshot.shiftOverview?.incompleteWorkerCount ?? snapshot.allDayIncompleteCount
         if incompleteAlertCount > 0 {
             DSBanner(
                 icon: "exclamationmark.triangle.fill",
@@ -573,14 +769,14 @@ struct AttendanceTabView: View {
 
     // MARK: - Filter Strip
 
-    private var filterStrip: some View {
+    private func filterStrip(snapshot: AttendanceDisplaySnapshot) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: DSSpacing.sm) {
-                ForEach(availableFilterOptions) { option in
+                ForEach(snapshot.availableFilterOptions) { option in
                     DSFilterChip(
-                        title: option.label(for: scope),
-                        count: badgeCount(for: option),
-                        isSelected: shiftFilter == option
+                        title: option.label(for: snapshot.scope),
+                        count: snapshot.badgeCount(for: option),
+                        isSelected: snapshot.shiftFilter == option
                     ) {
                         shiftFilter = option
                     }
@@ -596,14 +792,14 @@ struct AttendanceTabView: View {
                         HStack(spacing: 5) {
                             Image(systemName: "building.2")
                                 .font(.caption.weight(.semibold))
-                            Text(store.site(by: selectedSiteId)?.name ?? "Site")
+                            Text(store.site(by: snapshot.selectedSiteId)?.name ?? "Site")
                                 .font(.subheadline.weight(.semibold))
                                 .lineLimit(1)
                         }
-                        .foregroundStyle(selectedSiteId != nil ? DSColor.primaryText : DSColor.inkPrimary)
+                        .foregroundStyle(snapshot.selectedSiteId != nil ? DSColor.primaryText : DSColor.inkPrimary)
                         .padding(.horizontal, 14)
                         .frame(minHeight: 38)
-                        .background(selectedSiteId != nil ? DSColor.primarySoft : DSColor.surface, in: Capsule())
+                        .background(snapshot.selectedSiteId != nil ? DSColor.primarySoft : DSColor.surface, in: Capsule())
                         .overlay(Capsule().strokeBorder(DSColor.border, lineWidth: 1))
                     }
                 }
@@ -612,88 +808,90 @@ struct AttendanceTabView: View {
         }
     }
 
-    // MARK: - Main Content (Shift Mode vs Unified All-Day Mode)
+    // MARK: - Main Content (Shift Mode vs Unified All-Day Mode, Strictly Keyed by Date & Scope)
 
     @ViewBuilder
-    private var contentSection: some View {
-        if let sh = scope.shiftValue {
-            if shiftFilter == .notStarted {
-                notStartedSection(for: sh, alwaysExpanded: true)
+    private func contentSection(snapshot: AttendanceDisplaySnapshot) -> some View {
+        VStack(spacing: DSSpacing.sm) {
+            if let sh = snapshot.scope.shiftValue {
+                if snapshot.shiftFilter == .notStarted {
+                    notStartedSection(snapshot: snapshot, shift: sh, alwaysExpanded: true)
+                } else {
+                    if snapshot.shiftRows.isEmpty {
+                        DSEmptyState(
+                            icon: sh.symbolName,
+                            title: "Chưa có nhân công trong \(sh.displayNameVietnamese)",
+                            message: "Bấm nút + góc dưới phải để giao máy và vào ca nhanh.",
+                            actionTitle: "Vào \(sh.displayNameVietnamese)"
+                        ) {
+                            showCheckInSheet = true
+                        }
+                    } else {
+                        DSSectionHeader(
+                            title: "Danh sách \(sh.displayNameVietnamese)",
+                            trailingText: "\(snapshot.shiftRows.count) người"
+                        )
+
+                        ForEach(snapshot.shiftRows) { item in
+                            WorkerShiftCard(
+                                worker: item.worker,
+                                summary: item.summary,
+                                equipmentLabel: item.equipmentLabel,
+                                siteLabel: item.siteLabel,
+                                onCheckOut: { session in
+                                    openCheckoutSafely(worker: item.worker, session: session, expectedDate: item.workDate)
+                                },
+                                onEdit: {
+                                    openEditSafely(worker: item.worker, expectedDate: item.workDate, preferredShift: item.shift)
+                                }
+                            )
+                        }
+                    }
+
+                    if snapshot.shiftFilter == .all && !snapshot.notStartedWorkers.isEmpty {
+                        notStartedSection(snapshot: snapshot, shift: sh, alwaysExpanded: !snapshot.searchText.isEmpty)
+                    }
+                }
             } else {
-                if participatingShiftRows.isEmpty {
+                // Unified All-Day mode: strictly ONE daily summary card per participating worker
+                if snapshot.allDayRows.isEmpty {
                     DSEmptyState(
-                        icon: sh.symbolName,
-                        title: "Chưa có nhân công trong \(sh.displayNameVietnamese)",
-                        message: "Bấm nút + góc dưới phải để giao máy và vào ca nhanh.",
-                        actionTitle: "Vào \(sh.displayNameVietnamese)"
+                        icon: "clock.badge.questionmark",
+                        title: "Chưa có chấm công ngày \(snapshot.workDate.displayDDMMYYYY)",
+                        message: "Bấm nút + góc dưới phải để bắt đầu chấm công cho ngày này.",
+                        actionTitle: "Vào ca mới"
                     ) {
                         showCheckInSheet = true
                     }
                 } else {
                     DSSectionHeader(
-                        title: "Danh sách \(sh.displayNameVietnamese)",
-                        trailingText: "\(participatingShiftRows.count) người"
+                        title: "Tổng hợp cả ngày",
+                        trailingText: "\(snapshot.allDayRows.count) nhân công"
                     )
 
-                    ForEach(participatingShiftRows, id: \.worker.id) { item in
-                        WorkerShiftCard(
-                            worker: item.worker,
-                            summary: item.summary,
-                            equipmentLabel: equipmentLabel(for: item.summary.sessions),
-                            siteLabel: siteLabel(for: item.summary.sessions),
+                    ForEach(snapshot.allDayRows) { entry in
+                        AllDayWorkerCard(
+                            worker: entry.worker,
+                            summary: entry.summary,
+                            schedules: store.db.shiftSchedules,
+                            equipmentLookup: { store.equipment(by: $0)?.code },
+                            siteLabel: entry.siteLabel,
                             onCheckOut: { session in
-                                checkoutTarget = (item.worker, session)
+                                openCheckoutSafely(worker: entry.worker, session: session, expectedDate: entry.workDate)
                             },
                             onEdit: {
-                                editingWorker = item.worker
+                                openEditSafely(worker: entry.worker, expectedDate: entry.workDate, preferredShift: nil)
                             }
                         )
                     }
-                }
-
-                if shiftFilter == .all && !notStartedWorkersInShift.isEmpty {
-                    notStartedSection(for: sh, alwaysExpanded: !searchText.isEmpty)
-                }
-            }
-        } else {
-            // Unified All-Day mode: strictly ONE daily summary card per participating worker
-            if allDayEntries.isEmpty {
-                DSEmptyState(
-                    icon: "clock.badge.questionmark",
-                    title: "Chưa có chấm công ngày \(store.selectedDate.displayDDMMYYYY)",
-                    message: "Bấm nút + góc dưới phải để bắt đầu chấm công cho ngày này.",
-                    actionTitle: "Vào ca mới"
-                ) {
-                    showCheckInSheet = true
-                }
-            } else {
-                DSSectionHeader(
-                    title: "Tổng hợp cả ngày",
-                    trailingText: "\(allDayEntries.count) nhân công"
-                )
-
-                ForEach(allDayEntries, id: \.worker.id) { entry in
-                    AllDayWorkerCard(
-                        worker: entry.worker,
-                        summary: entry.summary,
-                        schedules: store.db.shiftSchedules,
-                        equipmentLookup: { store.equipment(by: $0)?.code },
-                        siteLabel: siteLabel(for: entry.summary.sessions),
-                        onCheckOut: { session in
-                            checkoutTarget = (entry.worker, session)
-                        },
-                        onEdit: {
-                            editingWorker = entry.worker
-                        }
-                    )
                 }
             }
         }
     }
 
     @ViewBuilder
-    private func notStartedSection(for shift: WorkShift, alwaysExpanded: Bool) -> some View {
-        let list = notStartedWorkersInShift
+    private func notStartedSection(snapshot: AttendanceDisplaySnapshot, shift: WorkShift, alwaysExpanded: Bool) -> some View {
+        let list = snapshot.notStartedWorkers
         if !list.isEmpty {
             VStack(spacing: DSSpacing.xs) {
                 if !alwaysExpanded {
@@ -721,9 +919,10 @@ struct AttendanceTabView: View {
                 }
 
                 if alwaysExpanded || showNotStartedWorkers {
-                    ForEach(list) { worker in
+                    ForEach(list, id: \.id) { worker in
                         let activeTodayElsewhere = store.db.sessions.first(where: {
                             !$0.isDeleted && $0.workerId == worker.id && $0.state == .active &&
+                            $0.effectiveShiftDate == snapshot.workDate &&
                             !ShiftEngine.isStalePreviousDayActive($0, schedules: store.db.shiftSchedules)
                         })
                         DSCard(padding: 12) {
@@ -750,7 +949,7 @@ struct AttendanceTabView: View {
                                         accessibilityLabelText: "Ra ca cho \(worker.fullName)",
                                         tone: .stopDestructive
                                     ) {
-                                        checkoutTarget = (worker, other)
+                                        openCheckoutSafely(worker: worker, session: other, expectedDate: snapshot.workDate)
                                     }
                                 } else {
                                     Button("Vào ca") {
@@ -760,6 +959,7 @@ struct AttendanceTabView: View {
                                 }
                             }
                         }
+                        .id("\(snapshot.workDate.isoString)|notStarted|\(shift.rawValue)|\(worker.id.uuidString)")
                     }
                 }
             }
@@ -775,26 +975,6 @@ struct AttendanceTabView: View {
         case .active: return 1
         case .completed: return 2
         case .notStarted: return 3
-        }
-    }
-
-    private func badgeCount(for filter: ShiftStatusFilter) -> Int? {
-        if let ov = shiftOverview {
-            switch filter {
-            case .all: return ov.participatingWorkerCount
-            case .active: return ov.activeWorkerCount
-            case .completed: return ov.completedWorkerCount
-            case .notStarted: return notStartedWorkersInShift.count
-            case .incomplete: return ov.incompleteWorkerCount > 0 ? ov.incompleteWorkerCount : nil
-            }
-        } else {
-            switch filter {
-            case .all: return allDayEntries.count
-            case .active: return allDayActiveCount
-            case .completed: return allDayCompletedCount
-            case .incomplete: return allDayIncompleteCount > 0 ? allDayIncompleteCount : nil
-            case .notStarted: return nil
-            }
         }
     }
 

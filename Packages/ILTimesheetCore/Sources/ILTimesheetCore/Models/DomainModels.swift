@@ -302,6 +302,22 @@ public enum SessionState: String, Codable, Sendable, Equatable {
     case incomplete
 }
 
+/// Durable record of an explicit operator-approved equipment-time overlap exception for a specific
+/// conflicting session and equipment code. Scoped strictly to `(conflictingSessionId, equipmentId)`
+/// so previously approved check-in exceptions remain valid across app restart, synchronization, and
+/// checkout without ever granting a blanket exemption for unrelated future conflicts.
+public struct EquipmentOverlapApproval: Codable, Sendable, Equatable, Hashable {
+    public let conflictingSessionId: UUID
+    public let equipmentId: UUID
+    public let approvedAt: Date
+
+    public init(conflictingSessionId: UUID, equipmentId: UUID, approvedAt: Date) {
+        self.conflictingSessionId = conflictingSessionId
+        self.equipmentId = equipmentId
+        self.approvedAt = approvedAt
+    }
+}
+
 public struct AttendanceSession: Identifiable, Codable, Sendable, Equatable {
     public let id: UUID
     public var workerId: UUID
@@ -322,6 +338,9 @@ public struct AttendanceSession: Identifiable, Codable, Sendable, Equatable {
     public var rawInputText: String?
     public var validationIssue: String?
     public var splitGroupId: UUID?
+    /// Operator-approved equipment-time overlap exceptions scoped to specific conflicting session IDs.
+    /// Optional for 100% backward compatibility with existing local and SQLite `payload_json` records.
+    public var approvedEquipmentOverlaps: [EquipmentOverlapApproval]?
     public var source: RecordSource
     public var notes: String
     public var createdAt: Date
@@ -343,6 +362,7 @@ public struct AttendanceSession: Identifiable, Codable, Sendable, Equatable {
         rawInputText: String? = nil,
         validationIssue: String? = nil,
         splitGroupId: UUID? = nil,
+        approvedEquipmentOverlaps: [EquipmentOverlapApproval]? = nil,
         source: RecordSource = .iosApp,
         notes: String = "",
         createdAt: Date = Date(),
@@ -363,6 +383,7 @@ public struct AttendanceSession: Identifiable, Codable, Sendable, Equatable {
         self.rawInputText = rawInputText
         self.validationIssue = validationIssue
         self.splitGroupId = splitGroupId
+        self.approvedEquipmentOverlaps = approvedEquipmentOverlaps
         self.source = source
         self.notes = notes
         self.createdAt = createdAt
@@ -375,6 +396,13 @@ public struct AttendanceSession: Identifiable, Codable, Sendable, Equatable {
 
     /// Operational shift date (falls back to calendar `workDate` for legacy or non-overnight sessions).
     public var effectiveShiftDate: WorkDate { shiftDate ?? workDate }
+
+    /// Returns the set of specific conflicting session IDs previously approved by the operator
+    /// for `equipmentId` on this session. Never applies to different equipment codes.
+    public func approvedConflictSessionIds(for equipmentId: UUID) -> Set<UUID> {
+        guard let approvals = approvedEquipmentOverlaps else { return [] }
+        return Set(approvals.filter { $0.equipmentId == equipmentId }.map(\.conflictingSessionId))
+    }
 
     /// Exact duration in minutes only for valid completed sessions.
     public var durationMinutes: Int? {

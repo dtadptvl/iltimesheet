@@ -53,9 +53,23 @@ public struct WorkerCreationResult: Sendable, Equatable {
 public struct BulkOperationResult: Sendable, Equatable {
     public let succeededWorkerIds: [UUID]
     public let failures: [(workerId: UUID, message: String)]
+    /// Worker IDs whose operation failed specifically due to an unapproved `DomainError.equipmentTimeConflict`,
+    /// enabling clean UI confirmation and targeted retry of ONLY those eligible failed workers.
+    public let equipmentOverlapConflictWorkerIds: [UUID]
+
+    public init(
+        succeededWorkerIds: [UUID],
+        failures: [(workerId: UUID, message: String)],
+        equipmentOverlapConflictWorkerIds: [UUID] = []
+    ) {
+        self.succeededWorkerIds = succeededWorkerIds
+        self.failures = failures
+        self.equipmentOverlapConflictWorkerIds = equipmentOverlapConflictWorkerIds
+    }
 
     public static func == (lhs: BulkOperationResult, rhs: BulkOperationResult) -> Bool {
         lhs.succeededWorkerIds == rhs.succeededWorkerIds &&
+        lhs.equipmentOverlapConflictWorkerIds == rhs.equipmentOverlapConflictWorkerIds &&
         lhs.failures.count == rhs.failures.count &&
         zip(lhs.failures, rhs.failures).allSatisfy { $0.workerId == $1.workerId && $0.message == $1.message }
     }
@@ -542,33 +556,80 @@ public enum AttendanceService {
         return ordered
     }
 
-    /// Validates whether `equipmentId` has any temporal overlap with another session on `workDate`.
+    /// Returns ALL unapproved temporal overlaps for `equipmentId` on `workDate`,
+    /// excluding `excludingSessionId` and any specific session IDs explicitly approved for `equipmentId`.
+    public static func findEquipmentTimeConflicts(
+        equipmentId: UUID,
+        workDate: WorkDate,
+        startMinute: Int,
+        endMinute: Int,
+        in db: DatabaseSnapshot,
+        excludingSessionId: UUID? = nil,
+        approvedConflictSessionIds: Set<UUID> = []
+    ) -> [AttendanceSession] {
+        var conflicts: [AttendanceSession] = []
+        for session in db.sessions where !session.isDeleted && session.id != excludingSessionId && !approvedConflictSessionIds.contains(session.id) && session.workDate == workDate && session.equipmentId == equipmentId {
+            switch session.state {
+            case .completed:
+                guard let es = session.startMinute, let ee = session.endMinute, ee > es else { continue }
+                if startMinute < ee && endMinute > es {
+                    conflicts.append(session)
+                }
+            case .active:
+                guard let es = session.startMinute else { continue }
+                // An active session occupies the equipment from es onward on workDate
+                if endMinute > es {
+                    conflicts.append(session)
+                }
+            case .incomplete:
+                continue
+            }
+        }
+        return conflicts
+    }
+
+    /// Validates whether `equipmentId` has any unapproved temporal overlap with another session on `workDate`.
     public static func findEquipmentTimeConflict(
         equipmentId: UUID,
         workDate: WorkDate,
         startMinute: Int,
         endMinute: Int,
         in db: DatabaseSnapshot,
-        excludingSessionId: UUID? = nil
+        excludingSessionId: UUID? = nil,
+        approvedConflictSessionIds: Set<UUID> = []
     ) -> AttendanceSession? {
-        for session in db.sessions where !session.isDeleted && session.id != excludingSessionId && session.workDate == workDate && session.equipmentId == equipmentId {
-            switch session.state {
-            case .completed:
-                guard let es = session.startMinute, let ee = session.endMinute, ee > es else { continue }
-                if startMinute < ee && endMinute > es {
-                    return session
-                }
-            case .active:
-                guard let es = session.startMinute else { continue }
-                // An active session occupies the equipment from es onward on workDate
-                if endMinute > es {
-                    return session
-                }
-            case .incomplete:
-                continue
+        findEquipmentTimeConflicts(
+            equipmentId: equipmentId,
+            workDate: workDate,
+            startMinute: startMinute,
+            endMinute: endMinute,
+            in: db,
+            excludingSessionId: excludingSessionId,
+            approvedConflictSessionIds: approvedConflictSessionIds
+        ).first
+    }
+
+    private static func mergeOverlapApprovals(
+        existing: [EquipmentOverlapApproval]?,
+        newlyApprovedSessions: [AttendanceSession],
+        equipmentId: UUID,
+        now: Date
+    ) -> [EquipmentOverlapApproval]? {
+        guard !newlyApprovedSessions.isEmpty else { return existing }
+        var list = existing ?? []
+        var seen = Set(list.map { "\($0.conflictingSessionId.uuidString)|\($0.equipmentId.uuidString)" })
+        for s in newlyApprovedSessions {
+            let key = "\(s.id.uuidString)|\(equipmentId.uuidString)"
+            if !seen.contains(key) {
+                seen.insert(key)
+                list.append(EquipmentOverlapApproval(
+                    conflictingSessionId: s.id,
+                    equipmentId: equipmentId,
+                    approvedAt: now
+                ))
             }
         }
-        return nil
+        return list.isEmpty ? nil : list
     }
 
     // MARK: - Minute-Level Future Time Guard (Asia/Ho_Chi_Minh)
@@ -795,20 +856,21 @@ public enum AttendanceService {
             throw DomainError.overlappingSession(existingRange: conflicting.formattedRangeVietnamese)
         }
 
-        // 4. Historical/same-day equipment-time overlap check (can be explicitly overridden by operator)
-        let eqConflict = findEquipmentTimeConflict(
+        // 4. Historical/same-day equipment-time overlap check (can be explicitly overridden by operator
+        //    and persisted durably per conflicting session ID so subsequent checkout succeeds cleanly!)
+        let eqConflicts = findEquipmentTimeConflicts(
             equipmentId: eqId,
             workDate: workDate,
             startMinute: startMinute,
             endMinute: 1440,
             in: db
         )
-        if let eqConflict, !allowEquipmentTimeOverlap {
-            let holderName = db.workers.first(where: { $0.id == eqConflict.workerId })?.displayNameWithBirthYear ?? "Nhân công khác"
+        if let firstConflict = eqConflicts.first, !allowEquipmentTimeOverlap {
+            let holderName = db.workers.first(where: { $0.id == firstConflict.workerId })?.displayNameWithBirthYear ?? "Nhân công khác"
             throw DomainError.equipmentTimeConflict(
                 equipmentCode: eq.code,
                 holderName: holderName,
-                existingRange: eqConflict.formattedRangeVietnamese
+                existingRange: firstConflict.formattedRangeVietnamese
             )
         }
 
@@ -817,19 +879,30 @@ public enum AttendanceService {
             _ = try transitionStaleSessionToIncomplete(in: &db, sessionId: staleId, now: now, source: source)
         }
 
-        if let eqConflict, allowEquipmentTimeOverlap {
-            let holderName = db.workers.first(where: { $0.id == eqConflict.workerId })?.displayNameWithBirthYear ?? "Nhân công khác"
-            recordAudit(
-                in: &db,
-                entityType: "equipment_overlap",
-                entityId: eq.id.uuidString,
-                action: "equipment_overlap_override",
-                now: now,
-                source: source,
-                summary: "Quản lý xác nhận cấp máy \(eq.code) cho \(worker.displayNameWithBirthYear) dù trùng giờ với \(holderName) (\(eqConflict.formattedRangeVietnamese))",
-                before: eqConflict,
-                after: Optional<AttendanceSession>.none
+        let persistedApprovals: [EquipmentOverlapApproval]?
+        if !eqConflicts.isEmpty && allowEquipmentTimeOverlap {
+            persistedApprovals = mergeOverlapApprovals(
+                existing: nil,
+                newlyApprovedSessions: eqConflicts,
+                equipmentId: eqId,
+                now: now
             )
+            for eqConflict in eqConflicts {
+                let holderName = db.workers.first(where: { $0.id == eqConflict.workerId })?.displayNameWithBirthYear ?? "Nhân công khác"
+                recordAudit(
+                    in: &db,
+                    entityType: "equipment_overlap",
+                    entityId: eq.id.uuidString,
+                    action: "equipment_overlap_override",
+                    now: now,
+                    source: source,
+                    summary: "Quản lý xác nhận cấp máy \(eq.code) cho \(worker.displayNameWithBirthYear) dù trùng giờ với \(holderName) (\(eqConflict.formattedRangeVietnamese))",
+                    before: eqConflict,
+                    after: Optional<AttendanceSession>.none
+                )
+            }
+        } else {
+            persistedApprovals = nil
         }
 
         // Close any stale legacy unreturned assignment for this equipment (not attached to an active session)
@@ -846,6 +919,7 @@ public enum AttendanceService {
             shiftDate: resolvedShiftDate,
             equipmentId: eqId,
             siteId: siteId,
+            approvedEquipmentOverlaps: persistedApprovals,
             source: source,
             notes: notes,
             createdAt: now,
@@ -933,24 +1007,53 @@ public enum AttendanceService {
             ) {
                 throw DomainError.overlappingSession(existingRange: overlap.formattedRangeVietnamese)
             }
-            if !allowEquipmentTimeOverlap,
-               let eqId = before.equipmentId,
-               let eqConflict = findEquipmentTimeConflict(
-                equipmentId: eqId,
-                workDate: before.workDate,
-                startMinute: startMinute,
-                endMinute: endMinute,
-                in: db,
-                excludingSessionId: before.id
-               ) {
-                let code = db.equipment.first(where: { $0.id == eqId })?.code ?? "?"
-                let holder = db.workers.first(where: { $0.id == eqConflict.workerId })?.displayNameWithBirthYear ?? "Nhân công khác"
-                throw DomainError.equipmentTimeConflict(equipmentCode: code, holderName: holder, existingRange: eqConflict.formattedRangeVietnamese)
+            var newlyApprovedOverlaps: [AttendanceSession] = []
+            if let eqId = before.equipmentId {
+                let alreadyApprovedIds = before.approvedConflictSessionIds(for: eqId)
+                let unapprovedConflicts = findEquipmentTimeConflicts(
+                    equipmentId: eqId,
+                    workDate: before.workDate,
+                    startMinute: startMinute,
+                    endMinute: endMinute,
+                    in: db,
+                    excludingSessionId: before.id,
+                    approvedConflictSessionIds: alreadyApprovedIds
+                )
+                if let firstNewConflict = unapprovedConflicts.first, !allowEquipmentTimeOverlap {
+                    let code = db.equipment.first(where: { $0.id == eqId })?.code ?? "?"
+                    let holder = db.workers.first(where: { $0.id == firstNewConflict.workerId })?.displayNameWithBirthYear ?? "Nhân công khác"
+                    throw DomainError.equipmentTimeConflict(equipmentCode: code, holderName: holder, existingRange: firstNewConflict.formattedRangeVietnamese)
+                }
+                newlyApprovedOverlaps = unapprovedConflicts
             }
 
             var updated = before
             updated.endMinute = endMinute
             updated.state = .completed
+            if let eqId = before.equipmentId, !newlyApprovedOverlaps.isEmpty {
+                updated.approvedEquipmentOverlaps = mergeOverlapApprovals(
+                    existing: before.approvedEquipmentOverlaps,
+                    newlyApprovedSessions: newlyApprovedOverlaps,
+                    equipmentId: eqId,
+                    now: now
+                )
+                let code = db.equipment.first(where: { $0.id == eqId })?.code ?? "?"
+                let workerName = db.workers.first(where: { $0.id == before.workerId })?.displayNameWithBirthYear ?? "Nhân công"
+                for c in newlyApprovedOverlaps {
+                    let holder = db.workers.first(where: { $0.id == c.workerId })?.displayNameWithBirthYear ?? "Nhân công khác"
+                    recordAudit(
+                        in: &db,
+                        entityType: "equipment_overlap",
+                        entityId: eqId.uuidString,
+                        action: "equipment_overlap_override",
+                        now: now,
+                        source: source,
+                        summary: "Quản lý xác nhận ra ca cho \(workerName) với máy \(code) dù trùng giờ mới với \(holder) (\(c.formattedRangeVietnamese))",
+                        before: c,
+                        after: Optional<AttendanceSession>.none
+                    )
+                }
+            }
             updated.updatedAt = now
             updated.revision += 1
             db.sessions[idx] = updated
@@ -980,19 +1083,24 @@ public enum AttendanceService {
             ) {
                 throw DomainError.overlappingSession(existingRange: overlap.formattedRangeVietnamese)
             }
-            if !allowEquipmentTimeOverlap,
-               let eqId = before.equipmentId,
-               let eqConflict = findEquipmentTimeConflict(
-                equipmentId: eqId,
-                workDate: before.workDate,
-                startMinute: startMinute,
-                endMinute: 1440,
-                in: db,
-                excludingSessionId: before.id
-               ) {
-                let code = db.equipment.first(where: { $0.id == eqId })?.code ?? "?"
-                let holder = db.workers.first(where: { $0.id == eqConflict.workerId })?.displayNameWithBirthYear ?? "Nhân công khác"
-                throw DomainError.equipmentTimeConflict(equipmentCode: code, holderName: holder, existingRange: eqConflict.formattedRangeVietnamese)
+            var newlyApprovedOverlaps: [AttendanceSession] = []
+            if let eqId = before.equipmentId {
+                let alreadyApprovedIds = before.approvedConflictSessionIds(for: eqId)
+                let day1Conflicts = findEquipmentTimeConflicts(
+                    equipmentId: eqId,
+                    workDate: before.workDate,
+                    startMinute: startMinute,
+                    endMinute: 1440,
+                    in: db,
+                    excludingSessionId: before.id,
+                    approvedConflictSessionIds: alreadyApprovedIds
+                )
+                if let firstConflict = day1Conflicts.first, !allowEquipmentTimeOverlap {
+                    let code = db.equipment.first(where: { $0.id == eqId })?.code ?? "?"
+                    let holder = db.workers.first(where: { $0.id == firstConflict.workerId })?.displayNameWithBirthYear ?? "Nhân công khác"
+                    throw DomainError.equipmentTimeConflict(equipmentCode: code, holderName: holder, existingRange: firstConflict.formattedRangeVietnamese)
+                }
+                newlyApprovedOverlaps.append(contentsOf: day1Conflicts)
             }
 
             if endMinute > 0 {
@@ -1005,20 +1113,52 @@ public enum AttendanceService {
                 ) {
                     throw DomainError.overlappingSession(existingRange: "\(endDate.displayDDMM): \(overlap.formattedRangeVietnamese)")
                 }
-                if !allowEquipmentTimeOverlap,
-                   let eqId = before.equipmentId,
-                   let eqConflict = findEquipmentTimeConflict(
-                    equipmentId: eqId,
-                    workDate: endDate,
-                    startMinute: 0,
-                    endMinute: endMinute,
-                    in: db,
-                    excludingSessionId: before.id
-                   ) {
-                    let code = db.equipment.first(where: { $0.id == eqId })?.code ?? "?"
-                    let holder = db.workers.first(where: { $0.id == eqConflict.workerId })?.displayNameWithBirthYear ?? "Nhân công khác"
-                    throw DomainError.equipmentTimeConflict(equipmentCode: code, holderName: holder, existingRange: "\(endDate.displayDDMM): \(eqConflict.formattedRangeVietnamese)")
+                if let eqId = before.equipmentId {
+                    let alreadyApprovedIds = before.approvedConflictSessionIds(for: eqId)
+                    let day2Conflicts = findEquipmentTimeConflicts(
+                        equipmentId: eqId,
+                        workDate: endDate,
+                        startMinute: 0,
+                        endMinute: endMinute,
+                        in: db,
+                        excludingSessionId: before.id,
+                        approvedConflictSessionIds: alreadyApprovedIds
+                    )
+                    if let firstConflict = day2Conflicts.first, !allowEquipmentTimeOverlap {
+                        let code = db.equipment.first(where: { $0.id == eqId })?.code ?? "?"
+                        let holder = db.workers.first(where: { $0.id == firstConflict.workerId })?.displayNameWithBirthYear ?? "Nhân công khác"
+                        throw DomainError.equipmentTimeConflict(equipmentCode: code, holderName: holder, existingRange: "\(endDate.displayDDMM): \(firstConflict.formattedRangeVietnamese)")
+                    }
+                    newlyApprovedOverlaps.append(contentsOf: day2Conflicts)
                 }
+            }
+
+            let mergedApprovals: [EquipmentOverlapApproval]?
+            if let eqId = before.equipmentId, !newlyApprovedOverlaps.isEmpty {
+                mergedApprovals = mergeOverlapApprovals(
+                    existing: before.approvedEquipmentOverlaps,
+                    newlyApprovedSessions: newlyApprovedOverlaps,
+                    equipmentId: eqId,
+                    now: now
+                )
+                let code = db.equipment.first(where: { $0.id == eqId })?.code ?? "?"
+                let workerName = db.workers.first(where: { $0.id == before.workerId })?.displayNameWithBirthYear ?? "Nhân công"
+                for c in newlyApprovedOverlaps {
+                    let holder = db.workers.first(where: { $0.id == c.workerId })?.displayNameWithBirthYear ?? "Nhân công khác"
+                    recordAudit(
+                        in: &db,
+                        entityType: "equipment_overlap",
+                        entityId: eqId.uuidString,
+                        action: "equipment_overlap_override",
+                        now: now,
+                        source: source,
+                        summary: "Quản lý xác nhận ra ca qua đêm cho \(workerName) với máy \(code) dù trùng giờ mới với \(holder) (\(c.formattedRangeVietnamese))",
+                        before: c,
+                        after: Optional<AttendanceSession>.none
+                    )
+                }
+            } else {
+                mergedApprovals = before.approvedEquipmentOverlaps
             }
 
             // Midnight crossing: split cleanly at 24:00 across calendar days in Asia/Ho_Chi_Minh,
@@ -1030,6 +1170,7 @@ public enum AttendanceService {
             firstDay.state = .completed
             firstDay.shiftDate = operationalShiftDate
             firstDay.splitGroupId = splitGroupId
+            firstDay.approvedEquipmentOverlaps = mergedApprovals
             firstDay.updatedAt = now
             firstDay.revision += 1
             db.sessions[idx] = firstDay
@@ -1049,6 +1190,7 @@ public enum AttendanceService {
                     equipmentId: before.equipmentId,
                     siteId: before.siteId,
                     splitGroupId: splitGroupId,
+                    approvedEquipmentOverlaps: mergedApprovals,
                     source: source,
                     notes: before.notes,
                     createdAt: now,
@@ -1073,6 +1215,7 @@ public enum AttendanceService {
                     equipmentId: before.equipmentId,
                     siteId: before.siteId,
                     splitGroupId: splitGroupId,
+                    approvedEquipmentOverlaps: mergedApprovals,
                     source: source,
                     notes: before.notes,
                     createdAt: now,
@@ -1130,6 +1273,7 @@ public enum AttendanceService {
     ) -> BulkOperationResult {
         var succeeded: [UUID] = []
         var failures: [(UUID, String)] = []
+        var overlapConflictWorkerIds: [UUID] = []
 
         for workerId in workerIds {
             do {
@@ -1150,10 +1294,17 @@ public enum AttendanceService {
                 )
                 succeeded.append(workerId)
             } catch {
+                if case DomainError.equipmentTimeConflict = error {
+                    overlapConflictWorkerIds.append(workerId)
+                }
                 failures.append((workerId, error.localizedDescription))
             }
         }
-        return BulkOperationResult(succeededWorkerIds: succeeded, failures: failures)
+        return BulkOperationResult(
+            succeededWorkerIds: succeeded,
+            failures: failures,
+            equipmentOverlapConflictWorkerIds: overlapConflictWorkerIds
+        )
     }
 
     /// Bulk check-out: ends each selected worker's active session scoped to optional `operationalDate` and `shift`,
@@ -1175,6 +1326,7 @@ public enum AttendanceService {
     ) -> BulkOperationResult {
         var succeeded: [UUID] = []
         var failures: [(UUID, String)] = []
+        var overlapConflictWorkerIds: [UUID] = []
 
         for workerId in workerIds {
             guard let activeSession = db.sessions.first(where: { session in
@@ -1202,10 +1354,17 @@ public enum AttendanceService {
                 )
                 succeeded.append(workerId)
             } catch {
+                if case DomainError.equipmentTimeConflict = error {
+                    overlapConflictWorkerIds.append(workerId)
+                }
                 failures.append((workerId, error.localizedDescription))
             }
         }
-        return BulkOperationResult(succeededWorkerIds: succeeded, failures: failures)
+        return BulkOperationResult(
+            succeededWorkerIds: succeeded,
+            failures: failures,
+            equipmentOverlapConflictWorkerIds: overlapConflictWorkerIds
+        )
     }
 
     // MARK: - Evening Shift Schedule Configuration (Per-Date, Non-Retroactive, Overnight & Synchronized)
@@ -1787,7 +1946,8 @@ public enum AttendanceService {
                 throw DomainError.overlappingSession(existingRange: overlap.formattedRangeVietnamese)
             }
 
-            var overlapAuditSession: AttendanceSession? = nil
+            let existingSessionForActive = sessionId.flatMap { sid in db.sessions.first(where: { $0.id == sid && !$0.isDeleted }) }
+            var newlyApprovedActiveConflicts: [AttendanceSession] = []
             if let eqId = equipmentId {
                 guard let eq = db.equipment.first(where: { $0.id == eqId && !$0.isDeleted }) else {
                     throw DomainError.equipmentNotFound(eqId)
@@ -1800,40 +1960,42 @@ public enum AttendanceService {
                         throw DomainError.equipmentOccupied(equipmentCode: eq.code, holderName: holderName)
                     }
                 }
-                if let eqConflict = findEquipmentTimeConflict(
+                let alreadyApproved = existingSessionForActive?.approvedConflictSessionIds(for: eqId) ?? []
+                let unapproved = findEquipmentTimeConflicts(
                     equipmentId: eqId,
                     workDate: workDate,
                     startMinute: startMinute,
                     endMinute: 1440,
                     in: db,
-                    excludingSessionId: sessionId
-                ) {
-                    if !allowEquipmentTimeOverlap {
-                        let holderName = db.workers.first(where: { $0.id == eqConflict.workerId })?.displayNameWithBirthYear ?? "Nhân công khác"
-                        throw DomainError.equipmentTimeConflict(equipmentCode: eq.code, holderName: holderName, existingRange: eqConflict.formattedRangeVietnamese)
-                    } else {
-                        overlapAuditSession = eqConflict
-                    }
+                    excludingSessionId: sessionId,
+                    approvedConflictSessionIds: alreadyApproved
+                )
+                if let firstConflict = unapproved.first, !allowEquipmentTimeOverlap {
+                    let holderName = db.workers.first(where: { $0.id == firstConflict.workerId })?.displayNameWithBirthYear ?? "Nhân công khác"
+                    throw DomainError.equipmentTimeConflict(equipmentCode: eq.code, holderName: holderName, existingRange: firstConflict.formattedRangeVietnamese)
                 }
+                newlyApprovedActiveConflicts = unapproved
             }
 
             for staleId in staleToTransition {
                 _ = try transitionStaleSessionToIncomplete(in: &db, sessionId: staleId, now: now, source: source)
             }
-            if let overlapAuditSession, let eqId = equipmentId {
+            if !newlyApprovedActiveConflicts.isEmpty, let eqId = equipmentId {
                 let code = db.equipment.first(where: { $0.id == eqId })?.code ?? "?"
-                let holderName = db.workers.first(where: { $0.id == overlapAuditSession.workerId })?.displayNameWithBirthYear ?? "Nhân công khác"
-                recordAudit(
-                    in: &db,
-                    entityType: "equipment_overlap",
-                    entityId: eqId.uuidString,
-                    action: "equipment_overlap_override",
-                    now: now,
-                    source: source,
-                    summary: "Quản lý xác nhận cấp máy \(code) cho \(worker.displayNameWithBirthYear) dù trùng giờ với \(holderName) (\(overlapAuditSession.formattedRangeVietnamese))",
-                    before: overlapAuditSession,
-                    after: Optional<AttendanceSession>.none
-                )
+                for c in newlyApprovedActiveConflicts {
+                    let holderName = db.workers.first(where: { $0.id == c.workerId })?.displayNameWithBirthYear ?? "Nhân công khác"
+                    recordAudit(
+                        in: &db,
+                        entityType: "equipment_overlap",
+                        entityId: eqId.uuidString,
+                        action: "equipment_overlap_override",
+                        now: now,
+                        source: source,
+                        summary: "Quản lý xác nhận cấp máy \(code) cho \(worker.displayNameWithBirthYear) dù trùng giờ với \(holderName) (\(c.formattedRangeVietnamese))",
+                        before: c,
+                        after: Optional<AttendanceSession>.none
+                    )
+                }
             }
 
             db.workers[workerIdx].lastUsedAt = now
@@ -1847,6 +2009,11 @@ public enum AttendanceService {
             if let sessionId, let idx = db.sessions.firstIndex(where: { $0.id == sessionId && !$0.isDeleted }) {
                 let before = db.sessions[idx]
                 let targetShift: WorkShift? = updateShift ? shift : (shift ?? before.shift)
+                let mergedApprovals: [EquipmentOverlapApproval]? = {
+                    guard let eqId = equipmentId else { return nil }
+                    let base = (before.equipmentId == eqId) ? before.approvedEquipmentOverlaps : nil
+                    return mergeOverlapApprovals(existing: base, newlyApprovedSessions: newlyApprovedActiveConflicts, equipmentId: eqId, now: now)
+                }()
                 let unchanged = before.workDate == workDate &&
                     before.startMinute == startMinute &&
                     before.endMinute == nil &&
@@ -1854,7 +2021,8 @@ public enum AttendanceService {
                     before.shift == targetShift &&
                     before.equipmentId == equipmentId &&
                     before.siteId == siteId &&
-                    before.notes == notes
+                    before.notes == notes &&
+                    before.approvedEquipmentOverlaps == mergedApprovals
                 if unchanged {
                     return [before]
                 }
@@ -1870,6 +2038,7 @@ public enum AttendanceService {
                 updated.rawInputText = nil
                 updated.validationIssue = nil
                 updated.splitGroupId = nil
+                updated.approvedEquipmentOverlaps = mergedApprovals
                 updated.notes = notes
                 updated.updatedAt = now
                 updated.revision += 1
@@ -1890,6 +2059,9 @@ public enum AttendanceService {
                 )
                 return [updated]
             } else {
+                let createdApprovals: [EquipmentOverlapApproval]? = equipmentId.flatMap {
+                    mergeOverlapApprovals(existing: nil, newlyApprovedSessions: newlyApprovedActiveConflicts, equipmentId: $0, now: now)
+                }
                 let created = AttendanceSession(
                     workerId: workerId,
                     workDate: workDate,
@@ -1899,6 +2071,7 @@ public enum AttendanceService {
                     shift: shift,
                     equipmentId: equipmentId,
                     siteId: siteId,
+                    approvedEquipmentOverlaps: createdApprovals,
                     source: source,
                     notes: notes,
                     createdAt: now,
@@ -1959,29 +2132,30 @@ public enum AttendanceService {
             throw DomainError.overlappingSession(existingRange: activeConflict.formattedRangeVietnamese)
         }
 
-        var completedOverlapAudit: AttendanceSession? = nil
+        let existingSessionForCompleted = sessionId.flatMap { sid in db.sessions.first(where: { $0.id == sid && !$0.isDeleted }) }
+        var newlyApprovedCompletedConflicts: [AttendanceSession] = []
         if let eqId = equipmentId {
             // Allow preserving an already-assigned soft-deleted equipment on existing historical edits
-            let existingEqId = sessionId.flatMap { sid in db.sessions.first(where: { $0.id == sid })?.equipmentId }
+            let existingEqId = existingSessionForCompleted?.equipmentId
             guard db.equipment.contains(where: { $0.id == eqId && (!$0.isDeleted || eqId == existingEqId) }) else {
                 throw DomainError.equipmentNotFound(eqId)
             }
-            if let eqConflict = findEquipmentTimeConflict(
+            let alreadyApproved = existingSessionForCompleted?.approvedConflictSessionIds(for: eqId) ?? []
+            let day1Conflicts = findEquipmentTimeConflicts(
                 equipmentId: eqId,
                 workDate: workDate,
                 startMinute: startMinute,
                 endMinute: effectiveDay1End,
                 in: db,
-                excludingSessionId: sessionId
-            ) {
-                if !allowEquipmentTimeOverlap {
-                    let code = db.equipment.first(where: { $0.id == eqId })?.code ?? "?"
-                    let holder = db.workers.first(where: { $0.id == eqConflict.workerId })?.displayNameWithBirthYear ?? "Nhân công khác"
-                    throw DomainError.equipmentTimeConflict(equipmentCode: code, holderName: holder, existingRange: eqConflict.formattedRangeVietnamese)
-                } else {
-                    completedOverlapAudit = eqConflict
-                }
+                excludingSessionId: sessionId,
+                approvedConflictSessionIds: alreadyApproved
+            )
+            if let firstConflict = day1Conflicts.first, !allowEquipmentTimeOverlap {
+                let code = db.equipment.first(where: { $0.id == eqId })?.code ?? "?"
+                let holder = db.workers.first(where: { $0.id == firstConflict.workerId })?.displayNameWithBirthYear ?? "Nhân công khác"
+                throw DomainError.equipmentTimeConflict(equipmentCode: code, holderName: holder, existingRange: firstConflict.formattedRangeVietnamese)
             }
+            newlyApprovedCompletedConflicts.append(contentsOf: day1Conflicts)
         }
 
         if crossesMidnight {
@@ -1990,39 +2164,42 @@ public enum AttendanceService {
             if let overlap = SessionTextParser.findOverlap(startMinute: 0, endMinute: resolvedEndMinute, existingSessions: nextDayExisting) {
                 throw DomainError.overlappingSession(existingRange: "\(nextDay.displayDDMM): \(overlap.formattedRangeVietnamese)")
             }
-            if let eqId = equipmentId,
-               let eqConflict = findEquipmentTimeConflict(
-                equipmentId: eqId,
-                workDate: nextDay,
-                startMinute: 0,
-                endMinute: resolvedEndMinute,
-                in: db,
-                excludingSessionId: sessionId
-               ) {
-                if !allowEquipmentTimeOverlap {
+            if let eqId = equipmentId {
+                let alreadyApproved = existingSessionForCompleted?.approvedConflictSessionIds(for: eqId) ?? []
+                let day2Conflicts = findEquipmentTimeConflicts(
+                    equipmentId: eqId,
+                    workDate: nextDay,
+                    startMinute: 0,
+                    endMinute: resolvedEndMinute,
+                    in: db,
+                    excludingSessionId: sessionId,
+                    approvedConflictSessionIds: alreadyApproved
+                )
+                if let firstConflict = day2Conflicts.first, !allowEquipmentTimeOverlap {
                     let code = db.equipment.first(where: { $0.id == eqId })?.code ?? "?"
-                    let holder = db.workers.first(where: { $0.id == eqConflict.workerId })?.displayNameWithBirthYear ?? "Nhân công khác"
-                    throw DomainError.equipmentTimeConflict(equipmentCode: code, holderName: holder, existingRange: "\(nextDay.displayDDMM): \(eqConflict.formattedRangeVietnamese)")
-                } else if completedOverlapAudit == nil {
-                    completedOverlapAudit = eqConflict
+                    let holder = db.workers.first(where: { $0.id == firstConflict.workerId })?.displayNameWithBirthYear ?? "Nhân công khác"
+                    throw DomainError.equipmentTimeConflict(equipmentCode: code, holderName: holder, existingRange: "\(nextDay.displayDDMM): \(firstConflict.formattedRangeVietnamese)")
                 }
+                newlyApprovedCompletedConflicts.append(contentsOf: day2Conflicts)
             }
         }
 
-        if let completedOverlapAudit, let eqId = equipmentId {
+        if !newlyApprovedCompletedConflicts.isEmpty, let eqId = equipmentId {
             let code = db.equipment.first(where: { $0.id == eqId })?.code ?? "?"
-            let holder = db.workers.first(where: { $0.id == completedOverlapAudit.workerId })?.displayNameWithBirthYear ?? "Nhân công khác"
-            recordAudit(
-                in: &db,
-                entityType: "equipment_overlap",
-                entityId: eqId.uuidString,
-                action: "equipment_overlap_override",
-                now: now,
-                source: source,
-                summary: "Quản lý xác nhận ghi nhận máy \(code) cho \(worker.displayNameWithBirthYear) dù trùng giờ với \(holder) (\(completedOverlapAudit.formattedRangeVietnamese))",
-                before: completedOverlapAudit,
-                after: Optional<AttendanceSession>.none
-            )
+            for c in newlyApprovedCompletedConflicts {
+                let holder = db.workers.first(where: { $0.id == c.workerId })?.displayNameWithBirthYear ?? "Nhân công khác"
+                recordAudit(
+                    in: &db,
+                    entityType: "equipment_overlap",
+                    entityId: eqId.uuidString,
+                    action: "equipment_overlap_override",
+                    now: now,
+                    source: source,
+                    summary: "Quản lý xác nhận ghi nhận máy \(code) cho \(worker.displayNameWithBirthYear) dù trùng giờ với \(holder) (\(c.formattedRangeVietnamese))",
+                    before: c,
+                    after: Optional<AttendanceSession>.none
+                )
+            }
         }
 
         db.workers[workerIdx].lastUsedAt = now
@@ -2039,6 +2216,11 @@ public enum AttendanceService {
             let before = db.sessions[idx]
             let targetShift: WorkShift? = updateShift ? shift : (shift ?? before.shift)
             let operationalDate = before.effectiveShiftDate
+            let mergedApprovals: [EquipmentOverlapApproval]? = {
+                guard let eqId = equipmentId else { return nil }
+                let base = (before.equipmentId == eqId) ? before.approvedEquipmentOverlaps : nil
+                return mergeOverlapApprovals(existing: base, newlyApprovedSessions: newlyApprovedCompletedConflicts, equipmentId: eqId, now: now)
+            }()
 
             var updated = before
             updated.workDate = workDate
@@ -2052,6 +2234,7 @@ public enum AttendanceService {
             updated.rawInputText = nil
             updated.validationIssue = nil
             updated.splitGroupId = groupId
+            updated.approvedEquipmentOverlaps = mergedApprovals
             updated.notes = notes
             updated.updatedAt = now
             updated.revision += 1
@@ -2073,6 +2256,7 @@ public enum AttendanceService {
                     equipmentId: equipmentId,
                     siteId: siteId,
                     splitGroupId: groupId,
+                    approvedEquipmentOverlaps: mergedApprovals,
                     source: source,
                     notes: notes,
                     createdAt: now,
@@ -2097,6 +2281,9 @@ public enum AttendanceService {
             )
             return out
         } else {
+            let createdApprovals: [EquipmentOverlapApproval]? = equipmentId.flatMap {
+                mergeOverlapApprovals(existing: nil, newlyApprovedSessions: newlyApprovedCompletedConflicts, equipmentId: $0, now: now)
+            }
             let created = AttendanceSession(
                 workerId: workerId,
                 workDate: workDate,
@@ -2108,6 +2295,7 @@ public enum AttendanceService {
                 equipmentId: equipmentId,
                 siteId: siteId,
                 splitGroupId: groupId,
+                approvedEquipmentOverlaps: createdApprovals,
                 source: source,
                 notes: notes,
                 createdAt: now,
@@ -2132,6 +2320,7 @@ public enum AttendanceService {
                     equipmentId: equipmentId,
                     siteId: siteId,
                     splitGroupId: groupId,
+                    approvedEquipmentOverlaps: createdApprovals,
                     source: source,
                     notes: notes,
                     createdAt: now,

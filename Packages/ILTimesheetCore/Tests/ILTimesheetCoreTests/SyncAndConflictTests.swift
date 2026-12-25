@@ -946,6 +946,55 @@ struct SyncAndConflictTests {
         #expect(recActiveA.state == .active && recActiveA.equipmentId == nil && recActiveA.endMinute == nil)
         #expect(recActiveNew.state == .active && recActiveNew.equipmentId == eq20.id)
         #expect(dec27.year == 2026)
+
+        // Build 11 P1-2 Live SQLite E2E: Approved equipment-overlap check-in persists verbatim through real SQLite
+        // payload_json, survives fresh-install recovery (since=0), and allows normal checkout (allowEquipmentTimeOverlap: false)
+        // on the recovered client without re-blocking or leaving orphaned assignments!
+        let dec28 = WorkDate(year: 2026, month: 12, day: 28)
+        let eq99 = try AttendanceService.findOrCreateEquipment(in: &freshB10, code: "IL99")
+        let hist28 = try AttendanceService.upsertStructuredSession(
+            in: &freshB10, workerId: wA.id, workDate: dec28,
+            startMinute: 7 * 60 + 30, endMinute: 8 * 60 + 5,
+            shift: .morning, updateShift: true,
+            equipmentId: eq99.id, now: makeVNDate(2026, 12, 28, 8, 10)
+        )[0]
+        // Close wB's active session on dec21 (sB2) so wB can check in cleanly on dec28
+        _ = try AttendanceService.endRealTimeSession(in: &freshB10, sessionId: sB2.id, endTime: makeVNDate(2026, 12, 21, 11, 0), now: makeVNDate(2026, 12, 21, 11, 5))
+        let approvedB28 = try AttendanceService.startRealTimeSession(
+            in: &freshB10, workerId: wB.id, equipmentId: eq99.id, shift: .morning,
+            startTime: makeVNDate(2026, 12, 28, 8, 0),
+            allowEquipmentTimeOverlap: true,
+            now: makeVNDate(2026, 12, 28, 8, 12)
+        )
+        #expect(approvedB28.approvedConflictSessionIds(for: eq99.id) == [hist28.id])
+        let b11Push = try await engine.synchronize(db: &freshB10, deviceId: "live-b11-dev1")
+        #expect(b11Push.conflictsDetected == 0 && freshB10.pendingMutations.isEmpty)
+
+        // Fresh client recovers from REAL SQLite -> approvedEquipmentOverlaps MUST be intact!
+        var freshB11 = DatabaseSnapshot()
+        _ = try await engine.synchronize(db: &freshB11, deviceId: "live-fresh-b11")
+        let recApprovedB28 = freshB11.sessions.first { $0.id == approvedB28.id }!
+        #expect(recApprovedB28.approvedConflictSessionIds(for: eq99.id) == [hist28.id])
+
+        // Normal checkout (allowEquipmentTimeOverlap: false!) on recovered fresh client succeeds & syncs cleanly!
+        let checkedOutB28 = try AttendanceService.endRealTimeSession(
+            in: &freshB11, sessionId: recApprovedB28.id,
+            endTime: makeVNDate(2026, 12, 28, 11, 30),
+            allowEquipmentTimeOverlap: false,
+            now: makeVNDate(2026, 12, 28, 11, 30)
+        )
+        #expect(checkedOutB28.count == 1 && checkedOutB28[0].durationMinutes == 210)
+        #expect(AttendanceService.isEquipmentAvailable(eq99.id, in: freshB11))
+        let b11CheckoutSync = try await engine.synchronize(db: &freshB11, deviceId: "live-fresh-b11")
+        #expect(b11CheckoutSync.conflictsDetected == 0 && freshB11.pendingMutations.isEmpty)
+
+        // Final fresh recovery confirms completed session, returned assignment, and preserved overlap provenance!
+        var freshB11Final = DatabaseSnapshot()
+        _ = try await engine.synchronize(db: &freshB11Final, deviceId: "live-fresh-b11-final")
+        let finalB28 = freshB11Final.sessions.first { $0.id == approvedB28.id }!
+        #expect(finalB28.state == .completed && finalB28.durationMinutes == 210)
+        #expect(finalB28.approvedConflictSessionIds(for: eq99.id) == [hist28.id])
+        #expect(freshB11Final.equipmentAssignments.first { $0.sessionId == approvedB28.id }?.returnedAt != nil)
     }
 
     @Test("Build 9 P1-1: ShiftScheduleConfig syncs offline edits, retries idempotently, resolves revision & cross-date conflicts, and restores cleanly on fresh install")

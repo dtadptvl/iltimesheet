@@ -799,6 +799,8 @@ struct ShiftCheckOutSheet: View {
 
     @State private var timeChoice: ShiftTimeChoice = .current
     @State private var customTime = Date()
+    @State private var overlapAlertInfo: (code: String, holder: String, range: String)? = nil
+    @State private var localErrorMessage: String? = nil
 
     private var operationalDate: WorkDate {
         session.effectiveShiftDate
@@ -938,9 +940,13 @@ struct ShiftCheckOutSheet: View {
                         }
                     }
 
+                    if let err = localErrorMessage {
+                        DSBanner(icon: "exclamationmark.triangle.fill", title: err, tone: .destructive)
+                    }
+
                     // Primary Checkout Button
                     Button {
-                        confirmCheckout()
+                        confirmCheckout(allowOverlap: false)
                     } label: {
                         HStack(spacing: 8) {
                             Image(systemName: "stop.circle.fill")
@@ -969,14 +975,36 @@ struct ShiftCheckOutSheet: View {
                     customTime = standardEndDate
                 }
             }
+            .alert("Trùng giờ mã máy", isPresented: Binding(
+                get: { overlapAlertInfo != nil },
+                set: { if !$0 { overlapAlertInfo = nil } }
+            )) {
+                Button("Vẫn ra ca & trả máy") {
+                    overlapAlertInfo = nil
+                    confirmCheckout(allowOverlap: true)
+                }
+                Button("Hủy", role: .cancel) { overlapAlertInfo = nil }
+            } message: {
+                if let info = overlapAlertInfo {
+                    Text("Mã máy \(info.code) phát sinh trùng giờ mới với \(info.holder) (\(info.range)). Bạn có chắc muốn ghi nhận giờ ra ca này và trả máy không?")
+                }
+            }
         }
     }
 
-    private func confirmCheckout() {
+    private func confirmCheckout(allowOverlap: Bool) {
+        localErrorMessage = nil
         let endTime: Date? = (timeChoice == .current) ? nil : proposedEndDate
-        if store.endSession(sessionId: session.id, endTime: endTime) {
+        switch store.endSessionResult(sessionId: session.id, endTime: endTime, allowEquipmentTimeOverlap: allowOverlap) {
+        case .success:
             DSHaptics.success()
             dismiss()
+        case .failure(let error):
+            if case let DomainError.equipmentTimeConflict(code, holder, range) = error {
+                overlapAlertInfo = (code, holder, range)
+                return
+            }
+            localErrorMessage = error.localizedDescription
         }
     }
 }
@@ -1293,12 +1321,11 @@ struct BulkShiftCheckInSheet: View {
         if res.failures.isEmpty {
             DSHaptics.success()
             dismiss()
-        } else if !allowOverlap {
-            let overlapFailures = res.failures.filter { $0.message.contains("trùng giờ") }
-            if !overlapFailures.isEmpty {
-                overlapRetryWorkerIds = overlapFailures.map(\.workerId)
-                overlapAlertMessage = overlapFailures.prefix(2).map(\.message).joined(separator: "\n")
-            }
+        } else if !allowOverlap && !res.equipmentOverlapConflictWorkerIds.isEmpty {
+            let conflictSet = Set(res.equipmentOverlapConflictWorkerIds)
+            let overlapFailures = res.failures.filter { conflictSet.contains($0.workerId) }
+            overlapRetryWorkerIds = res.equipmentOverlapConflictWorkerIds
+            overlapAlertMessage = overlapFailures.prefix(2).map(\.message).joined(separator: "\n")
         }
     }
 }
@@ -1316,6 +1343,8 @@ struct BulkShiftCheckOutSheet: View {
     @State private var sharedTimeChoice: ShiftTimeChoice = .current
     @State private var sharedCustomTime = Date()
     @State private var customTimeOverrides: [UUID: Date] = [:]
+    @State private var overlapRetryWorkerIds: [UUID] = []
+    @State private var overlapAlertMessage: String? = nil
 
     /// Build 10 (Sec 15B): Strictly scopes eligible active workers to `effectiveShiftDate == workDate`
     /// so unresolved previous-day sessions are never swept into today's bulk checkout, while genuine
@@ -1486,7 +1515,7 @@ struct BulkShiftCheckOutSheet: View {
                     }
 
                     Button {
-                        submit()
+                        submit(workerIds: Array(selectedIds), allowOverlap: false)
                     } label: {
                         Text("Ra ca & trả máy (\(selectedIds.count) nhân công)")
                     }
@@ -1513,10 +1542,29 @@ struct BulkShiftCheckOutSheet: View {
                     sharedCustomTime = standardDate
                 }
             }
+            .alert("Trùng giờ mã máy khi ra ca", isPresented: Binding(
+                get: { overlapAlertMessage != nil },
+                set: { if !$0 { overlapAlertMessage = nil; overlapRetryWorkerIds = [] } }
+            )) {
+                Button("Vẫn ra ca & trả máy") {
+                    let retryIds = overlapRetryWorkerIds
+                    overlapAlertMessage = nil
+                    overlapRetryWorkerIds = []
+                    submit(workerIds: retryIds, allowOverlap: true)
+                }
+                Button("Hủy", role: .cancel) {
+                    overlapAlertMessage = nil
+                    overlapRetryWorkerIds = []
+                }
+            } message: {
+                if let msg = overlapAlertMessage {
+                    Text("\(msg)\n\nCác nhân công không trùng giờ đã được ra ca thành công. Bạn có muốn vẫn ra ca và trả máy cho các nhân công còn lại không?")
+                }
+            }
         }
     }
 
-    private func submit() {
+    private func submit(workerIds: [UUID], allowOverlap: Bool) {
         let sharedEnd = resolveShiftDateTime(
             choice: sharedTimeChoice,
             standardMinute: standardEndMinute,
@@ -1524,22 +1572,34 @@ struct BulkShiftCheckOutSheet: View {
             on: workDate,
             allowNextDay: true
         )
+        let targetSet = Set(workerIds)
         var anchoredOverrides: [UUID: Date] = [:]
-        for item in activeItems where selectedIds.contains(item.worker.id) {
+        for item in activeItems where targetSet.contains(item.worker.id) {
             if let dt = customTimeOverrides[item.worker.id] {
                 anchoredOverrides[item.worker.id] = dt
             }
         }
         let res = store.bulkCheckOut(
-            workerIds: Array(selectedIds),
+            workerIds: workerIds,
             operationalDate: workDate,
             shift: shiftFilter,
             endTime: sharedEnd,
-            endTimeByWorker: anchoredOverrides
+            endTimeByWorker: anchoredOverrides,
+            allowEquipmentTimeOverlap: allowOverlap
         )
+        // Immediately deselect already-succeeded workers so retries NEVER repeat them!
+        for sid in res.succeededWorkerIds {
+            selectedIds.remove(sid)
+            customTimeOverrides.removeValue(forKey: sid)
+        }
         if res.failures.isEmpty {
             DSHaptics.success()
             dismiss()
+        } else if !allowOverlap && !res.equipmentOverlapConflictWorkerIds.isEmpty {
+            let conflictSet = Set(res.equipmentOverlapConflictWorkerIds)
+            let overlapFailures = res.failures.filter { conflictSet.contains($0.workerId) }
+            overlapRetryWorkerIds = res.equipmentOverlapConflictWorkerIds
+            overlapAlertMessage = overlapFailures.prefix(2).map(\.message).joined(separator: "\n")
         }
     }
 }

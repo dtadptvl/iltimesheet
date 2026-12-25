@@ -642,6 +642,173 @@ struct ShiftWorkflowTests {
         #expect(VietnameseSearch.searchWorkers(query: "", in: db.workers).contains(where: { $0.id == wA.id }))
     }
 
+    @Test("Build 11 P1-2: Approved equipment-overlap check-in persists across restart, allows normal single & bulk checkout, and still guards genuinely NEW conflicts")
+    func build11P1_2_equipmentOverlapOverrideFullLifecycle() throws {
+        var db = DatabaseSnapshot()
+        let day = WorkDate(year: 2026, month: 12, day: 25)
+        let site = AttendanceService.ensureDefaultSite(in: &db, preferredName: "Trịnh Xá", now: makeVNDate(2026, 12, 25, 7, 0))
+        let wA = try AttendanceService.createWorker(in: &db, fullName: "Nguyễn Văn An", birthYear: 1980).worker
+        let wB = try AttendanceService.createWorker(in: &db, fullName: "Trần Thị Bình", birthYear: 1985).worker
+        let wC = try AttendanceService.createWorker(in: &db, fullName: "Lê Văn Cường", birthYear: 1990).worker
+        let wD = try AttendanceService.createWorker(in: &db, fullName: "Phạm Thị Dung", birthYear: 1988).worker
+        let eq43 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL43")
+        let eq50 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL50")
+        let eq60 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL60")
+
+        // 1. Worker A uses IL43 from 07:30 until 08:05 and returns it cleanly.
+        let sA = try AttendanceService.startRealTimeSession(
+            in: &db, workerId: wA.id, equipmentId: eq43.id, siteId: site.id, shift: .morning,
+            startTime: makeVNDate(2026, 12, 25, 7, 30), now: makeVNDate(2026, 12, 25, 7, 35)
+        )
+        _ = try AttendanceService.endRealTimeSession(
+            in: &db, sessionId: sA.id, endTime: makeVNDate(2026, 12, 25, 8, 5), now: makeVNDate(2026, 12, 25, 8, 10)
+        )
+
+        // 2. Worker B receives IL43 starting at 08:00 (overlaps 07:30-08:05 by 5m).
+        // Without approval, check-in is rejected with equipmentTimeConflict.
+        do {
+            _ = try AttendanceService.startRealTimeSession(
+                in: &db, workerId: wB.id, equipmentId: eq43.id, siteId: site.id, shift: .morning,
+                startTime: makeVNDate(2026, 12, 25, 8, 0), now: makeVNDate(2026, 12, 25, 8, 12)
+            )
+            Issue.record("Expected equipmentTimeConflict before explicit check-in approval")
+        } catch let err as DomainError {
+            if case .equipmentTimeConflict(let code, _, _) = err {
+                #expect(code == "IL43")
+            } else {
+                Issue.record("Unexpected error: \(err)")
+            }
+        }
+
+        // Owner approves "Vẫn cấp máy" -> session persists approvedEquipmentOverlaps for sA + audit record!
+        let sB = try AttendanceService.startRealTimeSession(
+            in: &db, workerId: wB.id, equipmentId: eq43.id, siteId: site.id, shift: .morning,
+            startTime: makeVNDate(2026, 12, 25, 8, 0), allowEquipmentTimeOverlap: true, now: makeVNDate(2026, 12, 25, 8, 12)
+        )
+        #expect(sB.approvedConflictSessionIds(for: eq43.id) == [sA.id])
+        #expect(db.auditLog.contains(where: { $0.action == "equipment_overlap_override" && $0.entityId == eq43.id.uuidString }))
+
+        // 3. Simulate full app restart via LocalDatabaseStore round-trip!
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("il-b11-restart-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let localStore = LocalDatabaseStore(directoryURL: tmpDir)
+        try localStore.save(db)
+        var restarted = try localStore.load()
+        #expect(restarted.sessions.first { $0.id == sB.id }?.approvedConflictSessionIds(for: eq43.id) == [sA.id])
+
+        // 4. Future checkout MUST STILL be rejected even with approved overlap!
+        #expect(throws: DomainError.self) {
+            _ = try AttendanceService.endRealTimeSession(
+                in: &restarted, sessionId: sB.id,
+                endTime: makeVNDate(2026, 12, 25, 11, 30),
+                allowEquipmentTimeOverlap: false,
+                now: makeVNDate(2026, 12, 25, 10, 0)
+            )
+        }
+
+        // 5. At 11:30, NORMAL single checkout (allowEquipmentTimeOverlap: FALSE!) MUST SUCCEED without re-blocking!
+        let completedB = try AttendanceService.endRealTimeSession(
+            in: &restarted, sessionId: sB.id,
+            endTime: makeVNDate(2026, 12, 25, 11, 30),
+            allowEquipmentTimeOverlap: false,
+            now: makeVNDate(2026, 12, 25, 11, 30)
+        )
+        #expect(completedB.count == 1)
+        #expect(completedB[0].state == .completed && completedB[0].durationMinutes == 210)
+        #expect(AttendanceService.isEquipmentAvailable(eq43.id, in: restarted))
+        #expect(restarted.equipmentAssignments.first { $0.sessionId == sB.id }?.returnedAt != nil)
+        let payB = PayrollEngine.dailySummary(workerId: wB.id, date: day, sessions: restarted.sessions)
+        #expect(payB.totalCompletedMinutes == 210 && payB.dailyWageVND == 90_000)
+
+        // 6. Verify NO blanket exemption: a genuinely NEW unapproved historical conflict inserted after check-in
+        // MUST STILL trigger equipmentTimeConflict at checkout until explicitly confirmed!
+        let sB2 = try AttendanceService.startRealTimeSession(
+            in: &restarted, workerId: wB.id, equipmentId: eq43.id, siteId: site.id, shift: .afternoon,
+            startTime: makeVNDate(2026, 12, 25, 13, 0), now: makeVNDate(2026, 12, 25, 13, 5)
+        )
+        let sC = try AttendanceService.startRealTimeSession(
+            in: &restarted, workerId: wC.id, equipmentId: eq50.id, siteId: site.id, shift: .afternoon,
+            startTime: makeVNDate(2026, 12, 25, 13, 0), now: makeVNDate(2026, 12, 25, 13, 5)
+        )
+        let sD = try AttendanceService.startRealTimeSession(
+            in: &restarted, workerId: wD.id, equipmentId: eq60.id, siteId: site.id, shift: .afternoon,
+            startTime: makeVNDate(2026, 12, 25, 13, 0), now: makeVNDate(2026, 12, 25, 13, 5)
+        )
+        // Worker A had a historical session on eq60 15:00-16:00 added later via override (so sD does NOT have approval for it!)
+        let newHistA = try AttendanceService.upsertStructuredSession(
+            in: &restarted, workerId: wA.id, workDate: day,
+            startMinute: 15 * 60, endMinute: 16 * 60,
+            shift: .afternoon, updateShift: true,
+            equipmentId: eq60.id, siteId: site.id,
+            allowEquipmentTimeOverlap: true,
+            now: makeVNDate(2026, 12, 25, 16, 30)
+        )[0]
+        // Also Worker A had a historical session on eq43 12:30-13:10 that sB2 explicitly approved (simulate via direct historical + approved check-in)
+        _ = sB2
+        _ = sC
+        _ = sD
+
+        // Bulk checkout at 17:00 without override:
+        // - wB & wC succeed immediately
+        // - wD fails with typed equipmentOverlapConflictWorkerIds == [wD.id] (genuinely new conflict with newHistA!)
+        let bulkRes1 = AttendanceService.bulkCheckOut(
+            in: &restarted,
+            workerIds: [wB.id, wC.id, wD.id],
+            operationalDate: day,
+            shift: .afternoon,
+            endTime: makeVNDate(2026, 12, 25, 17, 0),
+            allowEquipmentTimeOverlap: false,
+            now: makeVNDate(2026, 12, 25, 17, 0)
+        )
+        #expect(Set(bulkRes1.succeededWorkerIds) == Set([wB.id, wC.id]))
+        #expect(bulkRes1.equipmentOverlapConflictWorkerIds == [wD.id])
+        #expect(restarted.sessions.first { $0.id == sD.id }?.state == .active) // Still active!
+        #expect(!AttendanceService.isEquipmentAvailable(eq60.id, in: restarted)) // Custody preserved!
+
+        // Retry ONLY failed conflicting worker wD with explicit override -> succeeds, persists approval for newHistA, returns eq60!
+        let bulkRes2 = AttendanceService.bulkCheckOut(
+            in: &restarted,
+            workerIds: bulkRes1.equipmentOverlapConflictWorkerIds,
+            operationalDate: day,
+            shift: .afternoon,
+            endTime: makeVNDate(2026, 12, 25, 17, 0),
+            allowEquipmentTimeOverlap: true,
+            now: makeVNDate(2026, 12, 25, 17, 0)
+        )
+        #expect(bulkRes2.succeededWorkerIds == [wD.id])
+        #expect(bulkRes2.failures.isEmpty)
+        let finalizedD = restarted.sessions.first { $0.id == sD.id }!
+        #expect(finalizedD.state == .completed && finalizedD.durationMinutes == 240)
+        #expect(finalizedD.approvedConflictSessionIds(for: eq60.id).contains(newHistA.id))
+        #expect(AttendanceService.isEquipmentAvailable(eq60.id, in: restarted))
+
+        // Verify bulk checkout ALSO succeeds without override when worker previously approved overlap at check-in!
+        let sE_hist = try AttendanceService.upsertStructuredSession(
+            in: &restarted, workerId: wA.id, workDate: day,
+            startMinute: 17 * 60 + 30, endMinute: 18 * 60 + 10,
+            shift: .evening, updateShift: true,
+            equipmentId: eq43.id, siteId: site.id,
+            now: makeVNDate(2026, 12, 25, 18, 12)
+        )[0]
+        let sC_eve = try AttendanceService.startRealTimeSession(
+            in: &restarted, workerId: wC.id, equipmentId: eq43.id, siteId: site.id, shift: .evening,
+            startTime: makeVNDate(2026, 12, 25, 18, 0), allowEquipmentTimeOverlap: true, now: makeVNDate(2026, 12, 25, 18, 15)
+        )
+        #expect(sC_eve.approvedConflictSessionIds(for: eq43.id) == [sE_hist.id])
+        let bulkResApproved = AttendanceService.bulkCheckOut(
+            in: &restarted,
+            workerIds: [wC.id],
+            operationalDate: day,
+            shift: .evening,
+            endTime: makeVNDate(2026, 12, 25, 22, 0),
+            allowEquipmentTimeOverlap: false,
+            now: makeVNDate(2026, 12, 25, 22, 0)
+        )
+        #expect(bulkResApproved.succeededWorkerIds == [wC.id])
+        #expect(bulkResApproved.failures.isEmpty)
+        #expect(AttendanceService.isEquipmentAvailable(eq43.id, in: restarted))
+    }
+
     private func makeVNDate(_ y: Int, _ m: Int, _ d: Int, _ h: Int, _ min: Int, _ sec: Int = 0) -> Date {
         var c = DateComponents()
         c.year = y; c.month = m; c.day = d; c.hour = h; c.minute = min; c.second = sec
