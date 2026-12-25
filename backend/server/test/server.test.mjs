@@ -1706,6 +1706,120 @@ test('Build 19: RecordSource wire compatibility, atomic web rollback, bulk per-w
     // Verify sA1 stayed at revision 2 (endMinute 690) and sAdj stayed untouched!
     assert.equal(JSON.parse(app.db.prepare('SELECT payload_json FROM attendance_sessions WHERE id = ?').get(sA1).payload_json).endMinute, 690);
     assert.equal(app.db.prepare('SELECT COUNT(*) AS c FROM attendance_sessions WHERE worker_id = ? AND work_date = ? AND deleted_at IS NULL').get(wA, '2026-12-25').c, 2);
+
+    // 7. Backend Hotfix — Enforce strict wire-format data types (reject strings, booleans, empty strings, fractions, malformed dates)
+    const invalidCases = [
+      { label: 'string minutes', session: { workDate: '2026-12-23', startMinute: '450', endMinute: '690', state: 'completed' } },
+      { label: 'string startMinute only', session: { workDate: '2026-12-23', startMinute: '450', endMinute: 690, state: 'completed' } },
+      { label: 'boolean minutes', session: { workDate: '2026-12-23', startMinute: false, endMinute: true, state: 'completed' } },
+      { label: 'empty string startMinute', session: { workDate: '2026-12-23', startMinute: '', endMinute: 690, state: 'completed' } },
+      { label: 'whitespace string endMinute', session: { workDate: '2026-12-23', startMinute: 450, endMinute: '   ', state: 'completed' } },
+      { label: 'fractional startMinute', session: { workDate: '2026-12-23', startMinute: 450.5, endMinute: 690, state: 'completed' } },
+      { label: 'fractional endMinute', session: { workDate: '2026-12-23', startMinute: 450, endMinute: 690.25, state: 'completed' } },
+      { label: 'padded workDate', session: { workDate: ' 2026-12-23 ', startMinute: 450, endMinute: 690, state: 'completed' } },
+      { label: 'unpadded workDate', session: { workDate: '2026-12-3', startMinute: 450, endMinute: 690, state: 'completed' } },
+      { label: 'impossible calendar date', session: { workDate: '2026-02-29', startMinute: 450, endMinute: 690, state: 'completed' } },
+      { label: 'timestamp workDate', session: { workDate: '2026-12-23T00:00:00Z', startMinute: 450, endMinute: 690, state: 'completed' } },
+      { label: 'numeric workDate', session: { workDate: 20261223, startMinute: 450, endMinute: 690, state: 'completed' } },
+      { label: 'soft-delete with string minute', session: { workDate: '2026-12-23', startMinute: '450', endMinute: null, state: 'active', deletedAt: tOut } }
+    ];
+    const seqBeforeInvalidTypes = staleQuickRes.latestSeq;
+    for (const tc of invalidCases) {
+      const badId = crypto.randomUUID().toUpperCase();
+      const badRes = (await app.inject({
+        method: 'POST',
+        url: '/api/web/sync/push',
+        headers: webHeaders,
+        payload: {
+          operations: [
+            {
+              operationId: crypto.randomUUID().toUpperCase(),
+              entity: 'session',
+              entityId: badId,
+              baseRevision: 0,
+              payload: {
+                session: {
+                  id: badId,
+                  workerId: wA,
+                  equipmentId: eq1,
+                  siteId: null,
+                  notes: tc.label,
+                  source: 'server',
+                  createdAt: t0,
+                  updatedAt: t0,
+                  revision: 1,
+                  ...tc.session
+                }
+              }
+            }
+          ]
+        }
+      })).json();
+      assert.equal(badRes.rolledBack, true, `Expected rejection for ${tc.label}`);
+      assert.equal(badRes.results[0].status, 'conflict', `Expected conflict for ${tc.label}`);
+      assert.equal(app.db.prepare('SELECT COUNT(*) AS c FROM attendance_sessions WHERE id = ?').get(badId).c, 0, `Must not persist ${tc.label}`);
+    }
+    assert.equal(app.db.prepare('SELECT MAX(seq) AS s FROM change_log').get().s, seqBeforeInvalidTypes);
+
+    // 8. Backend Hotfix — Sending atomic: false from web client CANNOT bypass mandatory transaction protection!
+    const sBypass = crypto.randomUUID().toUpperCase();
+    const bypassRes = (await app.inject({
+      method: 'POST',
+      url: '/api/web/sync/push',
+      headers: webHeaders,
+      payload: {
+        atomic: false,
+        operations: [
+          {
+            operationId: crypto.randomUUID().toUpperCase(),
+            entity: 'session',
+            entityId: sBypass,
+            baseRevision: 0,
+            payload: {
+              session: {
+                id: sBypass,
+                workerId: wA,
+                workDate: '2026-12-23',
+                startMinute: 450,
+                endMinute: 690,
+                state: 'completed',
+                equipmentId: eq1,
+                siteId: null,
+                notes: '',
+                source: 'server',
+                createdAt: t0,
+                updatedAt: t0,
+                revision: 1
+              }
+            }
+          },
+          {
+            operationId: crypto.randomUUID().toUpperCase(),
+            entity: 'equipmentAssignment',
+            entityId: crypto.randomUUID().toUpperCase(),
+            baseRevision: 0,
+            payload: {
+              equipmentAssignment: {
+                id: crypto.randomUUID().toUpperCase(),
+                equipmentId: eq2, // mismatches session's eq1 -> forced failure!
+                workerId: wA,
+                workDate: '2026-12-23',
+                sessionId: sBypass,
+                assignedAt: t0,
+                returnedAt: t0,
+                siteId: null,
+                notes: '',
+                updatedAt: t0,
+                revision: 1
+              }
+            }
+          }
+        ]
+      }
+    })).json();
+    assert.equal(bypassRes.rolledBack, true, 'Web atomic: false MUST be ignored and roll back completely');
+    assert.equal(bypassRes.latestSeq, seqBeforeInvalidTypes);
+    assert.equal(app.db.prepare('SELECT COUNT(*) AS c FROM attendance_sessions WHERE id = ?').get(sBypass).c, 0);
   } finally {
     await app.close();
     fs.rmSync(dir, { recursive: true, force: true });

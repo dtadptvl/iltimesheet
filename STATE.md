@@ -3,7 +3,10 @@
 Last updated: 2026-12-25 (Asia/Ho_Chi_Minh)
 
 ## 1. Current Implementation Status
-- **Phase**: M23 — IL Timesheet **v2.3.1 — Build 19**: Web/iOS Compatibility & Data Integrity (`D029`) — **COMPLETED, VERIFIED, DEPLOYED LIVE AT `https://il.esma.eu.org`, PACKAGED LOCALLY WITH XCODE 26.3 & DELIVERED VIA TELEGRAM**.
+- **Phase**: M23 — IL Timesheet **v2.3.1 — Build 19** (+ Backend Integrity Hotfix): Web/iOS Compatibility & Data Integrity (`D029`) — **COMPLETED, VERIFIED, DEPLOYED LIVE AT `https://il.esma.eu.org`, PACKAGED LOCALLY WITH XCODE 26.3 & DELIVERED VIA TELEGRAM**.
+- **Completed & Verified in Backend Integrity Hotfix (post-Build 19, backend-only; iOS stays at `v2.3.1 — Build 19`)**:
+  - **Strict Wire-Format Data Types ([sync.mjs](backend/server/src/sync.mjs))**: Added `parseStrictWorkDate()` and `parseStrictOptionalInteger()` enforcing canonical `YYYY-MM-DD` strings and strict JS integer-or-`null` minute fields unconditionally on `session` (including soft-deletes), plus strict canonical date/integer checks on `equipmentAssignment` and `shiftSchedule`, and persisting the canonical normalized values into `effectiveRecord` (`attendance_sessions`, `change_log`, and `pullSince` responses). Rejects string minutes (`"450"`/`"690"`), booleans, empty/whitespace strings, fractional numbers, and malformed/padded dates. Production audit confirmed **0 affected records** across all `103` `attendance_sessions` rows and `238` `change_log` session entries.
+  - **Mandatory Atomic Web Mutations ([app.mjs](backend/server/src/app.mjs))**: Hardcoded `atomic: true` in `POST /api/web/sync/push`, removing the `body.atomic !== false` bypass while preserving independent per-worker atomic `groups`, server-side `workerDayBaseline` validation, and the untouched native iOS `/api/v1/sync/push` protocol (`atomic: false`).
 - **Completed & Verified in M23 (v2.3.1 — Build 19)**:
   - **P0 — Web/iOS `RecordSource` Wire Compatibility**:
     - Replaced `'web_app'` with already-supported wire value `'server'` in [types.ts](web/src/core/types.ts) and [operations.ts](web/src/core/operations.ts) (`buildRecordSessionOps`, `buildQuickTextSaveOps`) so Build 18 closed-enum iOS clients decode all web-created and web-modified sessions without upgrading.
@@ -35,11 +38,11 @@ Last updated: 2026-12-25 (Asia/Ho_Chi_Minh)
   - **v2.3.1 — Build 19 Unsigned IPA (`sendDocument`)**: **SUCCESS** (`ok: true`, `message_id: 101`, `file_name: ILTimesheet-unsigned.ipa`, `file_size: 2271297`).
 - **Production Deployment, Backups & Rollback (`minipc-il-timesheet`, `https://il.esma.eu.org`)**:
   - Live URL: `https://il.esma.eu.org` (`{"ok":true,"db":"ok","service":"il-timesheet","version":"2.3.1","schemaVersion":3}`)
-  - Production compatibility audit: `bad_sources = 0`, `attendance_sessions = { ios_app: 55, server: 48 }`, `change_log = { ios_app: 119, server: 119 }`.
+  - Production compatibility & wire-type audit: `bad_sources = 0`, `badSessions = []` (`103/103` valid), `badLogs = []` (`238/238` valid).
   - SQLite health: `integrity_check = ok`, `foreign_key_check = []`, baseline production records preserved verbatim (`workers: 23`, `equipment: 22`, `sessions: 103`, `payments: 0`, `activeDevices: 2`).
-  - Pre-deployment encrypted R2 backup: `hourly/il-timesheet-20261225T151648Z.tar.gz.enc` (`120,048` bytes, SHA-256 `6d399d3b86a9493c01061224333645dc7309837a98df462e5f7d3a21bc1e16e2`).
-  - Post-deployment encrypted R2 backup: `hourly/il-timesheet-20261225T151705Z.tar.gz.enc` (`120,048` bytes, SHA-256 `30e5c5e02516fdbe49ac85114bd0b8eea1e7beb0ae6fc5a1dcfd0d1776f30ec9`).
-  - Rollback path: previous `v2.3.0` backend source & `public/` preserved on MiniPC at `/home/home/il-timesheet-rollback-v2.3.0/` alongside encrypted SQLite backups on MiniPC & Cloudflare R2.
+  - Hotfix pre-deployment encrypted R2 backup: `hourly/il-timesheet-20261225T152827Z.tar.gz.enc` (`120,048` bytes, SHA-256 `116426fb2249856d0bb866540c1b440ecc2cabbaf68cdb701374b5fe1fe5ae70`).
+  - Hotfix post-deployment encrypted R2 backup: `hourly/il-timesheet-20261225T152856Z.tar.gz.enc` (`120,048` bytes, SHA-256 `1429f738aa4ecc7370ec4c4d5ac44a3f3f7b7c47e7647409005ddc263fbc6e44`).
+  - Rollback path: pre-hotfix `v2.3.1` backend files preserved at `/home/home/il-timesheet-rollback-v2.3.1-pre-hotfix/` and `v2.3.0` bundle at `/home/home/il-timesheet-rollback-v2.3.0/` alongside encrypted SQLite backups on MiniPC & Cloudflare R2.
 - **Passcode Rotation Procedure (No Rebuild Required)**:
   - Run on MiniPC: `printf '%s' '<new_passcode>' | docker exec -i minipc-il-timesheet node src/cli.mjs hash-passcode > /srv/minipc/il-timesheet/secrets/web_passcode.hash && chmod 600 /srv/minipc/il-timesheet/secrets/web_passcode.hash` (takes effect immediately on next login).
 

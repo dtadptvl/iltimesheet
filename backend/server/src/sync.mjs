@@ -7,16 +7,25 @@ export function normalizeSessionSource(raw) {
   return SUPPORTED_RECORD_SOURCES.has(s) ? s : 'server';
 }
 
-function isValidISODate(iso) {
-  if (typeof iso !== 'string') return false;
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso.trim());
-  if (!m) return false;
+function parseStrictWorkDate(raw) {
+  if (typeof raw !== 'string') return null;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
+  if (!m) return null;
   const y = Number(m[1]);
   const mo = Number(m[2]);
   const d = Number(m[3]);
-  if (mo < 1 || mo > 12 || d < 1 || d > 31) return false;
+  if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
   const dt = new Date(Date.UTC(y, mo - 1, d));
-  return dt.getUTCFullYear() === y && dt.getUTCMonth() + 1 === mo && dt.getUTCDate() === d;
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() + 1 !== mo || dt.getUTCDate() !== d) return null;
+  return raw;
+}
+
+function parseStrictOptionalInteger(raw, min, max) {
+  if (raw === null || raw === undefined) return { ok: true, value: null };
+  if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < min || raw > max) {
+    return { ok: false, value: null };
+  }
+  return { ok: true, value: raw };
 }
 
 function getVietnamNowParts(now = new Date()) {
@@ -487,39 +496,49 @@ export function applyPushOperations(
     }
 
     if (entity === 'session') {
-      effectiveRecord = { ...record, source: normalizeSessionSource(record.source) };
       const existingPayload = existing ? JSON.parse(existing.payload_json) : null;
+      const rejectSession = (reason) => ({
+        operationId,
+        entity,
+        entityId,
+        status: 'conflict',
+        conflictKind: existing ? 'same_record_revision' : 'rejected_local_creation',
+        conflictingEntityId: existing ? entityId : null,
+        serverRevision: currentRev,
+        conflictingServerRevision: existing ? currentRev : null,
+        seq: null,
+        reason,
+        serverPayload: existingPayload ? wrapPayload('session', existingPayload) : null
+      });
+
+      // Enforce strict wire-format types unconditionally (including soft-deletes) so stored
+      // JSON, change_log entries, and sync responses remain strictly Swift-decodable.
+      const workDate = parseStrictWorkDate(record.workDate);
+      if (!workDate) {
+        return rejectSession('Ngày chấm công không hợp lệ');
+      }
+
+      const startParsed = parseStrictOptionalInteger(record.startMinute, 0, 1439);
+      if (!startParsed.ok) {
+        return rejectSession('Giờ vào không hợp lệ');
+      }
+      const endParsed = parseStrictOptionalInteger(record.endMinute, 1, 1440);
+      if (!endParsed.ok) {
+        return rejectSession('Giờ ra không hợp lệ');
+      }
+
+      const startMin = startParsed.value;
+      const endMin = endParsed.value;
+
+      effectiveRecord = {
+        ...record,
+        workDate,
+        startMinute: startMin,
+        endMinute: endMin,
+        source: normalizeSessionSource(record.source)
+      };
 
       if (!record.deletedAt) {
-        const rejectSession = (reason) => ({
-          operationId,
-          entity,
-          entityId,
-          status: 'conflict',
-          conflictKind: existing ? 'same_record_revision' : 'rejected_local_creation',
-          conflictingEntityId: existing ? entityId : null,
-          serverRevision: currentRev,
-          conflictingServerRevision: existing ? currentRev : null,
-          seq: null,
-          reason,
-          serverPayload: existingPayload ? wrapPayload('session', existingPayload) : null
-        });
-
-        const workDate = typeof record.workDate === 'string' ? record.workDate.trim() : '';
-        if (!isValidISODate(workDate)) {
-          return rejectSession('Ngày chấm công không hợp lệ');
-        }
-
-        const startMin = record.startMinute === null || record.startMinute === undefined ? null : Number(record.startMinute);
-        const endMin = record.endMinute === null || record.endMinute === undefined ? null : Number(record.endMinute);
-
-        if (startMin !== null && (!Number.isInteger(startMin) || startMin < 0 || startMin > 1439)) {
-          return rejectSession('Giờ vào không hợp lệ');
-        }
-        if (endMin !== null && (!Number.isInteger(endMin) || endMin < 1 || endMin > 1440)) {
-          return rejectSession('Giờ ra không hợp lệ');
-        }
-
         if (record.state === 'completed') {
           if (startMin === null || endMin === null || endMin <= startMin) {
             return rejectSession('Phiên hoàn tất phải có giờ ra lớn hơn giờ vào');
@@ -650,6 +669,24 @@ export function applyPushOperations(
     }
 
     if (entity === 'equipmentAssignment') {
+      const assignWorkDate = parseStrictWorkDate(record.workDate);
+      if (!assignWorkDate) {
+        return {
+          operationId,
+          entity,
+          entityId,
+          status: 'conflict',
+          conflictKind: existing ? 'same_record_revision' : 'rejected_local_creation',
+          conflictingEntityId: existing ? entityId : null,
+          serverRevision: currentRev,
+          conflictingServerRevision: existing ? currentRev : null,
+          seq: null,
+          reason: 'Ngày giao/trả máy không hợp lệ',
+          serverPayload: existing ? wrapPayload('equipmentAssignment', JSON.parse(existing.payload_json)) : null
+        };
+      }
+      effectiveRecord = { ...record, workDate: assignWorkDate };
+
       if (!record.sessionId) {
         return {
           operationId,
@@ -780,11 +817,12 @@ export function applyPushOperations(
     }
 
     if (entity === 'shiftSchedule') {
-      const workDate = typeof record.workDate === 'string' ? record.workDate.trim() : '';
-      const startMin = Number(record.eveningStartMinute);
-      const endMin = Number(record.eveningEndMinute);
-      const validDate = /^\d{4}-\d{2}-\d{2}$/.test(workDate);
+      const workDate = parseStrictWorkDate(record.workDate);
+      const startMin = record.eveningStartMinute;
+      const endMin = record.eveningEndMinute;
       const validRange =
+        typeof startMin === 'number' &&
+        typeof endMin === 'number' &&
         Number.isInteger(startMin) &&
         Number.isInteger(endMin) &&
         startMin >= 12 * 60 &&
@@ -792,7 +830,7 @@ export function applyPushOperations(
         endMin > startMin &&
         endMin <= startMin + 12 * 60;
 
-      if (!validDate || !validRange) {
+      if (!workDate || !validRange) {
         return {
           operationId,
           entity,
@@ -807,6 +845,7 @@ export function applyPushOperations(
           serverPayload: existing ? wrapPayload('shiftSchedule', JSON.parse(existing.payload_json)) : null
         };
       }
+      effectiveRecord = { ...record, workDate, eveningStartMinute: startMin, eveningEndMinute: endMin };
 
       const existingByDate = db.prepare(`
         SELECT id, revision, payload_json

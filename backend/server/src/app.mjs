@@ -448,7 +448,7 @@ export function buildApp({
     }
 
     return applyPushOperations(db, 'web-operator', operations, {
-      atomic: body.atomic !== false,
+      atomic: true,
       workerDayBaseline: body.workerDayBaseline || null,
       now
     });
