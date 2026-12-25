@@ -127,6 +127,15 @@
       "gitCommit": "92ec0bff1a8c2bf7b55451a4d6303883dd0096d2",
       "ipaSha256": "f89e91baf22875063f93592d532c997616ee05449f22691c55d30328187e7a24",
       "notes": "v2.1.2 Build 14: Vietnamese given-name-first worker sorting (Tên -> Tên đệm -> Họ), removed Phân ca tự động row from Thêm phiên mới, gap-aware time selection + exact-minute picker, fixed 1..<0 empty-interval crash, and transactional persistence rollback; Telegram message_id=96"
+    },
+    {
+      "marketingVersion": "2.2.0",
+      "buildNumber": 15,
+      "releaseType": "minor",
+      "date": "2026-12-25",
+      "gitCommit": "9850d9f2c64f5b312615a553e04ed0c6b1500ab0",
+      "ipaSha256": "1354da1f7f0978762c80e0e30af18174cf9aaee7906b87813841cca08a50de17",
+      "notes": "v2.2.0 Build 15: Day-First simplification (D025) — removed user-facing shift UI, one daily worker card with direct + returning check-in, 6-field Vào ca, worker-friendly time rounding (incl. 16:45->17:00), immediate equipment return & non-blocking equipment attendance-time reuse; Telegram message_id=97"
     }
   ]
 }
