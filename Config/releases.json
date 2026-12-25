@@ -118,6 +118,15 @@
       "gitCommit": "250cea9f70fcd44d04622e1c41a35544b9958173",
       "ipaSha256": "dde2533137f01827b43b6095a5afff048a45a1e27a6b94bb49e9068ed5a87c97",
       "notes": "v2.1.1 Build 13: Vietnamese alphabetical worker sorting, natural ascending equipment sorting, full-day overlap-aware time dropdowns without external shortcuts, auto-classified Add Session, unified Hủy/Xong draft editing, and permanent fast-iteration policy (D023); Telegram message_id=95"
+    },
+    {
+      "marketingVersion": "2.1.2",
+      "buildNumber": 14,
+      "releaseType": "patch",
+      "date": "2026-12-25",
+      "gitCommit": "92ec0bff1a8c2bf7b55451a4d6303883dd0096d2",
+      "ipaSha256": "f89e91baf22875063f93592d532c997616ee05449f22691c55d30328187e7a24",
+      "notes": "v2.1.2 Build 14: Vietnamese given-name-first worker sorting (Tên -> Tên đệm -> Họ), removed Phân ca tự động row from Thêm phiên mới, gap-aware time selection + exact-minute picker, fixed 1..<0 empty-interval crash, and transactional persistence rollback; Telegram message_id=96"
     }
   ]
 }
