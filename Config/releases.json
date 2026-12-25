@@ -136,6 +136,15 @@
       "gitCommit": "9850d9f2c64f5b312615a553e04ed0c6b1500ab0",
       "ipaSha256": "1354da1f7f0978762c80e0e30af18174cf9aaee7906b87813841cca08a50de17",
       "notes": "v2.2.0 Build 15: Day-First simplification (D025) — removed user-facing shift UI, one daily worker card with direct + returning check-in, 6-field Vào ca, worker-friendly time rounding (incl. 16:45->17:00), immediate equipment return & non-blocking equipment attendance-time reuse; Telegram message_id=97"
+    },
+    {
+      "marketingVersion": "2.2.1",
+      "buildNumber": 16,
+      "releaseType": "patch",
+      "date": "2026-12-25",
+      "gitCommit": "a60e9ab8d4ec6b206022d3be52d10dbf78ca44b3",
+      "ipaSha256": "cc4fcfbfb2b252d81a77d4c843a4310228015ac7b67a5e73b2abc4d0981b23ff",
+      "notes": "v2.2.1 Build 16: Compact UX refinement (D026) — full-width worker card identity row, local X/Checkmark immediate transactional saves for Thêm phiên mới & Nhập nhanh, direct returning-worker + popup, and simultaneous two-column wheel time picker; Telegram message_id=98"
     }
   ]
 }
