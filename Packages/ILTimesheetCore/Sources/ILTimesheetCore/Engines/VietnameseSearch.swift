@@ -4,8 +4,7 @@ public enum VietnameseSearch {
     private static let vietnameseLocale = Locale(identifier: "vi_VN")
 
     /// Capitalizes the first letter of each whitespace-delimited word using the Vietnamese locale,
-    /// preserving all Vietnamese diacritics, internal spacing, punctuation, and subsequent character casing
-    /// (e.g. "nguyễn thị ánh" -> "Nguyễn Thị Ánh", "đặng văn ươm" -> "Đặng Văn Ươm", "Nguyễn Văn AB" -> "Nguyễn Văn AB").
+    /// preserving all Vietnamese diacritics, internal spacing, punctuation, and subsequent character casing.
     public static func capitalizeWorkerNameWords(_ input: String) -> String {
         var result = ""
         result.reserveCapacity(input.count)
@@ -38,7 +37,6 @@ public enum VietnameseSearch {
         if oldValue.isEmpty {
             return capitalizeWorkerNameWords(newValue)
         }
-        // Only normalize pasted suffixes appended at the end so mid-string edits never jump the cursor.
         guard newValue.hasPrefix(oldValue) else {
             return newValue
         }
@@ -47,7 +45,6 @@ public enum VietnameseSearch {
         if startsAfterSpace {
             return oldValue + capitalizeWorkerNameWords(suffix)
         }
-        // If pasted directly onto an existing word fragment, capitalize only words after any space in the pasted chunk.
         if let firstSpace = suffix.firstIndex(where: \.isWhitespace) {
             let head = String(suffix[..<firstSpace])
             let tail = String(suffix[firstSpace...])
@@ -75,7 +72,7 @@ public enum VietnameseSearch {
             .replacingOccurrences(of: "đ", with: "d")
             .replacingOccurrences(of: "Đ", with: "d")
         let folded = replacedD
-            .folding(options: [.diacriticInsensitive, .caseInsensitive, .widthInsensitive], locale: Locale(identifier: "vi_VN"))
+            .folding(options: [.diacriticInsensitive, .caseInsensitive, .widthInsensitive], locale: vietnameseLocale)
             .lowercased()
         return folded
             .components(separatedBy: .whitespacesAndNewlines)
@@ -90,6 +87,32 @@ public enum VietnameseSearch {
         if t.contains(q) { return true }
         let tokens = q.split(separator: " ")
         return tokens.allSatisfy { t.contains($0) }
+    }
+
+    /// Alphabetical Vietnamese collation comparator for workers (with birth year & UUID tie-breakers).
+    public static func compareWorkers(_ lhs: Worker, _ rhs: Worker) -> Bool {
+        let cmp = lhs.fullName.compare(rhs.fullName, options: [.caseInsensitive, .numeric], range: nil, locale: vietnameseLocale)
+        if cmp != .orderedSame {
+            return cmp == .orderedAscending
+        }
+        let ly = lhs.birthYear ?? Int.max
+        let ry = rhs.birthYear ?? Int.max
+        if ly != ry { return ly < ry }
+        return lhs.id.uuidString < rhs.id.uuidString
+    }
+
+    /// Natural ascending alphanumeric comparator for equipment codes
+    /// (e.g. IL04 < IL09 < IL13 < IL43 < IL75 < IL116 < IL129 < IL148).
+    public static func compareEquipment(_ lhs: Equipment, _ rhs: Equipment) -> Bool {
+        compareEquipmentCodes(lhs.code, rhs.code)
+    }
+
+    public static func compareEquipmentCodes(_ lhs: String, _ rhs: String) -> Bool {
+        let cmp = lhs.compare(rhs, options: [.numeric, .caseInsensitive], range: nil, locale: vietnameseLocale)
+        if cmp != .orderedSame {
+            return cmp == .orderedAscending
+        }
+        return lhs < rhs
     }
 
     public static func searchWorkers(
@@ -116,19 +139,11 @@ public enum VietnameseSearch {
 
         return filtered.sorted { lhs, rhs in
             if !q.isEmpty {
-                let lhsName = fold(lhs.fullName)
-                let rhsName = fold(rhs.fullName)
-                let lhsPrefix = lhsName.hasPrefix(q)
-                let rhsPrefix = rhsName.hasPrefix(q)
+                let lhsPrefix = fold(lhs.fullName).hasPrefix(q)
+                let rhsPrefix = fold(rhs.fullName).hasPrefix(q)
                 if lhsPrefix != rhsPrefix { return lhsPrefix }
             }
-            let lhsUsed = lhs.lastUsedAt ?? .distantPast
-            let rhsUsed = rhs.lastUsedAt ?? .distantPast
-            if lhsUsed != rhsUsed { return lhsUsed > rhsUsed }
-            let lhsFolded = fold(lhs.fullName)
-            let rhsFolded = fold(rhs.fullName)
-            if lhsFolded != rhsFolded { return lhsFolded < rhsFolded }
-            return (lhs.birthYear ?? 0) < (rhs.birthYear ?? 0)
+            return compareWorkers(lhs, rhs)
         }
     }
 
@@ -152,34 +167,23 @@ public enum VietnameseSearch {
         }
     }
 
+    /// Returns active equipment sorted strictly in natural ascending alphanumeric order
+    /// (never reordered unpredictably by recent usage).
     public static func searchEquipment(
         query: String,
         in equipment: [Equipment],
         preferredEquipmentIds: [UUID] = []
     ) -> [Equipment] {
+        _ = preferredEquipmentIds
         let active = equipment.filter { !$0.isDeleted && $0.isActive }
         let q = fold(query)
-        let preferredSet = Set(preferredEquipmentIds)
 
         let filtered = q.isEmpty ? active : active.filter { eq in
             matches(query: q, target: "\(eq.code) \(eq.notes)")
         }
 
         return filtered.sorted { lhs, rhs in
-            let lhsPref = preferredSet.contains(lhs.id)
-            let rhsPref = preferredSet.contains(rhs.id)
-            if lhsPref != rhsPref { return lhsPref }
-
-            if !q.isEmpty {
-                let lhsPrefix = fold(lhs.code).hasPrefix(q)
-                let rhsPrefix = fold(rhs.code).hasPrefix(q)
-                if lhsPrefix != rhsPrefix { return lhsPrefix }
-            }
-
-            let lhsUsed = lhs.lastUsedAt ?? .distantPast
-            let rhsUsed = rhs.lastUsedAt ?? .distantPast
-            if lhsUsed != rhsUsed { return lhsUsed > rhsUsed }
-            return lhs.normalizedCode < rhs.normalizedCode
+            compareEquipment(lhs, rhs)
         }
     }
 
@@ -191,9 +195,8 @@ public enum VietnameseSearch {
         let q = fold(query)
         let filtered = q.isEmpty ? active : active.filter { matches(query: q, target: $0.name) }
         return filtered.sorted { lhs, rhs in
-            let lhsUsed = lhs.lastUsedAt ?? .distantPast
-            let rhsUsed = rhs.lastUsedAt ?? .distantPast
-            if lhsUsed != rhsUsed { return lhsUsed > rhsUsed }
+            let cmp = lhs.name.compare(rhs.name, options: [.caseInsensitive, .numeric], range: nil, locale: vietnameseLocale)
+            if cmp != .orderedSame { return cmp == .orderedAscending }
             return lhs.normalizedName < rhs.normalizedName
         }
     }

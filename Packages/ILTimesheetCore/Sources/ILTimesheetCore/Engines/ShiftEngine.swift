@@ -243,6 +243,42 @@ public enum ShiftEngine {
         return nil
     }
 
+    /// Automatically classifies a session interval into `.morning`, `.afternoon`, or `.evening`
+    /// using the date's shift schedules without ever splitting continuous multi-shift intervals.
+    /// Examples:
+    /// - 07:00–11:00 -> .morning
+    /// - 13:00–17:00 -> .afternoon
+    /// - 12:45–17:00 -> .afternoon (early arrival)
+    /// - 18:00–21:00 -> .evening
+    public static func classifyShift(
+        startMinute: Int,
+        endMinute: Int?,
+        on date: WorkDate,
+        schedules: [ShiftScheduleConfig] = []
+    ) -> WorkShift? {
+        let probe = AttendanceSession(
+            workerId: UUID(),
+            workDate: date,
+            startMinute: startMinute,
+            endMinute: endMinute,
+            state: endMinute == nil ? .active : .completed,
+            shift: nil
+        )
+        if let resolved = resolvedShift(for: probe, schedules: schedules) {
+            return resolved
+        }
+        // Handle borderline early afternoon starts (12:00..12:14) ending within afternoon window
+        let eveningWin = window(for: .evening, on: date, schedules: schedules)
+        let afternoonUpperEnd = max(18 * 60 + 15, eveningWin.startMinute + 15)
+        if startMinute >= 12 * 60 && startMinute < 12 * 60 + 15 {
+            if let end = endMinute {
+                return end <= afternoonUpperEnd ? .afternoon : nil
+            }
+            return .afternoon
+        }
+        return nil
+    }
+
     /// Computes a single worker's summary and adjustments for one shift on one operational shift date.
     /// Overnight split segments carry `shiftDate == date` so all segments across midnight aggregate into one shift.
     public static func workerShiftSummary(

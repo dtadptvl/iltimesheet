@@ -773,6 +773,31 @@ final class AppStore: ObservableObject {
         }
     }
 
+    func applyWorkerDayDraftResult(
+        workerId: UUID,
+        workDate: WorkDate,
+        draftSessions: [AttendanceSession],
+        baselineRevisions: [UUID: Int],
+        allowEquipmentTimeOverlap: Bool = false
+    ) -> Result<[AttendanceSession], Error> {
+        do {
+            let saved = try AttendanceService.applyWorkerDayDraft(
+                in: &db,
+                workerId: workerId,
+                workDate: workDate,
+                draftSessions: draftSessions,
+                baselineRevisions: baselineRevisions,
+                allowEquipmentTimeOverlap: allowEquipmentTimeOverlap
+            )
+            persist()
+            scheduleAutoSync()
+            showToast("Đã lưu chấm công")
+            return .success(saved)
+        } catch {
+            return .failure(error)
+        }
+    }
+
     func deleteSession(_ sessionId: UUID) {
         do {
             try AttendanceService.deleteSession(in: &db, sessionId: sessionId)

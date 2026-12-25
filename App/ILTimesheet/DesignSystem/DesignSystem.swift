@@ -497,35 +497,81 @@ struct DSIconButton: View {
     }
 }
 
-// MARK: - Pure Native SwiftUI Time Dropdowns (Visible, Tappable, 5-Minute Steps, Exact-Minute Preservation)
+// MARK: - Pure Native SwiftUI Time Dropdowns (Full-Day Chronological, Overlap-Aware, Exact-Minute Preserving)
 
-/// Shared 5-minute step catalog (`00, 05, 10, ..., 55`) grouped cleanly by hour so dropdowns never
-/// present an unstructured 288-item flat list and never suffer UIKit `UIViewRepresentable` sizing collapse.
+/// Half-open occupied attendance interval `[startMinute, endMinute)` used to filter unavailable
+/// overlapping start/end options while keeping contiguous boundaries (`end == nextStart`) selectable.
+struct DSBlockedTimeInterval: Equatable {
+    let startMinute: Int
+    let endMinute: Int
+
+    static func from(sessions: [AttendanceSession], excludingSessionId: UUID? = nil) -> [DSBlockedTimeInterval] {
+        sessions.compactMap { s in
+            guard !s.isDeleted, s.id != excludingSessionId, let st = s.startMinute else { return nil }
+            if s.state == .active {
+                return DSBlockedTimeInterval(startMinute: st, endMinute: 1440)
+            }
+            if let en = s.endMinute, en > st {
+                return DSBlockedTimeInterval(startMinute: st, endMinute: en)
+            }
+            return nil
+        }.sorted { $0.startMinute < $1.startMinute }
+    }
+}
+
+/// Shared 5-minute step catalog (`00, 05, 10, ..., 55`) grouped cleanly by hour in chronological order (`00h..23h`).
 private enum DSTimeMenuCatalog {
     static let fiveMinuteSteps = [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55]
 
-    static func validMinutes(forHour hour: Int, minMinute: Int, maxMinute: Int) -> [Int] {
+    static func isStartAvailable(_ minute: Int, blocked: [DSBlockedTimeInterval]) -> Bool {
+        !blocked.contains { minute >= $0.startMinute && minute < $0.endMinute }
+    }
+
+    static func maxEndBeforeNextSession(after startMinute: Int, blocked: [DSBlockedTimeInterval]) -> Int {
+        if let nextStart = blocked.filter({ $0.startMinute >= startMinute }).map(\.startMinute).min() {
+            return min(nextStart, 23 * 60 + 55)
+        }
+        return 23 * 60 + 55
+    }
+
+    static func validStartMinutes(forHour hour: Int, minMinute: Int, maxMinute: Int, blocked: [DSBlockedTimeInterval]) -> [Int] {
         fiveMinuteSteps.compactMap { m in
             let total = hour * 60 + m
             guard total >= minMinute && total <= maxMinute && total <= 23 * 60 + 55 else { return nil }
+            guard isStartAvailable(total, blocked: blocked) else { return nil }
             return total
         }
     }
 
-    static func validHours(in range: ClosedRange<Int>, minMinute: Int, maxMinute: Int) -> [Int] {
-        range.filter { !validMinutes(forHour: $0, minMinute: minMinute, maxMinute: maxMinute).isEmpty }
+    static func validEndMinutes(forHour hour: Int, startMinute: Int, maxMinute: Int, blocked: [DSBlockedTimeInterval]) -> [Int] {
+        let upper = min(maxMinute, maxEndBeforeNextSession(after: startMinute, blocked: blocked))
+        return fiveMinuteSteps.compactMap { m in
+            let total = hour * 60 + m
+            guard total > startMinute && total <= upper && total <= 23 * 60 + 55 else { return nil }
+            return total
+        }
+    }
+
+    static func validStartHours(minMinute: Int, maxMinute: Int, blocked: [DSBlockedTimeInterval]) -> [Int] {
+        (0...23).filter { !validStartMinutes(forHour: $0, minMinute: minMinute, maxMinute: maxMinute, blocked: blocked).isEmpty }
+    }
+
+    static func validEndHours(startMinute: Int, maxMinute: Int, blocked: [DSBlockedTimeInterval]) -> [Int] {
+        (0...23).filter { !validEndMinutes(forHour: $0, startMinute: startMinute, maxMinute: maxMinute, blocked: blocked).isEmpty }
     }
 }
 
-/// Pure native SwiftUI tappable time dropdown for concrete start/end times (`Giờ vào`, `Giờ ra` checkout, `Ca tối`).
-/// - Always displays the exact selected value (`HH:mm`, including untouched exact timestamps like `08:03` or `10:08`).
-/// - Presents 1-tap `Giờ hiện tại` / `Chuẩn ca` shortcuts (when valid) plus clean Hour -> 5-minute submenus.
-/// - Never silently rounds untouched timestamps; writes back ONLY when the owner explicitly selects an option.
+/// Pure native SwiftUI tappable time dropdown for concrete start/end times (`Giờ vào`, checkout `Giờ ra`, `Ca tối`).
+/// - Presents full chronological same-day hours (`00 giờ`..`23 giờ`) without hiding afternoon/evening hours early in the day.
+/// - Filters out times inside `blockedIntervals` while keeping contiguous boundaries available.
+/// - Keeps `Giờ hiện tại` and `Chuẩn ca` shortcuts strictly inside the dropdown.
+/// - Preserves exact untouched timestamps (`08:03`, `10:08`) verbatim until changed.
 struct DSTimeMinuteDropdown: View {
     let title: String
     @Binding var minute: Int
     var minMinute: Int = 0
     var maxMinute: Int = 23 * 60 + 55
+    var blockedIntervals: [DSBlockedTimeInterval] = []
     var quickCurrentMinute: Int? = nil
     var quickStandardMinute: Int? = nil
     var isCurrentTimeLive: Bool = false
@@ -533,16 +579,19 @@ struct DSTimeMinuteDropdown: View {
     var onUserChanged: (() -> Void)? = nil
 
     private var clampedMax: Int { min(max(maxMinute, minMinute), 23 * 60 + 55) }
-    private var primaryHours: [Int] { DSTimeMenuCatalog.validHours(in: 5...23, minMinute: minMinute, maxMinute: clampedMax) }
-    private var earlyHours: [Int] { DSTimeMenuCatalog.validHours(in: 0...4, minMinute: minMinute, maxMinute: clampedMax) }
+    private var availableHours: [Int] {
+        DSTimeMenuCatalog.validStartHours(minMinute: minMinute, maxMinute: clampedMax, blocked: blockedIntervals)
+    }
 
     private var validQuickCurrent: Int? {
-        guard let cur = quickCurrentMinute, cur >= minMinute && cur <= max(maxMinute, cur) else { return nil }
+        guard let cur = quickCurrentMinute, cur >= minMinute && cur <= 23 * 60 + 59 else { return nil }
+        guard DSTimeMenuCatalog.isStartAvailable(cur, blocked: blockedIntervals) else { return nil }
         return cur
     }
 
     private var validQuickStandard: Int? {
         guard let std = quickStandardMinute, std >= minMinute && std <= clampedMax else { return nil }
+        guard DSTimeMenuCatalog.isStartAvailable(std, blocked: blockedIntervals) else { return nil }
         return std
     }
 
@@ -589,9 +638,9 @@ struct DSTimeMinuteDropdown: View {
                     Divider()
                 }
 
-                ForEach(primaryHours, id: \.self) { hour in
+                ForEach(availableHours, id: \.self) { hour in
                     Menu {
-                        ForEach(DSTimeMenuCatalog.validMinutes(forHour: hour, minMinute: minMinute, maxMinute: clampedMax), id: \.self) { total in
+                        ForEach(DSTimeMenuCatalog.validStartMinutes(forHour: hour, minMinute: minMinute, maxMinute: clampedMax, blocked: blockedIntervals), id: \.self) { total in
                             Button {
                                 DSHaptics.selection()
                                 minute = total
@@ -610,28 +659,6 @@ struct DSTimeMinuteDropdown: View {
                             Label(String(format: "%02d giờ", hour), systemImage: "checkmark")
                         } else {
                             Text(String(format: "%02d giờ", hour))
-                        }
-                    }
-                }
-
-                if !earlyHours.isEmpty {
-                    Menu("00h – 04h") {
-                        ForEach(earlyHours, id: \.self) { hour in
-                            Menu(String(format: "%02d giờ", hour)) {
-                                ForEach(DSTimeMenuCatalog.validMinutes(forHour: hour, minMinute: minMinute, maxMinute: clampedMax), id: \.self) { total in
-                                    Button {
-                                        DSHaptics.selection()
-                                        minute = total
-                                        onUserChanged?()
-                                    } label: {
-                                        if !isCurrentTimeLive && minute == total {
-                                            Label(MinuteFormatter.formatClockColon(total), systemImage: "checkmark")
-                                        } else {
-                                            Text(MinuteFormatter.formatClockColon(total))
-                                        }
-                                    }
-                                }
-                            }
                         }
                     }
                 }
@@ -666,35 +693,33 @@ struct DSTimeMinuteDropdown: View {
 }
 
 /// Pure native SwiftUI unified `Giờ ra` dropdown where the FIRST option is ALWAYS `Đang làm` (`nil`),
-/// followed by valid concrete end times strictly after `startMinute` in 5-minute increments grouped by hour.
+/// followed by valid concrete same-day end times strictly after `startMinute` in chronological order (`00h..23h`),
+/// capped before any subsequent blocked session so overlapping end times cannot be selected.
 struct DSEndTimeDropdown: View {
     let title: String
     @Binding var endMinute: Int?
     let startMinute: Int
     var maxMinute: Int = 23 * 60 + 55
+    var blockedIntervals: [DSBlockedTimeInterval] = []
     var quickCurrentMinute: Int? = nil
     var quickStandardEndMinute: Int? = nil
     var onUserChanged: (() -> Void)? = nil
 
-    private var minEndMinute: Int { min(startMinute + 1, 23 * 60 + 55) }
-    private var clampedMax: Int { min(maxMinute, 23 * 60 + 55) }
-    private var hasConcreteOptions: Bool { clampedMax >= minEndMinute }
-    private var primaryHours: [Int] {
-        guard hasConcreteOptions else { return [] }
-        return DSTimeMenuCatalog.validHours(in: 5...23, minMinute: minEndMinute, maxMinute: clampedMax)
+    private var effectiveUpperBound: Int {
+        min(min(maxMinute, 23 * 60 + 55), DSTimeMenuCatalog.maxEndBeforeNextSession(after: startMinute, blocked: blockedIntervals))
     }
-    private var earlyHours: [Int] {
-        guard hasConcreteOptions else { return [] }
-        return DSTimeMenuCatalog.validHours(in: 0...4, minMinute: minEndMinute, maxMinute: clampedMax)
+
+    private var availableHours: [Int] {
+        DSTimeMenuCatalog.validEndHours(startMinute: startMinute, maxMinute: maxMinute, blocked: blockedIntervals)
     }
 
     private var validQuickCurrent: Int? {
-        guard let cur = quickCurrentMinute, cur > startMinute && cur <= maxMinute else { return nil }
+        guard let cur = quickCurrentMinute, cur > startMinute && cur <= effectiveUpperBound else { return nil }
         return cur
     }
 
     private var validQuickStandard: Int? {
-        guard let std = quickStandardEndMinute, std > startMinute && std <= clampedMax else { return nil }
+        guard let std = quickStandardEndMinute, std > startMinute && std <= effectiveUpperBound else { return nil }
         return std
     }
 
@@ -718,7 +743,7 @@ struct DSEndTimeDropdown: View {
                     Label("Đang làm", systemImage: isActive ? "checkmark.circle.fill" : "circle.fill")
                 }
 
-                if validQuickCurrent != nil || validQuickStandard != nil || !primaryHours.isEmpty || !earlyHours.isEmpty {
+                if validQuickCurrent != nil || validQuickStandard != nil || !availableHours.isEmpty {
                     Divider()
                 }
 
@@ -748,13 +773,13 @@ struct DSEndTimeDropdown: View {
                     }
                 }
 
-                if (validQuickCurrent != nil || validQuickStandard != nil) && (!primaryHours.isEmpty || !earlyHours.isEmpty) {
+                if (validQuickCurrent != nil || validQuickStandard != nil) && !availableHours.isEmpty {
                     Divider()
                 }
 
-                ForEach(primaryHours, id: \.self) { hour in
+                ForEach(availableHours, id: \.self) { hour in
                     Menu {
-                        ForEach(DSTimeMenuCatalog.validMinutes(forHour: hour, minMinute: minEndMinute, maxMinute: clampedMax), id: \.self) { total in
+                        ForEach(DSTimeMenuCatalog.validEndMinutes(forHour: hour, startMinute: startMinute, maxMinute: maxMinute, blocked: blockedIntervals), id: \.self) { total in
                             Button {
                                 DSHaptics.selection()
                                 endMinute = total
@@ -773,28 +798,6 @@ struct DSEndTimeDropdown: View {
                             Label(String(format: "%02d giờ", hour), systemImage: "checkmark")
                         } else {
                             Text(String(format: "%02d giờ", hour))
-                        }
-                    }
-                }
-
-                if !earlyHours.isEmpty {
-                    Menu("00h – 04h") {
-                        ForEach(earlyHours, id: \.self) { hour in
-                            Menu(String(format: "%02d giờ", hour)) {
-                                ForEach(DSTimeMenuCatalog.validMinutes(forHour: hour, minMinute: minEndMinute, maxMinute: clampedMax), id: \.self) { total in
-                                    Button {
-                                        DSHaptics.selection()
-                                        endMinute = total
-                                        onUserChanged?()
-                                    } label: {
-                                        if endMinute == total {
-                                            Label(MinuteFormatter.formatClockColon(total), systemImage: "checkmark")
-                                        } else {
-                                            Text(MinuteFormatter.formatClockColon(total))
-                                        }
-                                    }
-                                }
-                            }
                         }
                     }
                 }
@@ -1109,71 +1112,4 @@ struct DSShiftSelectorBar: View {
     }
 }
 
-// MARK: - Compact Quick-Time Shortcut Strip (Used by Checkout & Entry Forms)
 
-struct DSQuickTimeShortcutRow: View {
-    let isToday: Bool
-    let standardMinute: Int
-    let standardLabel: String
-    let isUsingCurrentLive: Bool
-    let selectedMinute: Int
-    let onSelectCurrent: () -> Void
-    let onSelectStandard: () -> Void
-
-    private var nowMinute: Int { MinuteFormatter.minuteOfDay(from: Date()) }
-    private var isStandardFutureToday: Bool { isToday && standardMinute > nowMinute }
-
-    var body: some View {
-        HStack(spacing: 6) {
-            if isToday {
-                Button {
-                    DSHaptics.selection()
-                    onSelectCurrent()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "clock.fill")
-                            .font(.caption2)
-                        Text("Giờ hiện tại (\(MinuteFormatter.formatClockColon(nowMinute)))")
-                            .font(.caption.weight(.semibold).monospacedDigit())
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                    }
-                    .foregroundStyle(isUsingCurrentLive ? .white : DSColor.inkPrimary)
-                    .frame(maxWidth: .infinity)
-                    .frame(minHeight: 36)
-                    .padding(.horizontal, 8)
-                    .background(isUsingCurrentLive ? DSColor.primary : DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-                }
-                .buttonStyle(.plain)
-            }
-
-            Button {
-                guard !isStandardFutureToday else { return }
-                DSHaptics.selection()
-                onSelectStandard()
-            } label: {
-                let isSelected = !isUsingCurrentLive && selectedMinute == standardMinute
-                HStack(spacing: 4) {
-                    if isStandardFutureToday {
-                        Image(systemName: "clock.badge.xmark")
-                            .font(.caption2)
-                    }
-                    Text("\(standardLabel) (\(MinuteFormatter.formatClockColon(min(standardMinute, 23 * 60 + 55))))")
-                        .font(.caption.weight(.semibold).monospacedDigit())
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                }
-                .foregroundStyle(isStandardFutureToday ? DSColor.inkMuted : (isSelected ? .white : DSColor.inkPrimary))
-                .frame(maxWidth: .infinity)
-                .frame(minHeight: 36)
-                .padding(.horizontal, 8)
-                .background(
-                    isStandardFutureToday ? DSColor.surfaceMuted.opacity(0.55) : (isSelected ? DSColor.primary : DSColor.surfaceMuted),
-                    in: RoundedRectangle(cornerRadius: 9, style: .continuous)
-                )
-            }
-            .buttonStyle(.plain)
-            .disabled(isStandardFutureToday)
-        }
-    }
-}

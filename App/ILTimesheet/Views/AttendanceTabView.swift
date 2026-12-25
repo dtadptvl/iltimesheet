@@ -198,7 +198,7 @@ struct AttendanceTabView: View {
                 let lp = priority(for: lhs.summary.status)
                 let rp = priority(for: rhs.summary.status)
                 if lp != rp { return lp < rp }
-                return VietnameseSearch.fold(lhs.worker.fullName) < VietnameseSearch.fold(rhs.worker.fullName)
+                return VietnameseSearch.compareWorkers(lhs.worker, rhs.worker)
             }
 
             let notStarted = VietnameseSearch.searchWorkers(query: searchText, in: activeWorkersDirectory)
@@ -270,7 +270,7 @@ struct AttendanceTabView: View {
                 let lp = lhs.summary.hasIncompleteSession ? 0 : (lhs.summary.hasActiveSession ? 1 : 2)
                 let rp = rhs.summary.hasIncompleteSession ? 0 : (rhs.summary.hasActiveSession ? 1 : 2)
                 if lp != rp { return lp < rp }
-                return VietnameseSearch.fold(lhs.worker.fullName) < VietnameseSearch.fold(rhs.worker.fullName)
+                return VietnameseSearch.compareWorkers(lhs.worker, rhs.worker)
             }
 
             return AttendanceDisplaySnapshot(
@@ -339,166 +339,174 @@ struct AttendanceTabView: View {
         let snapshot = buildSnapshot()
 
         NavigationStack {
-            ZStack(alignment: .bottomTrailing) {
-                ScrollViewReader { scrollProxy in
-                    ScrollView {
-                        VStack(spacing: DSSpacing.sm) {
-                            Color.clear
-                                .frame(height: 0)
-                                .id("attendance-top-anchor")
-
-                            workspaceHeaderCard(snapshot: snapshot)
-                            bannersStack(snapshot: snapshot)
-                            filterStrip(snapshot: snapshot)
-                            contentSection(snapshot: snapshot)
-                                .id(snapshot.listIdentity)
-                                .transaction { $0.animation = nil }
-                        }
-                        .padding(.horizontal, DSSpacing.lg)
-                        .padding(.top, DSSpacing.sm)
-                        .padding(.bottom, 152) // Safe clearance for bottom-right floating buttons
-                    }
-                    .background(DSColor.canvas)
-                    .onChange(of: snapshot.listIdentity) { _, _ in
-                        scrollProxy.scrollTo("attendance-top-anchor", anchor: .top)
-                    }
-                    #if DEBUG
-                    .task {
-                        await runDebugDemoWalkthroughIfRequested(scrollProxy: scrollProxy)
-                    }
-                    #endif
-                }
-
-                if isFabMenuExpanded {
-                    Color.black.opacity(0.001)
-                        .ignoresSafeArea()
-                        .onTapGesture {
-                            withAnimation(.easeOut(duration: 0.16)) {
-                                isFabMenuExpanded = false
+            attendanceRootContent(snapshot: snapshot)
+                .navigationTitle("Chấm công")
+                .navigationBarTitleDisplayMode(.large)
+                .searchable(text: $searchText, prompt: "Tìm nhân công theo tên hoặc năm sinh...")
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        if store.selectedDate != .today() {
+                            Button("Hôm nay") {
+                                DSHaptics.selection()
+                                navigateToDate(.today())
                             }
+                            .font(.subheadline.weight(.semibold))
                         }
-                }
-
-                DSFloatingActionCluster(
-                    bulkCheckOutCount: snapshot.activeCountForCheckoutButton,
-                    isMenuExpanded: $isFabMenuExpanded,
-                    onSingleCheckIn: { showCheckInSheet = true },
-                    onBulkCheckIn: { showBulkCheckIn = true },
-                    onBulkCheckOut: { showBulkCheckOut = true }
-                )
-                .padding(.trailing, DSSpacing.lg)
-                .padding(.bottom, 16)
-            }
-            .navigationTitle("Chấm công")
-            .navigationBarTitleDisplayMode(.large)
-            .searchable(text: $searchText, prompt: "Tìm nhân công theo tên hoặc năm sinh...")
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    if store.selectedDate != .today() {
-                        Button("Hôm nay") {
-                            DSHaptics.selection()
-                            navigateToDate(.today())
-                        }
-                        .font(.subheadline.weight(.semibold))
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        SyncToolbarButton(onOpenSettings: onOpenSettings)
                     }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    SyncToolbarButton(onOpenSettings: onOpenSettings)
+                .onChange(of: scope) { _, newScope in
+                    if let sh = newScope.shiftValue {
+                        store.selectedShift = sh
+                    } else if shiftFilter == .notStarted {
+                        shiftFilter = .all
+                    }
                 }
-            }
-            .onChange(of: scope) { _, newScope in
-                if let sh = newScope.shiftValue {
-                    store.selectedShift = sh
-                } else if shiftFilter == .notStarted {
-                    shiftFilter = .all
+                .sheet(isPresented: $showDatePickerSheet) {
+                    datePickerSheetContent
                 }
-            }
-            .sheet(isPresented: $showDatePickerSheet) {
-                NavigationStack {
-                    DatePicker(
-                        "Chọn ngày",
-                        selection: Binding(
-                            get: { store.selectedDate.toStartOfDayDate() },
-                            set: { navigateToDate(WorkDate(date: $0)) }
-                        ),
-                        displayedComponents: .date
+                .sheet(isPresented: $showEveningConfig) {
+                    EveningShiftConfigSheet(workDate: store.selectedDate)
+                        .environmentObject(store)
+                }
+                .sheet(isPresented: $showCheckInSheet) {
+                    ShiftCheckInSheet(
+                        workDate: store.selectedDate,
+                        initialShift: currentShiftForActions,
+                        preselectedWorker: nil,
+                        defaultSiteId: selectedSiteId
                     )
-                    .datePickerStyle(.graphical)
-                    .environment(\.locale, Locale(identifier: "vi_VN"))
-                    .padding()
-                    .navigationTitle("Chọn ngày chấm công")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("Xong") { showDatePickerSheet = false }
-                        }
+                    .environmentObject(store)
+                }
+                .sheet(item: $quickCheckInWorker) { worker in
+                    ShiftCheckInSheet(
+                        workDate: store.selectedDate,
+                        initialShift: currentShiftForActions,
+                        preselectedWorker: worker,
+                        defaultSiteId: selectedSiteId
+                    )
+                    .environmentObject(store)
+                }
+                .sheet(isPresented: $showBulkCheckIn) {
+                    BulkShiftCheckInSheet(
+                        workDate: store.selectedDate,
+                        initialShift: currentShiftForActions
+                    )
+                    .environmentObject(store)
+                }
+                .sheet(isPresented: $showBulkCheckOut) {
+                    BulkShiftCheckOutSheet(
+                        workDate: store.selectedDate,
+                        shiftFilter: scope.shiftValue
+                    )
+                    .environmentObject(store)
+                }
+                .sheet(item: Binding(
+                    get: { checkoutTarget?.session },
+                    set: { if $0 == nil { checkoutTarget = nil } }
+                )) { session in
+                    if let target = checkoutTarget {
+                        ShiftCheckOutSheet(worker: target.worker, session: session)
+                            .environmentObject(store)
                     }
                 }
-                .presentationDetents([.medium, .large])
-            }
-            .sheet(isPresented: $showEveningConfig) {
-                EveningShiftConfigSheet(workDate: store.selectedDate)
+                .sheet(item: $editingTarget) { target in
+                    EditDayAttendanceSheet(
+                        worker: target.worker,
+                        workDate: target.workDate,
+                        preferredShift: target.preferredShift
+                    )
                     .environmentObject(store)
-            }
-            .sheet(isPresented: $showCheckInSheet) {
-                ShiftCheckInSheet(
-                    workDate: store.selectedDate,
-                    initialShift: currentShiftForActions,
-                    preselectedWorker: nil,
-                    defaultSiteId: selectedSiteId
-                )
-                .environmentObject(store)
-            }
-            .sheet(item: $quickCheckInWorker) { worker in
-                ShiftCheckInSheet(
-                    workDate: store.selectedDate,
-                    initialShift: currentShiftForActions,
-                    preselectedWorker: worker,
-                    defaultSiteId: selectedSiteId
-                )
-                .environmentObject(store)
-            }
-            .sheet(isPresented: $showBulkCheckIn) {
-                BulkShiftCheckInSheet(
-                    workDate: store.selectedDate,
-                    initialShift: currentShiftForActions
-                )
-                .environmentObject(store)
-            }
-            .sheet(isPresented: $showBulkCheckOut) {
-                BulkShiftCheckOutSheet(
-                    workDate: store.selectedDate,
-                    shiftFilter: scope.shiftValue
-                )
-                .environmentObject(store)
-            }
-            .sheet(item: Binding(
-                get: { checkoutTarget?.session },
-                set: { if $0 == nil { checkoutTarget = nil } }
-            )) { session in
-                if let target = checkoutTarget {
-                    ShiftCheckOutSheet(worker: target.worker, session: session)
-                        .environmentObject(store)
                 }
+                .sheet(item: Binding(
+                    get: { directEditSingleTarget?.session },
+                    set: { if $0 == nil { directEditSingleTarget = nil } }
+                )) { session in
+                    if let target = directEditSingleTarget {
+                        EditSingleSessionSheet(worker: target.worker, session: session, onSaved: {})
+                            .environmentObject(store)
+                    }
+                }
+        }
+    }
+
+    private func attendanceRootContent(snapshot: AttendanceDisplaySnapshot) -> some View {
+        ZStack(alignment: .bottomTrailing) {
+            ScrollViewReader { scrollProxy in
+                ScrollView {
+                    VStack(spacing: DSSpacing.sm) {
+                        Color.clear
+                            .frame(height: 0)
+                            .id("attendance-top-anchor")
+
+                        workspaceHeaderCard(snapshot: snapshot)
+                        bannersStack(snapshot: snapshot)
+                        filterStrip(snapshot: snapshot)
+                        contentSection(snapshot: snapshot)
+                            .id(snapshot.listIdentity)
+                            .transaction { $0.animation = nil }
+                    }
+                    .padding(.horizontal, DSSpacing.lg)
+                    .padding(.top, DSSpacing.sm)
+                    .padding(.bottom, 152) // Safe clearance for bottom-right floating buttons
+                }
+                .background(DSColor.canvas)
+                .onChange(of: snapshot.listIdentity) { _, _ in
+                    scrollProxy.scrollTo("attendance-top-anchor", anchor: .top)
+                }
+                #if DEBUG
+                .task {
+                    await runDebugDemoWalkthroughIfRequested(scrollProxy: scrollProxy)
+                }
+                #endif
             }
-            .sheet(item: $editingTarget) { target in
-                EditDayAttendanceSheet(
-                    worker: target.worker,
-                    workDate: target.workDate,
-                    preferredShift: target.preferredShift
-                )
-                .environmentObject(store)
+
+            if isFabMenuExpanded {
+                Color.black.opacity(0.001)
+                    .ignoresSafeArea()
+                    .onTapGesture {
+                        withAnimation(.easeOut(duration: 0.16)) {
+                            isFabMenuExpanded = false
+                        }
+                    }
             }
-            .sheet(item: Binding(
-                get: { directEditSingleTarget?.session },
-                set: { if $0 == nil { directEditSingleTarget = nil } }
-            )) { session in
-                if let target = directEditSingleTarget {
-                    EditSingleSessionSheet(worker: target.worker, session: session) {}
-                        .environmentObject(store)
+
+            DSFloatingActionCluster(
+                bulkCheckOutCount: snapshot.activeCountForCheckoutButton,
+                isMenuExpanded: $isFabMenuExpanded,
+                onSingleCheckIn: { showCheckInSheet = true },
+                onBulkCheckIn: { showBulkCheckIn = true },
+                onBulkCheckOut: { showBulkCheckOut = true }
+            )
+            .padding(.trailing, DSSpacing.lg)
+            .padding(.bottom, 16)
+        }
+    }
+
+    private var datePickerSheetContent: some View {
+        NavigationStack {
+            DatePicker(
+                "Chọn ngày",
+                selection: Binding(
+                    get: { store.selectedDate.toStartOfDayDate() },
+                    set: { navigateToDate(WorkDate(date: $0)) }
+                ),
+                displayedComponents: .date
+            )
+            .datePickerStyle(.graphical)
+            .environment(\.locale, Locale(identifier: "vi_VN"))
+            .padding()
+            .navigationTitle("Chọn ngày chấm công")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Xong") { showDatePickerSheet = false }
                 }
             }
         }
+        .presentationDetents([.medium, .large])
     }
 
     #if DEBUG

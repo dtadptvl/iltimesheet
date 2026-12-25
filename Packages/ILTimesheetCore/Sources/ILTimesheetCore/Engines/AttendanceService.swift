@@ -529,6 +529,8 @@ public enum AttendanceService {
                 available.append(eq)
             }
         }
+        available.sort { VietnameseSearch.compareEquipment($0, $1) }
+        occupied.sort { VietnameseSearch.compareEquipment($0.0, $1.0) }
         return (available, occupied)
     }
 
@@ -2505,6 +2507,263 @@ public enum AttendanceService {
             )
             return out
         }
+    }
+
+    /// Atomically commits a unified day-attendance draft (`draftSessions`) for `(workerId, workDate)`.
+    /// - Executes against an isolated working copy of `db` so ANY validation failure (overlap, future time,
+    ///   missing equipment, unapproved equipment conflict, or concurrent remote sync change) leaves `db`
+    ///   100% unmodified with ZERO partial commits or stray outbox mutations.
+    /// - Preserves stable session IDs, equipment, Site, notes, `approvedEquipmentOverlaps`, exact timestamps,
+    ///   and existing shift classifications when a session's times are unchanged.
+    /// - Automatically classifies newly created sessions via `ShiftEngine.classifyShift` when `shift == nil`.
+    @discardableResult
+    public static func applyWorkerDayDraft(
+        in db: inout DatabaseSnapshot,
+        workerId: UUID,
+        workDate: WorkDate,
+        draftSessions: [AttendanceSession],
+        baselineRevisions: [UUID: Int],
+        allowEquipmentTimeOverlap: Bool = false,
+        now: Date = Date(),
+        source: RecordSource = .iosApp
+    ) throws -> [AttendanceSession] {
+        guard db.workers.contains(where: { $0.id == workerId && !$0.isDeleted }) else {
+            throw DomainError.workerNotFound(workerId)
+        }
+
+        // 1. Protect against silent overwrite of concurrent background sync updates while editor was open
+        let currentPersisted = db.sessions.filter { !$0.isDeleted && $0.workerId == workerId && $0.workDate == workDate }
+        let currentRevMap = Dictionary(uniqueKeysWithValues: currentPersisted.map { ($0.id, $0.revision) })
+        if currentRevMap != baselineRevisions {
+            throw DomainError.invalidInput("Dữ liệu chấm công ngày \(workDate.displayDDMM) vừa được đồng bộ mới từ máy chủ. Vui lòng bấm Hủy và mở lại để tránh ghi đè dữ liệu mới.")
+        }
+
+        // 2. Validate pairwise non-overlap across the full draft BEFORE mutating anything
+        var completedIntervals: [(start: Int, end: Int, label: String)] = []
+        var activeStarts: [(start: Int, label: String)] = []
+        for s in draftSessions {
+            guard let st = s.startMinute else { continue }
+            if s.state == .active || (s.state != .incomplete && s.endMinute == nil) {
+                activeStarts.append((st, s.formattedRangeVietnamese))
+            } else if let en = s.endMinute {
+                guard en > st else {
+                    throw DomainError.invalidInput("Giờ ra phải sau giờ vào (\(s.formattedRangeVietnamese)).")
+                }
+                completedIntervals.append((st, en, s.formattedRangeVietnamese))
+            }
+        }
+        if activeStarts.count > 1 {
+            throw DomainError.invalidInput("Mỗi nhân công chỉ có thể có một phiên đang làm trong cùng thời điểm.")
+        }
+        completedIntervals.sort { $0.start < $1.start }
+        for i in 1..<completedIntervals.count {
+            if completedIntervals[i].start < completedIntervals[i - 1].end {
+                throw DomainError.overlappingSession(existingRange: completedIntervals[i - 1].label)
+            }
+        }
+        if let active = activeStarts.first {
+            if let conflict = completedIntervals.first(where: { active.start < $0.end }) {
+                throw DomainError.overlappingSession(existingRange: conflict.label)
+            }
+        }
+
+        // 3. Apply all deletes, updates, and creates atomically on a working copy
+        var working = db
+        let originalById = Dictionary(uniqueKeysWithValues: currentPersisted.map { ($0.id, $0) })
+        let draftIds = Set(draftSessions.map(\.id))
+
+        for orig in currentPersisted where !draftIds.contains(orig.id) {
+            try deleteSession(in: &working, sessionId: orig.id, now: now, source: source)
+        }
+
+        let orderedDrafts = draftSessions.sorted { ($0.startMinute ?? Int.max) < ($1.startMinute ?? Int.max) }
+        for draft in orderedDrafts {
+            if let orig = originalById[draft.id] {
+                let unchanged = orig.startMinute == draft.startMinute &&
+                    orig.endMinute == draft.endMinute &&
+                    orig.state == draft.state &&
+                    orig.shift == draft.shift &&
+                    orig.equipmentId == draft.equipmentId &&
+                    orig.siteId == draft.siteId &&
+                    orig.notes == draft.notes
+                if unchanged { continue }
+                if draft.state == .incomplete && draft.endMinute == nil {
+                    continue
+                }
+                guard let st = draft.startMinute else {
+                    throw DomainError.invalidInput("Thiếu giờ bắt đầu cho phiên làm việc.")
+                }
+                let effectiveShift: WorkShift?
+                if orig.startMinute == draft.startMinute && orig.endMinute == draft.endMinute {
+                    effectiveShift = draft.shift ?? orig.shift
+                } else {
+                    effectiveShift = draft.shift ?? ShiftEngine.classifyShift(
+                        startMinute: st,
+                        endMinute: draft.endMinute,
+                        on: workDate,
+                        schedules: working.shiftSchedules
+                    )
+                }
+                _ = try upsertStructuredSession(
+                    in: &working,
+                    sessionId: orig.id,
+                    workerId: workerId,
+                    workDate: workDate,
+                    startMinute: st,
+                    endMinute: draft.state == .active ? nil : draft.endMinute,
+                    crossesMidnight: false,
+                    shift: effectiveShift,
+                    updateShift: true,
+                    equipmentId: draft.equipmentId,
+                    siteId: draft.siteId,
+                    notes: draft.notes,
+                    requireEquipmentForNewActive: true,
+                    allowEquipmentTimeOverlap: allowEquipmentTimeOverlap,
+                    now: now,
+                    source: source
+                )
+            } else {
+                guard let st = draft.startMinute else {
+                    throw DomainError.invalidInput("Thiếu giờ bắt đầu cho phiên mới.")
+                }
+                let effectiveEnd: Int? = (draft.state == .active) ? nil : draft.endMinute
+                let autoShift = draft.shift ?? ShiftEngine.classifyShift(
+                    startMinute: st,
+                    endMinute: effectiveEnd,
+                    on: workDate,
+                    schedules: working.shiftSchedules
+                )
+                _ = try upsertStructuredSession(
+                    in: &working,
+                    sessionId: nil,
+                    workerId: workerId,
+                    workDate: workDate,
+                    startMinute: st,
+                    endMinute: effectiveEnd,
+                    crossesMidnight: false,
+                    shift: autoShift,
+                    updateShift: true,
+                    equipmentId: draft.equipmentId,
+                    siteId: draft.siteId,
+                    notes: draft.notes,
+                    requireEquipmentForNewActive: true,
+                    allowEquipmentTimeOverlap: allowEquipmentTimeOverlap,
+                    now: now,
+                    source: source
+                )
+            }
+        }
+
+        db = working
+        return db.sessions
+            .filter { !$0.isDeleted && $0.workerId == workerId && $0.workDate == workDate }
+            .sorted { ($0.startMinute ?? Int.max) < ($1.startMinute ?? Int.max) }
+    }
+
+    /// Reconciles edited quick-text attendance against an in-memory draft session list (order-independent,
+    /// preserving stable session IDs, equipment, Site, notes, approved overlaps, and shift metadata)
+    /// without mutating `DatabaseSnapshot` until the owner presses `Xong`.
+    public static func applyQuickTextToDraft(
+        text: String,
+        existingDraft: [AttendanceSession],
+        workerId: UUID,
+        workDate: WorkDate,
+        defaultEquipmentId: UUID?,
+        defaultSiteId: UUID?,
+        schedules: [ShiftScheduleConfig] = [],
+        now: Date = Date()
+    ) throws -> [AttendanceSession] {
+        let parsed = SessionTextParser.parse(text)
+        if !parsed.errors.isEmpty {
+            throw DomainError.invalidInput(parsed.errors.joined(separator: "\n"))
+        }
+        let sortedExisting = existingDraft.sorted { lhs, rhs in
+            let ls = lhs.startMinute ?? Int.max
+            let rs = rhs.startMinute ?? Int.max
+            if ls != rs { return ls < rs }
+            return (lhs.endMinute ?? Int.max) < (rhs.endMinute ?? Int.max)
+        }
+        if parsed.tokens.isEmpty {
+            return []
+        }
+
+        let distinctEq = Set(sortedExisting.map(\.equipmentId))
+        let distinctSite = Set(sortedExisting.map(\.siteId))
+        let distinctNotes = Set(sortedExisting.map(\.notes))
+        let hasHeterogeneousMetadata = distinctEq.count > 1 || distinctSite.count > 1 || distinctNotes.count > 1
+
+        let matched: [Int: AttendanceSession]
+        switch matchTokensOrderIndependently(
+            tokens: parsed.tokens,
+            existingSessions: sortedExisting,
+            activateStartOnly: true,
+            hasHeterogeneousMetadata: hasHeterogeneousMetadata
+        ) {
+        case .matched(let m):
+            matched = m
+        case .ambiguous(let reason):
+            throw DomainError.ambiguousSessionTextEdit(reason: reason)
+        }
+
+        var result: [AttendanceSession] = []
+        for (idx, token) in parsed.tokens.enumerated() {
+            let prev = matched[idx]
+            let isExplicitIncomplete = token.isExplicitIncompleteMarker || token.startMinute == nil
+            let isStartOnly = token.startMinute != nil && token.endMinute == nil && !isExplicitIncomplete
+            let resolvedState: SessionState
+            if isExplicitIncomplete {
+                resolvedState = .incomplete
+            } else if isStartOnly {
+                if let prev, prev.state == .incomplete {
+                    resolvedState = .incomplete
+                } else {
+                    resolvedState = .active
+                }
+            } else {
+                resolvedState = .completed
+            }
+
+            let eqId = prev != nil ? prev!.equipmentId : defaultEquipmentId
+            let stId = prev != nil ? prev!.siteId : defaultSiteId
+            let note = prev?.notes ?? ""
+            let unchangedTimes = (prev?.startMinute == token.startMinute && prev?.endMinute == token.endMinute)
+            let resolvedShift: WorkShift?
+            if unchangedTimes, let existingShift = prev?.shift {
+                resolvedShift = existingShift
+            } else if let st = token.startMinute {
+                resolvedShift = ShiftEngine.classifyShift(startMinute: st, endMinute: token.endMinute, on: workDate, schedules: schedules)
+            } else {
+                resolvedShift = prev?.shift
+            }
+
+            if var kept = prev {
+                kept.startMinute = token.startMinute
+                kept.endMinute = token.endMinute
+                kept.state = resolvedState
+                kept.shift = resolvedShift
+                kept.equipmentId = eqId
+                kept.siteId = stId
+                kept.notes = note
+                result.append(kept)
+            } else {
+                result.append(AttendanceSession(
+                    workerId: workerId,
+                    workDate: workDate,
+                    startMinute: token.startMinute,
+                    endMinute: token.endMinute,
+                    state: resolvedState,
+                    shift: resolvedShift,
+                    equipmentId: eqId,
+                    siteId: stId,
+                    source: .iosApp,
+                    notes: note,
+                    createdAt: now,
+                    updatedAt: now,
+                    revision: 1
+                ))
+            }
+        }
+        return result.sorted { ($0.startMinute ?? Int.max) < ($1.startMinute ?? Int.max) }
     }
 
     public static func deleteSession(

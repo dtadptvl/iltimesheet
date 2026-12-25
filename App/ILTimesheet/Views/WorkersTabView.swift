@@ -31,14 +31,14 @@ struct WorkersTabView: View {
     }
 
     private var deletedWorkers: [Worker] {
-        let base = store.db.workers.filter { $0.isDeleted }
-        if searchText.isEmpty { return base.sorted { VietnameseSearch.fold($0.fullName) < VietnameseSearch.fold($1.fullName) } }
+        let base = store.db.workers.filter { $0.isDeleted }.sorted(by: VietnameseSearch.compareWorkers)
+        if searchText.isEmpty { return base }
         return base.filter { VietnameseSearch.matches(query: searchText, target: "\($0.fullName) \($0.birthYear ?? 0)") }
     }
 
     private var deletedEquipment: [Equipment] {
-        let base = store.db.equipment.filter { $0.isDeleted }
-        if searchText.isEmpty { return base.sorted { $0.code < $1.code } }
+        let base = store.db.equipment.filter { $0.isDeleted }.sorted(by: VietnameseSearch.compareEquipment)
+        if searchText.isEmpty { return base }
         return base.filter { VietnameseSearch.matches(query: searchText, target: $0.code) }
     }
 
@@ -738,7 +738,8 @@ struct WorkerDetailView: View {
                         Text("Tổng: \(MinuteFormatter.formatDurationShortVietnamese(item.summary.totalCompletedMinutes))")
                             .font(.caption.weight(.medium).monospacedDigit())
                             .foregroundStyle(DSColor.inkSecondary)
-                        let eqCodes = Array(Set(item.summary.sessions.compactMap { store.equipment(by: $0.equipmentId)?.code })).sorted()
+                        let eqCodes = Array(Set(item.summary.sessions.compactMap { store.equipment(by: $0.equipmentId)?.code }))
+                            .sorted(by: VietnameseSearch.compareEquipmentCodes)
                         if !eqCodes.isEmpty {
                             Text("· Máy \(eqCodes.joined(separator: ", "))")
                                 .font(.caption)

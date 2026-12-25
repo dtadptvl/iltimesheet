@@ -42,7 +42,7 @@ struct PayrollTabView: View {
             .filter { $0.attendanceDayCount > 0 || $0.totalPaidVND > 0 }
             .sorted { lhs, rhs in
                 if lhs.outstandingVND != rhs.outstandingVND { return lhs.outstandingVND > rhs.outstandingVND }
-                return VietnameseSearch.fold(lhs.worker.fullName) < VietnameseSearch.fold(rhs.worker.fullName)
+                return VietnameseSearch.compareWorkers(lhs.worker, rhs.worker)
             }
     }
 

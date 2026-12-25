@@ -942,6 +942,187 @@ struct ShiftWorkflowTests {
         #expect(exactPreserved.startMinute == 420 && exactPreserved.endMinute == 608 && exactPreserved.notes == "Giữ nguyên phút lẻ")
     }
 
+    @Test("Build 13: Alphabetical Vietnamese worker sorting and natural equipment code sorting (no recent-usage shuffling)")
+    func alphabeticalWorkersAndNaturalEquipmentSorting() throws {
+        var db = DatabaseSnapshot()
+        let w1 = Worker(fullName: "Trần Thị Bình", birthYear: 1990)
+        let w2 = Worker(fullName: "An Văn Cường", birthYear: 1985)
+        let w3 = Worker(fullName: "Đặng Thị Dung", birthYear: 1992)
+        let w4 = Worker(fullName: "Dương Văn An", birthYear: 1988)
+        let w5 = Worker(fullName: "Nguyễn Thị Ánh", birthYear: 1991)
+        db.workers = [w1, w2, w3, w4, w5]
+
+        let sortedWorkers = VietnameseSearch.searchWorkers(query: "", in: db.workers)
+        let names = sortedWorkers.map(\.fullName)
+        #expect(names == ["An Văn Cường", "Dương Văn An", "Đặng Thị Dung", "Nguyễn Thị Ánh", "Trần Thị Bình"])
+
+        // Natural ascending equipment order regardless of lastUsedAt or preferredEquipmentIds
+        let rawCodes = ["IL148", "IL13", "IL04", "IL116", "IL09", "IL75", "IL129", "IL43"]
+        let now = makeVNDate(2026, 12, 25, 11, 55)
+        db.equipment = rawCodes.enumerated().map { idx, code in
+            var eq = Equipment(code: code)
+            eq.lastUsedAt = now.addingTimeInterval(Double(idx) * 3600)
+            return eq
+        }
+
+        let preferredIds = [db.equipment[0].id, db.equipment[3].id] // IL148, IL116 — must NOT jump to front!
+        let sortedEq = VietnameseSearch.searchEquipment(query: "", in: db.equipment, preferredEquipmentIds: preferredIds)
+        #expect(sortedEq.map(\.code) == ["IL04", "IL09", "IL13", "IL43", "IL75", "IL116", "IL129", "IL148"])
+
+        let avail = AttendanceService.equipmentAvailability(in: db).available
+        #expect(avail.map(\.code) == ["IL04", "IL09", "IL13", "IL43", "IL75", "IL116", "IL129", "IL148"])
+    }
+
+    @Test("Build 13: Automatic shift classification from actual interval without splitting continuous attendance")
+    func automaticShiftClassification() throws {
+        let dec25 = WorkDate(year: 2026, month: 12, day: 25)
+        let schedules = [
+            ShiftScheduleConfig(workDate: dec25, eveningStartMinute: 18 * 60, eveningEndMinute: 22 * 60)
+        ]
+
+        #expect(ShiftEngine.classifyShift(startMinute: 7 * 60, endMinute: 11 * 60, on: dec25, schedules: schedules) == .morning)
+        #expect(ShiftEngine.classifyShift(startMinute: 13 * 60, endMinute: 17 * 60, on: dec25, schedules: schedules) == .afternoon)
+        #expect(ShiftEngine.classifyShift(startMinute: 12 * 60 + 45, endMinute: 17 * 60, on: dec25, schedules: schedules) == .afternoon)
+        #expect(ShiftEngine.classifyShift(startMinute: 12 * 60 + 5, endMinute: 16 * 60 + 30, on: dec25, schedules: schedules) == .afternoon)
+        #expect(ShiftEngine.classifyShift(startMinute: 18 * 60, endMinute: 21 * 60, on: dec25, schedules: schedules) == .evening)
+        // Continuous session spanning morning + afternoon must NOT be split and returns nil (unclassified)
+        #expect(ShiftEngine.classifyShift(startMinute: 8 * 60, endMinute: 16 * 60, on: dec25, schedules: schedules) == nil)
+    }
+
+    @Test("Build 13: Unified draft commit (Xong), atomic rollback on error, concurrent-sync guard, and quick-text reconciliation")
+    func unifiedDraftCommitAndRollback() throws {
+        var db = DatabaseSnapshot()
+        let dec24 = WorkDate(year: 2026, month: 12, day: 24)
+        let dec25 = WorkDate(year: 2026, month: 12, day: 25)
+        let nowDec25 = makeVNDate(2026, 12, 25, 11, 55)
+
+        let worker = try AttendanceService.createWorker(in: &db, fullName: "Lê Minh Đức", birthYear: 1986).worker
+        let otherWorker = try AttendanceService.createWorker(in: &db, fullName: "Phạm Thị Lan", birthYear: 1991).worker
+        let eq04 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL04")
+        let eq09 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL09")
+        let site = try AttendanceService.findOrCreateSite(in: &db, name: "Trịnh Xá")
+
+        // Worker is actively working TODAY (Dec 25) using IL04 — must NOT block Dec 24 draft commits!
+        _ = try AttendanceService.startRealTimeSession(
+            in: &db, workerId: worker.id, equipmentId: eq04.id, siteId: site.id,
+            shift: .morning, startTime: makeVNDate(2026, 12, 25, 7, 30), now: nowDec25
+        )
+        // Other worker worked Dec 24 afternoon with IL09 (13:00-17:00) for equipment overlap test
+        _ = try AttendanceService.upsertStructuredSession(
+            in: &db, workerId: otherWorker.id, workDate: dec24,
+            startMinute: 13 * 60, endMinute: 17 * 60,
+            shift: .afternoon, updateShift: true,
+            equipmentId: eq09.id, siteId: site.id, now: nowDec25
+        )
+
+        // Seed Dec 24 morning session with exact minute (07:03-11:08) + afternoon (13:00-17:00)
+        let s1 = try AttendanceService.upsertStructuredSession(
+            in: &db, workerId: worker.id, workDate: dec24,
+            startMinute: 7 * 60 + 3, endMinute: 11 * 60 + 8,
+            shift: .morning, updateShift: true,
+            equipmentId: eq04.id, siteId: site.id, notes: "Sáng gốc", now: nowDec25
+        )[0]
+        let s2 = try AttendanceService.upsertStructuredSession(
+            in: &db, workerId: worker.id, workDate: dec24,
+            startMinute: 13 * 60, endMinute: 17 * 60,
+            shift: .afternoon, updateShift: true,
+            equipmentId: eq04.id, siteId: site.id, notes: "Chiều gốc", now: nowDec25
+        )[0]
+
+        let baseline = [s1.id: s1.revision, s2.id: s2.revision]
+        let pendingBeforeFailure = db.pendingMutations.count
+
+        // 1. Validation failure (overlapping sessions in draft) -> ZERO partial persistence!
+        var invalidDraft = [s1] // deletes s2 in draft, adds overlapping 10:00-12:00
+        invalidDraft.append(AttendanceSession(
+            workerId: worker.id, workDate: dec24,
+            startMinute: 10 * 60, endMinute: 12 * 60,
+            state: .completed, shift: nil, equipmentId: eq04.id, siteId: site.id
+        ))
+        #expect(throws: DomainError.self) {
+            _ = try AttendanceService.applyWorkerDayDraft(
+                in: &db, workerId: worker.id, workDate: dec24,
+                draftSessions: invalidDraft, baselineRevisions: baseline, now: nowDec25
+            )
+        }
+        // s2 must STILL exist (delete did NOT partially commit!) and pendingMutations unchanged
+        #expect(db.sessions.filter { !$0.isDeleted && $0.workerId == worker.id && $0.workDate == dec24 }.count == 2)
+        #expect(db.pendingMutations.count == pendingBeforeFailure)
+
+        // 2. Equipment overlap rejection -> ZERO partial persistence until allowEquipmentTimeOverlap = true
+        var overlapEqDraft = [s1]
+        overlapEqDraft.append(AttendanceSession(
+            workerId: worker.id, workDate: dec24,
+            startMinute: 13 * 60, endMinute: 16 * 60,
+            state: .completed, shift: nil, equipmentId: eq09.id, siteId: site.id
+        ))
+        #expect(throws: DomainError.self) {
+            _ = try AttendanceService.applyWorkerDayDraft(
+                in: &db, workerId: worker.id, workDate: dec24,
+                draftSessions: overlapEqDraft, baselineRevisions: baseline,
+                allowEquipmentTimeOverlap: false, now: nowDec25
+            )
+        }
+        #expect(db.sessions.contains(where: { $0.id == s2.id && !$0.isDeleted }))
+        #expect(db.pendingMutations.count == pendingBeforeFailure)
+
+        // 3. Atomic multi-operation commit (keep s1 untouched with 07:03-11:08, delete s2, add evening 18:00-21:00 auto-classified)
+        var validDraft = [s1]
+        validDraft.append(AttendanceSession(
+            workerId: worker.id, workDate: dec24,
+            startMinute: 18 * 60, endMinute: 21 * 60,
+            state: .completed, shift: nil, equipmentId: eq04.id, siteId: site.id, notes: "Tối mới"
+        ))
+        let committed = try AttendanceService.applyWorkerDayDraft(
+            in: &db, workerId: worker.id, workDate: dec24,
+            draftSessions: validDraft, baselineRevisions: baseline, now: nowDec25
+        )
+        #expect(committed.count == 2)
+        // s1 stayed untouched (same id, exact 07:03-11:08, same revision!)
+        let keptS1 = try #require(committed.first(where: { $0.id == s1.id }))
+        #expect(keptS1.startMinute == 7 * 60 + 3 && keptS1.endMinute == 11 * 60 + 8 && keptS1.revision == s1.revision)
+        // New evening session auto-classified as .evening
+        let newEve = try #require(committed.first(where: { $0.id != s1.id }))
+        #expect(newEve.shift == WorkShift.evening)
+        #expect(newEve.startMinute == 18 * 60)
+        #expect(newEve.endMinute == 21 * 60)
+        // s2 soft-deleted; today's active session on Dec 25 still intact!
+        #expect(db.sessions.first(where: { $0.id == s2.id })?.isDeleted == true)
+        #expect(db.sessions.contains(where: { !$0.isDeleted && $0.workerId == worker.id && $0.workDate == dec25 && $0.state == .active }))
+
+        // 4. Concurrent background-sync revision guard: stale baseline MUST fail without overwriting newer data
+        #expect(throws: DomainError.self) {
+            _ = try AttendanceService.applyWorkerDayDraft(
+                in: &db, workerId: worker.id, workDate: dec24,
+                draftSessions: committed, baselineRevisions: baseline, now: nowDec25
+            )
+        }
+
+        // 5. Order-independent quick-text draft reconciliation preserves IDs, equipment, site, notes
+        let reversedQuickText = "18h-21h\n7h03-11h08"
+        let reconciled = try AttendanceService.applyQuickTextToDraft(
+            text: reversedQuickText,
+            existingDraft: committed,
+            workerId: worker.id,
+            workDate: dec24,
+            defaultEquipmentId: nil,
+            defaultSiteId: nil,
+            schedules: db.shiftSchedules,
+            now: nowDec25
+        )
+        #expect(reconciled.count == 2)
+        let morningTarget = 7 * 60 + 3
+        let eveningTarget = 18 * 60
+        let recMorning = try #require(reconciled.first(where: { $0.startMinute == morningTarget }))
+        let recEvening = try #require(reconciled.first(where: { $0.startMinute == eveningTarget }))
+        #expect(recMorning.id == s1.id)
+        #expect(recMorning.notes == "Sáng gốc")
+        #expect(recMorning.shift == WorkShift.morning)
+        #expect(recEvening.id == newEve.id)
+        #expect(recEvening.notes == "Tối mới")
+        #expect(recEvening.shift == WorkShift.evening)
+    }
+
     private func makeVNDate(_ y: Int, _ m: Int, _ d: Int, _ h: Int, _ min: Int, _ sec: Int = 0) -> Date {
         var c = DateComponents()
         c.year = y; c.month = m; c.day = d; c.hour = h; c.minute = min; c.second = sec
