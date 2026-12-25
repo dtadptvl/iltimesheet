@@ -3,46 +3,54 @@
 Last updated: 2026-12-25 (Asia/Ho_Chi_Minh)
 
 ## 1. Current Implementation Status
-- **Phase**: M15 — IL Timesheet V2 Attendance Rendering Integrity & Equipment Override Lifecycle (**v2.0.0 Build 11**) — **COMPLETED, VERIFIED WITH AUTOMATED SWIFT/SQLITE TESTS & LIVE SIMULATOR RECORDING, BUILT LOCALLY WITH XCODE 26.3 & DELIVERED VIA TELEGRAM**.
-- **Completed & Verified in M15 (Build 11)**:
-  - **P1-1 — Stale Attendance Cards Across Date & Scope Transitions (`AttendanceTabView.swift`)**:
-    - Confirmed root cause: `AttendanceTabView` previously placed `workspaceHeaderCard`, `bannersStack`, `filterStrip`, and `contentSection` inside a `LazyVStack`, switched between `WorkerShiftCard` and `AllDayWorkerCard` via `if/else` where both `ForEach` loops shared bare `worker.id` row identities, and mutated `store.selectedDate` and `@State scope` separately without invalidating list container identity — allowing iOS 26/27 lazy cell recycling to leave Dec 25 active cards visibly rendered under Dec 24 `Cả ngày` (and stale historical cards when returning to today) until scrolling.
-    - Replaced `LazyVStack` with an eager `VStack` inside `ScrollViewReader` + `ScrollView` (smooth for 20–50 workers with zero lazy cell recycling hazards).
-    - Computed header metrics, filter counts, banners, FAB checkout counts, and visible row models from a single per-render `AttendanceDisplaySnapshot`, attached composite `.id(snapshot.listIdentity)` (`date|scope|filter|site`) + `.transaction { $0.animation = nil }` to `contentSection`, keyed rows by composite `date|scope|workerId`, made `navigateToDate(_:)` atomic without animation while clearing transient sheet targets, and bound Stop/Pencil actions via date-pinned `openCheckoutSafely` / `openEditSafely` (`AttendanceEditTarget`).
-  - **P1-2 — Equipment-Overlap Exception Lifecycle (`DomainModels.swift`, `AttendanceService.swift`, `AppStore.swift`, `AttendanceSheets.swift`)**:
-    - Added backward-compatible `EquipmentOverlapApproval(conflictingSessionId, equipmentId, approvedAt)` and `approvedEquipmentOverlaps: [EquipmentOverlapApproval]?` on `AttendanceSession` (persisted verbatim in SQLite `attendance_sessions.payload_json`; zero backend schema change or MiniPC redeployment required).
-    - `startRealTimeSession(..., allowEquipmentTimeOverlap: true)` persists exact approved conflicting session IDs + `equipment_overlap_override` audit; `endRealTimeSession` (same-day and midnight-crossing) and `upsertStructuredSession` exclude ONLY previously approved conflicts for the same `equipmentId`, allowing normal single and bulk checkouts to succeed cleanly across app restart and fresh SQLite sync recovery without re-blocking.
-    - Genuinely NEW unapproved conflicts still reject with `DomainError.equipmentTimeConflict` (no blanket exemption) and present explicit confirmation (`Vẫn ra ca & trả máy` / `Hủy`) in `ShiftCheckOutSheet` and `BulkShiftCheckOutSheet` (tracking typed `BulkOperationResult.equipmentOverlapConflictWorkerIds` and retrying ONLY failed conflicting workers without repeating already-succeeded checkouts).
-- **Previously Delivered & Live (M14 Build 10)**:
-  - Compact worker cards, unified compact Vietnamese duration notation (`0.5h`, `1.5h`, `2h10p`, `8h5p`, `8.5h`), historical auto-`Cả ngày`, floating `+` / group-action FABs, stale previous-day active protection, explicit live camera transfer, worker & equipment soft-delete/restore, default Site `Trịnh Xá`, 5-minute time pickers preserving untouched exact timestamps, and Build 9 review closures (15A/15B/15C) remain intact and live on `https://il.esma.eu.org`.
+- **Phase**: M16 — IL Timesheet **v2.1.0 — Build 12**: Attendance Entry Simplification, Native Time Dropdowns, Historical Attendance Independence & Permanent Automatic Versioning — **COMPLETED, VERIFIED WITH UNIT, LIVE SQLITE E2E & LIVE INTERACTIVE XCUITEST, PACKAGED LOCALLY WITH XCODE 26.3 & DELIVERED VIA TELEGRAM**.
+- **Completed & Verified in M16 (v2.1.0 — Build 12)**:
+  - **Invisible Time Dropdowns Fixed ([DesignSystem.swift](App/ILTimesheet/DesignSystem/DesignSystem.swift))**:
+    - Confirmed root cause: `FiveMinuteUIDatePicker` wrapped compact `UIDatePicker` in `UIViewRepresentable` without `sizeThatFits` under `.fixedSize()`, collapsing to `0x0` on physical iOS 27 hardware while leaving only the text label visible.
+    - Replaced `FiveMinuteUIDatePicker` / `DSFiveMinuteTimePicker` / `DSTimeChoiceControl` with pure native SwiftUI `DSTimeMinuteDropdown` and `DSEndTimeDropdown` (guaranteed-visible 42pt+ bordered pill button + native `Menu` with 1-tap `Giờ hiện tại`/`Chuẩn ca` shortcuts and clean Hour → 5-minute `00..55` submenus).
+    - Removed all `(5p)`, `(bước 5 phút)`, `Đổi (5p)`, and `Chọn giờ thực tế (bước 5 phút)` wording; exact untouched timestamps (`08:03`, `10:08`, `10:17`, legacy `24:00`) display and save verbatim until explicitly changed.
+  - **Unified Start/End Interaction & Overnight UI Removal ([AttendanceSheets.swift](App/ILTimesheet/Views/AttendanceSheets.swift))**:
+    - Removed separate `Đang làm` / `Hoàn tất` segmented controls and `Làm qua nửa đêm (+1 ngày)` toggles across `Vào ca`, `Vào ca hàng loạt`, `Thêm phiên mới`, `Sửa phiên`, `Ra ca`, and `Cấu hình Ca tối` while preserving existing historical overnight data, compatibility fields, and payroll rules in `ILTimesheetCore`.
+    - In `DSEndTimeDropdown`, **`Đang làm`** is ALWAYS the first option, followed by valid same-day concrete end times (`> startMinute`, `<= maxAllowedMinute`); checkout sheets require a concrete end time via `DSTimeMinuteDropdown`.
+  - **Editable Attendance Date, Compact Form & Historical Attendance Independence ([AttendanceSheets.swift](App/ILTimesheet/Views/AttendanceSheets.swift), [AttendanceService.swift](Packages/ILTimesheetCore/Sources/ILTimesheetCore/Engines/AttendanceService.swift), [AppStore.swift](App/ILTimesheet/State/AppStore.swift))**:
+    - Added `DSDateSelectorRow` (editable non-future date selector) in both single `Vào ca` and `BulkShiftCheckInSheet`, defaulting to the Attendance tab's date and updating shift schedules, worker eligibility, equipment availability, and untouched time defaults when changed.
+    - Added `AttendanceService.bulkRecordAttendance` and `suggestedNonOverlappingStartMinute`: completed historical entries route directly through `upsertStructuredSession` so workers currently active today and equipment currently held today remain selectable for other dates without ever creating temporary active sessions or modifying today's live session/custody.
+    - Compacted `Vào ca` into Date → Shift → compact 4-row searchable Worker (full expand on `Xem thêm`) → compact 8-chip Equipment (full expand on `Xem thêm`) → Start/End Time → Site (`Trịnh Xá`) → Confirm.
+    - Fixed full-width `.contentShape(Rectangle())` tap target on `Thêm phiên mới` and auto-clearing of obsolete validation errors on field edits.
+  - **Permanent Automatic Release Versioning Policy (D022 — [Config/releases.json](Config/releases.json), [scripts/release_version.py](scripts/release_version.py), [scripts/build_unsigned_ipa.sh](scripts/build_unsigned_ipa.sh))**:
+    - Enforced SemVer (`MARKETING_VERSION`) + strictly monotonic integer build (`CURRENT_PROJECT_VERSION`) increments on every delivered release via `scripts/build_unsigned_ipa.sh --release <patch|minor|major|auto>`, with pre/post `Info.plist` parity verification, duplicate/stale release rejection, and `--ensure` idempotency so ordinary dev builds and retries do not consume release versions.
 
-## 2. Repositories, Commits & Build Provenance
+## 2. Repositories, Commits & Release Provenance
 - **Application & Backend Repo (`dtadptvl/iltimesheet`, `main`)**:
-  - Previous V2 (`2.0.0`, Build 10) implementation commit: `d51739b8ce795bac4416801fe31b84f41766f24b`
-  - **V2 (`2.0.0`, Build 11) implementation commit**: `bdce4d6a8f6267a1d7d8477b4c9e18af09d4b2e2`
-- **Local Xcode 26.3 v2.0.0 (Build 11) Unsigned ARM64 IPA**:
+  - Previous delivered release (`v2.0.0`, Build `11`): `bdce4d6a8f6267a1d7d8477b4c9e18af09d4b2e2`
+  - **Current delivered release (`v2.1.0`, Build `12`) implementation commit**: `656d90277b6a875159c5e0427ee76a25ffd14ab6`
+- **Local Xcode 26.3 v2.1.0 (Build 12) Unsigned ARM64 IPA**:
   - Local path: `dist/ILTimesheet-unsigned.ipa`
-  - Toolchain: `Xcode 26.3 (17C529)`, `iphoneos26.2` SDK, persistent incremental `build/DerivedData` (`scripts/build_unsigned_ipa.sh`)
+  - Toolchain: `Xcode 26.3 (17C529)`, `iphoneos26.2` SDK, persistent incremental `build/DerivedData` (`scripts/build_unsigned_ipa.sh --release minor`)
   - App name: `IL Timesheet` | Bundle ID: `com.dtadptvl.iltimesheet`
-  - Version / Build: **`2.0.0`** / **`11`** (`MinimumOSVersion = 17.0`)
+  - Version / Build: **`2.1.0`** / **`12`** (`MinimumOSVersion = 17.0`)
   - Default API URL: `https://il.esma.eu.org`
   - Architecture: `Mach-O 64-bit executable arm64` (non-fat) | Signing: unsigned (`code object is not signed at all`)
-  - File size: `2,282,452 bytes` (`2.18 MiB`)
-  - SHA-256: `24fa3a2a4fdd34628fef31fa3074fe81ae938e14f591b3231904ad929b4a3da2`
+  - File size: `2,334,064 bytes` (`2.23 MiB`)
+  - SHA-256: `58367ecbd4f6ab685240a0431e8e41830c987df4095c45468fbcfcf87460c7fb`
 - **Telegram Delivery**:
-  - **Build 11 Unsigned IPA (`sendDocument`)**: **SUCCESS** (`ok: true`, `message_id: 91`, `file_name: ILTimesheet-unsigned.ipa`, `file_size: 2282452`).
-  - **Synthetic Simulator Verification Video (`sendVideo`)**: **SUCCESS** (`ok: true`, `message_id: 92`, `file_name: ILTimesheet_Build11_Simulator_Transitions.mp4`, `file_size: 6173401`, `duration: 22s`).
+  - **v2.1.0 — Build 12 Unsigned IPA (`sendDocument`)**: **SUCCESS** (`ok: true`, `message_id: 93`, `file_name: ILTimesheet-unsigned.ipa`, `file_size: 2334064`).
+  - **Interactive Simulator Verification Recording (`sendVideo`)**: **SUCCESS** (`ok: true`, `message_id: 94`, `file_name: ILTimesheet_v2.1.0_Build12_Interactive.mp4`, `file_size: 9794988`, `duration: 174s`).
 - **Production Backend (`https://il.esma.eu.org`)**:
-  - Unmodified and healthy on Build 10 `backend/server` (schema v3 — `attendance_sessions.payload_json` already stores `approvedEquipmentOverlaps` verbatim with zero schema migration or redeployment required; live production records untouched).
+  - Unmodified and healthy on schema v3 (zero backend deployment or production data migration required; live production records untouched).
 - **MiniPC Infrastructure Repo (`dtadptvl/minipc`, `main`)**: Unchanged at `30ef8398f5bd4a4734336428aeb93ee09d21b519`.
 
-## 3. Actual Test & Visual Verification Results
-- `swift test` (`Packages/ILTimesheetCore`): **40/40 tests PASS across 4 suites** (`0.637s`, zero warnings — including Build 11 P1-2 full lifecycle: approved check-in overlap persisted across `LocalDatabaseStore` restart, future checkout still rejected, normal single checkout `allowEquipmentTimeOverlap: false` succeeds & returns equipment, genuinely new unapproved conflict still rejected in bulk checkout with typed `equipmentOverlapConflictWorkerIds`, selective retry completes only conflicting worker, and bulk checkout succeeds cleanly for previously approved overlap).
-- `npm test` (`backend/server`, real SQLite): **8/8 integration suites PASS** (`775ms`).
-- Live Swift-to-SQLite HTTP E2E (`liveSQLiteAssignmentIntegrityEndToEnd`): **PASS** (`0.461s`, `integrity: ok`, `fkViolationsCount: 0` — verifying `approvedEquipmentOverlaps` round-trips verbatim through real Fastify + SQLite `payload_json`, survives fresh-install recovery `since=0`, and allows normal checkout without re-blocking on the recovered client).
-- Local iOS Simulator Live Transition Recording (`iPhone 17 Pro Max`, `iOS 26.3`, 19 overlapping synthetic workers: 18 active + 1 completed Today Morning vs 18 completed Yesterday `Cả ngày` with distinct equipment codes & Sites, zero relaunches): **PASS** — 22-second MP4 captured and inspected frame-by-frame (21 frames at 1 FPS) across Today Morning scroll → Yesterday `Cả ngày` scroll down/up → Today Morning → Evening → Today `Cả ngày` → Morning → `Đã ra ca` filter → `Tất cả` → Yesterday `Cả ngày` → Today Morning, confirming zero stale cards, zero mixed statuses, and coherent header/row updates on every transition.
-- Local Xcode 26.3 Release ARM64 IPA build (`scripts/build_unsigned_ipa.sh`): **BUILD SUCCEEDED** (`CFBundleShortVersionString = 2.0.0`, `CFBundleVersion = 11`, `arm64`, unsigned).
+## 3. Actual Test & Interactive Verification Results
+- Release Versioning Regression Suite (`python3 scripts/test_release_version.py`): **7/7 assertions PASS** (`2.0.0/11 -> 2.1.0/12 -> 2.1.1/13 -> 2.1.2/14 -> 2.2.0/15 -> 3.0.0/16`, `--ensure` dev/retry protection, stale/duplicate rejection, `pbxproj` override rejection).
+- Swift Core (`swift test` in `Packages/ILTimesheetCore`): **41/41 tests PASS across 4 suites** (`0.654s`, zero warnings — including Build 12 single & bulk historical attendance independence for active-today workers/equipment, future-date rejection, non-overlapping `10:10` suggestion after `07:00–10:08`, `10:00` overlap rejection vs `10:30` active creation, active start edit without completion, concrete end completion & return, and exact-minute `07:00–10:08` preservation).
+- Backend SQLite Integration (`npm test` in `backend/server`): **8/8 suites PASS** (`735ms`).
+- Live Swift-to-SQLite HTTP E2E (`liveSQLiteAssignmentIntegrityEndToEnd`): **PASS** (`0.561s`, `integrity: ok`, `fkViolationsCount: 0` — verifying bulk historical completed attendance for an active worker syncs cleanly and survives fresh-install recovery without altering live active custody).
+- Live Interactive XCUITest (`ILTimesheetUITests` on `iPhone 17 Pro Max`, `iOS 26.3`, zero mocks, real taps): **PASS** (`140.8s`) + frame-by-frame video inspection confirming:
+  - Opening `Vào ca`, switching editable Date (`25/12 -> 23/12`), selecting `Ca chiều`, selecting active-today worker (`Lê Văn Cường · 1990`) + live-held equipment (`IL03`).
+  - Actually tapping `Giờ vào: 13:00` → `13 giờ` → `13:15` (pill visibly updated to `13:15`) and tapping `Giờ ra: 17:00` → verifying **`Đang làm`** as FIRST option → `17 giờ` → `17:15` (pill visibly updated to `17:15`), saving `23/12` (`4h`, `100.000 đ`), and confirming Today (`25/12`) remained active & untouched.
+  - Opening `Sửa phiên` on `07:00–10:08` confirming exact `07:00` & `10:08` preserved with zero `(5p)` lock and zero overnight toggle; expanding `Thêm phiên mới` confirming automatic non-overlapping `10:10` + `Giờ ra: Đang làm`; tapping `10 giờ` → `10:30` & saving active session; editing active `10:30` → `10:25` while keeping `Giờ ra: Đang làm`.
+- Local Xcode 26.3 Release ARM64 IPA build (`scripts/build_unsigned_ipa.sh --release minor`): **BUILD SUCCEEDED** (`CFBundleShortVersionString = 2.1.0`, `CFBundleVersion = 12`, `arm64`, unsigned).
 
 ## 4. Remaining Owner-Only Physical-Device Checks
-- Sign and install **IL Timesheet v2.0.0 (Build 11)** (`ILTimesheet-unsigned.ipa`) over the existing paired installation on iPhone 16 Pro Max (iOS 27.0) without reinstalling or re-pairing — confirming existing paired credentials and live production attendance load cleanly.
-- On-device verification: navigate repeatedly between Today (`Ca sáng`) and historical dates (`24/12`, `23/12`, auto-`Cả ngày`) while scrolling up/down and switching shifts/filters to confirm zero stale cards; also test checking in a worker with an approved equipment-overlap override (`Vẫn cấp máy`) and later checking them out normally via the red Stop button and via `Ra hàng loạt`.
+- Sign and install **IL Timesheet v2.1.0 (Build 12)** (`ILTimesheet-unsigned.ipa`) over the existing paired installation on **iPhone 16 Pro Max (iOS 27.0)** without reinstalling or re-pairing, confirming existing paired credentials and production attendance remain intact and Settings displays `v2.1.0 (Build 12)`.
+- Verify on hardware: visible tappable `Giờ vào` / `Giờ ra` dropdowns (with `Đang làm` first in `Giờ ra`), editable Date inside single & bulk `Vào ca` adding completed historical attendance for an active-today worker, exact-minute preservation on existing records, and live sync against `https://il.esma.eu.org`.

@@ -100,6 +100,15 @@
       "gitCommit": "bdce4d6a8f6267a1d7d8477b4c9e18af09d4b2e2",
       "ipaSha256": "24fa3a2a4fdd34628fef31fa3074fe81ae938e14f591b3231904ad929b4a3da2",
       "notes": "Attendance date/scope card rendering integrity and durable equipment-overlap checkout lifecycle"
+    },
+    {
+      "marketingVersion": "2.1.0",
+      "buildNumber": 12,
+      "releaseType": "minor",
+      "date": "2026-12-25",
+      "gitCommit": "656d90277b6a875159c5e0427ee76a25ffd14ab6",
+      "ipaSha256": "58367ecbd4f6ab685240a0431e8e41830c987df4095c45468fbcfcf87460c7fb",
+      "notes": "Attendance entry simplification, pure SwiftUI time dropdowns, editable date & historical independence, overnight UI removal, and permanent automatic versioning"
     }
   ]
 }
