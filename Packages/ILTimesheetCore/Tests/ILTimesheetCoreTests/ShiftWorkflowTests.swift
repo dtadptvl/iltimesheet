@@ -595,7 +595,7 @@ struct ShiftWorkflowTests {
         do {
             _ = try AttendanceService.startRealTimeSession(
                 in: &db, workerId: wC.id, equipmentId: eq43.id, siteId: site1.id, shift: .morning,
-                startTime: makeVNDate(2026, 12, 25, 8, 20), now: makeVNDate(2026, 12, 25, 9, 15)
+                startTime: makeVNDate(2026, 12, 25, 8, 20), allowEquipmentTimeOverlap: false, now: makeVNDate(2026, 12, 25, 9, 15)
             )
             Issue.record("Expected equipmentTimeConflict without explicit override")
         } catch let err as DomainError {
@@ -669,7 +669,7 @@ struct ShiftWorkflowTests {
         do {
             _ = try AttendanceService.startRealTimeSession(
                 in: &db, workerId: wB.id, equipmentId: eq43.id, siteId: site.id, shift: .morning,
-                startTime: makeVNDate(2026, 12, 25, 8, 0), now: makeVNDate(2026, 12, 25, 8, 12)
+                startTime: makeVNDate(2026, 12, 25, 8, 0), allowEquipmentTimeOverlap: false, now: makeVNDate(2026, 12, 25, 8, 12)
             )
             Issue.record("Expected equipmentTimeConflict before explicit check-in approval")
         } catch let err as DomainError {
@@ -1340,6 +1340,120 @@ struct ShiftWorkflowTests {
         let payrollAfterSuccess = PayrollEngine.dailySummary(workerId: worker.id, date: dec24, sessions: reloaded.sessions, rules: reloaded.payrollRules)
         #expect(payrollAfterSuccess.totalCompletedMinutes == 480)
         #expect(payrollAfterSuccess.dailyWageVND == 240_000)
+    }
+
+    @Test("v2.2.0 Build 15: Worker-friendly time rounding (incl. 16:45 -> 17:00), 8h payroll boundary, and immediate equipment reuse")
+    func dayFirstRoundingPayrollAndImmediateEquipmentReuse() throws {
+        // 1. Start-time rounding: floor downward to preceding 15-minute boundary
+        #expect(MinuteFormatter.suggestedRoundedStartMinute(fromMinute: 7 * 60 + 38) == 7 * 60 + 30)   // 07:38 -> 07:30
+        #expect(MinuteFormatter.suggestedRoundedStartMinute(fromMinute: 13 * 60 + 14) == 13 * 60)      // 13:14 -> 13:00
+        #expect(MinuteFormatter.suggestedRoundedStartMinute(fromMinute: 13 * 60 + 22) == 13 * 60 + 15) // 13:22 -> 13:15
+        #expect(MinuteFormatter.suggestedRoundedStartMinute(fromMinute: 13 * 60 + 30) == 13 * 60 + 30) // 13:30 -> 13:30
+        #expect(MinuteFormatter.suggestedRoundedStartMinute(fromMinute: 13 * 60 + 59) == 13 * 60 + 45) // 13:59 -> 13:45
+
+        // 2. End-time rounding: round upward to next 15-minute boundary + explicit HH:45 -> (HH+1):00
+        #expect(MinuteFormatter.suggestedRoundedEndMinute(fromMinute: 11 * 60 + 26) == 11 * 60 + 30)   // 11:26 -> 11:30
+        #expect(MinuteFormatter.suggestedRoundedEndMinute(fromMinute: 16 * 60 + 42) == 16 * 60 + 45)   // 16:42 -> 16:45
+        #expect(MinuteFormatter.suggestedRoundedEndMinute(fromMinute: 16 * 60 + 45) == 17 * 60)        // 16:45 -> 17:00 (explicit!)
+        #expect(MinuteFormatter.suggestedRoundedEndMinute(fromMinute: 16 * 60 + 53) == 17 * 60)        // 16:53 -> 17:00
+        #expect(MinuteFormatter.suggestedRoundedEndMinute(fromMinute: 17 * 60) == 17 * 60)             // 17:00 -> 17:00
+        #expect(MinuteFormatter.suggestedRoundedEndMinute(fromMinute: 17 * 60 + 15) == 17 * 60 + 15)   // 17:15 -> 17:15
+
+        // 3. Full 8-hour payroll boundary walkthrough (Section 9) + authorized rounded checkout + arbitrary future rejection
+        var db = DatabaseSnapshot()
+        let dec25 = WorkDate(year: 2026, month: 12, day: 25)
+        let wA = try AttendanceService.createWorker(in: &db, fullName: "Lê Thị Lan", birthYear: 1988).worker
+        let wB = try AttendanceService.createWorker(in: &db, fullName: "Trần Văn Minh", birthYear: 1990).worker
+        let wC = try AttendanceService.createWorker(in: &db, fullName: "Phạm Thị Nga", birthYear: 1992).worker
+        let eq43 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL43")
+        // Canonical uppercase deduplication: il43 resolves to exact same equipment ID
+        let eq43Dup = try AttendanceService.findOrCreateEquipment(in: &db, code: "il43")
+        #expect(eq43Dup.id == eq43.id)
+        let site = try AttendanceService.findOrCreateSite(in: &db, name: "Trịnh Xá")
+
+        // Morning: actual check-in 07:38 -> suggested start 07:30
+        let now0738 = makeVNDate(2026, 12, 25, 7, 38)
+        let start1 = AttendanceService.suggestedRoundedStartMinute(forWorker: wA.id, on: dec25, in: db, now: now0738)
+        #expect(start1 == 7 * 60 + 30)
+        let s1 = try AttendanceService.startRealTimeSession(
+            in: &db, workerId: wA.id, equipmentId: eq43.id, siteId: site.id,
+            startTime: makeVNDate(2026, 12, 25, 7, 30), now: now0738
+        )
+
+        // Worker A physically returns IL43 at 11:25 -> receives rounded payable attendance through 11:30!
+        let now1125 = makeVNDate(2026, 12, 25, 11, 25)
+        let end1Suggested = MinuteFormatter.suggestedRoundedEndMinute(from: now1125)
+        #expect(end1Suggested == 11 * 60 + 30)
+        let s1Ended = try AttendanceService.endRealTimeSession(
+            in: &db, sessionId: s1.id, endTime: makeVNDate(2026, 12, 25, 11, 30), now: now1125
+        )[0]
+        #expect(s1Ended.state == .completed && s1Ended.endMinute == 11 * 60 + 30)
+        // Equipment is IMMEDIATELY available (returnedAt == 11:25)
+        #expect(AttendanceService.isEquipmentAvailable(eq43.id, in: db))
+        let returnedAssign = try #require(db.equipmentAssignments.first(where: { $0.sessionId == s1.id }))
+        #expect(returnedAssign.returnedAt == now1125)
+
+        // Section 7: Worker B immediately receives IL43 at 11:25 (even though Worker A's payable end is 11:30) -> PERMITTED!
+        let sB = try AttendanceService.startRealTimeSession(
+            in: &db, workerId: wB.id, equipmentId: eq43.id, siteId: site.id,
+            startTime: now1125, now: now1125
+        )
+        #expect(sB.state == .active && sB.equipmentId == eq43.id)
+
+        // While Worker B physically holds IL43, Worker C MUST still be blocked with equipmentOccupied ("Máy đang bận")!
+        do {
+            _ = try AttendanceService.startRealTimeSession(
+                in: &db, workerId: wC.id, equipmentId: eq43.id, siteId: site.id,
+                startTime: makeVNDate(2026, 12, 25, 11, 30), now: makeVNDate(2026, 12, 25, 11, 30)
+            )
+            Issue.record("Expected equipmentOccupied while Worker B actively holds IL43")
+        } catch let err as DomainError {
+            if case .equipmentOccupied(let code, _) = err {
+                #expect(code == "IL43")
+            } else {
+                Issue.record("Unexpected DomainError: \(err)")
+            }
+        }
+
+        // Overlap-safe rounded start: if Worker A returned at 11:28 (rounded 11:15 overlaps 07:30-11:30), suggest 11:30 (never double-count!)
+        let nonOverlapSuggestion = AttendanceService.suggestedRoundedStartMinute(
+            forWorker: wA.id, on: dec25, in: db, now: makeVNDate(2026, 12, 25, 11, 28)
+        )
+        #expect(nonOverlapSuggestion >= 11 * 60 + 28)
+
+        // Worker B checks out at 12:30 returning IL43
+        _ = try AttendanceService.endRealTimeSession(
+            in: &db, sessionId: sB.id, endTime: makeVNDate(2026, 12, 25, 12, 30), now: makeVNDate(2026, 12, 25, 12, 30)
+        )
+
+        // Worker A returns at 13:14 -> suggested start 13:00
+        let now1314 = makeVNDate(2026, 12, 25, 13, 14)
+        let start2 = AttendanceService.suggestedRoundedStartMinute(forWorker: wA.id, on: dec25, in: db, now: now1314)
+        #expect(start2 == 13 * 60)
+        let s2 = try AttendanceService.startRealTimeSession(
+            in: &db, workerId: wA.id, equipmentId: eq43.id, siteId: site.id,
+            startTime: makeVNDate(2026, 12, 25, 13, 0), now: now1314
+        )
+
+        // At 16:45, arbitrary future 17:05 MUST still be rejected!
+        let now1645 = makeVNDate(2026, 12, 25, 16, 45)
+        #expect(throws: DomainError.self) {
+            _ = try AttendanceService.endRealTimeSession(
+                in: &db, sessionId: s2.id, endTime: makeVNDate(2026, 12, 25, 17, 5), now: now1645
+            )
+        }
+        // At 16:45, approved rounded checkout 17:00 MUST SUCCEED and release IL43 immediately!
+        let s2Ended = try AttendanceService.endRealTimeSession(
+            in: &db, sessionId: s2.id, endTime: makeVNDate(2026, 12, 25, 17, 0), now: now1645
+        )[0]
+        #expect(s2Ended.state == .completed && s2Ended.endMinute == 17 * 60)
+        #expect(AttendanceService.isEquipmentAvailable(eq43.id, in: db))
+
+        // Daily payroll for Worker A: 07:30-11:30 (240m) + 13:00-17:00 (240m) = 480m (8h) -> 240,000 VND!
+        let daily = PayrollEngine.dailySummary(workerId: wA.id, date: dec25, sessions: db.sessions, rules: db.payrollRules)
+        #expect(daily.totalCompletedMinutes == 480)
+        #expect(daily.hourlyRateVND == 30_000)
+        #expect(daily.dailyWageVND == 240_000)
     }
 
     private func makeVNDate(_ y: Int, _ m: Int, _ d: Int, _ h: Int, _ min: Int, _ sec: Int = 0) -> Date {

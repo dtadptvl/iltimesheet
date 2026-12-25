@@ -6,8 +6,6 @@ struct SettingsAndSyncSheet: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
 
-    @State private var eveningConfigDate: WorkDate = .today()
-    @State private var showEveningConfigSheet = false
     @State private var newDefaultSiteName = ""
     @State private var showEquipmentManagement = false
     @State private var equipmentPendingDelete: Equipment? = nil
@@ -36,7 +34,6 @@ struct SettingsAndSyncSheet: View {
             ScrollView {
                 VStack(spacing: DSSpacing.lg) {
                     defaultSiteSection
-                    shiftScheduleSection
                     equipmentQuickManageSection
                     syncConnectionSection
                     conflictsSection
@@ -53,10 +50,6 @@ struct SettingsAndSyncSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Xong") { dismiss() }
                 }
-            }
-            .sheet(isPresented: $showEveningConfigSheet) {
-                EveningShiftConfigSheet(workDate: eveningConfigDate)
-                    .environmentObject(store)
             }
             .sheet(isPresented: $showBackupShare) {
                 if let backupURL {
@@ -205,66 +198,6 @@ struct SettingsAndSyncSheet: View {
                 }
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(DSColor.inkPrimary)
-            }
-        }
-    }
-
-    // MARK: - 1. Shift Schedule Configuration
-
-    private var shiftScheduleSection: some View {
-        let eveningWin = store.shiftWindow(for: .evening, on: eveningConfigDate)
-        return VStack(alignment: .leading, spacing: DSSpacing.sm) {
-            DSSectionHeader(title: "Khung giờ ca làm việc")
-            DSCard {
-                VStack(alignment: .leading, spacing: DSSpacing.md) {
-                    HStack {
-                        DSStatusPill(text: "Ca sáng", icon: WorkShift.morning.symbolName, tone: .completed)
-                        Spacer()
-                        Text("07:30 – 11:30 (4 giờ)")
-                            .font(.subheadline.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(DSColor.inkPrimary)
-                    }
-
-                    HStack {
-                        DSStatusPill(text: "Ca chiều", icon: WorkShift.afternoon.symbolName, tone: .completed)
-                        Spacer()
-                        Text("13:00 – 17:00 (4 giờ)")
-                            .font(.subheadline.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(DSColor.inkPrimary)
-                    }
-
-                    Divider()
-
-                    HStack {
-                        DSStatusPill(text: "Ca tối", icon: WorkShift.evening.symbolName, tone: .evening)
-                        Spacer()
-                        Text("\(eveningWin.formattedRangeClock)\(eveningWin.isCustomEveningSchedule ? " (đã cấu hình)" : " (mặc định)")")
-                            .font(.subheadline.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(DSColor.evening)
-                    }
-
-                    DatePicker(
-                        "Chọn ngày cấu hình Ca tối",
-                        selection: Binding(
-                            get: { eveningConfigDate.toStartOfDayDate() },
-                            set: { eveningConfigDate = WorkDate(date: $0) }
-                        ),
-                        displayedComponents: .date
-                    )
-                    .environment(\.locale, Locale(identifier: "vi_VN"))
-                    .font(.subheadline)
-
-                    Button {
-                        showEveningConfigSheet = true
-                    } label: {
-                        Label("Đặt giờ Ca tối cho ngày \(eveningConfigDate.displayDDMMYYYY)", systemImage: "moon.stars.fill")
-                    }
-                    .buttonStyle(DSActionButtonStyle(variant: .secondary))
-
-                    Text("Thay đổi giờ Ca tối chỉ áp dụng cho ngày được chọn, không làm thay đổi chấm công hay tiền lương các ngày cũ.")
-                        .font(.caption2)
-                        .foregroundStyle(DSColor.inkMuted)
-                }
             }
         }
     }

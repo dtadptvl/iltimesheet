@@ -510,14 +510,14 @@ struct WorkerWeeklyPaymentSheet: View {
     @ViewBuilder
     private var dailyBreakdownSection: some View {
         let activeDays = payroll.dailySummaries.filter { !$0.sessions.isEmpty }
-        DSSectionHeader(title: "Chi tiết theo ngày & ca (mốc 8h tính theo cả ngày)")
+        DSSectionHeader(title: "Chi tiết theo ngày (mốc ≥8h: 30.000đ/h)")
         ForEach(activeDays, id: \.workDate) { day in
             dayBreakdownCard(day)
         }
     }
 
     private func dayBreakdownCard(_ day: DailyAttendanceSummary) -> some View {
-        let unclassified = day.sessions.filter { ShiftEngine.resolvedShift(for: $0, schedules: store.db.shiftSchedules) == nil }
+        let ordered = day.sessions.sorted { ($0.startMinute ?? Int.max) < ($1.startMinute ?? Int.max) }
         return DSCard(padding: DSSpacing.md) {
             VStack(alignment: .leading, spacing: DSSpacing.xs) {
                 HStack {
@@ -530,45 +530,11 @@ struct WorkerWeeklyPaymentSheet: View {
                         .foregroundStyle(DSColor.primaryText)
                 }
 
-                ForEach(WorkShift.allCases) { sh in
-                    let shSum = ShiftEngine.workerShiftSummary(
-                        workerId: worker.id,
-                        shift: sh,
-                        date: day.workDate,
-                        sessions: day.sessions,
-                        schedules: store.db.shiftSchedules
-                    )
-                    if shSum.participated {
-                        HStack(spacing: 6) {
-                            Text(sh.shortNameVietnamese)
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(sh == .evening ? DSColor.evening : DSColor.primaryText)
-                                .frame(width: 44, alignment: .leading)
-                            Text(SessionTextParser.formatSessions(shSum.sessions))
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(DSColor.inkPrimary)
-                            Spacer()
-                            if let net = shSum.formattedNetAdjustmentVietnamese {
-                                Text(net)
-                                    .font(.caption2.weight(.semibold).monospacedDigit())
-                                    .foregroundStyle((shSum.netAdjustmentMinutes ?? 0) < 0 ? DSColor.warning : DSColor.inkSecondary)
-                            }
-                        }
-                    }
-                }
+                Text(SessionTextParser.formatSessions(ordered))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(DSColor.inkPrimary)
 
-                if !unclassified.isEmpty {
-                    HStack(spacing: 6) {
-                        Text("Khác")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(DSColor.warning)
-                            .frame(width: 44, alignment: .leading)
-                        Text(SessionTextParser.formatSessions(unclassified))
-                            .font(.caption.monospacedDigit())
-                    }
-                }
-
-                Text("Cả ngày: \(MinuteFormatter.formatDurationShortVietnamese(day.totalCompletedMinutes)) · Đơn giá \(CurrencyFormatter.formatVND(day.hourlyRateVND))/h (làm tròn lên 5.000đ)")
+                Text("Tổng: \(MinuteFormatter.formatDurationShortVietnamese(day.totalCompletedMinutes)) · Đơn giá \(CurrencyFormatter.formatVND(day.hourlyRateVND))/h (làm tròn lên 5.000đ)")
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(DSColor.inkMuted)
                     .padding(.top, 2)

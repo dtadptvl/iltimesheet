@@ -276,6 +276,48 @@ public enum MinuteFormatter {
         let comps = calendar.dateComponents([.hour, .minute], from: date)
         return (comps.hour ?? 0) * 60 + (comps.minute ?? 0)
     }
+
+    // MARK: - Worker-Friendly Payable Time Rounding (v2.2.0 Day-First Defaults)
+
+    /// Rounds an actual check-in minute downward to the preceding 15-minute boundary.
+    /// Examples: 07:38 -> 07:30, 13:14 -> 13:00, 13:22 -> 13:15, 13:30 -> 13:30, 13:59 -> 13:45.
+    public static func suggestedRoundedStartMinute(fromMinute actualMinute: Int) -> Int {
+        let clamped = max(0, min(actualMinute, 23 * 60 + 59))
+        return (clamped / 15) * 15
+    }
+
+    public static func suggestedRoundedStartMinute(from date: Date, calendar: Calendar = .vietnam) -> Int {
+        suggestedRoundedStartMinute(fromMinute: minuteOfDay(from: date, calendar: calendar))
+    }
+
+    /// Rounds an actual checkout minute upward to the next 15-minute boundary, with the explicitly approved
+    /// worker-friendly rule that an exact `HH:45` checkout rounds up to the following full hour `(HH+1):00`.
+    /// Examples: 11:26 -> 11:30, 16:42 -> 16:45, 16:45 -> 17:00, 16:53 -> 17:00, 17:00 -> 17:00, 17:15 -> 17:15.
+    public static func suggestedRoundedEndMinute(fromMinute actualMinute: Int) -> Int {
+        let clamped = max(0, min(actualMinute, 1440))
+        if clamped >= 1440 { return 1440 }
+        let hour = clamped / 60
+        let minutePart = clamped % 60
+        if minutePart == 45 {
+            return min((hour + 1) * 60, 1440)
+        }
+        if minutePart % 15 == 0 {
+            return clamped
+        }
+        return min(((clamped / 15) + 1) * 15, 1440)
+    }
+
+    public static func suggestedRoundedEndMinute(from date: Date, calendar: Calendar = .vietnam) -> Int {
+        suggestedRoundedEndMinute(fromMinute: minuteOfDay(from: date, calendar: calendar))
+    }
+
+    /// Returns the maximum authorized payable checkout timestamp for `now` under the worker-friendly rounding rule.
+    /// Example: at 16:45, payable checkout through 17:00 is authorized; 17:05 is rejected as future.
+    public static func maxAuthorizedPayableEndDate(relativeTo now: Date, calendar: Calendar = .vietnam) -> Date {
+        let today = WorkDate(date: now, calendar: calendar)
+        let maxMinute = suggestedRoundedEndMinute(from: now, calendar: calendar)
+        return today.toStartOfDayDate(calendar: calendar).addingTimeInterval(TimeInterval(maxMinute * 60))
+    }
 }
 
 public enum CurrencyFormatter {

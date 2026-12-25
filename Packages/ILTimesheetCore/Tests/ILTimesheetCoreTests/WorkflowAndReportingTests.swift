@@ -93,10 +93,10 @@ struct WorkflowAndReportingTests {
             in: &db, workerId: w1.id, workDate: monday, startMinute: 360, endMinute: 540, equipmentId: eq1.id
         )[0]
 
-        // Historical equipment overlap: w2 trying to log IL-101 from 08:30-10:00 must fail!
+        // Strict equipment-overlap guard (when allowEquipmentTimeOverlap: false) still rejects overlapping ranges
         #expect(throws: DomainError.self) {
             _ = try AttendanceService.upsertStructuredSession(
-                in: &db, workerId: w2.id, workDate: monday, startMinute: 510, endMinute: 600, equipmentId: eq1.id
+                in: &db, workerId: w2.id, workDate: monday, startMinute: 510, endMinute: 600, equipmentId: eq1.id, allowEquipmentTimeOverlap: false
             )
         }
 

@@ -97,7 +97,6 @@ struct WorkersTabView: View {
             .sheet(item: $quickCheckInWorker) { worker in
                 ShiftCheckInSheet(
                     workDate: .today(),
-                    initialShift: ShiftEngine.suggestedShift(schedules: store.db.shiftSchedules),
                     preselectedWorker: worker
                 )
                 .environmentObject(store)
@@ -272,9 +271,8 @@ struct WorkersTabView: View {
                                     }
                                 }
                                 Spacer()
-                                if let active = activeSession {
-                                    let shName = ShiftEngine.resolvedShift(for: active, schedules: store.db.shiftSchedules)?.shortNameVietnamese
-                                    DSStatusPill(text: shName.map { "Đang làm · \($0)" } ?? "Đang làm", icon: "circle.fill", tone: .active)
+                                if activeSession != nil {
+                                    DSStatusPill(text: "Đang làm", icon: "circle.fill", tone: .active)
                                 } else if !worker.isActive {
                                     DSStatusPill(text: "Ngừng", tone: .neutral)
                                 } else {
@@ -707,32 +705,10 @@ struct WorkerDetailView: View {
                                             .foregroundStyle(DSColor.primaryText)
                                     }
 
-                                    ForEach(WorkShift.allCases) { sh in
-                                        let shSessions = item.summary.sessions.filter { ShiftEngine.resolvedShift(for: $0, schedules: store.db.shiftSchedules) == sh }
-                                        if !shSessions.isEmpty {
-                                            HStack(spacing: 6) {
-                                                Text(sh.shortNameVietnamese)
-                                                    .font(.caption.weight(.bold))
-                                                    .foregroundStyle(sh == .evening ? DSColor.evening : DSColor.primaryText)
-                                                    .frame(width: 44, alignment: .leading)
-                                                Text(SessionTextParser.formatSessions(shSessions))
-                                                    .font(.caption.monospacedDigit())
-                                                    .foregroundStyle(DSColor.inkPrimary)
-                                            }
-                                        }
-                                    }
-                                    let unclassified = item.summary.sessions.filter { ShiftEngine.resolvedShift(for: $0, schedules: store.db.shiftSchedules) == nil }
-                                    if !unclassified.isEmpty {
-                                        HStack(spacing: 6) {
-                                            Text("Khác")
-                                                .font(.caption.weight(.bold))
-                                                .foregroundStyle(DSColor.warning)
-                                                .frame(width: 44, alignment: .leading)
-                                            Text(SessionTextParser.formatSessions(unclassified))
-                                                .font(.caption.monospacedDigit())
-                                                .foregroundStyle(DSColor.inkPrimary)
-                                        }
-                                    }
+                                    let ordered = item.summary.sessions.sorted { ($0.startMinute ?? Int.max) < ($1.startMinute ?? Int.max) }
+                                    Text(SessionTextParser.formatSessions(ordered))
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(DSColor.inkPrimary)
 
                     HStack {
                         Text("Tổng: \(MinuteFormatter.formatDurationShortVietnamese(item.summary.totalCompletedMinutes))")
@@ -854,7 +830,6 @@ struct WorkerDetailView: View {
             if let worker {
                 ShiftCheckInSheet(
                     workDate: .today(),
-                    initialShift: ShiftEngine.suggestedShift(schedules: store.db.shiftSchedules),
                     preselectedWorker: worker
                 )
                 .environmentObject(store)

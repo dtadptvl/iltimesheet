@@ -488,8 +488,8 @@ public enum ShiftEngine {
             )
         }
 
-        if AttendanceService.isFutureMinute(proposedEndDate, relativeTo: now) {
-            let nowMin = MinuteFormatter.minuteOfDay(from: now)
+        if AttendanceService.isFuturePayableEnd(proposedEndDate, relativeTo: now) {
+            let maxMin = MinuteFormatter.suggestedRoundedEndMinute(from: now)
             return CheckoutPreviewSummary(
                 startMinute: relStart,
                 endMinute: relEnd,
@@ -498,7 +498,7 @@ public enum ShiftEngine {
                 netShiftAdjustmentMinutes: nil,
                 shiftWindow: win,
                 isValid: false,
-                validationMessage: "Chưa đến giờ ra ca (\(MinuteFormatter.formatClockColonWithNextDay(relEnd))). Hiện tại là \(MinuteFormatter.formatClockColon(nowMin)) — chỉ có thể ghi nhận giờ ra không vượt quá giờ hiện tại."
+                validationMessage: "Chưa đến giờ ra (\(MinuteFormatter.formatClockColonWithNextDay(relEnd))). Tối đa hiện tại là \(MinuteFormatter.formatClockColon(maxMin))."
             )
         }
 

@@ -53,7 +53,6 @@ struct ReportsTabView: View {
                 LazyVStack(spacing: DSSpacing.md) {
                     periodAndFilterCard
                     headlineKPIGrid
-                    shiftComparisonCard
 
                     if !report.incompleteWarnings.isEmpty {
                         DSBanner(
@@ -288,63 +287,6 @@ struct ReportsTabView: View {
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(DSColor.inkMuted)
                         .lineLimit(1)
-                }
-            }
-        }
-    }
-
-    // MARK: - Shift Participation & Adjustment Comparison
-
-    private var shiftComparisonCard: some View {
-        DSCard(padding: DSSpacing.md) {
-            VStack(alignment: .leading, spacing: DSSpacing.md) {
-                HStack {
-                    Text("So sánh theo ca làm việc")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(DSColor.inkPrimary)
-                    Spacer()
-                    Text("Chuẩn 4h/ca")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(DSColor.inkMuted)
-                }
-
-                VStack(spacing: DSSpacing.sm) {
-                    ForEach(report.shiftBreakdown) { row in
-                        HStack(spacing: DSSpacing.sm) {
-                            HStack(spacing: 6) {
-                                Image(systemName: row.shift?.symbolName ?? "questionmark.circle")
-                                    .font(.caption.weight(.bold))
-                                    .foregroundStyle(row.shift == .evening ? DSColor.evening : (row.shift == nil ? DSColor.warning : DSColor.primaryText))
-                                    .frame(width: 18)
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(row.label)
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(DSColor.inkPrimary)
-                                    Text("\(row.participatingCount) lượt ca · \(row.uniqueWorkerCount) người")
-                                        .font(.caption2)
-                                        .foregroundStyle(DSColor.inkSecondary)
-                                }
-                            }
-                            Spacer()
-                            VStack(alignment: .trailing, spacing: 1) {
-                                Text(MinuteFormatter.formatDurationShortVietnamese(row.totalCompletedMinutes))
-                                    .font(.subheadline.bold().monospacedDigit())
-                                    .foregroundStyle(DSColor.inkPrimary)
-                                if row.shift != nil && row.totalCompletedMinutes > 0 && row.totalNetAdjustmentMinutes != 0 {
-                                    Text("Chênh chuẩn: \(ShiftEngine.formatSignedMinutes(row.totalNetAdjustmentMinutes))")
-                                        .font(.caption2.weight(.semibold).monospacedDigit())
-                                        .foregroundStyle(row.totalNetAdjustmentMinutes < 0 ? DSColor.warning : DSColor.success)
-                                } else if row.activeSessionCount > 0 {
-                                    Text("\(row.activeSessionCount) đang làm")
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(DSColor.success)
-                                }
-                            }
-                        }
-                        .padding(.horizontal, DSSpacing.sm)
-                        .padding(.vertical, 8)
-                        .background(DSColor.surfaceMuted.opacity(0.65), in: RoundedRectangle(cornerRadius: 10))
-                    }
                 }
             }
         }

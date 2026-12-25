@@ -423,7 +423,7 @@ final class AppStore: ObservableObject {
         shift: WorkShift? = nil,
         notes: String = "",
         startTime: Date? = nil,
-        allowEquipmentTimeOverlap: Bool = false
+        allowEquipmentTimeOverlap: Bool = true
     ) -> Result<AttendanceSession, Error> {
         do {
             let session = try AttendanceService.startRealTimeSession(
@@ -439,8 +439,7 @@ final class AppStore: ObservableObject {
             persist()
             scheduleAutoSync()
             let eqCode = equipment(by: equipmentId)?.code ?? ""
-            let shiftLabel = shift.map { " (\($0.displayNameVietnamese))" } ?? ""
-            showToast(eqCode.isEmpty ? "Đã vào ca\(shiftLabel)" : "Đã vào ca\(shiftLabel) · máy \(eqCode)")
+            showToast(eqCode.isEmpty ? "Đã chấm công vào" : "Đã vào · máy \(eqCode)")
             return .success(session)
         } catch {
             return .failure(error)
@@ -484,7 +483,7 @@ final class AppStore: ObservableObject {
         shift: WorkShift? = nil,
         notes: String = "",
         startTime: Date? = nil,
-        allowEquipmentTimeOverlap: Bool = false
+        allowEquipmentTimeOverlap: Bool = true
     ) -> Bool {
         switch startSessionResult(
             workerId: workerId,
@@ -509,7 +508,7 @@ final class AppStore: ObservableObject {
     func endSessionResult(
         sessionId: UUID,
         endTime: Date? = nil,
-        allowEquipmentTimeOverlap: Bool = false
+        allowEquipmentTimeOverlap: Bool = true
     ) -> Result<[AttendanceSession], Error> {
         let eqCode = db.sessions.first(where: { $0.id == sessionId }).flatMap { equipment(by: $0.equipmentId)?.code }
         do {
@@ -528,7 +527,7 @@ final class AppStore: ObservableObject {
         }
     }
 
-    func endSession(sessionId: UUID, endTime: Date? = nil, allowEquipmentTimeOverlap: Bool = false) -> Bool {
+    func endSession(sessionId: UUID, endTime: Date? = nil, allowEquipmentTimeOverlap: Bool = true) -> Bool {
         switch endSessionResult(sessionId: sessionId, endTime: endTime, allowEquipmentTimeOverlap: allowEquipmentTimeOverlap) {
         case .success:
             return true
@@ -545,7 +544,7 @@ final class AppStore: ObservableObject {
         shift: WorkShift? = nil,
         startTime: Date? = nil,
         startTimeByWorker: [UUID: Date] = [:],
-        allowEquipmentTimeOverlap: Bool = false
+        allowEquipmentTimeOverlap: Bool = true
     ) -> BulkOperationResult {
         let res = AttendanceService.bulkCheckIn(
             in: &db,
@@ -581,7 +580,7 @@ final class AppStore: ObservableObject {
         endMinute: Int? = nil,
         startMinuteByWorker: [UUID: Int] = [:],
         endMinuteByWorker: [UUID: Int?] = [:],
-        allowEquipmentTimeOverlap: Bool = false
+        allowEquipmentTimeOverlap: Bool = true
     ) -> BulkOperationResult {
         let res = AttendanceService.bulkRecordAttendance(
             in: &db,
@@ -600,9 +599,8 @@ final class AppStore: ObservableObject {
         persist()
         scheduleAutoSync()
         if !res.succeededWorkerIds.isEmpty {
-            let shiftLabel = shift.map { " \($0.displayNameVietnamese)" } ?? ""
-            let verb = endMinute == nil ? "vào" : "lưu chấm công"
-            showToast("Đã \(verb)\(shiftLabel) cho \(res.succeededWorkerIds.count) nhân công")
+            let verb = endMinute == nil ? "chấm công vào" : "lưu chấm công"
+            showToast("Đã \(verb) cho \(res.succeededWorkerIds.count) nhân công")
         }
         if !res.failures.isEmpty {
             let summary = res.failures.prefix(2).map(\.message).joined(separator: " • ")
@@ -617,7 +615,7 @@ final class AppStore: ObservableObject {
         shift: WorkShift? = nil,
         endTime: Date? = nil,
         endTimeByWorker: [UUID: Date] = [:],
-        allowEquipmentTimeOverlap: Bool = false
+        allowEquipmentTimeOverlap: Bool = true
     ) -> BulkOperationResult {
         let res = AttendanceService.bulkCheckOut(
             in: &db,
@@ -646,7 +644,7 @@ final class AppStore: ObservableObject {
         equipmentId: UUID?,
         siteId: UUID?,
         allowIncomplete: Bool = false,
-        allowEquipmentTimeOverlap: Bool = false
+        allowEquipmentTimeOverlap: Bool = true
     ) -> Result<[AttendanceSession], Error> {
         do {
             let saved = try AttendanceService.saveDaySessionsFromText(
@@ -675,7 +673,7 @@ final class AppStore: ObservableObject {
         equipmentId: UUID?,
         siteId: UUID?,
         allowIncomplete: Bool = false,
-        allowEquipmentTimeOverlap: Bool = false
+        allowEquipmentTimeOverlap: Bool = true
     ) -> Bool {
         switch saveDaySessionsFromTextResult(
             workerId: workerId,
@@ -707,7 +705,7 @@ final class AppStore: ObservableObject {
         siteId: UUID? = nil,
         notes: String = "",
         requireEquipmentForNewActive: Bool = true,
-        allowEquipmentTimeOverlap: Bool = false
+        allowEquipmentTimeOverlap: Bool = true
     ) -> Result<[AttendanceSession], Error> {
         do {
             let saved = try AttendanceService.upsertStructuredSession(
@@ -748,7 +746,7 @@ final class AppStore: ObservableObject {
         siteId: UUID? = nil,
         notes: String = "",
         requireEquipmentForNewActive: Bool = true,
-        allowEquipmentTimeOverlap: Bool = false
+        allowEquipmentTimeOverlap: Bool = true
     ) -> Bool {
         switch upsertStructuredSessionResult(
             sessionId: sessionId,
@@ -778,7 +776,7 @@ final class AppStore: ObservableObject {
         workDate: WorkDate,
         draftSessions: [AttendanceSession],
         baselineRevisions: [UUID: Int],
-        allowEquipmentTimeOverlap: Bool = false
+        allowEquipmentTimeOverlap: Bool = true
     ) -> Result<[AttendanceSession], Error> {
         do {
             let saved = try AttendanceService.commitWorkerDayDraft(

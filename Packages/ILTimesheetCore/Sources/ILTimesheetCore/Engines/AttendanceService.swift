@@ -647,6 +647,54 @@ public enum AttendanceService {
         return MinuteFormatter.minuteOfDay(from: date) > MinuteFormatter.minuteOfDay(from: now)
     }
 
+    /// Returns `true` if a proposed payable checkout/end timestamp exceeds the authorized worker-friendly
+    /// rounded checkout ceiling for `now` (e.g. at 16:45, payable end up to 17:00 is allowed; 17:05 is rejected).
+    public static func isFuturePayableEnd(_ date: Date, relativeTo now: Date) -> Bool {
+        let maxAllowed = MinuteFormatter.maxAuthorizedPayableEndDate(relativeTo: now)
+        let targetDay = WorkDate(date: date)
+        let maxDay = WorkDate(date: maxAllowed)
+        if targetDay != maxDay {
+            return targetDay > maxDay
+        }
+        return MinuteFormatter.minuteOfDay(from: date) > MinuteFormatter.minuteOfDay(from: maxAllowed)
+    }
+
+    /// Computes a worker-friendly default start minute (actual time rounded down to the preceding 15-minute boundary
+    /// for today) that NEVER overlaps an existing completed session for the same worker on `workDate`.
+    public static func suggestedRoundedStartMinute(
+        forWorker workerId: UUID?,
+        on workDate: WorkDate,
+        in db: DatabaseSnapshot,
+        now: Date = Date()
+    ) -> Int {
+        let today = WorkDate(date: now)
+        let actualMinute = MinuteFormatter.minuteOfDay(from: now)
+        let baseStart = (workDate == today)
+            ? MinuteFormatter.suggestedRoundedStartMinute(fromMinute: actualMinute)
+            : 7 * 60 + 30
+
+        guard let workerId else { return baseStart }
+        let completed = db.sessions
+            .filter { !$0.isDeleted && $0.workerId == workerId && $0.workDate == workDate && $0.state == .completed }
+            .compactMap { s -> (start: Int, end: Int)? in
+                guard let st = s.startMinute, let en = s.endMinute, en > st else { return nil }
+                return (st, en)
+            }
+            .sorted { $0.start < $1.start }
+
+        guard !completed.isEmpty else { return baseStart }
+
+        // If baseStart falls inside or before the end of an existing completed session, advance past it so we never double-count.
+        if let latestEnd = completed.map(\.end).max(), baseStart < latestEnd {
+            let safeCandidate = max(baseStart, latestEnd)
+            if workDate == today {
+                return min(safeCandidate, actualMinute)
+            }
+            return min(safeCandidate, 23 * 60 + 55)
+        }
+        return baseStart
+    }
+
     // MARK: - Stale Previous-Day Active Session Transition & Equipment Transfer
 
     /// Safely converts an unresolved stale previous-day `.active` session into `.incomplete`
@@ -801,7 +849,7 @@ public enum AttendanceService {
         shiftDate: WorkDate? = nil,
         notes: String = "",
         startTime: Date? = nil,
-        allowEquipmentTimeOverlap: Bool = false,
+        allowEquipmentTimeOverlap: Bool = true,
         now: Date = Date(),
         source: RecordSource = .iosApp
     ) throws -> AttendanceSession {
@@ -973,7 +1021,7 @@ public enum AttendanceService {
         in db: inout DatabaseSnapshot,
         sessionId: UUID,
         endTime: Date? = nil,
-        allowEquipmentTimeOverlap: Bool = false,
+        allowEquipmentTimeOverlap: Bool = true,
         now: Date = Date(),
         source: RecordSource = .iosApp
     ) throws -> [AttendanceSession] {
@@ -987,9 +1035,9 @@ public enum AttendanceService {
         }
 
         let effectiveEnd = endTime ?? now
-        if isFutureMinute(effectiveEnd, relativeTo: now) {
-            let nowClock = MinuteFormatter.formatClockColon(MinuteFormatter.minuteOfDay(from: now))
-            throw DomainError.invalidInput("Không thể ghi nhận giờ ra ca trong tương lai (hiện tại là \(nowClock)). Hãy chọn giờ hiện tại hoặc giờ trước đó.")
+        if isFuturePayableEnd(effectiveEnd, relativeTo: now) {
+            let maxClock = MinuteFormatter.formatClockColon(MinuteFormatter.suggestedRoundedEndMinute(from: now))
+            throw DomainError.invalidInput("Không thể ghi nhận giờ ra trong tương lai (tối đa hiện tại là \(maxClock)).")
         }
         let endDate = WorkDate(date: effectiveEnd)
         let endMinute = MinuteFormatter.minuteOfDay(from: effectiveEnd)
@@ -1269,7 +1317,7 @@ public enum AttendanceService {
         shift: WorkShift? = nil,
         startTime: Date? = nil,
         startTimeByWorker: [UUID: Date] = [:],
-        allowEquipmentTimeOverlap: Bool = false,
+        allowEquipmentTimeOverlap: Bool = true,
         now: Date = Date(),
         source: RecordSource = .iosApp
     ) -> BulkOperationResult {
@@ -1327,7 +1375,7 @@ public enum AttendanceService {
         startMinuteByWorker: [UUID: Int] = [:],
         endMinuteByWorker: [UUID: Int?] = [:],
         requireEquipment: Bool = true,
-        allowEquipmentTimeOverlap: Bool = false,
+        allowEquipmentTimeOverlap: Bool = true,
         now: Date = Date(),
         source: RecordSource = .iosApp
     ) -> BulkOperationResult {
@@ -1482,7 +1530,7 @@ public enum AttendanceService {
         shift: WorkShift? = nil,
         endTime: Date? = nil,
         endTimeByWorker: [UUID: Date] = [:],
-        allowEquipmentTimeOverlap: Bool = false,
+        allowEquipmentTimeOverlap: Bool = true,
         now: Date = Date(),
         source: RecordSource = .iosApp
     ) -> BulkOperationResult {
@@ -1634,7 +1682,7 @@ public enum AttendanceService {
         siteId: UUID? = nil,
         allowIncomplete: Bool = false,
         treatStartOnlyAsActive: Bool? = nil,
-        allowEquipmentTimeOverlap: Bool = false,
+        allowEquipmentTimeOverlap: Bool = true,
         now: Date = Date(),
         source: RecordSource = .iosApp
     ) throws -> [AttendanceSession] {
@@ -1790,9 +1838,9 @@ public enum AttendanceService {
             if source != .xlsxImport {
                 let endDay = token.crossesMidnight ? workDate.addingDays(1) : workDate
                 let proposedEndDate = endDay.toStartOfDayDate().addingTimeInterval(TimeInterval(e * 60))
-                if isFutureMinute(proposedEndDate, relativeTo: now) {
-                    let nowClock = MinuteFormatter.formatClockColon(MinuteFormatter.minuteOfDay(from: now))
-                    throw DomainError.invalidInput("Không thể ghi nhận giờ ra ca trong tương lai (\(token.rawText); hiện tại là \(nowClock)).")
+                if isFuturePayableEnd(proposedEndDate, relativeTo: now) {
+                    let maxClock = MinuteFormatter.formatClockColon(MinuteFormatter.suggestedRoundedEndMinute(from: now))
+                    throw DomainError.invalidInput("Không thể ghi nhận giờ ra trong tương lai (\(token.rawText); tối đa hiện tại là \(maxClock)).")
                 }
             }
             let day1End = token.crossesMidnight ? 1440 : e
@@ -2057,7 +2105,7 @@ public enum AttendanceService {
         siteId: UUID? = nil,
         notes: String = "",
         requireEquipmentForNewActive: Bool = true,
-        allowEquipmentTimeOverlap: Bool = false,
+        allowEquipmentTimeOverlap: Bool = true,
         now: Date = Date(),
         source: RecordSource = .iosApp
     ) throws -> [AttendanceSession] {
@@ -2273,9 +2321,9 @@ public enum AttendanceService {
         if source != .xlsxImport {
             let endDay = crossesMidnight ? workDate.addingDays(1) : workDate
             let proposedEndDate = endDay.toStartOfDayDate().addingTimeInterval(TimeInterval(resolvedEndMinute * 60))
-            if isFutureMinute(proposedEndDate, relativeTo: now) {
-                let nowClock = MinuteFormatter.formatClockColon(MinuteFormatter.minuteOfDay(from: now))
-                throw DomainError.invalidInput("Không thể ghi nhận giờ ra ca trong tương lai (hiện tại là \(nowClock)).")
+            if isFuturePayableEnd(proposedEndDate, relativeTo: now) {
+                let maxClock = MinuteFormatter.formatClockColon(MinuteFormatter.suggestedRoundedEndMinute(from: now))
+                throw DomainError.invalidInput("Không thể ghi nhận giờ ra trong tương lai (tối đa hiện tại là \(maxClock)).")
             }
         }
 
@@ -2523,7 +2571,7 @@ public enum AttendanceService {
         workDate: WorkDate,
         draftSessions: [AttendanceSession],
         baselineRevisions: [UUID: Int],
-        allowEquipmentTimeOverlap: Bool = false,
+        allowEquipmentTimeOverlap: Bool = true,
         now: Date = Date(),
         source: RecordSource = .iosApp
     ) throws -> [AttendanceSession] {
@@ -2673,7 +2721,7 @@ public enum AttendanceService {
         workDate: WorkDate,
         draftSessions: [AttendanceSession],
         baselineRevisions: [UUID: Int],
-        allowEquipmentTimeOverlap: Bool = false,
+        allowEquipmentTimeOverlap: Bool = true,
         now: Date = Date(),
         source: RecordSource = .iosApp,
         persistSnapshot: (DatabaseSnapshot) throws -> Void

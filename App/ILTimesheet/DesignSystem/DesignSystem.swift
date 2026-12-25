@@ -693,10 +693,10 @@ private struct DSExactMinutePickerSheet: View {
     }
 }
 
-/// Pure native SwiftUI tappable time dropdown for concrete start/end times (`Giờ vào`, checkout `Giờ ra`, `Ca tối`).
+/// Pure native SwiftUI tappable time dropdown for concrete start/end times (`Giờ vào`, checkout `Giờ ra`).
 /// - Presents full chronological same-day hours (`00 giờ`..`23 giờ`) without hiding afternoon/evening hours early in the day.
 /// - Filters out times inside `blockedIntervals` and offers an optional exact-minute picker (`Chọn phút lẻ...`).
-/// - Keeps `Giờ hiện tại` and `Chuẩn ca` shortcuts strictly inside the dropdown.
+/// - Keeps `Giờ hiện tại` inside the dropdown without redundant external controls.
 /// - Preserves exact untouched timestamps (`08:03`, `10:08`) verbatim until changed.
 struct DSTimeMinuteDropdown: View {
     let title: String
@@ -705,7 +705,6 @@ struct DSTimeMinuteDropdown: View {
     var maxMinute: Int = 23 * 60 + 55
     var blockedIntervals: [DSBlockedTimeInterval] = []
     var quickCurrentMinute: Int? = nil
-    var quickStandardMinute: Int? = nil
     var isCurrentTimeLive: Bool = false
     var onSelectCurrentTime: (() -> Void)? = nil
     var onUserChanged: (() -> Void)? = nil
@@ -723,12 +722,6 @@ struct DSTimeMinuteDropdown: View {
         guard let cur = quickCurrentMinute, cur >= minMinute && cur <= 23 * 60 + 59 else { return nil }
         guard DSTimeMenuCatalog.isStartAvailable(cur, blocked: blockedIntervals) else { return nil }
         return cur
-    }
-
-    private var validQuickStandard: Int? {
-        guard let std = quickStandardMinute, std >= minMinute && std <= clampedMax else { return nil }
-        guard DSTimeMenuCatalog.isStartAvailable(std, blocked: blockedIntervals) else { return nil }
-        return std
     }
 
     var body: some View {
@@ -755,22 +748,6 @@ struct DSTimeMinuteDropdown: View {
                             systemImage: isCurrentTimeLive ? "checkmark.circle.fill" : "clock.fill"
                         )
                     }
-                }
-
-                if let std = validQuickStandard {
-                    Button {
-                        DSHaptics.selection()
-                        minute = std
-                        onUserChanged?()
-                    } label: {
-                        Label(
-                            "Chuẩn ca (\(MinuteFormatter.formatClockColon(std)))",
-                            systemImage: (!isCurrentTimeLive && minute == std) ? "checkmark" : "calendar.badge.clock"
-                        )
-                    }
-                }
-
-                if validQuickCurrent != nil || validQuickStandard != nil {
                     Divider()
                 }
 
@@ -866,7 +843,6 @@ struct DSEndTimeDropdown: View {
     var blockedIntervals: [DSBlockedTimeInterval] = []
     var allowActiveOption: Bool = true
     var quickCurrentMinute: Int? = nil
-    var quickStandardEndMinute: Int? = nil
     var onUserChanged: (() -> Void)? = nil
 
     @State private var showExactPicker = false
@@ -886,11 +862,6 @@ struct DSEndTimeDropdown: View {
     private var validQuickCurrent: Int? {
         guard let cur = quickCurrentMinute, cur > startMinute && cur <= effectiveUpperBound else { return nil }
         return cur
-    }
-
-    private var validQuickStandard: Int? {
-        guard let std = quickStandardEndMinute, std > startMinute && std <= effectiveUpperBound else { return nil }
-        return std
     }
 
     private var isActive: Bool { endMinute == nil }
@@ -914,7 +885,7 @@ struct DSEndTimeDropdown: View {
                         Label("Đang làm", systemImage: isActive ? "checkmark.circle.fill" : "circle.fill")
                     }
 
-                    if validQuickCurrent != nil || validQuickStandard != nil || !availableHours.isEmpty {
+                    if validQuickCurrent != nil || !availableHours.isEmpty {
                         Divider()
                     }
                 }
@@ -930,23 +901,9 @@ struct DSEndTimeDropdown: View {
                             systemImage: endMinute == cur ? "checkmark" : "clock.fill"
                         )
                     }
-                }
-
-                if let std = validQuickStandard {
-                    Button {
-                        DSHaptics.selection()
-                        endMinute = std
-                        onUserChanged?()
-                    } label: {
-                        Label(
-                            "Chuẩn ca (\(MinuteFormatter.formatClockColon(std)))",
-                            systemImage: endMinute == std ? "checkmark" : "calendar.badge.clock"
-                        )
+                    if !availableHours.isEmpty {
+                        Divider()
                     }
-                }
-
-                if (validQuickCurrent != nil || validQuickStandard != nil) && !availableHours.isEmpty {
-                    Divider()
                 }
 
                 ForEach(availableHours, id: \.self) { hour in
@@ -1225,89 +1182,6 @@ struct DSFloatingActionCluster: View {
             .buttonStyle(.plain)
             .accessibilityLabel(isMenuExpanded ? "Đóng menu hàng loạt" : "Thao tác hàng loạt")
         }
-    }
-}
-
-// MARK: - Shift Scope Selector (Ca sáng / Ca chiều / Ca tối / Cả ngày)
-
-enum AttendanceScope: Hashable, CaseIterable, Identifiable {
-    case shift(WorkShift)
-    case allDay
-
-    static var allCases: [AttendanceScope] {
-        [.shift(.morning), .shift(.afternoon), .shift(.evening), .allDay]
-    }
-
-    var id: String {
-        switch self {
-        case .shift(let s): return s.rawValue
-        case .allDay: return "all_day"
-        }
-    }
-
-    var shortLabel: String {
-        switch self {
-        case .shift(let s): return s.shortNameVietnamese
-        case .allDay: return "Cả ngày"
-        }
-    }
-
-    var fullLabel: String {
-        switch self {
-        case .shift(let s): return s.displayNameVietnamese
-        case .allDay: return "Cả ngày"
-        }
-    }
-
-    var shiftValue: WorkShift? {
-        if case .shift(let s) = self { return s }
-        return nil
-    }
-}
-
-struct DSShiftSelectorBar: View {
-    @Binding var selection: AttendanceScope
-    let activeCounts: [WorkShift: Int]
-
-    var body: some View {
-        HStack(spacing: 4) {
-            ForEach(AttendanceScope.allCases) { scope in
-                let isSelected = selection == scope
-                let activeDotCount = scope.shiftValue.flatMap { activeCounts[$0] } ?? 0
-                Button {
-                    DSHaptics.selection()
-                    selection = scope
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(scope.shortLabel)
-                            .font(.footnote.weight(.semibold))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                        if activeDotCount > 0 {
-                            Circle()
-                                .fill(isSelected ? Color.white : DSColor.success)
-                                .frame(width: 6, height: 6)
-                                .accessibilityHidden(true)
-                        }
-                    }
-                    .foregroundStyle(isSelected ? Color.white : DSColor.inkPrimary)
-                    .frame(maxWidth: .infinity)
-                    .frame(minHeight: 40)
-                    .background(
-                        isSelected ? DSColor.primary : Color.clear,
-                        in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    )
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(activeDotCount > 0 ? "\(scope.fullLabel), \(activeDotCount) đang làm" : scope.fullLabel)
-            }
-        }
-        .padding(4)
-        .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .strokeBorder(DSColor.border, lineWidth: 1)
-        )
     }
 }
 
