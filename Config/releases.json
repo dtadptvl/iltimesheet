@@ -109,6 +109,15 @@
       "gitCommit": "656d90277b6a875159c5e0427ee76a25ffd14ab6",
       "ipaSha256": "58367ecbd4f6ab685240a0431e8e41830c987df4095c45468fbcfcf87460c7fb",
       "notes": "Attendance entry simplification, pure SwiftUI time dropdowns, editable date & historical independence, overnight UI removal, and permanent automatic versioning"
+    },
+    {
+      "marketingVersion": "2.1.1",
+      "buildNumber": 13,
+      "releaseType": "patch",
+      "date": "2026-12-25",
+      "gitCommit": "250cea9f70fcd44d04622e1c41a35544b9958173",
+      "ipaSha256": "dde2533137f01827b43b6095a5afff048a45a1e27a6b94bb49e9068ed5a87c97",
+      "notes": "v2.1.1 Build 13: Vietnamese alphabetical worker sorting, natural ascending equipment sorting, full-day overlap-aware time dropdowns without external shortcuts, auto-classified Add Session, unified Hủy/Xong draft editing, and permanent fast-iteration policy (D023); Telegram message_id=95"
     }
   ]
 }
