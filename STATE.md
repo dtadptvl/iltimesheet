@@ -3,57 +3,52 @@
 Last updated: 2026-12-25 (Asia/Ho_Chi_Minh)
 
 ## 1. Current Implementation Status
-- **Phase**: M22 — IL Timesheet **v2.3.0 — Build 18**: Responsive Web Application & Worker Identification (`Năm sinh / CCCD`, `D028`) — **COMPLETED, VERIFIED, DEPLOYED LIVE AT `https://il.esma.eu.org`, PACKAGED LOCALLY WITH XCODE 26.3 & DELIVERED VIA TELEGRAM**.
-- **Completed & Verified in M22 (v2.3.0 — Build 18)**:
-  - **Unified Worker Identification (`Năm sinh / CCCD`)**:
-    - Kept `birthYear: Int?` unchanged and added optional `cccd: String?` (12-digit string preserving leading zeros) across Swift ([DomainModels.swift](Packages/ILTimesheetCore/Sources/ILTimesheetCore/Models/DomainModels.swift), [AttendanceService.swift](Packages/ILTimesheetCore/Sources/ILTimesheetCore/Engines/AttendanceService.swift), [VietnameseSearch.swift](Packages/ILTimesheetCore/Sources/ILTimesheetCore/Engines/VietnameseSearch.swift), [ExportImportEngine.swift](Packages/ILTimesheetCore/Sources/ILTimesheetCore/Engines/ExportImportEngine.swift)), iOS UI ([WorkersTabView.swift](App/ILTimesheet/Views/WorkersTabView.swift), [AttendanceSheets.swift](App/ILTimesheet/Views/AttendanceSheets.swift), [AttendanceTabView.swift](App/ILTimesheet/Views/AttendanceTabView.swift), [PayrollTabView.swift](App/ILTimesheet/Views/PayrollTabView.swift)), Backend ([db.mjs](backend/server/src/db.mjs), [sync.mjs](backend/server/src/sync.mjs), [export.mjs](backend/server/src/export.mjs)), and Web ([vietnamese.ts](web/src/core/vietnamese.ts), [WorkersView.tsx](web/src/views/WorkersView.tsx)).
-    - Single `Năm sinh / CCCD` input recognizes 4-digit birth year, 12-digit CCCD, or empty optional value, rejecting invalid input with concise Vietnamese messages.
-    - Enforced uniqueness via SQLite `idx_workers_unique_cccd` (`WHERE cccd IS NOT NULL`) + client/server validation; masked CCCD (`••••••••XXXX`) in all ordinary cards, tables, audit summaries, and routine CSV/XLSX exports, with authorized full reveal & edit inside Worker Detail/Edit and explicit opt-in full export (`includeFullCccd=1`).
-    - Backward-compatible sync: Build 18+ iOS (`Worker.encode(to:)`) and Web explicitly serialize `"cccd": null` when cleared; server preserves existing `cccd` when an older Build ≤17 client pushes a worker edit omitting the `cccd` key.
-  - **Online-Only Responsive Web Application (`web/` → Fastify `backend/server/public/` at `https://il.esma.eu.org`)**:
-    - React 19 + TypeScript + Vite 6 + Tailwind CSS 4 (`sourcemap: false` in production), served directly by Fastify on `minipc-il-timesheet` through existing Cloudflare Tunnel (zero extra DB/host/PWA).
-    - Responsive desktop layout (slim sidebar + compact tables) and smartphone layout (`390px+`, compact Build-16-style worker cards, 44px touch targets, bottom tab bar with safe-area padding, floating check-in/out actions, zero horizontal page overflow).
-    - Complete operational parity across `Chấm công` (Day-First, check-in/out, bulk check-in/out, direct `+` returning popup, local X/Checkmark detail & `Nhập nhanh` with Build 17 baseline revision guard, two-column time picker, occupied-camera transfer), `Nhân công` (Workers + Equipment + Sites), `Tiền lương` (Monday–Sunday weekly payroll, partial/full payments, void), and `Báo cáo` (date-range/Site/Worker filters, direct authenticated CSV & XLSX downloads).
-    - All web writes execute through `POST /api/web/sync/push` → `applyPushOperations(db, 'web-operator', ops)` into SQLite `change_log` so iOS and Web converge bidirectionally with identical payroll, rounding, equipment uniqueness, and custody rules.
-  - **Web Authentication & Security Hardening ([webAuth.mjs](backend/server/src/webAuth.mjs), [app.mjs](backend/server/src/app.mjs), [cli.mjs](backend/server/src/cli.mjs))**:
-    - Salted `scrypt` passcode hash stored exclusively in protected MiniPC secret file `/srv/minipc/il-timesheet/secrets/web_passcode.hash` (`chmod 600`, mounted `:ro` at `/app/secrets/web_passcode.hash`), rotatable without rebuilding via `printf '%s' '<new_passcode>' | node src/cli.mjs hash-passcode`. Never committed to Git or bundled into frontend assets.
-    - Opaque 256-bit CSPRNG server-side sessions (`web_sessions` storing SHA-256 hash only), `HttpOnly; Secure; SameSite=Strict` host-only cookie (`il_session`), 4h idle / 12h absolute timeout, session rotation on login, server-side revocation on logout.
-    - Synchronizer CSRF token (`X-CSRF-Token`, constant-time verified) + `Origin`/`Sec-Fetch-Site` checks on all state-changing `/api/web/*` endpoints.
-    - SQLite-backed sliding-window login brute-force protection enforcing both per-IP (5 failures / 15 min) and global across all IPs (15 failures / 15 min) limits + 200ms failure delay.
-    - Strict CSP, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, HSTS, and `Cache-Control: no-store, private` on API/HTML responses. Native iOS `/api/v1/*` bearer-token endpoints remain untouched and isolated from browser cookies.
+- **Phase**: M23 — IL Timesheet **v2.3.1 — Build 19**: Web/iOS Compatibility & Data Integrity (`D029`) — **COMPLETED, VERIFIED, DEPLOYED LIVE AT `https://il.esma.eu.org`, PACKAGED LOCALLY WITH XCODE 26.3 & DELIVERED VIA TELEGRAM**.
+- **Completed & Verified in M23 (v2.3.1 — Build 19)**:
+  - **P0 — Web/iOS `RecordSource` Wire Compatibility**:
+    - Replaced `'web_app'` with already-supported wire value `'server'` in [types.ts](web/src/core/types.ts) and [operations.ts](web/src/core/operations.ts) (`buildRecordSessionOps`, `buildQuickTextSaveOps`) so Build 18 closed-enum iOS clients decode all web-created and web-modified sessions without upgrading.
+    - Added `normalizeSessionSource(raw)` in [sync.mjs](backend/server/src/sync.mjs) normalizing unrecognized/legacy source strings (including `'web_app'`) to `'server'` on write (`upsertEntityRow`) and defensively during `pullSince`.
+    - Added forward-compatible `RecordSource.init(from:)` in [DomainModels.swift](Packages/ILTimesheetCore/Sources/ILTimesheetCore/Models/DomainModels.swift) falling back to `.server` for unknown future source values.
+    - Read-only production audit of `/app/data/il_timesheet.db` confirmed **0 incompatible records** (`attendance_sessions`: `ios_app: 55, server: 48`; `change_log`: `ios_app: 119, server: 119`; 0 `web_app` entries) — no production data repair was required.
+  - **P1 — Atomic Web Attendance Mutations**:
+    - Added single-transaction `atomic` mode (`AtomicRollbackError`) to `applyPushOperations` and per-worker atomic group runner `applyPushOperationGroups` in [sync.mjs](backend/server/src/sync.mjs).
+    - Updated `POST /api/web/sync/push` in [app.mjs](backend/server/src/app.mjs) to default `atomic: true`, accept optional `workerDayBaseline`, and process per-worker atomic `groups` (each worker's attendance + equipment changes either commit together or roll back cleanly with zero partial state, while unrelated sibling workers in bulk actions can still succeed independently). Preserved native iOS `POST /api/v1/sync/push` protocol untouched (`atomic: false`).
+    - Wired `workerDayBaseline` for web `Nhập nhanh` (`DayDetailModal`) and per-worker atomic `groups` for `BulkCheckInModal` & `BulkCheckoutModal` across [api.ts](web/src/core/api.ts), [App.tsx](web/src/App.tsx), [AttendanceView.tsx](web/src/views/AttendanceView.tsx), and [AttendanceModals.tsx](web/src/components/AttendanceModals.tsx).
+  - **P1 — Backend Attendance Invariants & Server-Side Quick-Text Baseline Guard**:
+    - Enforced authoritative server-side invariants inside the SQLite transaction in [sync.mjs](backend/server/src/sync.mjs): valid real calendar `workDate`, minute bounds (`0..1439` start, `1..1440` end), strict `end > start` ordering for completed sessions, non-future date/time guard preserving approved worker-friendly checkout rounding (including exact `HH:45 → (HH+1):00`) without retroactively rejecting unchanged historical fields, and same-worker same-day non-overlapping interval checks (`startA < endB && endA > startB`, active treated as `[start, 1440)` — preserving contiguous back-to-back sessions and cross-worker equipment reuse).
+    - Enforced server-side `workerDayBaseline` conflict check (`validateWorkerDayBaseline`) inside the same atomic transaction so concurrent edits from another device prevent stale web `Nhập nhanh` saves from silently overwriting newly synced sessions.
 
 ## 2. Repositories, Commits & Release Provenance
 - **Application & Backend Repo (`dtadptvl/iltimesheet`, `main`)**:
-  - Previous delivered release (`v2.2.2`, Build `17`): `e3f4d981a447ba30297ec80e6471ff8b405a0709` (provenance `2c0317bdf4622bf4bf346dd94daac460d62f1d18`)
-  - **Current delivered release (`v2.3.0`, Build `18`) implementation commit**: `b38d21f07b97f6c02ef63ed806ec3ede765fb2fb`
-- **Local Xcode 26.3 v2.3.0 (Build 18) Unsigned ARM64 IPA**:
+  - Previous delivered release (`v2.3.0`, Build `18`): `b38d21f07b97f6c02ef63ed806ec3ede765fb2fb` (provenance `a6dc65e2bbc83f7ad52dd7b00010cda676a6fdd8`)
+  - **Current delivered release (`v2.3.1`, Build `19`) implementation commit**: `aca1f6895de2d7f01d58c621f7706c9900599b00`
+- **Local Xcode 26.3 v2.3.1 (Build 19) Unsigned ARM64 IPA**:
   - Local path: `dist/ILTimesheet-unsigned.ipa`
-  - Toolchain: `Xcode 26.3 (17C529)`, `iphoneos26.2` SDK, persistent incremental `build/DerivedData` (`scripts/build_unsigned_ipa.sh --release minor`)
+  - Toolchain: `Xcode 26.3 (17C529)`, `iphoneos26.2` SDK, persistent incremental `build/DerivedData` (`scripts/build_unsigned_ipa.sh --release patch`)
   - App name: `IL Timesheet` | Bundle ID: `com.dtadptvl.iltimesheet`
-  - Version / Build: **`2.3.0`** / **`18`** (`MinimumOSVersion = 17.0`)
+  - Version / Build: **`2.3.1`** / **`19`** (`MinimumOSVersion = 17.0`)
   - Default API URL: `https://il.esma.eu.org`
   - Architecture: `Mach-O 64-bit executable arm64` (non-fat) | Signing: unsigned (`code object is not signed at all`)
-  - File size: `2,271,218 bytes` (`2.17 MiB`)
-  - SHA-256: `3b562a40e333b3e5752cb329a2925408563d0f0f4c1d251ce85c9b1b5ed895ae`
+  - File size: `2,271,297 bytes` (`2.17 MiB`)
+  - SHA-256: `fd6f2b17cfeb17534efa6fb03dae996b38b53690c2784e01840cc27e3b2a5a88`
 - **Telegram Delivery**:
-  - **v2.3.0 — Build 18 Unsigned IPA (`sendDocument`)**: **SUCCESS** (`ok: true`, `message_id: 100`, `file_name: ILTimesheet-unsigned.ipa`, `file_size: 2271218`).
+  - **v2.3.1 — Build 19 Unsigned IPA (`sendDocument`)**: **SUCCESS** (`ok: true`, `message_id: 101`, `file_name: ILTimesheet-unsigned.ipa`, `file_size: 2271297`).
 - **Production Deployment, Backups & Rollback (`minipc-il-timesheet`, `https://il.esma.eu.org`)**:
-  - Live URL: `https://il.esma.eu.org` (`{"ok":true,"db":"ok","service":"il-timesheet","version":"2.3.0","schemaVersion":3}`)
-  - SQLite health: `integrity_check = ok`, `foreign_key_check = []`, indexes `idx_workers_unique_cccd` & `idx_equipment_unique_canonical_code` active, baseline production records preserved verbatim (`workers: 23`, `equipment: 22`, `sessions: 103`, `payments: 0`, `activeDevices: 2`).
-  - Pre-deployment encrypted R2 backup: `hourly/il-timesheet-20261225T143445Z.tar.gz.enc` (`118,816` bytes, SHA-256 `19d06b8c2713fc5c1472d087945e6d328036f1a21f8ea0a1ecf7f05748908237`).
-  - Post-deployment encrypted R2 backup: `hourly/il-timesheet-20261225T143551Z.tar.gz.enc` (`119,712` bytes, SHA-256 `c720b8edd94dd51a98fce4453b2c7af92134f0410e7ac5cf8a1375f09052fd67`).
-  - Rollback path: previous `v2.2.2` backend source & `compose.prod.yaml` preserved at `/home/home/il-timesheet-rollback-v2.2.2/` alongside encrypted SQLite backups on MiniPC & Cloudflare R2.
+  - Live URL: `https://il.esma.eu.org` (`{"ok":true,"db":"ok","service":"il-timesheet","version":"2.3.1","schemaVersion":3}`)
+  - Production compatibility audit: `bad_sources = 0`, `attendance_sessions = { ios_app: 55, server: 48 }`, `change_log = { ios_app: 119, server: 119 }`.
+  - SQLite health: `integrity_check = ok`, `foreign_key_check = []`, baseline production records preserved verbatim (`workers: 23`, `equipment: 22`, `sessions: 103`, `payments: 0`, `activeDevices: 2`).
+  - Pre-deployment encrypted R2 backup: `hourly/il-timesheet-20261225T151648Z.tar.gz.enc` (`120,048` bytes, SHA-256 `6d399d3b86a9493c01061224333645dc7309837a98df462e5f7d3a21bc1e16e2`).
+  - Post-deployment encrypted R2 backup: `hourly/il-timesheet-20261225T151705Z.tar.gz.enc` (`120,048` bytes, SHA-256 `30e5c5e02516fdbe49ac85114bd0b8eea1e7beb0ae6fc5a1dcfd0d1776f30ec9`).
+  - Rollback path: previous `v2.3.0` backend source & `public/` preserved on MiniPC at `/home/home/il-timesheet-rollback-v2.3.0/` alongside encrypted SQLite backups on MiniPC & Cloudflare R2.
 - **Passcode Rotation Procedure (No Rebuild Required)**:
   - Run on MiniPC: `printf '%s' '<new_passcode>' | docker exec -i minipc-il-timesheet node src/cli.mjs hash-passcode > /srv/minipc/il-timesheet/secrets/web_passcode.hash && chmod 600 /srv/minipc/il-timesheet/secrets/web_passcode.hash` (takes effect immediately on next login).
 
 ## 3. Actual Verification Results
-- **Focused Swift Core Unit Tests** (`swift test --filter "workerIdentifierCCCDAndBirthYear|staleQuickTextSaveProtection|equipmentCanonicalUniquenessAndRestoration|offlineAndConcurrentDuplicateEquipmentConvergesCleanly"`): **4/4 PASS** (`0.078s`).
-- **Backend SQLite & Web Security Integration Tests** (`cd backend/server && npm test`): **10/10 PASS** (`1.08s`) — unauthenticated 401 rejection, per-IP + global brute-force 429 rate limiting, `HttpOnly; SameSite=Strict; Secure` cookie, CSRF & cross-origin 403 rejection, CCCD leading-zero storage & duplicate rejection, Build ≤17 backward-compatible CCCD preservation, bidirectional iOS ↔ Web check-in/checkout sync, CSV/XLSX downloads (masked default + explicit full opt-in), and logout revocation.
-- **Web TypeScript Core Parity Tests & Build** (`cd web && npm test && npm run build`): **4/4 PASS** (`0.246s`) + `tsc --noEmit && vite build` clean (`102 kB` gzip JS, `7.5 kB` gzip CSS, zero source maps).
-- **Responsive Browser Check** (isolated synthetic instance via `agent-browser` at `1280×800` desktop & `390×844` smartphone): unauthenticated login-only verified, zero horizontal overflow on both viewports, desktop table & mobile cards + bottom nav verified, masked CCCD (`••••••••2345`) displayed with zero raw CCCD leakage.
-- **Live Production HTTPS Verification (`https://il.esma.eu.org`, read-only)**: `GET /` HTTP 200 HTML with strict CSP/HSTS/X-Frame-Options/no-store headers, `GET /api/web/sync/pull` unauthenticated 401, `GET /api/v1/auth/me` unauthenticated 401, live login → authenticated pull 200 → CSRF logout 200 → post-logout pull 401.
+- **Actual Swift Synchronization Decoding Verification** (`swift test --package-path Packages/ILTimesheetCore --filter "build19SwiftDecodingOfBackendWebPayloads|workerIdentifierCCCDAndBirthYear|staleQuickTextSaveProtection"`): **3/3 PASS** (`0.175s`). `build19SwiftDecodingOfBackendWebPayloads` executes real Node `db.mjs` + `sync.mjs`, asserts zero `"web_app"` and `"source":"server"` in raw wire JSON (proving strict Build 18 closed-enum compatibility), decodes both full snapshot and incremental `SyncPullResponse` payloads via `SelfHostedJSONCodec.makeDecoder()`, and verifies Build 19 forward-compatible `RecordSource` fallback on `"web_app"`.
+- **Backend SQLite, Transaction Rollback & Invariant Integration Tests** (`cd backend/server && npm test`): **11/11 PASS** (`1.14s`) — covers `'web_app' → 'server'` normalization, idempotent retry, forced-failure checkout rollback (zero partial session, equipment assignment, or `change_log` seq changes), per-worker atomic bulk group rollback alongside independent sibling worker success, concurrent overlapping same-worker session rejection, contiguous `11:30–17:00` rounded-checkout acceptance at `16:45` VN time, arbitrary future `17:05` & future-date rejection, cross-worker equipment overlap acceptance, and server-side `workerDayBaseline` stale quick-text rejection.
+- **Web TypeScript Core Tests & Production Build** (`cd web && npm test && npm run build`): **4/4 PASS** (`0.227s`) + `tsc --noEmit && vite build` clean (`index-CpA0OpH3.js` `102.51 kB` gzip, `index-BFxBkMnt.css` `7.53 kB` gzip, `sourcemap: false`).
+- **Live Production HTTPS Verification (`https://il.esma.eu.org`, read-only)**: `/health/ready` → `200` (`version: "2.3.1"`), `GET /` → `200`, unauthenticated `/api/web/sync/pull` → `401`, unauthenticated `/api/v1/auth/me` → `401`.
 - **Intentionally Skipped (D023)**: XCUITest, Simulator recordings/screenshots, comprehensive UI automation suites, and GitHub Actions waits.
 
 ## 4. Remaining Owner-Only Physical-Device Checks
-- Sign and install **IL Timesheet v2.3.0 (Build 18)** (`ILTimesheet-unsigned.ipa`) over the existing paired installation on **iPhone 16 Pro Max (iOS 27.0)** without reinstalling or re-pairing, confirming paired credentials and production data remain intact and Settings displays `v2.3.0 (Build 18)`.
-- Open **`https://il.esma.eu.org`** on desktop browser and smartphone Safari/Chrome, sign in with the configured passcode, verify daily attendance/workers/payroll/reports/exports, and optionally rotate the 6-digit passcode when convenient.
+- Sign and install **IL Timesheet v2.3.1 (Build 19)** (`ILTimesheet-unsigned.ipa`) over the existing paired installation on **iPhone 16 Pro Max (iOS 27.0)** without reinstalling or re-pairing, confirming paired credentials and production data remain intact, Settings displays `v2.3.1 (Build 19)`, and attendance created/edited on `https://il.esma.eu.org` synchronizes cleanly to iOS (and vice versa).

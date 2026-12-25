@@ -163,6 +163,15 @@
       "gitCommit": "b38d21f07b97f6c02ef63ed806ec3ede765fb2fb",
       "ipaSha256": "3b562a40e333b3e5752cb329a2925408563d0f0f4c1d251ce85c9b1b5ed895ae",
       "notes": "Responsive web application at https://il.esma.eu.org, scrypt passcode auth + HttpOnly/SameSite=Strict/Secure sessions + CSRF + per-IP/global rate limits, unified Năm sinh / CCCD with masking & Build <=17 backward-compatible sync; Telegram message_id 100"
+    },
+    {
+      "marketingVersion": "2.3.1",
+      "buildNumber": 19,
+      "releaseType": "patch",
+      "date": "2026-12-25",
+      "gitCommit": "aca1f6895de2d7f01d58c621f7706c9900599b00",
+      "ipaSha256": "fd6f2b17cfeb17534efa6fb03dae996b38b53690c2784e01840cc27e3b2a5a88",
+      "notes": "P0 Web/iOS RecordSource wire compatibility ('server' emission/normalization + resilient Swift decoder), P1 atomic /api/web/sync/push transactions & per-worker atomic bulk groups, P1 backend attendance invariant enforcement & server-side quick-text baseline guard; live deployed to https://il.esma.eu.org; Telegram message_id 101"
     }
   ]
 }
