@@ -1330,6 +1330,87 @@ struct SyncAndConflictTests {
         #expect(serverSB?.equipmentId == eq04.id)
     }
 
+    @Test("v2.3.1 Build 19: Actual Swift SyncPullResponse decoding of real backend payloads (full snapshot + incremental) for Build 18 & Build 19")
+    func build19SwiftDecodingOfBackendWebPayloads() throws {
+        // Run the real Node backend (`db.mjs` + `sync.mjs`) in an isolated temp SQLite DB to generate
+        // authentic full-snapshot and incremental SyncPullResponse JSON bytes containing web-created attendance.
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // ILTimesheetCoreTests
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // ILTimesheetCore
+            .deletingLastPathComponent() // Packages
+            .deletingLastPathComponent() // repo root
+        let serverDir = repoRoot.appendingPathComponent("backend/server")
+
+        let script = """
+        import crypto from 'node:crypto';
+        import { openDatabase } from './src/db.mjs';
+        import { applyPushOperations, pullSince } from './src/sync.mjs';
+        const db = openDatabase(':memory:');
+        const now = new Date('2026-12-25T05:00:00.000Z');
+        const t0 = '2026-12-25T00:30:00.000Z';
+        const w1 = crypto.randomUUID().toUpperCase();
+        const eq1 = crypto.randomUUID().toUpperCase();
+        const s1 = crypto.randomUUID().toUpperCase();
+        const a1 = crypto.randomUUID().toUpperCase();
+        const seed = applyPushOperations(db, 'web-operator', [
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'worker', entityId: w1, baseRevision: 0, payload: { worker: { id: w1, fullName: 'Bùi Văn An', birthYear: null, cccd: '001092012345', notes: '', isActive: true, createdAt: t0, updatedAt: t0, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipment', entityId: eq1, baseRevision: 0, payload: { equipment: { id: eq1, code: 'IL04', normalizedCode: 'IL04', notes: '', isActive: true, createdAt: t0, updatedAt: t0, revision: 1 } } }
+        ], { atomic: true, now });
+        const webPush = applyPushOperations(db, 'web-operator', [
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: s1, baseRevision: 0, payload: { session: { id: s1, workerId: w1, workDate: '2026-12-25', startMinute: 450, endMinute: 690, state: 'completed', equipmentId: eq1, siteId: null, notes: 'Chấm trên web', source: 'web_app', createdAt: t0, updatedAt: t0, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: a1, baseRevision: 0, payload: { equipmentAssignment: { id: a1, equipmentId: eq1, workerId: w1, workDate: '2026-12-25', sessionId: s1, assignedAt: t0, returnedAt: t0, siteId: null, notes: '', updatedAt: t0, revision: 1 } } }
+        ], { atomic: true, now });
+        if (webPush.rolledBack) throw new Error('webPush unexpectedly rolled back');
+        const fullSnapshot = pullSince(db, 0);
+        const incremental = pullSince(db, seed.latestSeq);
+        console.log(JSON.stringify({ fullSnapshot, incremental }));
+        """
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        proc.arguments = ["node", "--input-type=module", "-e", script]
+        proc.currentDirectoryURL = serverDir
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = errPipe
+        try proc.run()
+        proc.waitUntilExit()
+
+        let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
+        let errStr = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        #expect(proc.terminationStatus == 0, "Node backend fixture failed: \(errStr)")
+
+        struct BackendFixtureEnvelope: Decodable {
+            let fullSnapshot: SyncPullResponse
+            let incremental: SyncPullResponse
+        }
+
+        // 1. Strict Build 18 wire compatibility check: raw backend JSON MUST NOT contain unsupported "web_app"!
+        let rawJSON = String(data: outData, encoding: .utf8) ?? ""
+        #expect(!rawJSON.contains("\"web_app\""))
+        #expect(rawJSON.contains("\"source\":\"server\""))
+
+        // 2. Actual Swift SyncPullResponse decoding of BOTH full snapshot & incremental changes
+        let decoder = SelfHostedJSONCodec.makeDecoder()
+        let envelope = try decoder.decode(BackendFixtureEnvelope.self, from: outData)
+        let fullSessions = try #require(envelope.fullSnapshot.snapshot?.sessions)
+        #expect(fullSessions.count == 1)
+        #expect(fullSessions[0].source == .server)
+        #expect(fullSessions[0].durationMinutes == 240)
+        #expect(envelope.fullSnapshot.snapshot?.workers.first?.cccd == "001092012345")
+
+        let incSession = try #require(envelope.incremental.changes.first(where: { $0.entity == .session })?.payload.session)
+        #expect(incSession.source == .server)
+        #expect(incSession.id == fullSessions[0].id)
+
+        // 3. Build 19 forward-compatible RecordSource decoder safely decodes legacy "web_app" -> .server
+        let unknownSourceJSON = Data("\"web_app\"".utf8)
+        let decodedFallback = try JSONDecoder().decode(RecordSource.self, from: unknownSourceJSON)
+        #expect(decodedFallback == .server)
+    }
+
     private func makeVNDate(_ y: Int, _ m: Int, _ d: Int, _ h: Int, _ min: Int, _ sec: Int = 0) -> Date {
         var c = DateComponents()
         c.year = y; c.month = m; c.day = d; c.hour = h; c.minute = min; c.second = sec

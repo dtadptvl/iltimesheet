@@ -16,7 +16,7 @@ import {
   parseWorkerIdentifier,
   workerDisplayName
 } from './vietnamese.ts';
-import { buildQuickTextSaveOps, DomainValidationError } from './operations.ts';
+import { buildQuickTextSaveOps, buildRecordSessionOps, DomainValidationError } from './operations.ts';
 import type { AppDataset, Worker } from './types.ts';
 
 test('Web TypeScript payroll matches shared backend/iOS payroll_fixtures.json', () => {
@@ -128,4 +128,16 @@ test('Quick-text parser & Build 17 stale revision guard protect against silent o
       }),
     (err: unknown) => err instanceof DomainValidationError && err.code === 'stale_quick_text'
   );
+
+  // Verify web-created attendance uses iOS-compatible wire source 'server' (never 'web_app')
+  const recOps = buildRecordSessionOps(ds, {
+    workerId: 'W2',
+    workDate: '2026-12-24',
+    startMinute: 450,
+    endMinute: 690,
+    equipmentId: 'EQ1',
+    siteId: 'SITE1'
+  });
+  const sessPayload = recOps.find((o) => o.entity === 'session')?.payload as { session?: { source?: string } } | undefined;
+  assert.equal(sessPayload?.session?.source, 'server');
 });

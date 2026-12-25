@@ -9,7 +9,7 @@ import {
   Users,
   Wallet
 } from 'lucide-react';
-import type { AppDataset, SyncPushOperation } from './core/types';
+import type { AppDataset, SyncOperationGroup, SyncPushOperation, WorkerDayBaseline } from './core/types';
 import {
   ApiError,
   applyPullToDataset,
@@ -113,17 +113,45 @@ export const App: React.FC = () => {
   }, [authenticated, refreshData]);
 
   const handleCommit = useCallback(
-    async (ops: SyncPushOperation[], toastMessage?: string): Promise<boolean> => {
-      if (ops.length === 0) return true;
+    async (
+      ops: SyncPushOperation[],
+      toastMessage?: string,
+      options?: { workerDayBaseline?: WorkerDayBaseline; groups?: SyncOperationGroup[] }
+    ): Promise<boolean> => {
+      if (!options?.groups && ops.length === 0) return true;
+      if (options?.groups && options.groups.length === 0) return true;
       setBannerError(null);
       try {
-        const resp = await pushWebOperations(csrfToken, ops);
-        const conflicts = resp.results.filter((r) => r.status === 'conflict');
+        const resp = await pushWebOperations(csrfToken, ops, {
+          atomic: true,
+          workerDayBaseline: options?.workerDayBaseline,
+          groups: options?.groups
+        });
         // Always pull authoritative state after every push so iOS/Web stay converged
         await refreshData(false);
-        if (conflicts.length > 0) {
+
+        if (resp.groupResults) {
+          const okCount = resp.groupResults.filter((g) => g.ok).length;
+          const failedGroups = resp.groupResults.filter((g) => !g.ok);
+          if (failedGroups.length > 0) {
+            const detail = failedGroups
+              .map((g) => `${g.label ? `${g.label}: ` : ''}${g.reason || 'Xung đột dữ liệu'}`)
+              .join(' | ');
+            setBannerError(
+              okCount > 0
+                ? `Đã lưu ${okCount}/${resp.groupResults.length} người. Lỗi: ${detail}`
+                : detail
+            );
+            return false;
+          }
+          if (toastMessage) showToast(toastMessage);
+          return true;
+        }
+
+        const conflicts = resp.results.filter((r) => r.status === 'conflict');
+        if (conflicts.length > 0 || resp.rolledBack) {
           const reasons = conflicts.map((c) => c.reason || 'Dữ liệu đã thay đổi trên thiết bị khác.').join(' ');
-          setBannerError(reasons);
+          setBannerError(reasons || 'Thao tác đã được hoàn tác do xung đột dữ liệu.');
           return false;
         }
         if (toastMessage) showToast(toastMessage);
@@ -196,7 +224,7 @@ export const App: React.FC = () => {
           </div>
           <div className="min-w-0">
             <p className="text-sm font-bold leading-tight truncate">IL Timesheet</p>
-            <p className="text-[11px] text-slate-500">v2.3.0 Web</p>
+            <p className="text-[11px] text-slate-500">v2.3.1 Web</p>
           </div>
         </div>
 

@@ -13,7 +13,14 @@ import {
   UserPlus,
   X
 } from 'lucide-react';
-import type { AppDataset, AttendanceSession, SyncPushOperation, Worker } from '../core/types';
+import type {
+  AppDataset,
+  AttendanceSession,
+  SyncOperationGroup,
+  SyncPushOperation,
+  Worker,
+  WorkerDayBaseline
+} from '../core/types';
 import {
   compareEquipment,
   compareSites,
@@ -55,7 +62,11 @@ import {
 import { Modal } from './Modal';
 import { TimePickerControl } from './TimePickerControl';
 
-type CommitFn = (ops: SyncPushOperation[], toastMessage?: string) => Promise<boolean>;
+type CommitFn = (
+  ops: SyncPushOperation[],
+  toastMessage?: string,
+  options?: { workerDayBaseline?: WorkerDayBaseline; groups?: SyncOperationGroup[] }
+) => Promise<boolean>;
 
 // ============================================================
 // 1. Single Check-In / Attendance Entry Modal ("Vào ca")
@@ -945,8 +956,20 @@ export const DayDetailModal: React.FC<{
         return;
       }
       setSaving(true);
-      const ok = await onCommit(ops, 'Đã lưu chấm công');
-      if (ok) setShowQuick(false);
+      const ok = await onCommit(ops, 'Đã lưu chấm công', {
+        workerDayBaseline: {
+          workerId: worker.id,
+          workDate,
+          expectedRevisions: quickBaselineRevs
+        }
+      });
+      if (ok) {
+        setShowQuick(false);
+      } else {
+        setQuickError(
+          'Dữ liệu chấm công trên máy chủ vừa thay đổi hoặc xảy ra xung đột. Nội dung bạn đang nhập vẫn được giữ lại — vui lòng tải lại giờ mới nhất trước khi lưu.'
+        );
+      }
     } catch (e) {
       setQuickError(e instanceof Error ? e.message : 'Không thể lưu nhập nhanh.');
     } finally {
@@ -1395,7 +1418,7 @@ export const BulkCheckInModal: React.FC<{
       setError('Vui lòng chọn ít nhất một nhân công.');
       return;
     }
-    const allOps: SyncPushOperation[] = [];
+    const groups: SyncOperationGroup[] = [];
     const usedEq = new Set<string>();
     try {
       for (const wid of selectedIds) {
@@ -1413,10 +1436,11 @@ export const BulkCheckInModal: React.FC<{
           equipmentId: eqId,
           siteId: siteId || null
         });
-        allOps.push(...ops);
+        const w = dataset.workers.find((x) => x.id === wid);
+        groups.push({ workerId: wid, label: w?.fullName || wid, operations: ops });
       }
       setSaving(true);
-      const ok = await onCommit(allOps, `Đã ghi nhận cho ${selectedIds.length} nhân công`);
+      const ok = await onCommit([], `Đã ghi nhận cho ${selectedIds.length} nhân công`, { groups });
       if (ok) onClose();
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Không thể lưu hàng loạt.');
@@ -1581,13 +1605,17 @@ export const BulkCheckoutModal: React.FC<{
       setError('Chọn ít nhất một nhân công để kết thúc phiên.');
       return;
     }
-    const ops: SyncPushOperation[] = [];
+    const groups: SyncOperationGroup[] = [];
     try {
       for (const item of chosen) {
-        ops.push(...buildCheckoutSessionOps(dataset, item.session, endMinute));
+        groups.push({
+          workerId: item.worker.id,
+          label: item.worker.fullName,
+          operations: buildCheckoutSessionOps(dataset, item.session, endMinute)
+        });
       }
       setSaving(true);
-      const ok = await onCommit(ops, `Đã trả máy & ra cho ${chosen.length} nhân công`);
+      const ok = await onCommit([], `Đã trả máy & ra cho ${chosen.length} nhân công`, { groups });
       if (ok) onClose();
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Không thể ra hàng loạt.');

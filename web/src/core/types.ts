@@ -1,5 +1,5 @@
 export type SessionState = 'active' | 'completed' | 'incomplete';
-export type RecordSource = 'ios_app' | 'web_app' | 'xlsx_import' | 'server_reconcile';
+export type RecordSource = 'ios_app' | 'server' | 'xlsx_import' | 'google_sheets';
 
 export interface Worker {
   id: string;
@@ -143,8 +143,32 @@ export interface SyncPushOperationResult {
   serverPayload?: Record<string, unknown> | null;
 }
 
+export interface WorkerDayBaseline {
+  workerId: string;
+  workDate: string;
+  expectedRevisions: Record<string, number>;
+}
+
+export interface SyncOperationGroup {
+  workerId?: string;
+  label?: string;
+  operations: SyncPushOperation[];
+  workerDayBaseline?: WorkerDayBaseline;
+}
+
+export interface SyncGroupResult {
+  workerId?: string | null;
+  label?: string | null;
+  ok: boolean;
+  rolledBack: boolean;
+  reason?: string | null;
+  results: SyncPushOperationResult[];
+}
+
 export interface SyncPushResponse {
   results: SyncPushOperationResult[];
+  rolledBack?: boolean;
+  groupResults?: SyncGroupResult[];
   latestSeq: number;
   serverTime: string;
 }

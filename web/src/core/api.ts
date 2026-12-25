@@ -5,10 +5,12 @@ import type {
   EquipmentAssignment,
   PaymentRecord,
   PayrollRule,
+  SyncOperationGroup,
   SyncPullResponse,
   SyncPushOperation,
   SyncPushResponse,
   Worker,
+  WorkerDayBaseline,
   WorkSite
 } from './types';
 import { DEFAULT_PAYROLL_RULE } from './payroll.ts';
@@ -93,7 +95,18 @@ export async function pullWebDataset(sinceSeq = 0): Promise<SyncPullResponse> {
   return data as unknown as SyncPullResponse;
 }
 
-export async function pushWebOperations(csrfToken: string, operations: SyncPushOperation[]): Promise<SyncPushResponse> {
+export async function pushWebOperations(
+  csrfToken: string,
+  operations: SyncPushOperation[],
+  options?: { atomic?: boolean; workerDayBaseline?: WorkerDayBaseline; groups?: SyncOperationGroup[] }
+): Promise<SyncPushResponse> {
+  const payload = options?.groups
+    ? { groups: options.groups }
+    : {
+        operations,
+        atomic: options?.atomic !== false,
+        ...(options?.workerDayBaseline ? { workerDayBaseline: options.workerDayBaseline } : {})
+      };
   const resp = await fetch('/api/web/sync/push', {
     method: 'POST',
     credentials: 'same-origin',
@@ -101,7 +114,7 @@ export async function pushWebOperations(csrfToken: string, operations: SyncPushO
       'Content-Type': 'application/json',
       'X-CSRF-Token': csrfToken
     },
-    body: JSON.stringify({ operations })
+    body: JSON.stringify(payload)
   });
   const data = await parseJsonSafe(resp);
   if (!resp.ok) {

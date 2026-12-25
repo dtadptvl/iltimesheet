@@ -1,5 +1,63 @@
 import { getLatestSeq, normalizeEquipmentCode, normalizeWorkerCCCD, isValidWorkerCCCD } from './db.mjs';
 
+const SUPPORTED_RECORD_SOURCES = new Set(['ios_app', 'server', 'xlsx_import', 'google_sheets']);
+
+export function normalizeSessionSource(raw) {
+  const s = typeof raw === 'string' ? raw.trim() : '';
+  return SUPPORTED_RECORD_SOURCES.has(s) ? s : 'server';
+}
+
+function isValidISODate(iso) {
+  if (typeof iso !== 'string') return false;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso.trim());
+  if (!m) return false;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  if (mo < 1 || mo > 12 || d < 1 || d > 31) return false;
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() + 1 === mo && dt.getUTCDate() === d;
+}
+
+function getVietnamNowParts(now = new Date()) {
+  const todayISO = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(now);
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Ho_Chi_Minh',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false
+  }).formatToParts(now);
+  const h = Number(parts.find((p) => p.type === 'hour')?.value ?? '0') % 24;
+  const min = Number(parts.find((p) => p.type === 'minute')?.value ?? '0');
+  return { todayISO, minuteOfDay: h * 60 + min };
+}
+
+/**
+ * Worker-friendly end-time rounding matching iOS & Web:
+ * rounds upward to the next 15-minute boundary, with exact HH:45 rounding to (HH+1):00.
+ */
+export function suggestedRoundedEndMinute(minuteOfDay) {
+  const clamped = Math.max(0, Math.min(1439, Math.floor(minuteOfDay)));
+  const rem = clamped % 15;
+  let rounded = rem === 0 ? clamped : clamped + (15 - rem);
+  if (rem === 0 && clamped % 60 === 45) {
+    rounded = clamped + 15;
+  }
+  return Math.min(1440, rounded);
+}
+
+function formatClockColon(minute) {
+  const m = Math.max(0, Math.min(1440, Math.round(minute)));
+  return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+}
+
+class AtomicRollbackError extends Error {
+  constructor(results) {
+    super('ATOMIC_ROLLBACK');
+    this.results = results;
+  }
+}
+
 const ENTITY_CONFIG = Object.freeze({
   worker: { table: 'workers', payloadField: 'worker' },
   equipment: { table: 'equipment', payloadField: 'equipment' },
@@ -144,7 +202,9 @@ function upsertEntityRow(db, entity, record, serverRevision) {
       );
       break;
 
-    case 'session':
+    case 'session': {
+      const canonicalSession = { ...updated, source: normalizeSessionSource(updated.source) };
+      const sessionJson = JSON.stringify(canonicalSession);
       db.prepare(`
         INSERT INTO attendance_sessions (id, worker_id, work_date, state, equipment_id, site_id, revision, deleted_at, updated_at, payload_json)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -159,18 +219,19 @@ function upsertEntityRow(db, entity, record, serverRevision) {
           updated_at = excluded.updated_at,
           payload_json = excluded.payload_json
       `).run(
-        updated.id,
-        updated.workerId,
-        updated.workDate,
-        updated.state,
-        updated.equipmentId ?? null,
-        updated.siteId ?? null,
+        canonicalSession.id,
+        canonicalSession.workerId,
+        canonicalSession.workDate,
+        canonicalSession.state,
+        canonicalSession.equipmentId ?? null,
+        canonicalSession.siteId ?? null,
         serverRevision,
-        updated.deletedAt ?? null,
-        updated.updatedAt ?? nowIso,
-        payloadJson
+        canonicalSession.deletedAt ?? null,
+        canonicalSession.updatedAt ?? nowIso,
+        sessionJson
       );
-      break;
+      return canonicalSession;
+    }
 
     case 'equipmentAssignment':
       db.prepare(`
@@ -237,10 +298,16 @@ function upsertEntityRow(db, entity, record, serverRevision) {
  *   Never returns the other record's revision as the rejected record's `serverRevision`!
  * - `rejected_local_creation`: local creation failed validation/constraint without an authoritative server counterpart.
  */
-export function applyPushOperations(db, deviceId, operations) {
-  const results = [];
+export function applyPushOperations(
+  db,
+  deviceId,
+  operations,
+  { atomic = false, workerDayBaseline = null, now = new Date() } = {}
+) {
+  const vnNow = getVietnamNowParts(now);
+  const maxAuthorizedEndToday = suggestedRoundedEndMinute(vnNow.minuteOfDay);
 
-  const applyOneTx = db.transaction((op) => {
+  function executeOneOperation(op) {
     const { operationId, entity, entityId, baseRevision, payload } = op;
     if (!operationId || !entity || !ENTITY_CONFIG[entity] || !entityId) {
       throw new Error(`Invalid sync operation payload for ${entity || 'unknown'}`);
@@ -416,6 +483,123 @@ export function applyPushOperations(db, deviceId, operations) {
           reason: `Mã máy ${canonicalCode} đã tồn tại trên máy chủ`,
           serverPayload: wrapPayload('equipment', JSON.parse(existingByCode.payload_json))
         };
+      }
+    }
+
+    if (entity === 'session') {
+      effectiveRecord = { ...record, source: normalizeSessionSource(record.source) };
+      const existingPayload = existing ? JSON.parse(existing.payload_json) : null;
+
+      if (!record.deletedAt) {
+        const rejectSession = (reason) => ({
+          operationId,
+          entity,
+          entityId,
+          status: 'conflict',
+          conflictKind: existing ? 'same_record_revision' : 'rejected_local_creation',
+          conflictingEntityId: existing ? entityId : null,
+          serverRevision: currentRev,
+          conflictingServerRevision: existing ? currentRev : null,
+          seq: null,
+          reason,
+          serverPayload: existingPayload ? wrapPayload('session', existingPayload) : null
+        });
+
+        const workDate = typeof record.workDate === 'string' ? record.workDate.trim() : '';
+        if (!isValidISODate(workDate)) {
+          return rejectSession('Ngày chấm công không hợp lệ');
+        }
+
+        const startMin = record.startMinute === null || record.startMinute === undefined ? null : Number(record.startMinute);
+        const endMin = record.endMinute === null || record.endMinute === undefined ? null : Number(record.endMinute);
+
+        if (startMin !== null && (!Number.isInteger(startMin) || startMin < 0 || startMin > 1439)) {
+          return rejectSession('Giờ vào không hợp lệ');
+        }
+        if (endMin !== null && (!Number.isInteger(endMin) || endMin < 1 || endMin > 1440)) {
+          return rejectSession('Giờ ra không hợp lệ');
+        }
+
+        if (record.state === 'completed') {
+          if (startMin === null || endMin === null || endMin <= startMin) {
+            return rejectSession('Phiên hoàn tất phải có giờ ra lớn hơn giờ vào');
+          }
+        } else if (record.state === 'active') {
+          if (startMin === null || endMin !== null) {
+            return rejectSession('Phiên đang làm phải có giờ vào và chưa có giờ ra');
+          }
+        } else if (record.state === 'incomplete') {
+          if (startMin !== null && endMin !== null && endMin <= startMin) {
+            return rejectSession('Khoảng giờ chấm công không hợp lệ');
+          }
+        } else {
+          return rejectSession('Trạng thái phiên chấm công không hợp lệ');
+        }
+
+        // Enforce no arbitrary future attendance while preserving worker-friendly rounding
+        // and never retroactively rejecting unchanged historical fields.
+        const timingChanged =
+          !existingPayload ||
+          existingPayload.workDate !== workDate ||
+          existingPayload.startMinute !== startMin ||
+          existingPayload.endMinute !== endMin ||
+          existingPayload.state !== record.state;
+
+        if (timingChanged && (record.state === 'active' || record.state === 'completed')) {
+          if (workDate > vnNow.todayISO) {
+            return rejectSession('Không thể chấm công cho ngày trong tương lai');
+          }
+          if (workDate === vnNow.todayISO) {
+            const startChanged = !existingPayload || existingPayload.workDate !== workDate || existingPayload.startMinute !== startMin;
+            if (startChanged && startMin !== null && startMin > vnNow.minuteOfDay + 1) {
+              return rejectSession(`Giờ vào không được lớn hơn giờ hiện tại (${formatClockColon(vnNow.minuteOfDay)})`);
+            }
+            const endChanged =
+              !existingPayload ||
+              existingPayload.workDate !== workDate ||
+              existingPayload.endMinute !== endMin ||
+              existingPayload.state !== 'completed';
+            if (record.state === 'completed' && endChanged && endMin !== null && endMin > maxAuthorizedEndToday) {
+              return rejectSession(`Giờ ra vượt quá mức làm tròn cho phép hiện tại (${formatClockColon(maxAuthorizedEndToday)})`);
+            }
+          }
+        }
+
+        // Enforce no overlapping attendance intervals for the SAME worker on the same date.
+        // Adjacent/contiguous intervals (e.g. 07:30-11:30 & 11:30-13:00) remain valid;
+        // different workers using the same equipment on overlapping payable times remain valid.
+        if (startMin !== null && (record.state === 'completed' || record.state === 'active')) {
+          const newEnd = record.state === 'active' ? 1440 : endMin;
+          const sameWorkerDayRows = db.prepare(`
+            SELECT id, revision, state, payload_json
+            FROM attendance_sessions
+            WHERE worker_id = ? AND work_date = ? AND deleted_at IS NULL AND id != ?
+          `).all(record.workerId, workDate, entityId);
+
+          for (const otherRow of sameWorkerDayRows) {
+            const other = JSON.parse(otherRow.payload_json);
+            if (other.startMinute === null || other.startMinute === undefined) continue;
+            if (other.state !== 'completed' && other.state !== 'active') continue;
+            const otherStart = Number(other.startMinute);
+            const otherEnd = other.state === 'active' ? 1440 : Number(other.endMinute);
+            if (!Number.isFinite(otherEnd) || otherEnd <= otherStart) continue;
+            if (startMin < otherEnd && newEnd > otherStart) {
+              return {
+                operationId,
+                entity,
+                entityId,
+                status: 'conflict',
+                conflictKind: 'business_rule_cross_record',
+                conflictingEntityId: otherRow.id,
+                serverRevision: currentRev,
+                conflictingServerRevision: Number(otherRow.revision),
+                seq: null,
+                reason: `Phiên làm việc bị trùng giờ với phiên ${formatClockColon(otherStart)}–${other.state === 'active' ? 'Đang làm' : formatClockColon(otherEnd)} trên máy chủ`,
+                serverPayload: wrapPayload('session', other)
+              };
+            }
+          }
+        }
       }
     }
 
@@ -700,7 +884,110 @@ export function applyPushOperations(db, deviceId, operations) {
       reason: null,
       serverPayload: null
     };
-  });
+  }
+
+  function validateWorkerDayBaseline(baseline) {
+    if (!baseline || !baseline.workerId || !baseline.workDate || !baseline.expectedRevisions) {
+      return null;
+    }
+    const liveRows = db.prepare(`
+      SELECT id, revision
+      FROM attendance_sessions
+      WHERE worker_id = ? AND work_date = ? AND deleted_at IS NULL
+    `).all(baseline.workerId, baseline.workDate);
+
+    const liveMap = Object.create(null);
+    for (const r of liveRows) liveMap[r.id] = Number(r.revision);
+
+    const expected = baseline.expectedRevisions;
+    const expectedKeys = Object.keys(expected).sort();
+    const liveKeys = Object.keys(liveMap).sort();
+    const matches =
+      expectedKeys.length === liveKeys.length &&
+      expectedKeys.every((k, i) => k === liveKeys[i] && Number(expected[k]) === liveMap[k]);
+
+    if (!matches) {
+      return {
+        operationId: operations[0]?.operationId || null,
+        entity: 'session',
+        entityId: operations[0]?.entityId || baseline.workerId,
+        status: 'conflict',
+        conflictKind: 'stale_quick_text_baseline',
+        conflictingEntityId: null,
+        serverRevision: 0,
+        conflictingServerRevision: null,
+        seq: null,
+        reason: 'Dữ liệu chấm công ngày này trên máy chủ đã thay đổi sau khi mở Nhập nhanh. Nội dung bạn đang nhập vẫn được giữ lại — vui lòng tải lại giờ mới nhất trước khi lưu.',
+        serverPayload: null
+      };
+    }
+    return null;
+  }
+
+  if (atomic) {
+    const applyBatchAtomicTx = db.transaction(() => {
+      const baselineConflict = validateWorkerDayBaseline(workerDayBaseline);
+      if (baselineConflict) {
+        throw new AtomicRollbackError([baselineConflict]);
+      }
+
+      const batchResults = [];
+      for (const op of operations) {
+        let res;
+        try {
+          res = executeOneOperation(op);
+        } catch (err) {
+          const code = err?.code || '';
+          if (code.startsWith('SQLITE_CONSTRAINT')) {
+            const existing = op?.entity && ENTITY_CONFIG[op.entity] ? getExistingRow(db, op.entity, op.entityId) : null;
+            res = {
+              operationId: op.operationId,
+              entity: op.entity,
+              entityId: op.entityId,
+              status: 'conflict',
+              conflictKind: existing ? 'same_record_revision' : 'rejected_local_creation',
+              conflictingEntityId: existing ? op.entityId : null,
+              serverRevision: existing ? Number(existing.revision) : 0,
+              conflictingServerRevision: existing ? Number(existing.revision) : null,
+              seq: null,
+              reason: `Ràng buộc dữ liệu máy chủ (${code})`,
+              serverPayload: existing ? wrapPayload(op.entity, JSON.parse(existing.payload_json)) : null
+            };
+          } else {
+            throw err;
+          }
+        }
+        batchResults.push(res);
+        if (res.status === 'conflict') {
+          throw new AtomicRollbackError(batchResults);
+        }
+      }
+      return batchResults;
+    });
+
+    try {
+      const committedResults = applyBatchAtomicTx();
+      return {
+        results: committedResults,
+        rolledBack: false,
+        latestSeq: getLatestSeq(db),
+        serverTime: new Date().toISOString()
+      };
+    } catch (err) {
+      if (err instanceof AtomicRollbackError) {
+        return {
+          results: err.results,
+          rolledBack: true,
+          latestSeq: getLatestSeq(db),
+          serverTime: new Date().toISOString()
+        };
+      }
+      throw err;
+    }
+  }
+
+  const results = [];
+  const applyOneTx = db.transaction((op) => executeOneOperation(op));
 
   for (const op of operations) {
     try {
@@ -730,6 +1017,42 @@ export function applyPushOperations(db, deviceId, operations) {
 
   return {
     results,
+    rolledBack: false,
+    latestSeq: getLatestSeq(db),
+    serverTime: new Date().toISOString()
+  };
+}
+
+/**
+ * Executes multiple independent logical groups (e.g. per-worker bulk actions),
+ * where each group commits or rolls back atomically in its own SQLite transaction.
+ */
+export function applyPushOperationGroups(db, deviceId, groups, { now = new Date() } = {}) {
+  const allResults = [];
+  const groupResults = [];
+
+  for (const grp of groups) {
+    const ops = Array.isArray(grp?.operations) ? grp.operations : [];
+    const res = applyPushOperations(db, deviceId, ops, {
+      atomic: true,
+      workerDayBaseline: grp?.workerDayBaseline || null,
+      now
+    });
+    const conflicts = res.results.filter((r) => r.status === 'conflict');
+    allResults.push(...res.results);
+    groupResults.push({
+      workerId: grp?.workerId ?? null,
+      label: grp?.label ?? null,
+      ok: !res.rolledBack && conflicts.length === 0,
+      rolledBack: res.rolledBack,
+      reason: conflicts.map((c) => c.reason).filter(Boolean).join('; ') || null,
+      results: res.results
+    });
+  }
+
+  return {
+    results: allResults,
+    groupResults,
     latestSeq: getLatestSeq(db),
     serverTime: new Date().toISOString()
   };
@@ -752,6 +1075,7 @@ export function pullSince(db, sinceSeq, { includeShiftSchedules = true, backfill
   if (parsedSince === 0) {
     const readTable = (table) =>
       db.prepare(`SELECT payload_json FROM ${table}`).all().map((row) => JSON.parse(row.payload_json));
+    const sessions = readTable('attendance_sessions').map((s) => ({ ...s, source: normalizeSessionSource(s.source) }));
 
     return {
       fullSnapshot: true,
@@ -760,7 +1084,7 @@ export function pullSince(db, sinceSeq, { includeShiftSchedules = true, backfill
         equipment: readTable('equipment'),
         equipmentAssignments: readTable('equipment_assignments'),
         sites: readTable('work_sites'),
-        sessions: readTable('attendance_sessions'),
+        sessions,
         payments: readTable('payments'),
         payrollRules: readTable('payroll_rules'),
         shiftSchedules: readTable('shift_schedules')
@@ -785,13 +1109,19 @@ export function pullSince(db, sinceSeq, { includeShiftSchedules = true, backfill
         ORDER BY seq ASC
       `).all(parsedSince);
 
-  const changes = rows.map((row) => ({
-    seq: Number(row.seq),
-    entity: row.entity,
-    entityId: row.entity_id,
-    revision: Number(row.revision),
-    payload: JSON.parse(row.payload_json)
-  }));
+  const changes = rows.map((row) => {
+    const parsedPayload = JSON.parse(row.payload_json);
+    if (row.entity === 'session' && parsedPayload?.session) {
+      parsedPayload.session.source = normalizeSessionSource(parsedPayload.session.source);
+    }
+    return {
+      seq: Number(row.seq),
+      entity: row.entity,
+      entityId: row.entity_id,
+      revision: Number(row.revision),
+      payload: parsedPayload
+    };
+  });
 
   const response = {
     fullSnapshot: false,

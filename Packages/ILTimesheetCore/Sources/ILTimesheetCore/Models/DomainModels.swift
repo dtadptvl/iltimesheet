@@ -6,6 +6,12 @@ public enum RecordSource: String, Codable, Sendable, Equatable {
     case xlsxImport = "xlsx_import"
     /// Retained only for decoding legacy snapshots/audit events prior to self-hosted migration.
     case googleSheets = "google_sheets"
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let raw = try container.decode(String.self)
+        self = RecordSource(rawValue: raw) ?? .server
+    }
 }
 
 /// Primary operational work shift in IL Timesheet V2.

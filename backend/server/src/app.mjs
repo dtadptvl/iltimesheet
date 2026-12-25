@@ -8,7 +8,7 @@ import {
   revokeDeviceToken,
   PairingRateLimiter
 } from './auth.mjs';
-import { applyPushOperations, pullSince } from './sync.mjs';
+import { applyPushOperations, applyPushOperationGroups, pullSince } from './sync.mjs';
 import {
   verifyWebPasscode,
   checkWebLoginRateLimit,
@@ -100,6 +100,7 @@ export function buildApp({
   webSessionIdleMs = 4 * 60 * 60 * 1000,
   webSessionMaxAgeMs = 12 * 60 * 60 * 1000,
   forceSecureCookie = undefined,
+  nowProvider = () => new Date(),
   staticDir = process.env.WEB_DIST_DIR || path.resolve(import.meta.dirname, '../public')
 } = {}) {
   const db = openDatabase(dbPath);
@@ -189,7 +190,7 @@ export function buildApp({
   app.get('/health/live', async () => ({
     ok: true,
     service: 'il-timesheet',
-    version: '2.3.0'
+    version: '2.3.1'
   }));
 
   app.get('/health/ready', async (_request, reply) => {
@@ -202,7 +203,7 @@ export function buildApp({
         ok: true,
         db: 'ok',
         service: 'il-timesheet',
-        version: '2.3.0',
+        version: '2.3.1',
         schemaVersion: SCHEMA_VERSION
       };
     } catch {
@@ -280,7 +281,7 @@ export function buildApp({
       });
     }
 
-    return applyPushOperations(db, device.deviceId, operations);
+    return applyPushOperations(db, device.deviceId, operations, { atomic: false, now: nowProvider() });
   });
 
   app.get('/api/v1/sync/pull', async (request, reply) => {
@@ -419,6 +420,19 @@ export function buildApp({
     if (!session) return;
 
     const body = request.body || {};
+    const now = nowProvider();
+
+    if (Array.isArray(body.groups)) {
+      const totalOps = body.groups.reduce((acc, g) => acc + (Array.isArray(g?.operations) ? g.operations.length : 0), 0);
+      if (totalOps > 500) {
+        return reply.code(400).send({
+          error: 'batch_too_large',
+          message: 'Mỗi lần lưu tối đa 500 thao tác.'
+        });
+      }
+      return applyPushOperationGroups(db, 'web-operator', body.groups, { now });
+    }
+
     const operations = Array.isArray(body.operations) ? body.operations : null;
     if (!operations) {
       return reply.code(400).send({
@@ -433,7 +447,11 @@ export function buildApp({
       });
     }
 
-    return applyPushOperations(db, 'web-operator', operations);
+    return applyPushOperations(db, 'web-operator', operations, {
+      atomic: body.atomic !== false,
+      workerDayBaseline: body.workerDayBaseline || null,
+      now
+    });
   });
 
   function parseExportQuery(query) {

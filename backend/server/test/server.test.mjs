@@ -49,9 +49,9 @@ test('Auth pairing, single-use code, unauthorized 401, revocation, and health ch
     assert.equal(ready.statusCode, 200);
     assert.equal(ready.json().db, 'ok');
 
-    // No web admin UI
-    const rootRes = await app.inject({ method: 'GET', url: '/' });
-    assert.equal(rootRes.statusCode, 404);
+    // Unknown API routes return 404
+    const unknownApiRes = await app.inject({ method: 'GET', url: '/api/v1/does-not-exist' });
+    assert.equal(unknownApiRes.statusCode, 404);
 
     // Unauthorized rejection without token
     const unauth = await app.inject({ method: 'GET', url: '/api/v1/sync/pull?since=0' });
@@ -1439,6 +1439,273 @@ test('Build 18: Web auth, cookies, CSRF, per-IP + global rate limit, CCCD backwa
     assert.equal(logoutRes.statusCode, 200);
     const afterLogout = await app.inject({ method: 'GET', url: '/api/web/sync/pull?since=0', headers: { cookie: cookiePair } });
     assert.equal(afterLogout.statusCode, 401);
+  } finally {
+    await app.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Build 19: RecordSource wire compatibility, atomic web rollback, bulk per-worker atomicity, backend attendance invariants & server quick-text baseline', async () => {
+  const dir = makeTempDir();
+  const fixedNow = new Date('2026-12-25T09:45:00.000Z'); // 16:45 Asia/Ho_Chi_Minh (exact HH:45 -> max rounded end = 17:00 = 1020)
+  const webPasscodeHash = hashWebPasscode('135790');
+  const app = buildApp({
+    dbPath: path.join(dir, 'build19.db'),
+    webPasscodeHash,
+    webPasscodeHashFile: '',
+    webLoginFailureDelayMs: 0,
+    forceSecureCookie: false,
+    nowProvider: () => fixedNow
+  });
+
+  try {
+    const loginRes = await app.inject({
+      method: 'POST',
+      url: '/api/web/auth/login',
+      payload: { passcode: '135790' }
+    });
+    assert.equal(loginRes.statusCode, 200);
+    const cookiePair = String(loginRes.headers['set-cookie']).split(';')[0];
+    const { csrfToken } = loginRes.json();
+    const webHeaders = { cookie: cookiePair, 'x-csrf-token': csrfToken };
+
+    const t0 = '2026-12-25T00:30:00.000Z';
+    const wA = crypto.randomUUID().toUpperCase();
+    const wB = crypto.randomUUID().toUpperCase();
+    const eq1 = crypto.randomUUID().toUpperCase();
+    const eq2 = crypto.randomUUID().toUpperCase();
+
+    // Seed workers & equipment atomically
+    const seedRes = (await app.inject({
+      method: 'POST',
+      url: '/api/web/sync/push',
+      headers: webHeaders,
+      payload: {
+        operations: [
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'worker', entityId: wA, baseRevision: 0, payload: { worker: { id: wA, fullName: 'Bùi Văn An', birthYear: 1988, cccd: null, notes: '', isActive: true, createdAt: t0, updatedAt: t0, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'worker', entityId: wB, baseRevision: 0, payload: { worker: { id: wB, fullName: 'Trần Thị Bình', birthYear: 1990, cccd: null, notes: '', isActive: true, createdAt: t0, updatedAt: t0, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipment', entityId: eq1, baseRevision: 0, payload: { equipment: { id: eq1, code: 'IL04', normalizedCode: 'IL04', notes: '', isActive: true, createdAt: t0, updatedAt: t0, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipment', entityId: eq2, baseRevision: 0, payload: { equipment: { id: eq2, code: 'IL09', normalizedCode: 'IL09', notes: '', isActive: true, createdAt: t0, updatedAt: t0, revision: 1 } } }
+        ]
+      }
+    })).json();
+    assert.equal(seedRes.rolledBack, false);
+    assert.ok(seedRes.results.every((r) => r.status === 'applied'));
+    const seqBeforeWebSession = seedRes.latestSeq;
+
+    // 1. P0: Web check-in (even if a stale client sends source: 'web_app') MUST normalize to 'server' in DB, snapshot & change_log!
+    const sA1 = crypto.randomUUID().toUpperCase();
+    const aA1 = crypto.randomUUID().toUpperCase();
+    const opSA1 = crypto.randomUUID().toUpperCase();
+    const opAA1 = crypto.randomUUID().toUpperCase();
+    const checkinRes = (await app.inject({
+      method: 'POST',
+      url: '/api/web/sync/push',
+      headers: webHeaders,
+      payload: {
+        operations: [
+          { operationId: opSA1, entity: 'session', entityId: sA1, baseRevision: 0, payload: { session: { id: sA1, workerId: wA, workDate: '2026-12-25', startMinute: 450, endMinute: null, state: 'active', equipmentId: eq1, siteId: null, notes: '', source: 'web_app', createdAt: t0, updatedAt: t0, revision: 1 } } },
+          { operationId: opAA1, entity: 'equipmentAssignment', entityId: aA1, baseRevision: 0, payload: { equipmentAssignment: { id: aA1, equipmentId: eq1, workerId: wA, workDate: '2026-12-25', sessionId: sA1, assignedAt: t0, returnedAt: null, siteId: null, notes: '', updatedAt: t0, revision: 1 } } }
+        ]
+      }
+    })).json();
+    assert.equal(checkinRes.rolledBack, false);
+    assert.ok(checkinRes.results.every((r) => r.status === 'applied'));
+
+    // Idempotent retry of the committed atomic group returns duplicate cleanly
+    const retryRes = (await app.inject({
+      method: 'POST',
+      url: '/api/web/sync/push',
+      headers: webHeaders,
+      payload: {
+        operations: [
+          { operationId: opSA1, entity: 'session', entityId: sA1, baseRevision: 0, payload: { session: { id: sA1, workerId: wA, workDate: '2026-12-25', startMinute: 450, endMinute: null, state: 'active', equipmentId: eq1, siteId: null, notes: '', source: 'web_app', createdAt: t0, updatedAt: t0, revision: 1 } } },
+          { operationId: opAA1, entity: 'equipmentAssignment', entityId: aA1, baseRevision: 0, payload: { equipmentAssignment: { id: aA1, equipmentId: eq1, workerId: wA, workDate: '2026-12-25', sessionId: sA1, assignedAt: t0, returnedAt: null, siteId: null, notes: '', updatedAt: t0, revision: 1 } } }
+        ]
+      }
+    })).json();
+    assert.equal(retryRes.rolledBack, false);
+    assert.ok(retryRes.results.every((r) => r.status === 'duplicate'));
+
+    const fullSnap = pullSince(app.db, 0);
+    const incChanges = pullSince(app.db, seqBeforeWebSession);
+    assert.equal(fullSnap.snapshot.sessions[0].source, 'server');
+    assert.equal(incChanges.changes.find((c) => c.entity === 'session').payload.session.source, 'server');
+    assert.ok(!JSON.stringify(fullSnap).includes('web_app'));
+    assert.ok(!JSON.stringify(incChanges).includes('web_app'));
+
+    // 2. P1: Atomic rollback on partial failure — checkout session succeeds, assignment fails due to stale baseRevision=99 -> ENTIRE checkout rolls back!
+    const seqBeforeRollback = retryRes.latestSeq;
+    const tOut = '2026-12-25T04:30:00.000Z';
+    const partialCheckout = (await app.inject({
+      method: 'POST',
+      url: '/api/web/sync/push',
+      headers: webHeaders,
+      payload: {
+        operations: [
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: sA1, baseRevision: 1, payload: { session: { id: sA1, workerId: wA, workDate: '2026-12-25', startMinute: 450, endMinute: 690, state: 'completed', equipmentId: eq1, siteId: null, notes: '', source: 'server', createdAt: t0, updatedAt: tOut, revision: 2 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: aA1, baseRevision: 99, payload: { equipmentAssignment: { id: aA1, equipmentId: eq1, workerId: wA, workDate: '2026-12-25', sessionId: sA1, assignedAt: t0, returnedAt: tOut, siteId: null, notes: '', updatedAt: tOut, revision: 100 } } }
+        ]
+      }
+    })).json();
+    assert.equal(partialCheckout.rolledBack, true);
+    assert.equal(partialCheckout.latestSeq, seqBeforeRollback);
+    const sA1AfterRollback = app.db.prepare('SELECT state, revision FROM attendance_sessions WHERE id = ?').get(sA1);
+    const aA1AfterRollback = app.db.prepare('SELECT returned_at, revision FROM equipment_assignments WHERE id = ?').get(aA1);
+    assert.equal(sA1AfterRollback.state, 'active');
+    assert.equal(sA1AfterRollback.revision, 1);
+    assert.equal(aA1AfterRollback.returned_at, null);
+    assert.equal(aA1AfterRollback.revision, 1);
+
+    // 3. P1: Approved rounded checkout (at 16:45 VN, endMinute=1020 = 17:00) succeeds atomically; arbitrary future (17:05 = 1025) rejected!
+    const futureCheckout = (await app.inject({
+      method: 'POST',
+      url: '/api/web/sync/push',
+      headers: webHeaders,
+      payload: {
+        operations: [
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: sA1, baseRevision: 1, payload: { session: { id: sA1, workerId: wA, workDate: '2026-12-25', startMinute: 450, endMinute: 1025, state: 'completed', equipmentId: eq1, siteId: null, notes: '', source: 'server', createdAt: t0, updatedAt: tOut, revision: 2 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: aA1, baseRevision: 1, payload: { equipmentAssignment: { id: aA1, equipmentId: eq1, workerId: wA, workDate: '2026-12-25', sessionId: sA1, assignedAt: t0, returnedAt: tOut, siteId: null, notes: '', updatedAt: tOut, revision: 2 } } }
+        ]
+      }
+    })).json();
+    assert.equal(futureCheckout.rolledBack, true);
+    assert.equal(futureCheckout.results[0].status, 'conflict');
+
+    // Valid checkout at 11:30 (690) frees IL04 immediately
+    const validCheckout = (await app.inject({
+      method: 'POST',
+      url: '/api/web/sync/push',
+      headers: webHeaders,
+      payload: {
+        operations: [
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: sA1, baseRevision: 1, payload: { session: { id: sA1, workerId: wA, workDate: '2026-12-25', startMinute: 450, endMinute: 690, state: 'completed', equipmentId: eq1, siteId: null, notes: '', source: 'server', createdAt: t0, updatedAt: tOut, revision: 2 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: aA1, baseRevision: 1, payload: { equipmentAssignment: { id: aA1, equipmentId: eq1, workerId: wA, workDate: '2026-12-25', sessionId: sA1, assignedAt: t0, returnedAt: tOut, siteId: null, notes: '', updatedAt: tOut, revision: 2 } } }
+        ]
+      }
+    })).json();
+    assert.equal(validCheckout.rolledBack, false);
+    assert.ok(validCheckout.results.every((r) => r.status === 'applied'));
+
+    // 4. P1: Backend attendance invariants:
+    // 4a. Concurrent overlapping completed session for SAME worker (10:00–12:00 overlaps 07:30–11:30) MUST be rejected!
+    const sOverlap = crypto.randomUUID().toUpperCase();
+    const overlapRes = (await app.inject({
+      method: 'POST',
+      url: '/api/web/sync/push',
+      headers: webHeaders,
+      payload: {
+        operations: [
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: sOverlap, baseRevision: 0, payload: { session: { id: sOverlap, workerId: wA, workDate: '2026-12-25', startMinute: 600, endMinute: 720, state: 'completed', equipmentId: eq2, siteId: null, notes: '', source: 'server', createdAt: tOut, updatedAt: tOut, revision: 1 } } }
+        ]
+      }
+    })).json();
+    assert.equal(overlapRes.rolledBack, true);
+    assert.equal(overlapRes.results[0].conflictKind, 'business_rule_cross_record');
+
+    // 4b. Adjacent/contiguous session for SAME worker (11:30–17:00 = 690..1020, rounded HH:45->17:00 at 16:45 VN!) MUST be ACCEPTED!
+    const sAdj = crypto.randomUUID().toUpperCase();
+    const aAdj = crypto.randomUUID().toUpperCase();
+    const adjRes = (await app.inject({
+      method: 'POST',
+      url: '/api/web/sync/push',
+      headers: webHeaders,
+      payload: {
+        operations: [
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: sAdj, baseRevision: 0, payload: { session: { id: sAdj, workerId: wA, workDate: '2026-12-25', startMinute: 690, endMinute: 1020, state: 'completed', equipmentId: eq2, siteId: null, notes: '', source: 'server', createdAt: tOut, updatedAt: tOut, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: aAdj, baseRevision: 0, payload: { equipmentAssignment: { id: aAdj, equipmentId: eq2, workerId: wA, workDate: '2026-12-25', sessionId: sAdj, assignedAt: tOut, returnedAt: tOut, siteId: null, notes: '', updatedAt: tOut, revision: 1 } } }
+        ]
+      }
+    })).json();
+    assert.equal(adjRes.rolledBack, false);
+    assert.ok(adjRes.results.every((r) => r.status === 'applied'));
+
+    // 4c. Different worker (wB) using same equipment IL04 on overlapping payable time (11:25–15:00) MUST be ACCEPTED!
+    const sBOverlapEq = crypto.randomUUID().toUpperCase();
+    const aBOverlapEq = crypto.randomUUID().toUpperCase();
+    const eqReuseRes = (await app.inject({
+      method: 'POST',
+      url: '/api/web/sync/push',
+      headers: webHeaders,
+      payload: {
+        operations: [
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: sBOverlapEq, baseRevision: 0, payload: { session: { id: sBOverlapEq, workerId: wB, workDate: '2026-12-25', startMinute: 685, endMinute: 900, state: 'completed', equipmentId: eq1, siteId: null, notes: '', source: 'server', createdAt: tOut, updatedAt: tOut, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: aBOverlapEq, baseRevision: 0, payload: { equipmentAssignment: { id: aBOverlapEq, equipmentId: eq1, workerId: wB, workDate: '2026-12-25', sessionId: sBOverlapEq, assignedAt: tOut, returnedAt: tOut, siteId: null, notes: '', updatedAt: tOut, revision: 1 } } }
+        ]
+      }
+    })).json();
+    assert.equal(eqReuseRes.rolledBack, false);
+
+    // 4d. Future date (2026-12-26) & invalid date (2026-02-30) MUST be rejected!
+    const futureDateRes = (await app.inject({
+      method: 'POST',
+      url: '/api/web/sync/push',
+      headers: webHeaders,
+      payload: {
+        operations: [
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: crypto.randomUUID().toUpperCase(), baseRevision: 0, payload: { session: { id: crypto.randomUUID().toUpperCase(), workerId: wB, workDate: '2026-12-26', startMinute: 450, endMinute: 690, state: 'completed', equipmentId: eq1, siteId: null, notes: '', source: 'server', createdAt: tOut, updatedAt: tOut, revision: 1 } } }
+        ]
+      }
+    })).json();
+    assert.equal(futureDateRes.rolledBack, true);
+
+    // 5. P1: Bulk per-worker atomic groups: Worker A group fails (forced bad assignment FK), Worker B group succeeds -> zero partial state for Worker A!
+    const sFailA = crypto.randomUUID().toUpperCase();
+    const sOkB = crypto.randomUUID().toUpperCase();
+    const aOkB = crypto.randomUUID().toUpperCase();
+    const bulkRes = (await app.inject({
+      method: 'POST',
+      url: '/api/web/sync/push',
+      headers: webHeaders,
+      payload: {
+        groups: [
+          {
+            workerId: wA,
+            label: 'Bùi Văn An',
+            operations: [
+              { operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: sFailA, baseRevision: 0, payload: { session: { id: sFailA, workerId: wA, workDate: '2026-12-24', startMinute: 450, endMinute: 690, state: 'completed', equipmentId: eq1, siteId: null, notes: '', source: 'server', createdAt: t0, updatedAt: t0, revision: 1 } } },
+              { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: crypto.randomUUID().toUpperCase(), baseRevision: 0, payload: { equipmentAssignment: { id: crypto.randomUUID().toUpperCase(), equipmentId: eq2, workerId: wA, workDate: '2026-12-24', sessionId: sFailA, assignedAt: t0, returnedAt: t0, siteId: null, notes: '', updatedAt: t0, revision: 1 } } } // mismatched equipmentId -> fails!
+            ]
+          },
+          {
+            workerId: wB,
+            label: 'Trần Thị Bình',
+            operations: [
+              { operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: sOkB, baseRevision: 0, payload: { session: { id: sOkB, workerId: wB, workDate: '2026-12-24', startMinute: 450, endMinute: 690, state: 'completed', equipmentId: eq1, siteId: null, notes: '', source: 'server', createdAt: t0, updatedAt: t0, revision: 1 } } },
+              { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: aOkB, baseRevision: 0, payload: { equipmentAssignment: { id: aOkB, equipmentId: eq1, workerId: wB, workDate: '2026-12-24', sessionId: sOkB, assignedAt: t0, returnedAt: t0, siteId: null, notes: '', updatedAt: t0, revision: 1 } } }
+            ]
+          }
+        ]
+      }
+    })).json();
+    assert.equal(bulkRes.groupResults.length, 2);
+    assert.equal(bulkRes.groupResults[0].ok, false);
+    assert.equal(bulkRes.groupResults[0].rolledBack, true);
+    assert.equal(bulkRes.groupResults[1].ok, true);
+    assert.equal(app.db.prepare('SELECT COUNT(*) AS c FROM attendance_sessions WHERE id = ?').get(sFailA).c, 0);
+    assert.equal(app.db.prepare('SELECT COUNT(*) AS c FROM attendance_sessions WHERE id = ?').get(sOkB).c, 1);
+
+    // 6. P1: Server-side workerDayBaseline rejects stale web quick-text edit without overwriting newer session!
+    const staleQuickRes = (await app.inject({
+      method: 'POST',
+      url: '/api/web/sync/push',
+      headers: webHeaders,
+      payload: {
+        workerDayBaseline: {
+          workerId: wA,
+          workDate: '2026-12-25',
+          expectedRevisions: { [sA1]: 2 } // missing sAdj added concurrently!
+        },
+        operations: [
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: sA1, baseRevision: 2, payload: { session: { id: sA1, workerId: wA, workDate: '2026-12-25', startMinute: 450, endMinute: 660, state: 'completed', equipmentId: eq1, siteId: null, notes: '', source: 'server', createdAt: t0, updatedAt: tOut, revision: 3 } } }
+        ]
+      }
+    })).json();
+    assert.equal(staleQuickRes.rolledBack, true);
+    assert.equal(staleQuickRes.results[0].conflictKind, 'stale_quick_text_baseline');
+    // Verify sA1 stayed at revision 2 (endMinute 690) and sAdj stayed untouched!
+    assert.equal(JSON.parse(app.db.prepare('SELECT payload_json FROM attendance_sessions WHERE id = ?').get(sA1).payload_json).endMinute, 690);
+    assert.equal(app.db.prepare('SELECT COUNT(*) AS c FROM attendance_sessions WHERE worker_id = ? AND work_date = ? AND deleted_at IS NULL').get(wA, '2026-12-25').c, 2);
   } finally {
     await app.close();
     fs.rmSync(dir, { recursive: true, force: true });
