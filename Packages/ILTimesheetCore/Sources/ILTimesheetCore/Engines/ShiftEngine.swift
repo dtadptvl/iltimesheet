@@ -53,7 +53,7 @@ public enum WorkerShiftStatus: String, Sendable, Equatable {
         case .notStarted: return "Chưa vào ca"
         case .active: return "Đang làm"
         case .completed: return "Đã ra ca"
-        case .incomplete: return "Thiếu giờ"
+        case .incomplete: return "Chưa chốt giờ"
         }
     }
 }
@@ -87,26 +87,28 @@ public struct WorkerShiftSummary: Sendable, Equatable {
     public let netAdjustmentMinutes: Int?
     public let hasMissingEquipment: Bool
 
-    /// Concise Vietnamese adjustment description (e.g. "Muộn 10 phút", "Sớm 15 phút", "−30 phút").
+    /// Concise Vietnamese adjustment description using unified compact duration notation
+    /// (e.g. "Sớm 0.5h", "Muộn 15p", "Về sớm 1.5h", "Về muộn 2h10p").
     public var adjustmentHighlightsVietnamese: [String] {
         guard participated else { return [] }
         var tags: [String] = []
         if let arr = arrivalDeltaMinutes {
-            if arr < 0 { tags.append("Muộn \(-arr) phút") }
-            else if arr > 0 { tags.append("Sớm \(arr) phút") }
+            if arr < 0 { tags.append("Muộn \(MinuteFormatter.formatDurationShortVietnamese(-arr))") }
+            else if arr > 0 { tags.append("Sớm \(MinuteFormatter.formatDurationShortVietnamese(arr))") }
         }
         if let dep = departureDeltaMinutes {
-            if dep < 0 { tags.append("Về sớm \(-dep) phút") }
-            else if dep > 0 { tags.append("Thêm \(dep) phút") }
+            if dep < 0 { tags.append("Về sớm \(MinuteFormatter.formatDurationShortVietnamese(-dep))") }
+            else if dep > 0 { tags.append("Về muộn \(MinuteFormatter.formatDurationShortVietnamese(dep))") }
         }
         if internalBreakMinutes > 0 {
-            tags.append("Nghỉ giữa ca \(internalBreakMinutes)p")
+            tags.append("Nghỉ giữa ca \(MinuteFormatter.formatDurationShortVietnamese(internalBreakMinutes))")
         }
         return tags
     }
 
+    /// Returns signed net adjustment ONLY when nonzero (`nil` when exact 4h / on-time).
     public var formattedNetAdjustmentVietnamese: String? {
-        guard let net = netAdjustmentMinutes else { return nil }
+        guard let net = netAdjustmentMinutes, net != 0 else { return nil }
         return ShiftEngine.formatSignedMinutes(net)
     }
 }
@@ -547,14 +549,49 @@ public enum ShiftEngine {
     }
 
     public static func formatSignedMinutes(_ delta: Int) -> String {
-        if delta == 0 { return "Đúng giờ" }
-        let absMin = abs(delta)
+        if delta == 0 { return "0h" }
         let sign = delta > 0 ? "+" : "−"
-        if absMin >= 60 {
-            let h = absMin / 60
-            let m = absMin % 60
-            return m == 0 ? "\(sign)\(h)h" : "\(sign)\(h)h\(String(format: "%02d", m))"
+        return "\(sign)\(MinuteFormatter.formatDurationShortVietnamese(abs(delta)))"
+    }
+
+    /// Returns `true` when an `.active` session belongs to a prior operational date and is NO LONGER
+    /// within a legitimate overnight evening-shift window (so it must not block today's check-in).
+    /// Genuine overnight evening shifts (e.g., started yesterday at 20:30, now 00:20 or 01:00 today)
+    /// return `false` so continuous overnight custody and checkout remain fully protected.
+    public static func isStalePreviousDayActive(
+        _ session: AttendanceSession,
+        schedules: [ShiftScheduleConfig] = [],
+        now: Date = Date()
+    ) -> Bool {
+        guard !session.isDeleted && session.state == .active else { return false }
+        let today = WorkDate(date: now)
+        let opDate = session.effectiveShiftDate
+        guard opDate < today else { return false }
+
+        let dayDiff = opDate.days(until: today)
+        if dayDiff == 1 && resolvedShift(for: session, schedules: schedules) == .evening {
+            let win = window(for: .evening, on: opDate, schedules: schedules)
+            let nowRelMin = 1440 + MinuteFormatter.minuteOfDay(from: now)
+            let overnightLimit = max(win.endMinute + 180, 1440 + 5 * 60)
+            if nowRelMin <= overnightLimit {
+                return false
+            }
         }
-        return "\(sign)\(absMin) phút"
+        return true
+    }
+
+    /// Returns all active sessions from prior operational dates that are now stale/unresolved.
+    public static func staleActiveSessions(
+        in db: DatabaseSnapshot,
+        now: Date = Date()
+    ) -> [AttendanceSession] {
+        db.sessions
+            .filter { isStalePreviousDayActive($0, schedules: db.shiftSchedules, now: now) }
+            .sorted { lhs, rhs in
+                if lhs.effectiveShiftDate != rhs.effectiveShiftDate {
+                    return lhs.effectiveShiftDate > rhs.effectiveShiftDate
+                }
+                return (lhs.startMinute ?? 0) < (rhs.startMinute ?? 0)
+            }
     }
 }

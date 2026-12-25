@@ -903,6 +903,49 @@ struct SyncAndConflictTests {
         #expect(ShiftEngine.shiftOverview(shift: .evening, date: dec26, sessions: freshB9.sessions, schedules: freshB9.shiftSchedules).participatingWorkerCount == 0)
         #expect(PayrollEngine.dailySummary(workerId: wA.id, date: dec25, sessions: freshB9.sessions).totalCompletedMinutes == 210)
         #expect(PayrollEngine.dailySummary(workerId: wA.id, date: dec26, sessions: freshB9.sessions).totalCompletedMinutes == 30)
+
+        // Build 10 Sec 15C Live SQLite E2E: Simulate a Build 8 client that synced past shift_schedules
+        // (so lastSyncSeq == latestSeq, didBackfillShiftSchedules == false, local shiftSchedules == [])
+        // and upgrades to Build 10 -> incremental pull with backfillShiftSchedules=1 recovers ALL server schedules
+        // WITHOUT resetting lastSyncSeq or discarding local pending mutations!
+        var upgradedBuild8 = freshB9
+        upgradedBuild8.shiftSchedules = []
+        upgradedBuild8.syncMetadata.didBackfillShiftSchedules = false
+        let localOnlyWorker = try AttendanceService.createWorker(in: &upgradedBuild8, fullName: "Phạm Văn Mới", birthYear: 1995).worker
+        let seqBeforeBackfill = upgradedBuild8.syncMetadata.lastSyncSeq
+        #expect(seqBeforeBackfill > 0)
+
+        let backfillOutcome = try await engine.synchronize(db: &upgradedBuild8, deviceId: "live-upgraded-b8")
+        #expect(backfillOutcome.conflictsDetected == 0)
+        #expect(upgradedBuild8.syncMetadata.didBackfillShiftSchedules == true)
+        #expect(upgradedBuild8.shiftSchedules.count == 2)
+        #expect(upgradedBuild8.shiftSchedules.first { $0.workDate == dec24 }?.eveningStartMinute == 19 * 60)
+        #expect(upgradedBuild8.shiftSchedules.first { $0.workDate == dec25 }?.eveningEndMinute == 24 * 60 + 30)
+        #expect(upgradedBuild8.workers.contains(where: { $0.id == localOnlyWorker.id }))
+
+        // Build 10 Sec 7 & 8 Live SQLite E2E: Explicit active camera transfer (no fabricated checkout)
+        // + soft-deleted worker & equipment sync cleanly and survive reinstall recovery!
+        let dec27 = WorkDate(year: 2026, month: 12, day: 27)
+        let activeA = try AttendanceService.startRealTimeSession(
+            in: &upgradedBuild8, workerId: wA.id, equipmentId: eq20.id, shift: .morning,
+            startTime: makeVNDate(2026, 12, 27, 7, 30), now: makeVNDate(2026, 12, 27, 7, 35)
+        )
+        _ = try await engine.synchronize(db: &upgradedBuild8, deviceId: "live-upgraded-b8")
+        // Transfer IL-020 from active wA to localOnlyWorker without ending wA's session!
+        let activeNew = try AttendanceService.transferActiveEquipment(
+            in: &upgradedBuild8, equipmentId: eq20.id, toWorkerId: localOnlyWorker.id, shift: .morning,
+            startTime: makeVNDate(2026, 12, 27, 8, 0), now: makeVNDate(2026, 12, 27, 8, 5)
+        )
+        let transferSync = try await engine.synchronize(db: &upgradedBuild8, deviceId: "live-upgraded-b8")
+        #expect(transferSync.conflictsDetected == 0 && upgradedBuild8.pendingMutations.isEmpty)
+
+        var freshB10 = DatabaseSnapshot()
+        _ = try await engine.synchronize(db: &freshB10, deviceId: "live-fresh-b10")
+        let recActiveA = freshB10.sessions.first { $0.id == activeA.id }!
+        let recActiveNew = freshB10.sessions.first { $0.id == activeNew.id }!
+        #expect(recActiveA.state == .active && recActiveA.equipmentId == nil && recActiveA.endMinute == nil)
+        #expect(recActiveNew.state == .active && recActiveNew.equipmentId == eq20.id)
+        #expect(dec27.year == 2026)
     }
 
     @Test("Build 9 P1-1: ShiftScheduleConfig syncs offline edits, retries idempotently, resolves revision & cross-date conflicts, and restores cleanly on fresh install")

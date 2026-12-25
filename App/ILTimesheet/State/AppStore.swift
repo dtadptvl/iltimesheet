@@ -9,6 +9,7 @@ final class AppStore: ObservableObject {
     @Published var selectedDate: WorkDate = .today()
     @Published var selectedShift: WorkShift = ShiftEngine.suggestedShift()
     @Published var selectedWeekStart: WorkDate = WorkDate.today().weekStartMonday()
+    @Published var defaultSiteId: UUID? = nil
 
     @Published var isOnline: Bool = true
     @Published var isAppActive: Bool = true
@@ -16,6 +17,8 @@ final class AppStore: ObservableObject {
     @Published var lastSyncMessage: String?
     @Published var errorBanner: String?
     @Published var successToast: String?
+
+    private static let defaultSiteUserDefaultsKey = "il_default_site_id"
 
     let auth: SelfHostedAuthManager
     private let localStore: LocalDatabaseStore
@@ -44,6 +47,7 @@ final class AppStore: ObservableObject {
         if migratedPending {
             try? localStore.save(loaded)
         }
+        self.defaultSiteId = Self.resolveInitialDefaultSiteId(in: loaded)
 
         self.syncCoordinator = SyncCoordinator(
             policy: .production,
@@ -236,12 +240,87 @@ final class AppStore: ObservableObject {
         }
     }
 
+    func setDefaultSite(id: UUID?) {
+        defaultSiteId = id
+        if let id {
+            UserDefaults.standard.set(id.uuidString, forKey: Self.defaultSiteUserDefaultsKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: Self.defaultSiteUserDefaultsKey)
+        }
+    }
+
+    /// Returns the configured default Site (or existing canonical "Trịnh Xá" if available),
+    /// without mutating the database.
+    var resolvedDefaultSiteId: UUID? {
+        if let configured = defaultSiteId,
+           db.sites.contains(where: { $0.id == configured && !$0.isDeleted && $0.isActive }) {
+            return configured
+        }
+        let foldedDefault = VietnameseSearch.fold("Trịnh Xá")
+        if let trinhXa = db.sites.first(where: { !$0.isDeleted && $0.isActive && $0.normalizedName == foldedDefault }) {
+            return trinhXa.id
+        }
+        return nil
+    }
+
+    /// Resolves the default Site ID for new check-ins/sessions, creating "Trịnh Xá" once ONLY if absent.
+    @discardableResult
+    func ensureDefaultSiteId() -> UUID {
+        if let existing = resolvedDefaultSiteId {
+            if defaultSiteId == nil {
+                setDefaultSite(id: existing)
+            }
+            return existing
+        }
+        let site = AttendanceService.ensureDefaultSite(in: &db, preferredName: "Trịnh Xá")
+        setDefaultSite(id: site.id)
+        persist()
+        scheduleAutoSync()
+        return site.id
+    }
+
+    private static func resolveInitialDefaultSiteId(in snapshot: DatabaseSnapshot) -> UUID? {
+        if let raw = UserDefaults.standard.string(forKey: defaultSiteUserDefaultsKey),
+           let savedId = UUID(uuidString: raw),
+           snapshot.sites.contains(where: { $0.id == savedId && !$0.isDeleted && $0.isActive }) {
+            return savedId
+        }
+        let foldedDefault = VietnameseSearch.fold("Trịnh Xá")
+        return snapshot.sites.first(where: { !$0.isDeleted && $0.isActive && $0.normalizedName == foldedDefault })?.id
+    }
+
     func updateWorker(id: UUID, fullName: String, birthYear: Int?, notes: String, isActive: Bool) -> Bool {
         do {
             _ = try AttendanceService.updateWorker(in: &db, workerId: id, fullName: fullName, birthYear: birthYear, notes: notes, isActive: isActive)
             persist()
             scheduleAutoSync()
             showToast("Đã cập nhật nhân công")
+            return true
+        } catch {
+            errorBanner = error.localizedDescription
+            return false
+        }
+    }
+
+    func softDeleteWorker(id: UUID) -> Bool {
+        do {
+            let deleted = try AttendanceService.softDeleteWorker(in: &db, workerId: id)
+            persist()
+            scheduleAutoSync()
+            showToast("Đã xóa nhân công \(deleted.fullName) (giữ nguyên lịch sử)")
+            return true
+        } catch {
+            errorBanner = error.localizedDescription
+            return false
+        }
+    }
+
+    func restoreWorker(id: UUID) -> Bool {
+        do {
+            let restored = try AttendanceService.restoreWorker(in: &db, workerId: id)
+            persist()
+            scheduleAutoSync()
+            showToast("Đã khôi phục nhân công \(restored.fullName)")
             return true
         } catch {
             errorBanner = error.localizedDescription
@@ -259,6 +338,45 @@ final class AppStore: ObservableObject {
         } catch {
             errorBanner = error.localizedDescription
             return nil
+        }
+    }
+
+    func softDeleteEquipment(id: UUID) -> Bool {
+        do {
+            let deleted = try AttendanceService.softDeleteEquipment(in: &db, equipmentId: id)
+            persist()
+            scheduleAutoSync()
+            showToast("Đã xóa mã máy \(deleted.code) (giữ nguyên lịch sử)")
+            return true
+        } catch {
+            errorBanner = error.localizedDescription
+            return false
+        }
+    }
+
+    func restoreEquipment(id: UUID) -> Bool {
+        do {
+            let restored = try AttendanceService.restoreEquipment(in: &db, equipmentId: id)
+            persist()
+            scheduleAutoSync()
+            showToast("Đã khôi phục mã máy \(restored.code)")
+            return true
+        } catch {
+            errorBanner = error.localizedDescription
+            return false
+        }
+    }
+
+    func transitionStaleSessionToIncomplete(sessionId: UUID) -> Bool {
+        do {
+            _ = try AttendanceService.transitionStaleSessionToIncomplete(in: &db, sessionId: sessionId)
+            persist()
+            scheduleAutoSync()
+            showToast("Đã chuyển sang Chưa chốt giờ")
+            return true
+        } catch {
+            errorBanner = error.localizedDescription
+            return false
         }
     }
 
@@ -298,41 +416,103 @@ final class AppStore: ObservableObject {
         }
     }
 
-    func startSession(
+    func startSessionResult(
         workerId: UUID,
         equipmentId: UUID?,
         siteId: UUID? = nil,
         shift: WorkShift? = nil,
         notes: String = "",
-        startTime: Date? = nil
-    ) -> Bool {
+        startTime: Date? = nil,
+        allowEquipmentTimeOverlap: Bool = false
+    ) -> Result<AttendanceSession, Error> {
         do {
-            _ = try AttendanceService.startRealTimeSession(
+            let session = try AttendanceService.startRealTimeSession(
                 in: &db,
                 workerId: workerId,
                 equipmentId: equipmentId,
                 siteId: siteId,
                 shift: shift,
                 notes: notes,
-                startTime: startTime
+                startTime: startTime,
+                allowEquipmentTimeOverlap: allowEquipmentTimeOverlap
             )
             persist()
             scheduleAutoSync()
             let eqCode = equipment(by: equipmentId)?.code ?? ""
             let shiftLabel = shift.map { " (\($0.displayNameVietnamese))" } ?? ""
             showToast(eqCode.isEmpty ? "Đã vào ca\(shiftLabel)" : "Đã vào ca\(shiftLabel) · máy \(eqCode)")
-            return true
+            return .success(session)
         } catch {
+            return .failure(error)
+        }
+    }
+
+    func transferActiveEquipmentResult(
+        equipmentId: UUID,
+        toWorkerId: UUID,
+        siteId: UUID? = nil,
+        shift: WorkShift? = nil,
+        notes: String = "",
+        startTime: Date? = nil,
+        allowEquipmentTimeOverlap: Bool = true
+    ) -> Result<AttendanceSession, Error> {
+        do {
+            let session = try AttendanceService.transferActiveEquipment(
+                in: &db,
+                equipmentId: equipmentId,
+                toWorkerId: toWorkerId,
+                siteId: siteId,
+                shift: shift,
+                notes: notes,
+                startTime: startTime,
+                allowEquipmentTimeOverlap: allowEquipmentTimeOverlap
+            )
+            persist()
+            scheduleAutoSync()
+            let eqCode = equipment(by: equipmentId)?.code ?? ""
+            showToast("Đã chuyển máy \(eqCode) & vào ca")
+            return .success(session)
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    func startSession(
+        workerId: UUID,
+        equipmentId: UUID?,
+        siteId: UUID? = nil,
+        shift: WorkShift? = nil,
+        notes: String = "",
+        startTime: Date? = nil,
+        allowEquipmentTimeOverlap: Bool = false
+    ) -> Bool {
+        switch startSessionResult(
+            workerId: workerId,
+            equipmentId: equipmentId,
+            siteId: siteId,
+            shift: shift,
+            notes: notes,
+            startTime: startTime,
+            allowEquipmentTimeOverlap: allowEquipmentTimeOverlap
+        ) {
+        case .success:
+            return true
+        case .failure(let error):
             errorBanner = error.localizedDescription
             return false
         }
     }
 
     /// Ends an active work session and ALWAYS returns its assigned equipment immediately.
-    func endSession(sessionId: UUID, endTime: Date? = nil) -> Bool {
+    func endSession(sessionId: UUID, endTime: Date? = nil, allowEquipmentTimeOverlap: Bool = false) -> Bool {
         let eqCode = db.sessions.first(where: { $0.id == sessionId }).flatMap { equipment(by: $0.equipmentId)?.code }
         do {
-            _ = try AttendanceService.endRealTimeSession(in: &db, sessionId: sessionId, endTime: endTime)
+            _ = try AttendanceService.endRealTimeSession(
+                in: &db,
+                sessionId: sessionId,
+                endTime: endTime,
+                allowEquipmentTimeOverlap: allowEquipmentTimeOverlap
+            )
             persist()
             scheduleAutoSync()
             showToast(eqCode.map { "Đã ra ca & trả máy \($0)" } ?? "Đã kết thúc phiên làm việc")
@@ -349,7 +529,8 @@ final class AppStore: ObservableObject {
         siteId: UUID? = nil,
         shift: WorkShift? = nil,
         startTime: Date? = nil,
-        startTimeByWorker: [UUID: Date] = [:]
+        startTimeByWorker: [UUID: Date] = [:],
+        allowEquipmentTimeOverlap: Bool = false
     ) -> BulkOperationResult {
         let res = AttendanceService.bulkCheckIn(
             in: &db,
@@ -358,7 +539,8 @@ final class AppStore: ObservableObject {
             siteId: siteId,
             shift: shift,
             startTime: startTime,
-            startTimeByWorker: startTimeByWorker
+            startTimeByWorker: startTimeByWorker,
+            allowEquipmentTimeOverlap: allowEquipmentTimeOverlap
         )
         persist()
         scheduleAutoSync()
@@ -375,6 +557,7 @@ final class AppStore: ObservableObject {
 
     func bulkCheckOut(
         workerIds: [UUID],
+        operationalDate: WorkDate? = nil,
         shift: WorkShift? = nil,
         endTime: Date? = nil,
         endTimeByWorker: [UUID: Date] = [:]
@@ -382,6 +565,7 @@ final class AppStore: ObservableObject {
         let res = AttendanceService.bulkCheckOut(
             in: &db,
             workerIds: workerIds,
+            operationalDate: operationalDate,
             shift: shift,
             endTime: endTime,
             endTimeByWorker: endTimeByWorker
@@ -397,31 +581,99 @@ final class AppStore: ObservableObject {
         return res
     }
 
-    func saveDaySessionsFromText(
+    func saveDaySessionsFromTextResult(
         workerId: UUID,
         workDate: WorkDate,
         text: String,
         equipmentId: UUID?,
         siteId: UUID?,
-        allowIncomplete: Bool = false
-    ) -> Bool {
+        allowIncomplete: Bool = false,
+        allowEquipmentTimeOverlap: Bool = false
+    ) -> Result<[AttendanceSession], Error> {
         do {
-            _ = try AttendanceService.saveDaySessionsFromText(
+            let saved = try AttendanceService.saveDaySessionsFromText(
                 in: &db,
                 workerId: workerId,
                 workDate: workDate,
                 text: text,
                 equipmentId: equipmentId,
                 siteId: siteId,
-                allowIncomplete: allowIncomplete
+                allowIncomplete: allowIncomplete,
+                allowEquipmentTimeOverlap: allowEquipmentTimeOverlap
             )
             persist()
             scheduleAutoSync()
             showToast("Đã lưu chấm công")
-            return true
+            return .success(saved)
         } catch {
+            return .failure(error)
+        }
+    }
+
+    func saveDaySessionsFromText(
+        workerId: UUID,
+        workDate: WorkDate,
+        text: String,
+        equipmentId: UUID?,
+        siteId: UUID?,
+        allowIncomplete: Bool = false,
+        allowEquipmentTimeOverlap: Bool = false
+    ) -> Bool {
+        switch saveDaySessionsFromTextResult(
+            workerId: workerId,
+            workDate: workDate,
+            text: text,
+            equipmentId: equipmentId,
+            siteId: siteId,
+            allowIncomplete: allowIncomplete,
+            allowEquipmentTimeOverlap: allowEquipmentTimeOverlap
+        ) {
+        case .success:
+            return true
+        case .failure(let error):
             errorBanner = error.localizedDescription
             return false
+        }
+    }
+
+    func upsertStructuredSessionResult(
+        sessionId: UUID? = nil,
+        workerId: UUID,
+        workDate: WorkDate,
+        startMinute: Int,
+        endMinute: Int?,
+        crossesMidnight: Bool = false,
+        shift: WorkShift? = nil,
+        updateShift: Bool = false,
+        equipmentId: UUID? = nil,
+        siteId: UUID? = nil,
+        notes: String = "",
+        requireEquipmentForNewActive: Bool = true,
+        allowEquipmentTimeOverlap: Bool = false
+    ) -> Result<[AttendanceSession], Error> {
+        do {
+            let saved = try AttendanceService.upsertStructuredSession(
+                in: &db,
+                sessionId: sessionId,
+                workerId: workerId,
+                workDate: workDate,
+                startMinute: startMinute,
+                endMinute: endMinute,
+                crossesMidnight: crossesMidnight,
+                shift: shift,
+                updateShift: updateShift,
+                equipmentId: equipmentId,
+                siteId: siteId,
+                notes: notes,
+                requireEquipmentForNewActive: requireEquipmentForNewActive,
+                allowEquipmentTimeOverlap: allowEquipmentTimeOverlap
+            )
+            persist()
+            scheduleAutoSync()
+            showToast("Đã lưu phiên làm việc")
+            return .success(saved)
+        } catch {
+            return .failure(error)
         }
     }
 
@@ -437,29 +689,27 @@ final class AppStore: ObservableObject {
         equipmentId: UUID? = nil,
         siteId: UUID? = nil,
         notes: String = "",
-        requireEquipmentForNewActive: Bool = true
+        requireEquipmentForNewActive: Bool = true,
+        allowEquipmentTimeOverlap: Bool = false
     ) -> Bool {
-        do {
-            _ = try AttendanceService.upsertStructuredSession(
-                in: &db,
-                sessionId: sessionId,
-                workerId: workerId,
-                workDate: workDate,
-                startMinute: startMinute,
-                endMinute: endMinute,
-                crossesMidnight: crossesMidnight,
-                shift: shift,
-                updateShift: updateShift,
-                equipmentId: equipmentId,
-                siteId: siteId,
-                notes: notes,
-                requireEquipmentForNewActive: requireEquipmentForNewActive
-            )
-            persist()
-            scheduleAutoSync()
-            showToast("Đã lưu phiên làm việc")
+        switch upsertStructuredSessionResult(
+            sessionId: sessionId,
+            workerId: workerId,
+            workDate: workDate,
+            startMinute: startMinute,
+            endMinute: endMinute,
+            crossesMidnight: crossesMidnight,
+            shift: shift,
+            updateShift: updateShift,
+            equipmentId: equipmentId,
+            siteId: siteId,
+            notes: notes,
+            requireEquipmentForNewActive: requireEquipmentForNewActive,
+            allowEquipmentTimeOverlap: allowEquipmentTimeOverlap
+        ) {
+        case .success:
             return true
-        } catch {
+        case .failure(let error):
             errorBanner = error.localizedDescription
             return false
         }
@@ -610,52 +860,96 @@ final class AppStore: ObservableObject {
     private static func makeSyntheticDemoSnapshot() -> DatabaseSnapshot {
         var demo = DatabaseSnapshot()
         let today = WorkDate.today()
+        let yesterday = today.addingDays(-1)
+        let nowReal = Date()
         let demoNow = today.toStartOfDayDate().addingTimeInterval(23 * 3600 + 30 * 60)
         let monday = today.weekStartMonday()
-        let siteA = (try? AttendanceService.findOrCreateSite(in: &demo, name: "Xưởng A", now: demoNow))?.id
-        let siteB = (try? AttendanceService.findOrCreateSite(in: &demo, name: "Xưởng B", now: demoNow))?.id
-        let eq001 = (try? AttendanceService.findOrCreateEquipment(in: &demo, code: "IL-001", now: demoNow))?.id
-        let eq015 = (try? AttendanceService.findOrCreateEquipment(in: &demo, code: "IL-015", now: demoNow))?.id
-        let eq008 = (try? AttendanceService.findOrCreateEquipment(in: &demo, code: "IL-008", now: demoNow))?.id
-        let eq020 = (try? AttendanceService.findOrCreateEquipment(in: &demo, code: "IL-020", now: demoNow))?.id
+        let siteTrinhXa = AttendanceService.ensureDefaultSite(in: &demo, preferredName: "Trịnh Xá", now: demoNow).id
+        let siteB = (try? AttendanceService.findOrCreateSite(in: &demo, name: "Khu B", now: demoNow))?.id
+
+        var eqIds: [UUID] = []
+        for idx in 1...25 {
+            let code = String(format: "IL%02d", idx)
+            if let eq = try? AttendanceService.findOrCreateEquipment(in: &demo, code: code, now: demoNow) {
+                eqIds.append(eq.id)
+            }
+        }
 
         if ProcessInfo.processInfo.arguments.contains("--demo-overnight-evening") {
             _ = try? AttendanceService.setEveningShiftSchedule(in: &demo, workDate: today, startMinute: 20 * 60 + 30, now: demoNow)
         }
 
-        if let w1 = try? AttendanceService.createWorker(in: &demo, fullName: "Nguyễn Văn A", birthYear: 1966, now: demoNow).worker,
-           let w2 = try? AttendanceService.createWorker(in: &demo, fullName: "Nguyễn Văn A", birthYear: 1977, now: demoNow).worker,
-           let w3 = try? AttendanceService.createWorker(in: &demo, fullName: "Trần Thị Minh", birthYear: 1984, now: demoNow).worker,
-           let w4 = try? AttendanceService.createWorker(in: &demo, fullName: "Lê Văn Đức", birthYear: 1990, now: demoNow).worker {
-            // Worker A: 3 sessions with 3 different equipment codes (IL-001, IL-015, IL-008) = 5h15 -> 135,000 VND
-            _ = try? AttendanceService.upsertStructuredSession(in: &demo, workerId: w1.id, workDate: today, startMinute: 360, endMinute: 570, shift: .morning, updateShift: true, equipmentId: eq001, siteId: siteA, now: demoNow)
-            _ = try? AttendanceService.upsertStructuredSession(in: &demo, workerId: w1.id, workDate: today, startMinute: 600, endMinute: 660, shift: .morning, updateShift: true, equipmentId: eq015, siteId: siteA, now: demoNow)
-            _ = try? AttendanceService.upsertStructuredSession(in: &demo, workerId: w1.id, workDate: today, startMinute: 690, endMinute: 735, shift: .morning, updateShift: true, equipmentId: eq008, siteId: siteA, now: demoNow)
+        let syntheticPeople: [(String, Int)] = [
+            ("Nguyễn Văn An", 1978), ("Trần Thị Bình", 1984), ("Lê Văn Cường", 1990),
+            ("Phạm Thị Dung", 1975), ("Hoàng Văn Em", 1988), ("Vũ Thị Hoa", 1981),
+            ("Đặng Văn Hùng", 1972), ("Bùi Thị Lan", 1986), ("Đỗ Văn Long", 1993),
+            ("Ngô Thị Mai", 1979), ("Dương Văn Nam", 1985), ("Lý Thị Nga", 1977),
+            ("Phan Văn Phong", 1991), ("Trịnh Thị Quỳnh", 1983), ("Đinh Văn Sơn", 1976),
+            ("Tạ Thị Tâm", 1989), ("Võ Văn Thắng", 1980), ("Mai Thị Thủy", 1974),
+            ("Hồ Văn Tiến", 1992), ("Chu Thị Trang", 1987), ("Đoàn Văn Tuấn", 1982),
+            ("Cao Thị Vân", 1973), ("Lương Văn Vinh", 1994), ("Trương Thị Xuân", 1986),
+            ("Tô Văn Yên", 1971)
+        ]
 
-            // Worker B: 9h day using IL-020 (270,000 VND) + partial payment
-            _ = try? AttendanceService.saveDaySessionsFromText(in: &demo, workerId: w2.id, workDate: today, text: "7h-12h, 13h-17h", equipmentId: eq020, siteId: siteA, now: demoNow)
-            if monday != today {
-                _ = try? AttendanceService.saveDaySessionsFromText(in: &demo, workerId: w2.id, workDate: monday, text: "7h-12h, 13h-17h", equipmentId: eq020, siteId: siteA, now: demoNow)
+        var workers: [Worker] = []
+        for (name, year) in syntheticPeople {
+            if let w = try? AttendanceService.createWorker(in: &demo, fullName: name, birthYear: year, now: demoNow).worker {
+                workers.append(w)
             }
-            _ = try? AttendanceService.recordPayment(in: &demo, workerId: w2.id, weekStart: monday, amountVND: 200_000, note: "Tạm ứng tiền mặt", now: demoNow)
+        }
 
-            // Worker C: active session reusing IL-001 after Worker A returned it (use evening shift if overnight demo)
-            let activeShift: WorkShift = ProcessInfo.processInfo.arguments.contains("--demo-overnight-evening") ? .evening : .afternoon
-            let activeStart = ProcessInfo.processInfo.arguments.contains("--demo-overnight-evening")
-                ? today.toStartOfDayDate().addingTimeInterval(TimeInterval((20 * 60 + 30) * 60))
-                : today.toStartOfDayDate().addingTimeInterval(TimeInterval((13 * 60) * 60))
-            _ = try? AttendanceService.startRealTimeSession(
-                in: &demo,
-                workerId: w3.id,
-                equipmentId: eq001,
-                siteId: siteB,
-                shift: activeShift,
-                startTime: min(activeStart, Date()),
-                now: Date()
-            )
+        if workers.count >= 12 && eqIds.count >= 20 {
+            let activeShift = ShiftEngine.suggestedShift(at: nowReal, schedules: demo.shiftSchedules)
+            let nowMin = MinuteFormatter.minuteOfDay(from: nowReal)
+            let activeStartMin = max(0, nowMin - 68)
+            let activeStartDate = today.toStartOfDayDate().addingTimeInterval(TimeInterval(activeStartMin * 60))
 
-            // Worker D: incomplete legacy record
-            _ = try? AttendanceService.saveDaySessionsFromText(in: &demo, workerId: w4.id, workDate: today, text: "17h-?", equipmentId: nil, siteId: siteB, allowIncomplete: true, treatStartOnlyAsActive: false, now: demoNow)
+            // Active workers today (for compact active cards + bulk checkout)
+            for i in 0..<4 {
+                let startOffset = activeStartDate.addingTimeInterval(TimeInterval(-i * 15 * 60))
+                _ = try? AttendanceService.startRealTimeSession(
+                    in: &demo,
+                    workerId: workers[i].id,
+                    equipmentId: eqIds[i],
+                    siteId: siteTrinhXa,
+                    shift: activeShift,
+                    startTime: startOffset,
+                    now: nowReal
+                )
+            }
+
+            // Completed workers today in current shift (with 0 adj, -0.5h, +15p, -1.5h)
+            let todayAnchor = today.toStartOfDayDate()
+            let maxSafeEnd = max(60, nowMin - 5)
+            if maxSafeEnd >= 11 * 60 + 30 {
+                _ = try? AttendanceService.upsertStructuredSession(in: &demo, workerId: workers[4].id, workDate: today, startMinute: 7 * 60 + 30, endMinute: 11 * 60 + 30, shift: .morning, updateShift: true, equipmentId: eqIds[4], siteId: siteTrinhXa, now: nowReal)
+                _ = try? AttendanceService.upsertStructuredSession(in: &demo, workerId: workers[5].id, workDate: today, startMinute: 7 * 60, endMinute: 11 * 60 + 30, shift: .morning, updateShift: true, equipmentId: eqIds[5], siteId: siteTrinhXa, now: nowReal)
+                _ = try? AttendanceService.upsertStructuredSession(in: &demo, workerId: workers[6].id, workDate: today, startMinute: 7 * 60 + 45, endMinute: 10 * 60, shift: .morning, updateShift: true, equipmentId: eqIds[6], siteId: siteB, now: nowReal)
+                // Exact non-5-minute historical timestamps (08:03-10:17)
+                _ = try? AttendanceService.upsertStructuredSession(in: &demo, workerId: workers[7].id, workDate: today, startMinute: 8 * 60 + 3, endMinute: 10 * 60 + 17, shift: .morning, updateShift: true, equipmentId: eqIds[7], siteId: siteTrinhXa, now: nowReal)
+            } else {
+                _ = try? AttendanceService.upsertStructuredSession(in: &demo, workerId: workers[4].id, workDate: today, startMinute: max(0, maxSafeEnd - 90), endMinute: maxSafeEnd, shift: activeShift, updateShift: true, equipmentId: eqIds[4], siteId: siteTrinhXa, now: nowReal)
+            }
+            _ = todayAnchor
+
+            // Rich historical day (yesterday) for unified All-Day view verification
+            _ = try? AttendanceService.upsertStructuredSession(in: &demo, workerId: workers[0].id, workDate: yesterday, startMinute: 7 * 60 + 30, endMinute: 11 * 60 + 30, shift: .morning, updateShift: true, equipmentId: eqIds[8], siteId: siteTrinhXa, now: demoNow)
+            _ = try? AttendanceService.upsertStructuredSession(in: &demo, workerId: workers[0].id, workDate: yesterday, startMinute: 13 * 60, endMinute: 17 * 60 + 40, shift: .afternoon, updateShift: true, equipmentId: eqIds[9], siteId: siteTrinhXa, now: demoNow)
+
+            _ = try? AttendanceService.upsertStructuredSession(in: &demo, workerId: workers[1].id, workDate: yesterday, startMinute: 7 * 60 + 30, endMinute: 11 * 60 + 30, shift: .morning, updateShift: true, equipmentId: eqIds[10], siteId: siteTrinhXa, now: demoNow)
+            _ = try? AttendanceService.upsertStructuredSession(in: &demo, workerId: workers[1].id, workDate: yesterday, startMinute: 13 * 60, endMinute: 17 * 60, shift: .afternoon, updateShift: true, equipmentId: eqIds[10], siteId: siteTrinhXa, now: demoNow)
+
+            _ = try? AttendanceService.upsertStructuredSession(in: &demo, workerId: workers[2].id, workDate: yesterday, startMinute: 7 * 60 + 45, endMinute: 11 * 60 + 30, shift: .morning, updateShift: true, equipmentId: eqIds[11], siteId: siteB, now: demoNow)
+            _ = try? AttendanceService.upsertStructuredSession(in: &demo, workerId: workers[2].id, workDate: yesterday, startMinute: 13 * 60, endMinute: 16 * 60 + 30, shift: .afternoon, updateShift: true, equipmentId: eqIds[12], siteId: siteB, now: demoNow)
+            // Exact non-5-minute historical session on yesterday (08:03-10:17)
+            _ = try? AttendanceService.upsertStructuredSession(in: &demo, workerId: workers[7].id, workDate: yesterday, startMinute: 8 * 60 + 3, endMinute: 10 * 60 + 17, shift: .morning, updateShift: true, equipmentId: eqIds[7], siteId: siteTrinhXa, now: demoNow)
+
+            // Unresolved historical record on yesterday (Chưa chốt giờ)
+            _ = try? AttendanceService.saveDaySessionsFromText(in: &demo, workerId: workers[3].id, workDate: yesterday, text: "13h-?", equipmentId: eqIds[13], siteId: siteTrinhXa, allowIncomplete: true, treatStartOnlyAsActive: false, now: demoNow)
+
+            if monday <= yesterday {
+                _ = try? AttendanceService.recordPayment(in: &demo, workerId: workers[0].id, weekStart: monday, amountVND: 200_000, note: "Tạm ứng", now: demoNow)
+            }
         }
         return demo
     }

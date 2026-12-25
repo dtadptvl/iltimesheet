@@ -379,10 +379,20 @@ public enum ReportingEngine {
             return $0.workerDisplayName < $1.workerDisplayName
         }
 
-        // Build shift-level comparison breakdown (Morning / Afternoon / Evening + Unclassified if any)
-        let scopedSessionsForShifts = rangeSessions.filter { s in
-            if let filterSite = query.siteId {
-                return s.siteId == filterSite
+        // Build shift-level comparison breakdown scoped by OPERATIONAL shift date (`effectiveShiftDate`),
+        // so overnight evening shifts (e.g. 20:30–00:30 split across Dec 24 & Dec 25) attribute all
+        // segments to their originating shift date without corrupting calendar-day payroll totals!
+        let scopedSessionsForShifts = db.sessions.filter { session in
+            guard !session.isDeleted,
+                  session.effectiveShiftDate >= query.startDate,
+                  session.effectiveShiftDate <= query.endDate else {
+                return false
+            }
+            if let filterWorker = query.workerId, session.workerId != filterWorker {
+                return false
+            }
+            if let filterSite = query.siteId, session.siteId != filterSite {
+                return false
             }
             return true
         }

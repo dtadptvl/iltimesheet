@@ -452,6 +452,196 @@ struct ShiftWorkflowTests {
         #expect(upgraded.pendingMutations[0].entity == .shiftSchedule && upgraded.pendingMutations[0].baseRevision == 0)
     }
 
+    @Test("Build 10 Sec 3: Unified compact Vietnamese duration formatter matches all 16 examples and nonzero adjustment rules")
+    func build10DurationFormattingAndNonzeroAdjustments() throws {
+        let cases: [(Int, String)] = [
+            (5, "5p"), (15, "15p"), (30, "0.5h"), (40, "40p"),
+            (60, "1h"), (80, "1h20p"), (90, "1.5h"), (120, "2h"),
+            (130, "2h10p"), (150, "2.5h"), (180, "3h"), (210, "3.5h"),
+            (240, "4h"), (270, "4.5h"), (485, "8h5p"), (510, "8.5h")
+        ]
+        for (mins, expected) in cases {
+            #expect(MinuteFormatter.formatDurationShortVietnamese(mins) == expected, "Expected \(mins)m -> \(expected)")
+        }
+
+        // Signed adjustment notation & exact clock times untouched
+        #expect(ShiftEngine.formatSignedMinutes(-150) == "−2.5h")
+        #expect(ShiftEngine.formatSignedMinutes(-30) == "−0.5h")
+        #expect(ShiftEngine.formatSignedMinutes(130) == "+2h10p")
+        #expect(MinuteFormatter.formatClockVietnamese(7 * 60 + 30) == "7h30")
+        #expect(MinuteFormatter.formatClockVietnamese(13 * 60 + 30) == "13h30")
+
+        // Verify exact 4h shift produces nil formattedNetAdjustmentVietnamese (no "(Đúng giờ)")
+        // and nonzero adjustments format as "Sớm 0.5h", "Muộn 15p", "Về sớm 1.5h", "Về muộn 2h10p"
+        var db = DatabaseSnapshot()
+        let w1 = try AttendanceService.createWorker(in: &db, fullName: "Nguyễn Văn Một", birthYear: 1980).worker
+        let w2 = try AttendanceService.createWorker(in: &db, fullName: "Trần Thị Hai", birthYear: 1985).worker
+        let w3 = try AttendanceService.createWorker(in: &db, fullName: "Lê Văn Ba", birthYear: 1990).worker
+        let eq1 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL01")
+        let eq2 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL02")
+        let eq3 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL03")
+        let day = WorkDate(year: 2026, month: 12, day: 24)
+        let now = makeVNDate(2026, 12, 24, 22, 0)
+
+        _ = try AttendanceService.upsertStructuredSession(in: &db, workerId: w1.id, workDate: day, startMinute: 450, endMinute: 690, shift: .morning, updateShift: true, equipmentId: eq1.id, now: now)
+        _ = try AttendanceService.upsertStructuredSession(in: &db, workerId: w2.id, workDate: day, startMinute: 420, endMinute: 600, shift: .morning, updateShift: true, equipmentId: eq2.id, now: now)
+        _ = try AttendanceService.upsertStructuredSession(in: &db, workerId: w3.id, workDate: day, startMinute: 465, endMinute: 820, shift: .morning, updateShift: true, equipmentId: eq3.id, now: now)
+
+        let s1 = ShiftEngine.workerShiftSummary(workerId: w1.id, shift: .morning, date: day, sessions: db.sessions)
+        #expect(s1.netAdjustmentMinutes == 0)
+        #expect(s1.formattedNetAdjustmentVietnamese == nil)
+        #expect(s1.adjustmentHighlightsVietnamese.isEmpty)
+
+        let s2 = ShiftEngine.workerShiftSummary(workerId: w2.id, shift: .morning, date: day, sessions: db.sessions)
+        #expect(s2.adjustmentHighlightsVietnamese.contains("Sớm 0.5h"))
+        #expect(s2.adjustmentHighlightsVietnamese.contains("Về sớm 1.5h"))
+        #expect(s2.formattedNetAdjustmentVietnamese == "−1h")
+
+        let s3 = ShiftEngine.workerShiftSummary(workerId: w3.id, shift: .morning, date: day, sessions: db.sessions)
+        #expect(s3.adjustmentHighlightsVietnamese.contains("Muộn 15p"))
+        #expect(s3.adjustmentHighlightsVietnamese.contains("Về muộn 2h10p"))
+    }
+
+    @Test("Build 10 Sec 7, 8, 9, 10, 11 & 15A/15B: Cross-date independence, overlap override, camera transfer, soft-delete, default Site, overnight reporting & bulk checkout scope")
+    func build10OperationalIntegritySuite() throws {
+        var db = DatabaseSnapshot()
+        let dec23 = WorkDate(year: 2026, month: 12, day: 23)
+        let dec24 = WorkDate(year: 2026, month: 12, day: 24)
+        let dec25 = WorkDate(year: 2026, month: 12, day: 25)
+
+        // Sec 11: Default Site "Trịnh Xá" creation and zero-duplicate reuse
+        let site1 = AttendanceService.ensureDefaultSite(in: &db, preferredName: "Trịnh Xá", now: makeVNDate(2026, 12, 24, 7, 0))
+        let site2 = AttendanceService.ensureDefaultSite(in: &db, preferredName: "Trịnh Xá", now: makeVNDate(2026, 12, 24, 7, 5))
+        #expect(site1.id == site2.id)
+        #expect(db.sites.filter { !$0.isDeleted }.count == 1)
+
+        let wA = try AttendanceService.createWorker(in: &db, fullName: "Nguyễn Văn An", birthYear: 1980).worker
+        let wB = try AttendanceService.createWorker(in: &db, fullName: "Trần Thị Bình", birthYear: 1986).worker
+        let wC = try AttendanceService.createWorker(in: &db, fullName: "Lê Văn Cường", birthYear: 1991).worker
+        let eq43 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL43")
+        let eq50 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL50")
+
+        // Sec 7: Stale previous-day active session on Dec 24 (13:00, never checked out) MUST NOT block Dec 25 check-in!
+        let staleDec24 = try AttendanceService.startRealTimeSession(
+            in: &db, workerId: wA.id, equipmentId: eq43.id, siteId: site1.id, shift: .afternoon,
+            startTime: makeVNDate(2026, 12, 24, 13, 0), now: makeVNDate(2026, 12, 24, 13, 5)
+        )
+        #expect(ShiftEngine.isStalePreviousDayActive(staleDec24, schedules: db.shiftSchedules, now: makeVNDate(2026, 12, 25, 7, 30)) == true)
+
+        // Genuine overnight evening shift on Dec 24 (20:30->00:30 +1) checked at 00:25 on Dec 25 is NOT stale!
+        _ = try AttendanceService.setEveningShiftSchedule(in: &db, workDate: dec24, startMinute: 20 * 60 + 30)
+        let overnightDec24 = try AttendanceService.startRealTimeSession(
+            in: &db, workerId: wC.id, equipmentId: eq50.id, siteId: site1.id, shift: .evening,
+            startTime: makeVNDate(2026, 12, 24, 20, 30), now: makeVNDate(2026, 12, 24, 20, 35)
+        )
+        #expect(ShiftEngine.isStalePreviousDayActive(overnightDec24, schedules: db.shiftSchedules, now: makeVNDate(2026, 12, 25, 0, 25)) == false)
+
+        // Check in Worker A on Dec 25 morning with SAME IL43 -> automatically transitions Dec 24 stale session to .incomplete (endMinute == nil!)
+        let todayA = try AttendanceService.startRealTimeSession(
+            in: &db, workerId: wA.id, equipmentId: eq43.id, siteId: site1.id, shift: .morning,
+            startTime: makeVNDate(2026, 12, 25, 7, 30), now: makeVNDate(2026, 12, 25, 7, 35)
+        )
+        let updatedStale = db.sessions.first { $0.id == staleDec24.id }!
+        #expect(updatedStale.state == .incomplete)
+        #expect(updatedStale.endMinute == nil) // Never fabricated!
+        #expect(todayA.state == .active && todayA.workDate == dec25)
+
+        // While Worker A is active today (Dec 25), adding a completed historical session on Dec 23 MUST succeed!
+        let histDec23 = try AttendanceService.upsertStructuredSession(
+            in: &db, workerId: wA.id, workDate: dec23,
+            startMinute: 7 * 60 + 30, endMinute: 11 * 60 + 30,
+            shift: .morning, updateShift: true, equipmentId: eq43.id, siteId: site1.id,
+            now: makeVNDate(2026, 12, 25, 7, 40)
+        )
+        #expect(histDec23.count == 1 && histDec23[0].durationMinutes == 240)
+
+        // Sec 15B: Bulk checkout scoped to operationalDate == dec25 NEVER touches Dec 24 overnight session!
+        // First let's verify Dec 24 overnight checkout works with operationalDate == dec24
+        let overnightBulkOut = AttendanceService.bulkCheckOut(
+            in: &db, workerIds: [wA.id, wC.id], operationalDate: dec24, shift: .evening,
+            endTime: makeVNDate(2026, 12, 25, 0, 30), now: makeVNDate(2026, 12, 25, 0, 35)
+        )
+        #expect(overnightBulkOut.succeededWorkerIds == [wC.id])
+        #expect(overnightBulkOut.failures.count == 1) // wA is on dec25, not dec24!
+
+        // Sec 15A: Overnight reporting date scope: Dec 24 report shows full 240m / 0 adj for Evening shift,
+        // while Dec 24 calendar payroll stays 210m (90,000 VND) and Dec 25 report shows 0 evening participations!
+        let repDec24 = ReportingEngine.generate(query: ReportQuery(periodKind: .custom, startDate: dec24, endDate: dec24), db: db)
+        let repDec25 = ReportingEngine.generate(query: ReportQuery(periodKind: .custom, startDate: dec25, endDate: dec25), db: db)
+        let eveRow24 = repDec24.shiftBreakdown.first { $0.shift == .evening }!
+        let eveRow25 = repDec25.shiftBreakdown.first { $0.shift == .evening }!
+        #expect(eveRow24.participatingCount == 1)
+        #expect(eveRow24.totalCompletedMinutes == 240)
+        #expect(eveRow24.totalNetAdjustmentMinutes == 0)
+        #expect(repDec24.totalMinutes == 210 && repDec24.totalPayrollVND == 90_000)
+        #expect(eveRow25.participatingCount == 0 && eveRow25.totalCompletedMinutes == 0)
+        #expect(repDec25.totalMinutes == 30 && repDec25.totalPayrollVND == 15_000)
+
+        // Sec 8a: Explicit active equipment transfer (Worker A holds IL43 -> transfer to Worker B without closing Worker A!)
+        let todayB = try AttendanceService.transferActiveEquipment(
+            in: &db, equipmentId: eq43.id, toWorkerId: wB.id, siteId: site1.id, shift: .morning,
+            startTime: makeVNDate(2026, 12, 25, 8, 0), now: makeVNDate(2026, 12, 25, 8, 5)
+        )
+        let detachedA = db.sessions.first { $0.id == todayA.id }!
+        #expect(detachedA.state == .active) // Still active!
+        #expect(detachedA.endMinute == nil) // Never fabricated checkout!
+        #expect(detachedA.equipmentId == nil)
+        #expect(todayB.equipmentId == eq43.id && todayB.state == .active)
+        #expect(db.auditLog.contains(where: { $0.action == "equipment_transfer" }))
+
+        // End Worker B at 09:05 on IL43, then try starting Worker C at 08:20 (45m historical overlap!)
+        _ = try AttendanceService.endRealTimeSession(in: &db, sessionId: todayB.id, endTime: makeVNDate(2026, 12, 25, 9, 5), now: makeVNDate(2026, 12, 25, 9, 10))
+        // Default rejects with equipmentTimeConflict
+        do {
+            _ = try AttendanceService.startRealTimeSession(
+                in: &db, workerId: wC.id, equipmentId: eq43.id, siteId: site1.id, shift: .morning,
+                startTime: makeVNDate(2026, 12, 25, 8, 20), now: makeVNDate(2026, 12, 25, 9, 15)
+            )
+            Issue.record("Expected equipmentTimeConflict without explicit override")
+        } catch let err as DomainError {
+            if case .equipmentTimeConflict(let code, _, _) = err {
+                #expect(code == "IL43")
+            } else {
+                Issue.record("Unexpected DomainError: \(err)")
+            }
+        }
+        // Confirmed override succeeds regardless of overlap size (45m) and records audit!
+        let overrideC = try AttendanceService.startRealTimeSession(
+            in: &db, workerId: wC.id, equipmentId: eq43.id, siteId: site1.id, shift: .morning,
+            startTime: makeVNDate(2026, 12, 25, 8, 20), allowEquipmentTimeOverlap: true, now: makeVNDate(2026, 12, 25, 9, 15)
+        )
+        #expect(overrideC.equipmentId == eq43.id)
+        #expect(db.auditLog.contains(where: { $0.action == "equipment_overlap_override" }))
+
+        // Sec 10: Equipment soft-delete rejects while occupied, succeeds after checkout, and restores original UUID on re-add
+        do {
+            _ = try AttendanceService.softDeleteEquipment(in: &db, equipmentId: eq43.id, now: makeVNDate(2026, 12, 25, 9, 20))
+            Issue.record("Expected equipmentOccupied when deleting occupied equipment")
+        } catch let err as DomainError {
+            if case .equipmentOccupied = err { /* expected */ } else { Issue.record("Unexpected: \(err)") }
+        }
+        _ = try AttendanceService.endRealTimeSession(in: &db, sessionId: overrideC.id, endTime: makeVNDate(2026, 12, 25, 9, 30), allowEquipmentTimeOverlap: true, now: makeVNDate(2026, 12, 25, 9, 35))
+        let deletedEq = try AttendanceService.softDeleteEquipment(in: &db, equipmentId: eq43.id, now: makeVNDate(2026, 12, 25, 9, 40))
+        #expect(deletedEq.isDeleted)
+        #expect(!AttendanceService.equipmentAvailability(in: db).available.contains(where: { $0.id == eq43.id }))
+        let restoredEq = try AttendanceService.findOrCreateEquipment(in: &db, code: "il43", now: makeVNDate(2026, 12, 25, 9, 45))
+        #expect(restoredEq.id == eq43.id && !restoredEq.isDeleted)
+
+        // Sec 9: Worker soft-delete removes from active search, releases active session to .incomplete, preserves historical payroll & reports, and allows payment + restore!
+        _ = try AttendanceService.softDeleteWorker(in: &db, workerId: wA.id, now: makeVNDate(2026, 12, 25, 9, 50))
+        #expect(!VietnameseSearch.searchWorkers(query: "", in: db.workers).contains(where: { $0.id == wA.id }))
+        #expect(db.sessions.first { $0.id == todayA.id }?.state == .incomplete)
+        #expect(db.sessions.first { $0.id == todayA.id }?.endMinute == nil)
+        let weekMon = dec23.weekStartMonday()
+        let payrollDeleted = PayrollEngine.weeklyPayroll(worker: db.workers.first { $0.id == wA.id }!, weekStart: weekMon, sessions: db.sessions, payments: db.payments)
+        #expect(payrollDeleted.totalMinutes == 240 && payrollDeleted.totalWageVND == 100_000)
+        // Owner can still record final payment for soft-deleted worker's unpaid balance!
+        let payFinal = try AttendanceService.recordPayment(in: &db, workerId: wA.id, weekStart: weekMon, amountVND: 100_000, now: makeVNDate(2026, 12, 25, 9, 55))
+        #expect(payFinal.amountVND == 100_000)
+        _ = try AttendanceService.restoreWorker(in: &db, workerId: wA.id, now: makeVNDate(2026, 12, 25, 10, 0))
+        #expect(VietnameseSearch.searchWorkers(query: "", in: db.workers).contains(where: { $0.id == wA.id }))
+    }
+
     private func makeVNDate(_ y: Int, _ m: Int, _ d: Int, _ h: Int, _ min: Int, _ sec: Int = 0) -> Date {
         var c = DateComponents()
         c.year = y; c.month = m; c.day = d; c.hour = h; c.minute = min; c.second = sec

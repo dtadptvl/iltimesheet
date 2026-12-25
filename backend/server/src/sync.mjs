@@ -410,7 +410,8 @@ export function applyPushOperations(db, deviceId, operations) {
           };
         }
 
-        if (parentSession.equipment_id !== record.equipmentId) {
+        const allowedReturnedDetached = Boolean(record.returnedAt) && parentSession.equipment_id === null;
+        if (parentSession.equipment_id !== record.equipmentId && !allowedReturnedDetached) {
           return {
             operationId,
             entity,
@@ -616,7 +617,7 @@ export function applyPushOperations(db, deviceId, operations) {
  * `shiftSchedule` entries are omitted from incremental `changes[]` so Build 8 never fails JSON decoding,
  * while `snapshot.shiftSchedules` is always included on full snapshot pulls (safely ignored by Build 8).
  */
-export function pullSince(db, sinceSeq, { includeShiftSchedules = true } = {}) {
+export function pullSince(db, sinceSeq, { includeShiftSchedules = true, backfillShiftSchedules = false } = {}) {
   const parsedSince = Number.isFinite(Number(sinceSeq)) ? Math.max(0, Math.floor(Number(sinceSeq))) : 0;
   const latestSeq = getLatestSeq(db);
   const serverTime = new Date().toISOString();
@@ -665,11 +666,20 @@ export function pullSince(db, sinceSeq, { includeShiftSchedules = true } = {}) {
     payload: JSON.parse(row.payload_json)
   }));
 
-  return {
+  const response = {
     fullSnapshot: false,
     snapshot: null,
     changes,
     latestSeq,
     serverTime
   };
+
+  if (includeShiftSchedules && backfillShiftSchedules) {
+    response.shiftSchedules = db
+      .prepare('SELECT payload_json FROM shift_schedules')
+      .all()
+      .map((row) => JSON.parse(row.payload_json));
+  }
+
+  return response;
 }

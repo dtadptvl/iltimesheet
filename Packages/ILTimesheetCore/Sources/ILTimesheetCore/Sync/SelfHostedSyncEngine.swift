@@ -340,8 +340,25 @@ public struct SyncPullResponse: Codable, Sendable, Equatable {
     public let fullSnapshot: Bool
     public let snapshot: SyncFullSnapshotPayload?
     public let changes: [SyncChangeEntry]
+    public let shiftSchedules: [ShiftScheduleConfig]?
     public let latestSeq: Int64
     public let serverTime: Date
+
+    public init(
+        fullSnapshot: Bool,
+        snapshot: SyncFullSnapshotPayload?,
+        changes: [SyncChangeEntry],
+        shiftSchedules: [ShiftScheduleConfig]? = nil,
+        latestSeq: Int64,
+        serverTime: Date
+    ) {
+        self.fullSnapshot = fullSnapshot
+        self.snapshot = snapshot
+        self.changes = changes
+        self.shiftSchedules = shiftSchedules
+        self.latestSeq = latestSeq
+        self.serverTime = serverTime
+    }
 }
 
 public struct PreparedSyncBatch: Sendable {
@@ -349,6 +366,21 @@ public struct PreparedSyncBatch: Sendable {
     public let sinceSeq: Int64
     public let operations: [SyncPushOperation]
     public let skippedConflictCount: Int
+    public let backfillShiftSchedules: Bool
+
+    public init(
+        deviceId: String,
+        sinceSeq: Int64,
+        operations: [SyncPushOperation],
+        skippedConflictCount: Int,
+        backfillShiftSchedules: Bool = false
+    ) {
+        self.deviceId = deviceId
+        self.sinceSeq = sinceSeq
+        self.operations = operations
+        self.skippedConflictCount = skippedConflictCount
+        self.backfillShiftSchedules = backfillShiftSchedules
+    }
 }
 
 public struct SyncRunOutcome: Sendable, Equatable {
@@ -438,8 +470,13 @@ public final class SelfHostedAPIClient: Sendable {
         return try SelfHostedJSONCodec.makeDecoder().decode(SyncPushResponse.self, from: resp.body)
     }
 
-    public func pull(since seq: Int64) async throws -> SyncPullResponse {
-        let req = try await makeAuthorizedRequest(path: "/api/v1/sync/pull?since=\(max(0, seq))&capabilities=shift_schedules", method: "GET")
+    public func pull(since seq: Int64, backfillShiftSchedules: Bool = false) async throws -> SyncPullResponse {
+        let clamped = max(0, seq)
+        var path = "/api/v1/sync/pull?since=\(clamped)&capabilities=shift_schedules"
+        if clamped > 0 && backfillShiftSchedules {
+            path += "&backfillShiftSchedules=1"
+        }
+        let req = try await makeAuthorizedRequest(path: path, method: "GET")
         let resp = try await sendAndValidate(req)
         return try SelfHostedJSONCodec.makeDecoder().decode(SyncPullResponse.self, from: resp.body)
     }
@@ -602,7 +639,8 @@ public final class SelfHostedSyncEngine: Sendable {
             deviceId: deviceId,
             sinceSeq: db.syncMetadata.lastSyncSeq,
             operations: ops,
-            skippedConflictCount: skipped
+            skippedConflictCount: skipped,
+            backfillShiftSchedules: db.syncMetadata.lastSyncSeq > 0 && !db.syncMetadata.didBackfillShiftSchedules
         )
     }
 
@@ -614,7 +652,7 @@ public final class SelfHostedSyncEngine: Sendable {
         if !batch.operations.isEmpty {
             pushResp = try await api.push(SyncPushRequest(deviceId: batch.deviceId, operations: batch.operations))
         }
-        let pullResp = try await api.pull(since: batch.sinceSeq)
+        let pullResp = try await api.pull(since: batch.sinceSeq, backfillShiftSchedules: batch.backfillShiftSchedules)
         return (pushResp, pullResp)
     }
 
@@ -748,7 +786,16 @@ public final class SelfHostedSyncEngine: Sendable {
                 into: &liveDB,
                 protectedKeys: pendingKeysNow.union(conflictedKeysNow)
             )
+            liveDB.syncMetadata.didBackfillShiftSchedules = true
         } else {
+            let protectedKeys = pendingKeysNow.union(conflictedKeysNow)
+            if let backfilledSchedules = pullResponse.shiftSchedules {
+                for sched in backfilledSchedules where !protectedKeys.contains(entityKey(.shiftSchedule, sched.id)) {
+                    upsert(sched, into: &liveDB.shiftSchedules)
+                    pulledCount += 1
+                }
+                liveDB.syncMetadata.didBackfillShiftSchedules = true
+            }
             for change in pullResponse.changes {
                 let key = entityKey(change.entity, change.entityId)
                 if conflictedKeysNow.contains(key) {

@@ -437,6 +437,323 @@ struct DSEmptyState: View {
     }
 }
 
+// MARK: - Compact Accessible Icon Button (>=44x44pt Touch Target)
+
+enum DSIconButtonTone {
+    case stopDestructive
+    case editSubtle
+    case primarySoft
+
+    var foreground: Color {
+        switch self {
+        case .stopDestructive: return .white
+        case .editSubtle: return DSColor.inkSecondary
+        case .primarySoft: return DSColor.primaryText
+        }
+    }
+
+    var background: Color {
+        switch self {
+        case .stopDestructive: return DSColor.destructive
+        case .editSubtle: return DSColor.surfaceMuted
+        case .primarySoft: return DSColor.primarySoft
+        }
+    }
+
+    var border: Color {
+        switch self {
+        case .stopDestructive: return .clear
+        case .editSubtle: return DSColor.border
+        case .primarySoft: return DSColor.primary.opacity(0.22)
+        }
+    }
+}
+
+struct DSIconButton: View {
+    let systemName: String
+    let accessibilityLabelText: String
+    let tone: DSIconButtonTone
+    var size: CGFloat = 44
+    let action: () -> Void
+
+    var body: some View {
+        Button {
+            DSHaptics.impactLight()
+            action()
+        } label: {
+            Image(systemName: systemName)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(tone.foreground)
+                .frame(width: size, height: size)
+                .background(tone.background, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(tone.border, lineWidth: tone.border == .clear ? 0 : 1)
+                )
+        }
+        .buttonStyle(.plain)
+        .contentShape(Rectangle())
+        .accessibilityLabel(accessibilityLabelText)
+    }
+}
+
+// MARK: - 5-Minute Time Picker (Preserves Untouched Exact Minutes)
+
+/// Native iOS `UIDatePicker` configured with `minuteInterval = 5` in `Asia/Ho_Chi_Minh`.
+/// CRITICAL: Only writes back to `selection` when the user actively changes the control (`.valueChanged`),
+/// NEVER on initial display or parent re-render — guaranteeing untouched exact timestamps (e.g. `08:03`, `10:17`)
+/// are NEVER silently rounded when opening or saving an editor!
+struct FiveMinuteUIDatePicker: UIViewRepresentable {
+    @Binding var selection: Date
+    var minDate: Date? = nil
+    var maxDate: Date? = nil
+    var style: UIDatePickerStyle = .compact
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(selection: $selection)
+    }
+
+    func makeUIView(context: Context) -> UIDatePicker {
+        let picker = UIDatePicker()
+        picker.datePickerMode = .time
+        picker.preferredDatePickerStyle = style
+        picker.minuteInterval = 5
+        picker.locale = Locale(identifier: "vi_VN")
+        picker.timeZone = .hoChiMinh
+        picker.minimumDate = minDate
+        picker.maximumDate = maxDate
+        picker.date = selection
+        picker.addTarget(context.coordinator, action: #selector(Coordinator.valueChanged(_:)), for: .valueChanged)
+        return picker
+    }
+
+    func updateUIView(_ uiView: UIDatePicker, context: Context) {
+        uiView.minimumDate = minDate
+        uiView.maximumDate = maxDate
+        uiView.timeZone = .hoChiMinh
+        if uiView.minuteInterval != 5 {
+            uiView.minuteInterval = 5
+        }
+        // Only sync visual picker date when external selection differs by >= 5 min or is an exact multiple of 5
+        let currentMin = MinuteFormatter.minuteOfDay(from: uiView.date)
+        let targetMin = MinuteFormatter.minuteOfDay(from: selection)
+        if targetMin % 5 == 0 && abs(uiView.date.timeIntervalSince(selection)) >= 30 {
+            uiView.setDate(selection, animated: false)
+        } else if abs(currentMin - targetMin) >= 5 {
+            uiView.setDate(selection, animated: false)
+        }
+    }
+
+    final class Coordinator: NSObject {
+        @Binding var selection: Date
+
+        init(selection: Binding<Date>) {
+            _selection = selection
+        }
+
+        @objc func valueChanged(_ sender: UIDatePicker) {
+            selection = sender.date
+        }
+    }
+}
+
+/// Reusable 5-minute time picker row that preserves exact non-5-minute timestamps (`08:03`, `10:17`, `16:12`)
+/// until the user explicitly chooses to adjust the time in 5-minute steps.
+struct DSFiveMinuteTimePicker: View {
+    let title: String
+    @Binding var selection: Date
+    var minDate: Date? = nil
+    var maxDate: Date? = nil
+    var style: UIDatePickerStyle = .compact
+
+    @State private var unlockedExactMinutePicker = false
+
+    private var minuteOfDay: Int {
+        MinuteFormatter.minuteOfDay(from: selection)
+    }
+
+    private var isExactNonFiveMinute: Bool {
+        minuteOfDay % 5 != 0
+    }
+
+    var body: some View {
+        if isExactNonFiveMinute && !unlockedExactMinutePicker {
+            HStack(spacing: DSSpacing.sm) {
+                Text(title)
+                    .font(.subheadline)
+                    .foregroundStyle(DSColor.inkPrimary)
+                Spacer()
+                Text(MinuteFormatter.formatClockColon(minuteOfDay))
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(DSColor.primaryText)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(DSColor.primarySoft, in: RoundedRectangle(cornerRadius: 8))
+                Button("Đổi (5p)") {
+                    DSHaptics.selection()
+                    unlockedExactMinutePicker = true
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(DSColor.primaryText)
+                .padding(.horizontal, 10)
+                .frame(minHeight: 34)
+                .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 8))
+                .buttonStyle(.plain)
+            }
+        } else if style == .wheels {
+            VStack(alignment: .leading, spacing: DSSpacing.xs) {
+                HStack {
+                    Text(title)
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(DSColor.inkPrimary)
+                    Spacer()
+                    Text(MinuteFormatter.formatClockColon(minuteOfDay))
+                        .font(.subheadline.weight(.bold).monospacedDigit())
+                        .foregroundStyle(DSColor.primaryText)
+                }
+                FiveMinuteUIDatePicker(selection: $selection, minDate: minDate, maxDate: maxDate, style: .wheels)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 150)
+                    .clipped()
+            }
+        } else {
+            HStack {
+                Text(title)
+                    .font(.subheadline)
+                    .foregroundStyle(DSColor.inkPrimary)
+                Spacer()
+                FiveMinuteUIDatePicker(selection: $selection, minDate: minDate, maxDate: maxDate, style: .compact)
+                    .fixedSize()
+            }
+        }
+    }
+}
+
+/// Floors a `Date` to the nearest 5-minute increment in `Asia/Ho_Chi_Minh` (never advancing into the future).
+func floorToFiveMinuteIncrement(_ date: Date) -> Date {
+    let day = WorkDate(date: date)
+    let min = MinuteFormatter.minuteOfDay(from: date)
+    let floored = (min / 5) * 5
+    return day.toStartOfDayDate().addingTimeInterval(TimeInterval(floored * 60))
+}
+
+// MARK: - Floating Action Button Cluster (Primary `+` + Secondary Group Menu)
+
+struct DSFloatingActionCluster: View {
+    let bulkCheckOutCount: Int
+    @Binding var isMenuExpanded: Bool
+    let onSingleCheckIn: () -> Void
+    let onBulkCheckIn: () -> Void
+    let onBulkCheckOut: () -> Void
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 12) {
+            if isMenuExpanded {
+                VStack(alignment: .leading, spacing: 8) {
+                    Button {
+                        DSHaptics.selection()
+                        isMenuExpanded = false
+                        onBulkCheckIn()
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "person.2.badge.plus")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(DSColor.primaryText)
+                                .frame(width: 22)
+                            Text("Vào hàng loạt")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(DSColor.inkPrimary)
+                        }
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 44)
+                        .frame(minWidth: 196, alignment: .leading)
+                        .background(DSColor.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+
+                    Divider()
+
+                    Button {
+                        guard bulkCheckOutCount > 0 else { return }
+                        DSHaptics.selection()
+                        isMenuExpanded = false
+                        onBulkCheckOut()
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "stop.circle.fill")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(bulkCheckOutCount > 0 ? DSColor.destructive : DSColor.inkMuted)
+                                .frame(width: 22)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("Ra hàng loạt (\(bulkCheckOutCount))")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(bulkCheckOutCount > 0 ? DSColor.inkPrimary : DSColor.inkMuted)
+                                if bulkCheckOutCount == 0 {
+                                    Text("Chưa có người đang làm trong ca này")
+                                        .font(.caption2)
+                                        .foregroundStyle(DSColor.inkMuted)
+                                }
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                        .frame(minHeight: 44)
+                        .frame(minWidth: 196, alignment: .leading)
+                        .background(DSColor.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(bulkCheckOutCount == 0)
+                }
+                .frame(width: 224)
+                .padding(8)
+                .background(DSColor.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(DSColor.border, lineWidth: 1)
+                )
+                .shadow(color: Color.black.opacity(0.16), radius: 14, x: 0, y: 6)
+                .transition(.scale(scale: 0.92, anchor: .bottomTrailing).combined(with: .opacity))
+            }
+
+            // Primary Floating Button: Large Circular `+`
+            Button {
+                DSHaptics.impactLight()
+                isMenuExpanded = false
+                onSingleCheckIn()
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 24, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 56, height: 56)
+                    .background(DSColor.primary, in: Circle())
+                    .shadow(color: DSColor.primary.opacity(0.35), radius: 10, x: 0, y: 5)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Vào ca mới")
+
+            // Secondary Floating Button: Smaller Circular Group-Action Icon Below Primary
+            Button {
+                DSHaptics.selection()
+                withAnimation(.easeOut(duration: 0.18)) {
+                    isMenuExpanded.toggle()
+                }
+            } label: {
+                Image(systemName: isMenuExpanded ? "xmark" : "person.2.fill")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(isMenuExpanded ? .white : DSColor.primaryText)
+                    .frame(width: 46, height: 46)
+                    .background(isMenuExpanded ? DSColor.inkSecondary : DSColor.surface, in: Circle())
+                    .overlay(
+                        Circle()
+                            .strokeBorder(isMenuExpanded ? Color.clear : DSColor.border, lineWidth: 1.2)
+                    )
+                    .shadow(color: Color.black.opacity(0.14), radius: 8, x: 0, y: 4)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isMenuExpanded ? "Đóng menu hàng loạt" : "Thao tác hàng loạt")
+        }
+    }
+}
+
 // MARK: - Shift Scope Selector (Ca sáng / Ca chiều / Ca tối / Cả ngày)
 
 enum AttendanceScope: Hashable, CaseIterable, Identifiable {
@@ -606,9 +923,9 @@ struct DSTimeChoiceControl: View {
                         choice = option
                         if option == .custom {
                             if !allowFuture && AttendanceService.isFutureMinute(standardDate, relativeTo: nowDate) {
-                                customTime = min(nowDate, workDate.toStartOfDayDate().addingTimeInterval(TimeInterval((23 * 60 + 59) * 60)))
+                                customTime = floorToFiveMinuteIncrement(min(nowDate, workDate.toStartOfDayDate().addingTimeInterval(TimeInterval((23 * 60 + 59) * 60))))
                             } else {
-                                customTime = standardDate
+                                customTime = floorToFiveMinuteIncrement(standardDate)
                             }
                         }
                     } label: {
@@ -693,13 +1010,13 @@ struct DSTimeChoiceControl: View {
                     }
                 }
 
-                DatePicker(
-                    "Chọn giờ thực tế",
+                DSFiveMinuteTimePicker(
+                    title: "Chọn giờ thực tế (bước 5 phút)",
                     selection: $customTime,
-                    in: customDateBounds,
-                    displayedComponents: .hourAndMinute
+                    minDate: customDateBounds.lowerBound,
+                    maxDate: customDateBounds.upperBound,
+                    style: .compact
                 )
-                .environment(\.locale, Locale(identifier: "vi_VN"))
             }
         }
         .onChange(of: standardMinute) { _, _ in

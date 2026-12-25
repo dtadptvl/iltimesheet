@@ -8,6 +8,9 @@ struct SettingsAndSyncSheet: View {
 
     @State private var eveningConfigDate: WorkDate = .today()
     @State private var showEveningConfigSheet = false
+    @State private var newDefaultSiteName = ""
+    @State private var showEquipmentManagement = false
+    @State private var equipmentPendingDelete: Equipment? = nil
 
     @State private var pairingCode = ""
     @State private var customDeviceName = ""
@@ -32,7 +35,9 @@ struct SettingsAndSyncSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: DSSpacing.lg) {
+                    defaultSiteSection
                     shiftScheduleSection
+                    equipmentQuickManageSection
                     syncConnectionSection
                     conflictsSection
                     payrollRulesSection
@@ -83,6 +88,123 @@ struct SettingsAndSyncSheet: View {
                 Button("Hủy", role: .cancel) {}
             } message: {
                 Text("Quyền đồng bộ của iPhone này sẽ bị khóa trên máy chủ. Dữ liệu đã lưu trên máy vẫn được giữ nguyên.")
+            }
+            .confirmationDialog(
+                equipmentPendingDelete.map { "Xóa mã máy \($0.code)?" } ?? "Xóa mã máy?",
+                isPresented: Binding(
+                    get: { equipmentPendingDelete != nil },
+                    set: { if !$0 { equipmentPendingDelete = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                Button("Xóa mã máy", role: .destructive) {
+                    if let eq = equipmentPendingDelete {
+                        _ = store.softDeleteEquipment(id: eq.id)
+                    }
+                    equipmentPendingDelete = nil
+                }
+                Button("Hủy", role: .cancel) { equipmentPendingDelete = nil }
+            } message: {
+                if let eq = equipmentPendingDelete {
+                    Text("Mã máy \(eq.code) sẽ bị ẩn khỏi danh sách cấp máy mới, nhưng toàn bộ lịch sử chấm công và giao/trả máy cũ vẫn được giữ nguyên.")
+                }
+            }
+        }
+    }
+
+    // MARK: - 0. Default Site Selection (Build 10 Sec 11)
+
+    private var defaultSiteSection: some View {
+        let activeSites = VietnameseSearch.searchSites(query: "", in: store.db.sites)
+        let selectedDefault = store.resolvedDefaultSiteId
+        return VStack(alignment: .leading, spacing: DSSpacing.sm) {
+            DSSectionHeader(title: "Site mặc định")
+            DSCard {
+                VStack(alignment: .leading, spacing: DSSpacing.md) {
+                    HStack {
+                        Label("Site mặc định khi vào ca", systemImage: "building.2.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(DSColor.inkPrimary)
+                        Spacer()
+                        Picker("Site mặc định", selection: Binding(
+                            get: { selectedDefault },
+                            set: { store.setDefaultSite(id: $0) }
+                        )) {
+                            Text("Không chọn").tag(UUID?.none)
+                            ForEach(activeSites) { site in
+                                Text(site.name).tag(UUID?.some(site.id))
+                            }
+                        }
+                        .labelsHidden()
+                    }
+
+                    HStack(spacing: DSSpacing.sm) {
+                        TextField("Thêm Site mới...", text: $newDefaultSiteName)
+                            .padding(10)
+                            .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 9))
+                        Button("Thêm & đặt") {
+                            if let site = store.findOrCreateSite(name: newDefaultSiteName) {
+                                store.setDefaultSite(id: site.id)
+                                newDefaultSiteName = ""
+                                store.showToast("Đã đặt Site mặc định: \(site.name)")
+                            }
+                        }
+                        .buttonStyle(DSActionButtonStyle(variant: .compactPrimary))
+                        .disabled(newDefaultSiteName.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+
+                    Text("Tự động chọn sẵn cho các lần vào ca và thêm phiên mới (mặc định: Trịnh Xá). Không làm thay đổi Site của các phiên lịch sử đã lưu.")
+                        .font(.caption2)
+                        .foregroundStyle(DSColor.inkMuted)
+                }
+            }
+        }
+    }
+
+    // MARK: - 1b. Equipment Management Quick Access (Build 10 Sec 10)
+
+    private var equipmentQuickManageSection: some View {
+        let avail = AttendanceService.equipmentAvailability(in: store.db)
+        let deleted = store.db.equipment.filter { $0.isDeleted }.sorted { $0.code < $1.code }
+        return VStack(alignment: .leading, spacing: DSSpacing.sm) {
+            DSSectionHeader(title: "Quản lý mã máy")
+            DSCard {
+                DisclosureGroup(
+                    "Mã máy (\(avail.available.count) sẵn sàng · \(avail.occupied.count) đang dùng)",
+                    isExpanded: $showEquipmentManagement
+                ) {
+                    VStack(spacing: DSSpacing.sm) {
+                        ForEach(avail.available) { eq in
+                            HStack {
+                                Label(eq.code, systemImage: "camera.fill")
+                                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                                Spacer()
+                                Button("Xóa", role: .destructive) {
+                                    equipmentPendingDelete = eq
+                                }
+                                .font(.caption.weight(.semibold))
+                            }
+                        }
+                        if !deleted.isEmpty {
+                            Divider()
+                            ForEach(deleted) { eq in
+                                HStack {
+                                    Label("\(eq.code) (đã xóa)", systemImage: "camera")
+                                        .font(.caption)
+                                        .foregroundStyle(DSColor.inkMuted)
+                                    Spacer()
+                                    Button("Khôi phục") {
+                                        _ = store.restoreEquipment(id: eq.id)
+                                    }
+                                    .font(.caption.weight(.semibold))
+                                }
+                            }
+                        }
+                    }
+                    .padding(.top, DSSpacing.sm)
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(DSColor.inkPrimary)
             }
         }
     }

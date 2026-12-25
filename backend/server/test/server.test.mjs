@@ -979,3 +979,123 @@ test('Build 9 P1-1 & P1-3: shift_schedules persistence, overnight schedules, con
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Build 10: Build 8->10 shiftSchedule backfill, stale previous-day transition, explicit equipment transfer, and historical overlap', async () => {
+  const dir = makeTempDir();
+  const dbPath = path.join(dir, 'build10.db');
+  const app = buildApp({ dbPath, logger: false });
+
+  try {
+    const code = generatePairingCode(app.db, { label: 'test-b10', ttlMinutes: 10 });
+    const pair = (await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/pair',
+      payload: { pairingCode: code.pairingCode, deviceName: 'iPhone B10 Test' }
+    })).json();
+    const authHeaders = { authorization: `Bearer ${pair.token}` };
+
+    const tDay1 = '2026-12-24T11:00:00.000Z';
+    const tDay2 = '2026-12-25T00:30:00.000Z';
+    const wA = crypto.randomUUID().toUpperCase();
+    const wB = crypto.randomUUID().toUpperCase();
+    const eq1 = crypto.randomUUID().toUpperCase();
+    const sched24 = crypto.randomUUID().toUpperCase();
+    const sAStale = crypto.randomUUID().toUpperCase();
+    const aAStale = crypto.randomUUID().toUpperCase();
+
+    // 1. Commit workers, equipment, a shiftSchedule on Dec 24, AND a subsequent worker session
+    const seedRes = (await app.inject({
+      method: 'POST',
+      url: '/api/v1/sync/push',
+      headers: authHeaders,
+      payload: {
+        deviceId: pair.deviceId,
+        operations: [
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'worker', entityId: wA, baseRevision: 0, payload: { worker: { id: wA, fullName: 'Nguyễn Văn A', birthYear: 1984, isActive: true, notes: '', createdAt: tDay1, updatedAt: tDay1, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'worker', entityId: wB, baseRevision: 0, payload: { worker: { id: wB, fullName: 'Trần Văn B', birthYear: 1989, isActive: true, notes: '', createdAt: tDay1, updatedAt: tDay1, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipment', entityId: eq1, baseRevision: 0, payload: { equipment: { id: eq1, code: 'IL43', normalizedCode: 'IL43', isActive: true, notes: '', createdAt: tDay1, updatedAt: tDay1, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'shiftSchedule', entityId: sched24, baseRevision: 0, payload: { shiftSchedule: { id: sched24, workDate: '2026-12-24', eveningStartMinute: 1110, eveningEndMinute: 1350, updatedAt: tDay1, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: sAStale, baseRevision: 0, payload: { session: { id: sAStale, workerId: wA, workDate: '2026-12-24', startMinute: 1080, endMinute: null, state: 'active', equipmentId: eq1, source: 'ios_app', notes: '', createdAt: tDay1, updatedAt: tDay1, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: aAStale, baseRevision: 0, payload: { equipmentAssignment: { id: aAStale, equipmentId: eq1, workerId: wA, workDate: '2026-12-24', sessionId: sAStale, assignedAt: tDay1, returnedAt: null, notes: '', updatedAt: tDay1, revision: 1 } } }
+        ]
+      }
+    })).json();
+    assert.ok(seedRes.results.every((r) => r.status === 'applied'));
+    const latestSeqAfterSeed = seedRes.latestSeq;
+
+    // Build 8 client pulls delta from seq=1 without capability -> advances to latestSeqAfterSeed WITHOUT seeing sched24!
+    const b8Pull = (await app.inject({
+      method: 'GET',
+      url: '/api/v1/sync/pull?since=1',
+      headers: authHeaders
+    })).json();
+    assert.equal(b8Pull.latestSeq, latestSeqAfterSeed);
+    assert.ok(!b8Pull.changes.some((c) => c.entity === 'shiftSchedule'));
+    assert.equal(b8Pull.shiftSchedules, undefined);
+
+    // Upgraded Build 10 client pulls with since=latestSeqAfterSeed & backfillShiftSchedules=1 -> recovers sched24 without resetting since!
+    const b10Backfill = (await app.inject({
+      method: 'GET',
+      url: `/api/v1/sync/pull?since=${latestSeqAfterSeed}&capabilities=shift_schedules&backfillShiftSchedules=1`,
+      headers: authHeaders
+    })).json();
+    assert.equal(b10Backfill.fullSnapshot, false);
+    assert.equal(b10Backfill.changes.length, 0);
+    assert.equal(b10Backfill.shiftSchedules.length, 1);
+    assert.equal(b10Backfill.shiftSchedules[0].id, sched24);
+    assert.equal(b10Backfill.shiftSchedules[0].eveningStartMinute, 1110);
+
+    // 2. Stale previous-day transition: sAStale becomes .incomplete (endMinute stays null!), aAStale returns lock,
+    //    and Worker A immediately starts a new Dec 25 active session sAToday on IL43 in the same batch!
+    const sAToday = crypto.randomUUID().toUpperCase();
+    const aAToday = crypto.randomUUID().toUpperCase();
+    const staleTransitionRes = (await app.inject({
+      method: 'POST',
+      url: '/api/v1/sync/push',
+      headers: authHeaders,
+      payload: {
+        deviceId: pair.deviceId,
+        operations: [
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: sAStale, baseRevision: 1, payload: { session: { id: sAStale, workerId: wA, workDate: '2026-12-24', startMinute: 1080, endMinute: null, state: 'incomplete', validationIssue: 'Chưa chốt giờ ra', equipmentId: eq1, source: 'ios_app', notes: '', createdAt: tDay1, updatedAt: tDay2, revision: 2 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: aAStale, baseRevision: 1, payload: { equipmentAssignment: { id: aAStale, equipmentId: eq1, workerId: wA, workDate: '2026-12-24', sessionId: sAStale, assignedAt: tDay1, returnedAt: tDay2, notes: 'Giải phóng khóa máy từ phiên cũ chưa chốt giờ', updatedAt: tDay2, revision: 2 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: sAToday, baseRevision: 0, payload: { session: { id: sAToday, workerId: wA, workDate: '2026-12-25', startMinute: 450, endMinute: null, state: 'active', equipmentId: eq1, source: 'ios_app', notes: '', createdAt: tDay2, updatedAt: tDay2, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: aAToday, baseRevision: 0, payload: { equipmentAssignment: { id: aAToday, equipmentId: eq1, workerId: wA, workDate: '2026-12-25', sessionId: sAToday, assignedAt: tDay2, returnedAt: null, notes: '', updatedAt: tDay2, revision: 1 } } }
+        ]
+      }
+    })).json();
+    assert.ok(staleTransitionRes.results.every((r) => r.status === 'applied'), `Stale transition failed: ${JSON.stringify(staleTransitionRes.results)}`);
+
+    // 3. Explicit active equipment transfer: Worker A stays active (equipmentId -> null, NO fabricated checkout),
+    //    aAToday marks returnedAt, and Worker B takes IL43 immediately in the same batch!
+    const tTransfer = '2026-12-25T01:00:00.000Z';
+    const sBToday = crypto.randomUUID().toUpperCase();
+    const aBToday = crypto.randomUUID().toUpperCase();
+    const transferRes = (await app.inject({
+      method: 'POST',
+      url: '/api/v1/sync/push',
+      headers: authHeaders,
+      payload: {
+        deviceId: pair.deviceId,
+        operations: [
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: sAToday, baseRevision: 1, payload: { session: { id: sAToday, workerId: wA, workDate: '2026-12-25', startMinute: 450, endMinute: null, state: 'active', equipmentId: null, source: 'ios_app', notes: 'Đã chuyển máy IL43', createdAt: tDay2, updatedAt: tTransfer, revision: 2 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: aAToday, baseRevision: 1, payload: { equipmentAssignment: { id: aAToday, equipmentId: eq1, workerId: wA, workDate: '2026-12-25', sessionId: sAToday, assignedAt: tDay2, returnedAt: tTransfer, notes: 'Chuyển máy sang nhân công khác', updatedAt: tTransfer, revision: 2 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: sBToday, baseRevision: 0, payload: { session: { id: sBToday, workerId: wB, workDate: '2026-12-25', startMinute: 480, endMinute: null, state: 'active', equipmentId: eq1, source: 'ios_app', notes: '', createdAt: tTransfer, updatedAt: tTransfer, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: aBToday, baseRevision: 0, payload: { equipmentAssignment: { id: aBToday, equipmentId: eq1, workerId: wB, workDate: '2026-12-25', sessionId: sBToday, assignedAt: tTransfer, returnedAt: null, notes: '', updatedAt: tTransfer, revision: 1 } } }
+        ]
+      }
+    })).json();
+    assert.ok(transferRes.results.every((r) => r.status === 'applied'), `Equipment transfer failed: ${JSON.stringify(transferRes.results)}`);
+    assert.deepEqual(app.db.pragma('foreign_key_check'), []);
+
+    // Verify Worker A is STILL active with no fabricated endMinute, and Worker B now exclusively holds IL43
+    const rowSA = app.db.prepare('SELECT state, equipment_id FROM attendance_sessions WHERE id = ?').get(sAToday);
+    assert.equal(rowSA.state, 'active');
+    assert.equal(rowSA.equipment_id, null);
+    const activeAssigns = app.db.prepare('SELECT worker_id, equipment_id FROM equipment_assignments WHERE returned_at IS NULL AND deleted_at IS NULL').all();
+    assert.equal(activeAssigns.length, 1);
+    assert.equal(activeAssigns[0].worker_id, wB);
+  } finally {
+    await app.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

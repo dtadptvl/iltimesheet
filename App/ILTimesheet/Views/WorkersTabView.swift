@@ -13,18 +13,33 @@ struct WorkersTabView: View {
     @State private var showAddSite = false
     @State private var newSiteName = ""
     @State private var showInactiveWorkers = false
+    @State private var showDeletedEquipment = false
     @State private var quickCheckInWorker: Worker? = nil
     @State private var checkoutTarget: (worker: Worker, session: AttendanceSession)? = nil
+    @State private var workerPendingDelete: Worker? = nil
+    @State private var equipmentPendingDelete: Equipment? = nil
 
     enum DirectorySection: String, CaseIterable, Identifiable {
         case workers = "Nhân công"
         case equipment = "Mã máy"
-        case sites = "Công trình"
+        case sites = "Site"
         var id: String { rawValue }
     }
 
     private var workers: [Worker] {
         VietnameseSearch.searchWorkers(query: searchText, in: store.db.workers, includeInactive: showInactiveWorkers)
+    }
+
+    private var deletedWorkers: [Worker] {
+        let base = store.db.workers.filter { $0.isDeleted }
+        if searchText.isEmpty { return base.sorted { VietnameseSearch.fold($0.fullName) < VietnameseSearch.fold($1.fullName) } }
+        return base.filter { VietnameseSearch.matches(query: searchText, target: "\($0.fullName) \($0.birthYear ?? 0)") }
+    }
+
+    private var deletedEquipment: [Equipment] {
+        let base = store.db.equipment.filter { $0.isDeleted }
+        if searchText.isEmpty { return base.sorted { $0.code < $1.code } }
+        return base.filter { VietnameseSearch.matches(query: searchText, target: $0.code) }
     }
 
     private var equipmentStatus: (available: [Equipment], occupied: [(equipment: Equipment, holder: Worker, session: AttendanceSession, assignment: EquipmentAssignment?)]) {
@@ -110,15 +125,75 @@ struct WorkersTabView: View {
                 }
                 Button("Hủy", role: .cancel) { newEquipmentCode = "" }
             }
-            .alert("Thêm công trình / khu vực", isPresented: $showAddSite) {
-                TextField("Tên công trình", text: $newSiteName)
+            .alert("Thêm Site", isPresented: $showAddSite) {
+                TextField("Tên Site (VD: Trịnh Xá)", text: $newSiteName)
                 Button("Lưu") {
                     _ = store.findOrCreateSite(name: newSiteName)
                     newSiteName = ""
                 }
                 Button("Hủy", role: .cancel) { newSiteName = "" }
             }
+            .confirmationDialog(
+                workerPendingDelete.map { "Xóa nhân công \($0.displayNameWithBirthYear)?" } ?? "Xóa nhân công?",
+                isPresented: Binding(
+                    get: { workerPendingDelete != nil },
+                    set: { if !$0 { workerPendingDelete = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                Button("Xóa nhân công", role: .destructive) {
+                    if let target = workerPendingDelete {
+                        _ = store.softDeleteWorker(id: target.id)
+                    }
+                    workerPendingDelete = nil
+                }
+                Button("Hủy", role: .cancel) { workerPendingDelete = nil }
+            } message: {
+                if let w = workerPendingDelete {
+                    Text(workerDeleteWarningMessage(for: w))
+                }
+            }
+            .confirmationDialog(
+                equipmentPendingDelete.map { "Xóa mã máy \($0.code)?" } ?? "Xóa mã máy?",
+                isPresented: Binding(
+                    get: { equipmentPendingDelete != nil },
+                    set: { if !$0 { equipmentPendingDelete = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                Button("Xóa mã máy", role: .destructive) {
+                    if let eq = equipmentPendingDelete {
+                        _ = store.softDeleteEquipment(id: eq.id)
+                    }
+                    equipmentPendingDelete = nil
+                }
+                Button("Hủy", role: .cancel) { equipmentPendingDelete = nil }
+            } message: {
+                if let eq = equipmentPendingDelete {
+                    Text("Mã máy \(eq.code) sẽ bị ẩn khỏi danh sách cấp máy mới, nhưng toàn bộ lịch sử chấm công và giao/trả máy cũ vẫn được giữ nguyên. Bạn có thể khôi phục lại bất cứ lúc nào.")
+                }
+            }
         }
+    }
+
+    private func workerDeleteWarningMessage(for worker: Worker) -> String {
+        var warnings: [String] = []
+        if store.db.sessions.contains(where: { !$0.isDeleted && $0.workerId == worker.id && $0.state == .active }) {
+            warnings.append("Nhân công đang có phiên làm việc mở (sẽ chuyển sang Chưa chốt giờ và trả khóa máy, không tự bịa giờ ra).")
+        }
+        let weekStart = WorkDate.today().weekStartMonday()
+        let payroll = PayrollEngine.weeklyPayroll(
+            worker: worker,
+            weekStart: weekStart,
+            sessions: store.db.sessions,
+            payments: store.db.payments,
+            rules: store.db.payrollRules
+        )
+        if payroll.outstandingVND > 0 {
+            warnings.append("Còn số dư lương tuần này: \(CurrencyFormatter.formatVND(payroll.outstandingVND)).")
+        }
+        warnings.append("Toàn bộ lịch sử chấm công, trả lương và báo cáo cũ vẫn được giữ nguyên.")
+        return warnings.joined(separator: "\n")
     }
 
     private var sectionSelectorBar: some View {
@@ -148,7 +223,7 @@ struct WorkersTabView: View {
         switch section {
         case .workers: return "Tìm tên hoặc năm sinh..."
         case .equipment: return "Tìm mã máy..."
-        case .sites: return "Tìm công trình..."
+        case .sites: return "Tìm Site..."
         }
     }
 
@@ -157,7 +232,7 @@ struct WorkersTabView: View {
     @ViewBuilder
     private var workersSection: some View {
         DSCard(padding: DSSpacing.md) {
-            Toggle("Hiển thị nhân công đã ngừng hoạt động", isOn: $showInactiveWorkers)
+            Toggle("Hiển thị nhân công ngừng hoạt động & đã xóa", isOn: $showInactiveWorkers)
                 .font(.subheadline)
         }
 
@@ -214,7 +289,7 @@ struct WorkersTabView: View {
                         HStack(spacing: DSSpacing.sm) {
                             if let active = activeSession {
                                 if let eqCode = store.equipment(by: active.equipmentId)?.code {
-                                    DSStatusPill(text: "Máy \(eqCode)", icon: "wrench.and.screwdriver.fill", tone: .completed)
+                                    DSStatusPill(text: "Máy \(eqCode)", icon: "camera.fill", tone: .completed)
                                 } else {
                                     DSStatusPill(text: "Thiếu mã máy", tone: .warning)
                                 }
@@ -222,13 +297,16 @@ struct WorkersTabView: View {
                                     .font(.caption.monospacedDigit())
                                     .foregroundStyle(DSColor.inkSecondary)
                                 Spacer()
-                                Button("Ra ca") {
+                                DSIconButton(
+                                    systemName: "stop.fill",
+                                    accessibilityLabelText: "Ra ca cho \(worker.fullName)",
+                                    tone: .stopDestructive
+                                ) {
                                     checkoutTarget = (worker, active)
                                 }
-                                .buttonStyle(DSActionButtonStyle(variant: .compactDestructive))
                             } else {
                                 if let recentEqCode {
-                                    DSStatusPill(text: "Gần đây: \(recentEqCode)", tone: .neutral)
+                                    DSStatusPill(text: "Gần đây: \(recentEqCode)", icon: "camera", tone: .neutral)
                                 }
                                 Spacer()
                                 if worker.isActive {
@@ -237,8 +315,41 @@ struct WorkersTabView: View {
                                     }
                                     .buttonStyle(DSActionButtonStyle(variant: .compactSecondary))
                                 }
+                                Button(role: .destructive) {
+                                    workerPendingDelete = worker
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .font(.subheadline)
+                                        .foregroundStyle(DSColor.destructive)
+                                        .frame(width: 44, height: 44)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Xóa nhân công \(worker.fullName)")
                             }
                         }
+                    }
+                }
+            }
+        }
+
+        if showInactiveWorkers && !deletedWorkers.isEmpty {
+            DSSectionHeader(title: "Nhân công đã xóa (giữ lịch sử)", trailingText: "\(deletedWorkers.count)")
+            ForEach(deletedWorkers) { worker in
+                DSCard(padding: DSSpacing.md) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(worker.displayNameWithBirthYear)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(DSColor.inkSecondary)
+                            Text("Đã ẩn khỏi danh sách chấm công mới")
+                                .font(.caption2)
+                                .foregroundStyle(DSColor.inkMuted)
+                        }
+                        Spacer()
+                        Button("Khôi phục") {
+                            _ = store.restoreWorker(id: worker.id)
+                        }
+                        .buttonStyle(DSActionButtonStyle(variant: .compactSecondary))
                     }
                 }
             }
@@ -272,18 +383,21 @@ struct WorkersTabView: View {
                 DSCard(padding: DSSpacing.md, borderColor: DSColor.primary.opacity(0.3)) {
                     HStack(spacing: DSSpacing.md) {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(item.equipment.code)
+                            Label(item.equipment.code, systemImage: "camera.fill")
                                 .font(.headline.monospacedDigit())
                                 .foregroundStyle(DSColor.inkPrimary)
-                            Text("\(item.holder.displayNameWithBirthYear) · \(item.session.formattedRangeVietnamese)")
+                            Text("\(item.holder.displayNameWithBirthYear) · Vào: \(MinuteFormatter.formatClockVietnamese(item.session.startMinute ?? 0))")
                                 .font(.caption)
                                 .foregroundStyle(DSColor.inkSecondary)
                         }
                         Spacer()
-                        Button("Trả máy & ra") {
+                        DSIconButton(
+                            systemName: "stop.fill",
+                            accessibilityLabelText: "Trả máy \(item.equipment.code) và ra ca",
+                            tone: .stopDestructive
+                        ) {
                             checkoutTarget = (item.holder, item.session)
                         }
-                        .buttonStyle(DSActionButtonStyle(variant: .compactDestructive))
                     }
                 }
             }
@@ -292,7 +406,7 @@ struct WorkersTabView: View {
         DSSectionHeader(title: "Sẵn sàng giao máy", trailingText: "\(filteredAvailable.count)")
         if filteredAvailable.isEmpty {
             DSEmptyState(
-                icon: "wrench.and.screwdriver",
+                icon: "camera",
                 title: "Chưa có mã máy sẵn sàng",
                 message: "Thêm mã máy mới để sẵn sàng giao khi chấm công vào ca.",
                 actionTitle: "Thêm mã máy"
@@ -300,17 +414,55 @@ struct WorkersTabView: View {
                 showAddEquipment = true
             }
         } else {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 110), spacing: 10)], spacing: 10) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 145), spacing: 10)], spacing: 10) {
                 ForEach(filteredAvailable) { eq in
-                    DSCard(padding: DSSpacing.md) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(eq.code)
-                                .font(.headline.monospacedDigit())
-                                .foregroundStyle(DSColor.inkPrimary)
-                            DSStatusPill(text: "Sẵn sàng", icon: "checkmark", tone: .active)
+                    DSCard(padding: 12) {
+                        HStack(alignment: .center, spacing: 6) {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Label(eq.code, systemImage: "camera.fill")
+                                    .font(.subheadline.weight(.bold).monospacedDigit())
+                                    .foregroundStyle(DSColor.inkPrimary)
+                                    .lineLimit(1)
+                                DSStatusPill(text: "Sẵn sàng", icon: "checkmark", tone: .active)
+                            }
+                            Spacer(minLength: 2)
+                            Button(role: .destructive) {
+                                equipmentPendingDelete = eq
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.footnote)
+                                    .foregroundStyle(DSColor.destructive)
+                                    .frame(width: 44, height: 44)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Xóa mã máy \(eq.code)")
                         }
                     }
                 }
+            }
+        }
+
+        if !deletedEquipment.isEmpty {
+            DSCard(padding: DSSpacing.md) {
+                DisclosureGroup("Mã máy đã xóa (\(deletedEquipment.count))", isExpanded: $showDeletedEquipment) {
+                    VStack(spacing: DSSpacing.sm) {
+                        ForEach(deletedEquipment) { eq in
+                            HStack {
+                                Label(eq.code, systemImage: "camera")
+                                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                                    .foregroundStyle(DSColor.inkSecondary)
+                                Spacer()
+                                Button("Khôi phục") {
+                                    _ = store.restoreEquipment(id: eq.id)
+                                }
+                                .buttonStyle(DSActionButtonStyle(variant: .compactSecondary))
+                            }
+                        }
+                    }
+                    .padding(.top, DSSpacing.sm)
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(DSColor.inkSecondary)
             }
         }
     }
@@ -319,19 +471,21 @@ struct WorkersTabView: View {
 
     @ViewBuilder
     private var sitesSection: some View {
+        let defaultId = store.resolvedDefaultSiteId
         if sites.isEmpty {
             DSEmptyState(
                 icon: "building.2",
-                title: "Chưa có công trình",
-                message: "Thêm tên công trình hoặc khu vực để lọc chấm công và báo cáo.",
-                actionTitle: "Thêm công trình"
+                title: "Chưa có Site",
+                message: "Thêm tên Site để chọn mặc định khi chấm công và lọc báo cáo.",
+                actionTitle: "Thêm Site"
             ) {
                 showAddSite = true
             }
         } else {
-            DSSectionHeader(title: "Danh sách công trình", trailingText: "\(sites.count)")
+            DSSectionHeader(title: "Danh sách Site", trailingText: "\(sites.count)")
             ForEach(sites) { site in
-                DSCard(padding: DSSpacing.md) {
+                let isDefault = (site.id == defaultId)
+                DSCard(padding: DSSpacing.md, borderColor: isDefault ? DSColor.primary.opacity(0.45) : DSColor.border) {
                     HStack {
                         Image(systemName: "building.2.fill")
                             .foregroundStyle(DSColor.primaryText)
@@ -340,6 +494,16 @@ struct WorkersTabView: View {
                             .font(.headline)
                             .foregroundStyle(DSColor.inkPrimary)
                         Spacer()
+                        if isDefault {
+                            DSStatusPill(text: "Mặc định", icon: "checkmark", tone: .completed)
+                        } else {
+                            Button("Đặt mặc định") {
+                                DSHaptics.selection()
+                                store.setDefaultSite(id: site.id)
+                                store.showToast("Đã đặt Site mặc định: \(site.name)")
+                            }
+                            .buttonStyle(DSActionButtonStyle(variant: .compactSecondary))
+                        }
                     }
                 }
             }
@@ -436,9 +600,11 @@ struct WorkerEditorSheet: View {
 
 struct WorkerDetailView: View {
     @EnvironmentObject private var store: AppStore
+    @Environment(\.dismiss) private var dismiss
     let workerId: UUID
     @State private var showEdit = false
     @State private var showQuickCheckIn = false
+    @State private var showDeleteConfirm = false
     @State private var editAttendanceDate: WorkDate? = nil
     @State private var checkoutSession: AttendanceSession? = nil
 
@@ -568,22 +734,22 @@ struct WorkerDetailView: View {
                                         }
                                     }
 
-                                    HStack {
-                                        Text("Tổng: \(MinuteFormatter.formatDurationCompact(item.summary.totalCompletedMinutes))")
-                                            .font(.caption.weight(.medium).monospacedDigit())
-                                            .foregroundStyle(DSColor.inkSecondary)
-                                        let eqCodes = Array(Set(item.summary.sessions.compactMap { store.equipment(by: $0.equipmentId)?.code })).sorted()
-                                        if !eqCodes.isEmpty {
-                                            Text("· Máy \(eqCodes.joined(separator: ", "))")
-                                                .font(.caption)
-                                                .foregroundStyle(DSColor.primaryText)
-                                        }
-                                        Spacer()
-                                        Button("Chỉnh sửa") {
-                                            editAttendanceDate = item.date
-                                        }
-                                        .font(.caption.weight(.semibold))
-                                    }
+                    HStack {
+                        Text("Tổng: \(MinuteFormatter.formatDurationShortVietnamese(item.summary.totalCompletedMinutes))")
+                            .font(.caption.weight(.medium).monospacedDigit())
+                            .foregroundStyle(DSColor.inkSecondary)
+                        let eqCodes = Array(Set(item.summary.sessions.compactMap { store.equipment(by: $0.equipmentId)?.code })).sorted()
+                        if !eqCodes.isEmpty {
+                            Text("· Máy \(eqCodes.joined(separator: ", "))")
+                                .font(.caption)
+                                .foregroundStyle(DSColor.primaryText)
+                        }
+                        Spacer()
+                        Button("Chỉnh sửa") {
+                            editAttendanceDate = item.date
+                        }
+                        .font(.caption.weight(.semibold))
+                    }
                                 }
                             }
                         }
@@ -635,6 +801,22 @@ struct WorkerDetailView: View {
                             }
                         }
                     }
+                    // Delete / Restore Worker Card (Preserves All Historical Records)
+                    DSCard(padding: DSSpacing.md) {
+                        if worker.isDeleted {
+                            Button("Khôi phục nhân công") {
+                                _ = store.restoreWorker(id: worker.id)
+                            }
+                            .buttonStyle(DSActionButtonStyle(variant: .secondary))
+                        } else {
+                            Button(role: .destructive) {
+                                showDeleteConfirm = true
+                            } label: {
+                                Label("Xóa nhân công", systemImage: "trash")
+                            }
+                            .buttonStyle(DSActionButtonStyle(variant: .destructive))
+                        }
+                    }
                 }
                 .padding(DSSpacing.lg)
             }
@@ -646,6 +828,20 @@ struct WorkerDetailView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Sửa hồ sơ") { showEdit = true }
             }
+        }
+        .confirmationDialog(
+            worker.map { "Xóa nhân công \($0.displayNameWithBirthYear)?" } ?? "Xóa nhân công?",
+            isPresented: $showDeleteConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("Xóa nhân công", role: .destructive) {
+                if let w = worker, store.softDeleteWorker(id: w.id) {
+                    dismiss()
+                }
+            }
+            Button("Hủy", role: .cancel) {}
+        } message: {
+            Text("Nhân công sẽ bị ẩn khỏi danh sách chấm công mới, nhưng toàn bộ lịch sử chấm công, trả lương, giao/trả máy và báo cáo cũ vẫn được giữ nguyên.")
         }
         .sheet(isPresented: $showEdit) {
             if let worker {

@@ -23,10 +23,11 @@ struct PayrollTabView: View {
         store.selectedWeekStart.weekDays()
     }
 
+    /// Build 10 (Sec 9): Includes soft-deleted workers whenever they have historical attendance or
+    /// payment records in the selected week so historical payroll & balances are NEVER lost!
     private var allWeekPayrolls: [WeeklyWorkerPayroll] {
         let monday = store.selectedWeekStart.weekStartMonday()
         return store.db.workers
-            .filter { !$0.isDeleted }
             .map { worker in
                 PayrollEngine.weeklyPayroll(
                     worker: worker,
@@ -268,20 +269,23 @@ private struct WeeklyPayrollCard: View {
     var body: some View {
         DSCard(padding: DSSpacing.md) {
             VStack(alignment: .leading, spacing: DSSpacing.sm) {
-                HStack(alignment: .firstTextBaseline) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(payroll.worker.displayNameWithBirthYear)
                         .font(.headline)
                         .foregroundStyle(DSColor.inkPrimary)
+                    if payroll.worker.isDeleted {
+                        DSStatusPill(text: "Đã xóa", tone: .neutral)
+                    }
                     Spacer()
                     statusPill
                 }
 
                 HStack(spacing: DSSpacing.sm) {
-                    Label("\(payroll.attendanceDayCount) ngày · \(MinuteFormatter.formatDurationCompact(payroll.totalMinutes))", systemImage: "clock")
+                    Label("\(payroll.attendanceDayCount) ngày · \(MinuteFormatter.formatDurationShortVietnamese(payroll.totalMinutes))", systemImage: "clock")
                         .font(.caption.weight(.medium).monospacedDigit())
                         .foregroundStyle(DSColor.inkSecondary)
                     if !payroll.equipmentCodesUsed.isEmpty {
-                        Text("· Máy \(payroll.equipmentCodesUsed.joined(separator: ", "))")
+                        Label(payroll.equipmentCodesUsed.joined(separator: ", "), systemImage: "camera.fill")
                             .font(.caption)
                             .foregroundStyle(DSColor.primaryText)
                             .lineLimit(1)
@@ -425,7 +429,7 @@ struct WorkerWeeklyPaymentSheet: View {
                             .foregroundStyle(DSColor.inkSecondary)
                     }
                     Spacer()
-                    Text(MinuteFormatter.formatDurationCompact(p.totalMinutes))
+                    Text(MinuteFormatter.formatDurationShortVietnamese(p.totalMinutes))
                         .font(.subheadline.bold().monospacedDigit())
                         .foregroundStyle(DSColor.primaryText)
                 }
@@ -564,7 +568,7 @@ struct WorkerWeeklyPaymentSheet: View {
                     }
                 }
 
-                Text("Cả ngày: \(MinuteFormatter.formatDurationCompact(day.totalCompletedMinutes)) · Đơn giá \(CurrencyFormatter.formatVND(day.hourlyRateVND))/h (làm tròn lên 5.000đ)")
+                Text("Cả ngày: \(MinuteFormatter.formatDurationShortVietnamese(day.totalCompletedMinutes)) · Đơn giá \(CurrencyFormatter.formatVND(day.hourlyRateVND))/h (làm tròn lên 5.000đ)")
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(DSColor.inkMuted)
                     .padding(.top, 2)

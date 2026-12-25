@@ -198,14 +198,14 @@ struct ReportsTabView: View {
                     }
 
                     Menu {
-                        Button("Tất cả công trình") { filterSiteId = nil }
+                        Button("Tất cả Site") { filterSiteId = nil }
                         ForEach(VietnameseSearch.searchSites(query: "", in: store.db.sites)) { s in
                             Button(s.name) { filterSiteId = s.id }
                         }
                     } label: {
                         HStack(spacing: 5) {
                             Image(systemName: "building.2")
-                            Text(store.site(by: filterSiteId)?.name ?? "Tất cả công trình")
+                            Text(store.site(by: filterSiteId)?.name ?? "Tất cả Site")
                                 .lineLimit(1)
                         }
                         .font(.caption.weight(.semibold))
@@ -218,7 +218,7 @@ struct ReportsTabView: View {
                 }
 
                 if report.isSiteAllocated {
-                    Text("Lưu ý: Mốc 8h/ngày vẫn được tính trên tổng giờ cả ngày trước khi phân bổ lương theo công trình.")
+                    Text("Lưu ý: Mốc 8h/ngày vẫn được tính trên tổng giờ cả ngày trước khi phân bổ lương theo Site.")
                         .font(.caption2)
                         .foregroundStyle(DSColor.inkSecondary)
                 }
@@ -249,7 +249,7 @@ struct ReportsTabView: View {
                     Text("Tổng giờ hoàn tất")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(DSColor.inkSecondary)
-                    Text(MinuteFormatter.formatDurationCompact(report.totalMinutes))
+                    Text(MinuteFormatter.formatDurationShortVietnamese(report.totalMinutes))
                         .font(.title2.bold().monospacedDigit())
                         .foregroundStyle(DSColor.inkPrimary)
                     Text(report.isReconciled ? "Đã đối chiếu khớp" : "Cần kiểm tra")
@@ -327,15 +327,15 @@ struct ReportsTabView: View {
                             }
                             Spacer()
                             VStack(alignment: .trailing, spacing: 1) {
-                                Text(MinuteFormatter.formatDurationCompact(row.totalCompletedMinutes))
+                                Text(MinuteFormatter.formatDurationShortVietnamese(row.totalCompletedMinutes))
                                     .font(.subheadline.bold().monospacedDigit())
                                     .foregroundStyle(DSColor.inkPrimary)
-                                if row.shift != nil && row.totalCompletedMinutes > 0 {
+                                if row.shift != nil && row.totalCompletedMinutes > 0 && row.totalNetAdjustmentMinutes != 0 {
                                     Text("Chênh chuẩn: \(ShiftEngine.formatSignedMinutes(row.totalNetAdjustmentMinutes))")
                                         .font(.caption2.weight(.semibold).monospacedDigit())
-                                        .foregroundStyle(row.totalNetAdjustmentMinutes < 0 ? DSColor.warning : (row.totalNetAdjustmentMinutes > 0 ? DSColor.success : DSColor.inkMuted))
+                                        .foregroundStyle(row.totalNetAdjustmentMinutes < 0 ? DSColor.warning : DSColor.success)
                                 } else if row.activeSessionCount > 0 {
-                                    Text("\(row.activeSessionCount) đang làm (chưa chốt)")
+                                    Text("\(row.activeSessionCount) đang làm")
                                         .font(.caption2.weight(.semibold))
                                         .foregroundStyle(DSColor.success)
                                 }
@@ -368,7 +368,7 @@ struct ReportsTabView: View {
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(DSColor.inkPrimary)
                                 Spacer()
-                                Text("\(MinuteFormatter.formatDurationCompact(bucket.totalMinutes)) · \(CurrencyFormatter.formatVND(bucket.totalPayrollVND))")
+                                Text("\(MinuteFormatter.formatDurationShortVietnamese(bucket.totalMinutes)) · \(CurrencyFormatter.formatVND(bucket.totalPayrollVND))")
                                     .font(.caption.monospacedDigit())
                                     .foregroundStyle(DSColor.inkSecondary)
                             }
@@ -406,14 +406,19 @@ struct ReportsTabView: View {
                 DSCard(padding: DSSpacing.md) {
                     HStack(alignment: .top) {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(row.worker.displayNameWithBirthYear)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(DSColor.inkPrimary)
-                            Text("\(row.attendanceDayCount) ngày · \(MinuteFormatter.formatDurationCompact(row.totalMinutes))")
+                            HStack(spacing: 6) {
+                                Text(row.worker.displayNameWithBirthYear)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(DSColor.inkPrimary)
+                                if row.worker.isDeleted {
+                                    DSStatusPill(text: "Đã xóa", tone: .neutral)
+                                }
+                            }
+                            Text("\(row.attendanceDayCount) ngày · \(MinuteFormatter.formatDurationShortVietnamese(row.totalMinutes))")
                                 .font(.caption.monospacedDigit())
                                 .foregroundStyle(DSColor.inkSecondary)
                             if !row.equipmentCodes.isEmpty {
-                                Text("Máy: \(row.equipmentCodes.joined(separator: ", "))")
+                                Label(row.equipmentCodes.joined(separator: ", "), systemImage: "camera.fill")
                                     .font(.caption2)
                                     .foregroundStyle(DSColor.primaryText)
                             }
@@ -508,7 +513,7 @@ struct ReportsTabView: View {
         let filename: String
         if periodKind == .week && filterSiteId == nil && filterWorkerId == nil {
             let monday = query.startDate.weekStartMonday()
-            let payrolls = store.db.workers.filter { !$0.isDeleted }.map {
+            let payrolls = store.db.workers.map {
                 PayrollEngine.weeklyPayroll(
                     worker: $0, weekStart: monday, sessions: store.db.sessions,
                     payments: store.db.payments, equipment: store.db.equipment,
@@ -529,7 +534,7 @@ struct ReportsTabView: View {
         let filename: String
         if periodKind == .week && filterSiteId == nil && filterWorkerId == nil {
             let monday = query.startDate.weekStartMonday()
-            let payrolls = store.db.workers.filter { !$0.isDeleted }.map {
+            let payrolls = store.db.workers.map {
                 PayrollEngine.weeklyPayroll(
                     worker: $0, weekStart: monday, sessions: store.db.sessions,
                     payments: store.db.payments, equipment: store.db.equipment,

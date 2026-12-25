@@ -241,6 +241,29 @@ public enum MinuteFormatter {
         return String(format: "%dh%02d", h, m)
     }
 
+    /// Unified compact Vietnamese duration formatter (Build 10):
+    /// - Exact whole hours: `Nh` (`60 -> 1h`, `240 -> 4h`)
+    /// - Exact half hours (ALL `minutes % 60 == 30`, including `30`): `N.5h` (`30 -> 0.5h`, `90 -> 1.5h`, `510 -> 8.5h`)
+    /// - Other durations below 1 hour: `Np` (`5 -> 5p`, `15 -> 15p`, `40 -> 40p`)
+    /// - Other durations above 1 hour: `NhMp` (`80 -> 1h20p`, `130 -> 2h10p`, `485 -> 8h5p`)
+    /// Presentation only — never rounds actual minutes or formats clock timestamps.
+    public static func formatDurationShortVietnamese(_ totalMinutes: Int) -> String {
+        let safe = max(0, totalMinutes)
+        if safe == 0 { return "0h" }
+        let h = safe / 60
+        let m = safe % 60
+        if m == 0 {
+            return "\(h)h"
+        }
+        if m == 30 {
+            return "\(h).5h"
+        }
+        if h == 0 {
+            return "\(m)p"
+        }
+        return "\(h)h\(m)p"
+    }
+
     /// Formats a total duration in minutes into "5:15".
     public static func formatDurationColon(_ totalMinutes: Int) -> String {
         let safe = max(0, totalMinutes)

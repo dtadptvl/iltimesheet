@@ -762,23 +762,28 @@ public struct SyncMetadata: Codable, Sendable, Equatable {
     public var lastSyncSeq: Int64
     public var lastSyncedAt: Date?
     public var lastError: String?
+    /// Build 10 (Sec 15C): Tracks whether an existing Build 8/9 client has performed its one-time
+    /// shift-schedule backfill pull so previously skipped `shift_schedules` are recovered without resetting `lastSyncSeq`.
+    public var didBackfillShiftSchedules: Bool
 
     public init(
         serverBaseURL: String? = nil,
         deviceId: String? = nil,
         lastSyncSeq: Int64 = 0,
         lastSyncedAt: Date? = nil,
-        lastError: String? = nil
+        lastError: String? = nil,
+        didBackfillShiftSchedules: Bool = false
     ) {
         self.serverBaseURL = serverBaseURL
         self.deviceId = deviceId
         self.lastSyncSeq = lastSyncSeq
         self.lastSyncedAt = lastSyncedAt
         self.lastError = lastError
+        self.didBackfillShiftSchedules = didBackfillShiftSchedules
     }
 
     private enum CodingKeys: String, CodingKey {
-        case serverBaseURL, deviceId, lastSyncSeq, lastSyncedAt, lastError
+        case serverBaseURL, deviceId, lastSyncSeq, lastSyncedAt, lastError, didBackfillShiftSchedules
     }
 
     public init(from decoder: Decoder) throws {
@@ -788,6 +793,7 @@ public struct SyncMetadata: Codable, Sendable, Equatable {
         self.lastSyncSeq = try c.decodeIfPresent(Int64.self, forKey: .lastSyncSeq) ?? 0
         self.lastSyncedAt = try c.decodeIfPresent(Date.self, forKey: .lastSyncedAt)
         self.lastError = try c.decodeIfPresent(String.self, forKey: .lastError)
+        self.didBackfillShiftSchedules = try c.decodeIfPresent(Bool.self, forKey: .didBackfillShiftSchedules) ?? false
     }
 }
 

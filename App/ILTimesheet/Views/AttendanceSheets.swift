@@ -43,16 +43,15 @@ struct EveningShiftConfigSheet: View {
                                 .font(.title3.weight(.bold).monospacedDigit())
                                 .foregroundStyle(DSColor.inkPrimary)
 
-                            Text("Khung giờ chuẩn \(MinuteFormatter.formatDurationCompact(durationMinutes)) (tự gợi ý +4 giờ, hỗ trợ ca qua nửa đêm).")
+                            Text("Khung giờ chuẩn \(MinuteFormatter.formatDurationShortVietnamese(durationMinutes)) (tự gợi ý +4h, hỗ trợ ca qua nửa đêm).")
                                 .font(.caption)
                                 .foregroundStyle(DSColor.inkSecondary)
 
-                            DatePicker(
-                                "Giờ vào chuẩn Ca tối",
+                            DSFiveMinuteTimePicker(
+                                title: "Giờ vào chuẩn Ca tối",
                                 selection: $startTime,
-                                displayedComponents: .hourAndMinute
+                                style: .wheels
                             )
-                            .environment(\.locale, Locale(identifier: "vi_VN"))
                             .onChange(of: startTime) { _, _ in
                                 if !useCustomEnd {
                                     let suggested = startMinute + 240
@@ -83,12 +82,11 @@ struct EveningShiftConfigSheet: View {
                                 .font(.subheadline)
 
                             if useCustomEnd {
-                                DatePicker(
-                                    "Giờ ra chuẩn",
+                                DSFiveMinuteTimePicker(
+                                    title: "Giờ ra chuẩn",
                                     selection: $endTime,
-                                    displayedComponents: .hourAndMinute
+                                    style: .compact
                                 )
-                                .environment(\.locale, Locale(identifier: "vi_VN"))
 
                                 Toggle("Kết thúc sang ngày hôm sau (+1 ngày)", isOn: $customEndIsNextDay)
                                     .font(.subheadline)
@@ -176,6 +174,12 @@ struct ShiftCheckInSheet: View {
     @State private var customTime = Date()
     @State private var notes = ""
 
+    // Build 10 Sec 8 & 14 interactive states
+    @State private var overlapAlertInfo: (code: String, holder: String, range: String)? = nil
+    @State private var transferAlertInfo: (equipmentId: UUID, code: String, holder: String)? = nil
+    @State private var checkoutTargetFromSheet: (worker: Worker, session: AttendanceSession)? = nil
+    @State private var localErrorMessage: String? = nil
+
     init(
         workDate: WorkDate,
         initialShift: WorkShift,
@@ -195,8 +199,16 @@ struct ShiftCheckInSheet: View {
         store.shiftWindow(for: selectedShift, on: workDate)
     }
 
-    private var activeWorkerIds: Set<UUID> {
-        Set(store.db.sessions.filter { !$0.isDeleted && $0.state == .active }.map(\.workerId))
+    /// Only genuinely active sessions (today / active overnight) prevent simultaneous check-in;
+    /// stale previous-day active sessions never block today's check-in!
+    private var genuineActiveSessionByWorker: [UUID: AttendanceSession] {
+        var map: [UUID: AttendanceSession] = [:]
+        for s in store.db.sessions where !s.isDeleted && s.state == .active {
+            if !ShiftEngine.isStalePreviousDayActive(s, schedules: store.db.shiftSchedules) {
+                map[s.workerId] = s
+            }
+        }
+        return map
     }
 
     private var matchingWorkers: [Worker] {
@@ -220,8 +232,25 @@ struct ShiftCheckInSheet: View {
         selectedWorkerId.flatMap { store.worker(by: $0) }
     }
 
+    private var missingPrerequisiteMessage: String? {
+        if selectedWorkerId == nil && selectedEquipmentId == nil {
+            return "Cần chọn nhân công (bước 2) và mã máy (bước 3) để xác nhận vào ca."
+        }
+        if selectedWorkerId == nil {
+            return "Vui lòng chọn nhân công ở bước 2."
+        }
+        if selectedEquipmentId == nil {
+            return "Vui lòng chọn hoặc thêm mã máy ở bước 3."
+        }
+        return nil
+    }
+
     private var canSubmit: Bool {
         selectedWorkerId != nil && selectedEquipmentId != nil
+    }
+
+    private func dismissKeyboard() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
     var body: some View {
@@ -293,6 +322,32 @@ struct ShiftCheckInSheet: View {
                                     DSStatusPill(text: "Đã chọn", icon: "checkmark", tone: .completed)
                                 }
                             } else {
+                                // Clearly separated Selected Worker Card
+                                if let chosen = selectedWorker {
+                                    HStack(spacing: DSSpacing.sm) {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .font(.title3)
+                                            .foregroundStyle(DSColor.success)
+                                        VStack(alignment: .leading, spacing: 1) {
+                                            Text("Đã chọn nhân công")
+                                                .font(.caption2.weight(.semibold))
+                                                .foregroundStyle(DSColor.success)
+                                            Text(chosen.displayNameWithBirthYear)
+                                                .font(.subheadline.weight(.bold))
+                                                .foregroundStyle(DSColor.inkPrimary)
+                                        }
+                                        Spacer()
+                                        Button("Đổi") {
+                                            DSHaptics.selection()
+                                            selectedWorkerId = nil
+                                        }
+                                        .buttonStyle(DSActionButtonStyle(variant: .compactSecondary))
+                                    }
+                                    .padding(10)
+                                    .background(DSColor.successBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(DSColor.success.opacity(0.35), lineWidth: 1))
+                                }
+
                                 if showInlineNewWorker {
                                     VStack(spacing: DSSpacing.sm) {
                                         TextField("Họ và tên", text: $newWorkerName)
@@ -309,6 +364,7 @@ struct ShiftCheckInSheet: View {
                                                 .padding(10)
                                                 .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 9))
                                             Button("Lưu & chọn") {
+                                                dismissKeyboard()
                                                 createInlineWorker(forceAllowDuplicate: false)
                                             }
                                             .buttonStyle(DSActionButtonStyle(variant: .compactPrimary))
@@ -319,55 +375,100 @@ struct ShiftCheckInSheet: View {
                                     .background(DSColor.primarySoft.opacity(0.6), in: RoundedRectangle(cornerRadius: DSRadius.sm))
                                 }
 
-                                TextField("Tìm tên hoặc năm sinh (không dấu)...", text: $workerQuery)
+                                if selectedWorker == nil {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: "magnifyingglass")
+                                            .foregroundStyle(DSColor.inkMuted)
+                                        TextField("Tìm tên hoặc năm sinh (không dấu)...", text: $workerQuery)
+                                            .submitLabel(.search)
+                                        if !workerQuery.isEmpty {
+                                            Button {
+                                                workerQuery = ""
+                                            } label: {
+                                                Image(systemName: "xmark.circle.fill")
+                                                    .foregroundStyle(DSColor.inkMuted)
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+                                    }
                                     .padding(10)
                                     .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 10))
 
-                                VStack(spacing: 6) {
-                                    ForEach(matchingWorkers.prefix(12)) { w in
-                                        let isSelected = selectedWorkerId == w.id
-                                        let isAlreadyActive = activeWorkerIds.contains(w.id)
-                                        Button {
-                                            guard !isAlreadyActive else { return }
-                                            DSHaptics.selection()
-                                            selectedWorkerId = w.id
-                                            if selectedEquipmentId == nil {
-                                                selectedEquipmentId = AttendanceService.preferredEquipmentIds(for: w.id, in: store.db).first
+                                    if matchingWorkers.isEmpty {
+                                        VStack(spacing: DSSpacing.sm) {
+                                            Text(workerQuery.isEmpty ? "Chưa có nhân công trong danh bạ." : "Không tìm thấy \"\(workerQuery)\"")
+                                                .font(.caption)
+                                                .foregroundStyle(DSColor.inkSecondary)
+                                            Button {
+                                                newWorkerName = workerQuery
+                                                showInlineNewWorker = true
+                                            } label: {
+                                                Label(
+                                                    workerQuery.isEmpty ? "Thêm nhân công mới" : "Thêm \"\(workerQuery)\" mới",
+                                                    systemImage: "person.badge.plus"
+                                                )
                                             }
-                                        } label: {
-                                            HStack {
-                                                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                                                    .foregroundStyle(isSelected ? DSColor.primary : DSColor.inkMuted)
-                                                Text(w.displayNameWithBirthYear)
-                                                    .font(.subheadline.weight(isSelected ? .semibold : .regular))
-                                                    .foregroundStyle(isAlreadyActive ? DSColor.inkMuted : DSColor.inkPrimary)
-                                                Spacer()
-                                                if isAlreadyActive {
-                                                    DSStatusPill(text: "Đang làm", tone: .active)
-                                                }
-                                            }
-                                            .padding(.horizontal, 10)
-                                            .frame(minHeight: 42)
-                                            .background(isSelected ? DSColor.primarySoft : DSColor.surfaceMuted.opacity(0.6), in: RoundedRectangle(cornerRadius: 9))
+                                            .buttonStyle(DSActionButtonStyle(variant: .compactSecondary))
                                         }
-                                        .buttonStyle(.plain)
-                                        .disabled(isAlreadyActive)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 8)
+                                    } else {
+                                        VStack(spacing: 6) {
+                                            ForEach(matchingWorkers.prefix(12)) { w in
+                                                let activeSession = genuineActiveSessionByWorker[w.id]
+                                                let isAlreadyActive = activeSession != nil
+                                                HStack(spacing: 8) {
+                                                    Button {
+                                                        guard !isAlreadyActive else { return }
+                                                        DSHaptics.selection()
+                                                        dismissKeyboard()
+                                                        selectedWorkerId = w.id
+                                                        workerQuery = ""
+                                                        if selectedEquipmentId == nil {
+                                                            selectedEquipmentId = AttendanceService.preferredEquipmentIds(for: w.id, in: store.db).first
+                                                        }
+                                                    } label: {
+                                                        HStack {
+                                                            Image(systemName: "circle")
+                                                                .foregroundStyle(isAlreadyActive ? DSColor.inkMuted.opacity(0.4) : DSColor.inkMuted)
+                                                            Text(w.displayNameWithBirthYear)
+                                                                .font(.subheadline)
+                                                                .foregroundStyle(isAlreadyActive ? DSColor.inkMuted : DSColor.inkPrimary)
+                                                            Spacer()
+                                                        }
+                                                        .frame(minHeight: 42)
+                                                    }
+                                                    .buttonStyle(.plain)
+                                                    .disabled(isAlreadyActive)
+
+                                                    if let active = activeSession {
+                                                        Button("Ra ca") {
+                                                            dismissKeyboard()
+                                                            checkoutTargetFromSheet = (w, active)
+                                                        }
+                                                        .buttonStyle(DSActionButtonStyle(variant: .compactDestructive))
+                                                    }
+                                                }
+                                                .padding(.horizontal, 10)
+                                                .background(DSColor.surfaceMuted.opacity(0.6), in: RoundedRectangle(cornerRadius: 9))
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
                     }
 
-                    // Step 3: Equipment (Mandatory, Uppercase, Searchable)
+                    // Step 3: Equipment (Mandatory, Uppercase, Searchable, Camera Icon)
                     DSCard {
                         VStack(alignment: .leading, spacing: DSSpacing.md) {
                             HStack {
-                                Text("3. Giao mã máy (bắt buộc)")
+                                Text("3. Giao máy (bắt buộc)")
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(DSColor.inkPrimary)
                                 Spacer()
                                 if let eq = store.equipment(by: selectedEquipmentId) {
-                                    DSStatusPill(text: eq.code, icon: "wrench.and.screwdriver.fill", tone: .completed)
+                                    DSStatusPill(text: eq.code, icon: "camera.fill", tone: .completed)
                                 }
                             }
 
@@ -382,6 +483,7 @@ struct ShiftCheckInSheet: View {
                                         if upper != newValue { newEquipmentCode = upper }
                                     }
                                 Button("Thêm") {
+                                    dismissKeyboard()
                                     if let eq = store.findOrCreateEquipment(code: newEquipmentCode) {
                                         selectedEquipmentId = eq.id
                                         newEquipmentCode = ""
@@ -410,6 +512,7 @@ struct ShiftCheckInSheet: View {
                                         let isRecent = preferredEquipmentIds.first == eq.id
                                         Button {
                                             DSHaptics.selection()
+                                            dismissKeyboard()
                                             selectedEquipmentId = eq.id
                                         } label: {
                                             VStack(spacing: 2) {
@@ -443,13 +546,21 @@ struct ShiftCheckInSheet: View {
                                     VStack(spacing: 6) {
                                         ForEach(availability.occupied, id: \.equipment.id) { item in
                                             HStack {
-                                                Text(item.equipment.code)
+                                                Label(item.equipment.code, systemImage: "camera.fill")
                                                     .font(.caption.weight(.bold))
                                                     .foregroundStyle(DSColor.inkSecondary)
                                                 Spacer()
                                                 Text(item.holder.fullName)
                                                     .font(.caption)
                                                     .foregroundStyle(DSColor.inkMuted)
+                                                if selectedWorkerId != nil {
+                                                    Button("Chuyển") {
+                                                        dismissKeyboard()
+                                                        transferAlertInfo = (item.equipment.id, item.equipment.code, item.holder.displayNameWithBirthYear)
+                                                    }
+                                                    .font(.caption2.weight(.semibold))
+                                                    .foregroundStyle(DSColor.warning)
+                                                }
                                             }
                                         }
                                     }
@@ -474,28 +585,34 @@ struct ShiftCheckInSheet: View {
                         )
                     }
 
-                    // Optional Work Site & Notes
-                    if !store.db.sites.filter({ !$0.isDeleted && $0.isActive }).isEmpty {
-                        DSCard {
-                            HStack {
-                                Text("Công trình (tùy chọn)")
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(DSColor.inkPrimary)
-                                Spacer()
-                                Picker("Công trình", selection: $selectedSiteId) {
-                                    Text("Không chọn").tag(UUID?.none)
-                                    ForEach(VietnameseSearch.searchSites(query: "", in: store.db.sites)) { site in
-                                        Text(site.name).tag(UUID?.some(site.id))
-                                    }
+                    // Site Selector (Default: Trịnh Xá or User Preference)
+                    DSCard {
+                        HStack {
+                            Label("Site", systemImage: "building.2")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(DSColor.inkPrimary)
+                            Spacer()
+                            Picker("Site", selection: $selectedSiteId) {
+                                Text("Không chọn").tag(UUID?.none)
+                                ForEach(VietnameseSearch.searchSites(query: "", in: store.db.sites)) { site in
+                                    Text(site.name).tag(UUID?.some(site.id))
                                 }
-                                .labelsHidden()
                             }
+                            .labelsHidden()
                         }
+                    }
+
+                    if let err = localErrorMessage {
+                        DSBanner(icon: "exclamationmark.triangle.fill", title: err, tone: .destructive)
+                    }
+
+                    if let missing = missingPrerequisiteMessage {
+                        DSBanner(icon: "info.circle.fill", title: missing, tone: .warning)
                     }
 
                     // Step 5: Confirm CTA
                     Button {
-                        submit()
+                        submit(allowOverlap: false)
                     } label: {
                         HStack(spacing: 8) {
                             Image(systemName: "play.circle.fill")
@@ -514,17 +631,66 @@ struct ShiftCheckInSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Hủy") { dismiss() } }
             }
             .onAppear {
+                if selectedSiteId == nil {
+                    selectedSiteId = defaultSiteId ?? store.ensureDefaultSiteId()
+                }
                 if let preselected = preselectedWorker {
                     selectedWorkerId = preselected.id
                     selectedEquipmentId = AttendanceService.preferredEquipmentIds(for: preselected.id, in: store.db).first
                 }
-                // Default to Giờ hiện tại when checking in today, Giờ chuẩn ca if past date
                 if workDate == .today() {
                     timeChoice = .current
-                    customTime = Date()
+                    customTime = floorToFiveMinuteIncrement(Date())
                 } else {
                     timeChoice = .standard
                     customTime = shiftWindow.startDate(on: workDate)
+                }
+            }
+            .sheet(item: Binding(
+                get: { checkoutTargetFromSheet?.session },
+                set: { if $0 == nil { checkoutTargetFromSheet = nil } }
+            )) { session in
+                if let target = checkoutTargetFromSheet {
+                    ShiftCheckOutSheet(worker: target.worker, session: session)
+                        .environmentObject(store)
+                }
+            }
+            .alert("Trùng giờ mã máy", isPresented: Binding(
+                get: { overlapAlertInfo != nil },
+                set: { if !$0 { overlapAlertInfo = nil } }
+            )) {
+                Button("Vẫn cấp máy") {
+                    overlapAlertInfo = nil
+                    submit(allowOverlap: true)
+                }
+                Button("Chọn máy khác") {
+                    overlapAlertInfo = nil
+                    selectedEquipmentId = nil
+                }
+                Button("Hủy", role: .cancel) { overlapAlertInfo = nil }
+            } message: {
+                if let info = overlapAlertInfo {
+                    Text("Mã máy \(info.code) có khoảng giờ trùng với \(info.holder) (\(info.range)). Bạn vẫn muốn cấp máy này cho nhân công đã chọn không?")
+                }
+            }
+            .alert("Chuyển máy đang sử dụng?", isPresented: Binding(
+                get: { transferAlertInfo != nil },
+                set: { if !$0 { transferAlertInfo = nil } }
+            )) {
+                Button("Chuyển máy & vào ca") {
+                    if let info = transferAlertInfo {
+                        transferAlertInfo = nil
+                        performTransfer(equipmentId: info.equipmentId)
+                    }
+                }
+                Button("Chọn máy khác") {
+                    transferAlertInfo = nil
+                    selectedEquipmentId = nil
+                }
+                Button("Hủy", role: .cancel) { transferAlertInfo = nil }
+            } message: {
+                if let info = transferAlertInfo {
+                    Text("Mã máy \(info.code) đang được \(info.holder) sử dụng. Chuyển máy sẽ gỡ mã máy khỏi phiên đang chạy của \(info.holder) (không tự kết thúc giờ làm) và giao sang nhân công này.")
                 }
             }
             .alert("Cảnh báo trùng thông tin", isPresented: $showDuplicateAlert) {
@@ -549,30 +715,75 @@ struct ShiftCheckInSheet: View {
         }
         if let created = store.createWorker(fullName: newWorkerName, birthYear: year) {
             selectedWorkerId = created.worker.id
+            workerQuery = ""
             newWorkerName = ""
             newWorkerBirthYear = ""
             showInlineNewWorker = false
         }
     }
 
-    private func submit() {
+    private func submit(allowOverlap: Bool) {
         guard let workerId = selectedWorkerId else { return }
+        localErrorMessage = nil
         let startTime = resolveShiftDateTime(
             choice: timeChoice,
             standardMinute: shiftWindow.startMinute,
             customTime: customTime,
             on: workDate
         )
-        if store.startSession(
+        switch store.startSessionResult(
             workerId: workerId,
             equipmentId: selectedEquipmentId,
             siteId: selectedSiteId,
             shift: selectedShift,
             notes: notes,
-            startTime: startTime
+            startTime: startTime,
+            allowEquipmentTimeOverlap: allowOverlap
         ) {
+        case .success:
             DSHaptics.success()
             dismiss()
+        case .failure(let error):
+            if let dom = error as? DomainError {
+                switch dom {
+                case .equipmentTimeConflict(let code, let holder, let range):
+                    overlapAlertInfo = (code, holder, range)
+                    return
+                case .equipmentOccupied(let code, let holder):
+                    if let eqId = selectedEquipmentId {
+                        transferAlertInfo = (eqId, code, holder)
+                        return
+                    }
+                default:
+                    break
+                }
+            }
+            localErrorMessage = error.localizedDescription
+        }
+    }
+
+    private func performTransfer(equipmentId: UUID) {
+        guard let workerId = selectedWorkerId else { return }
+        localErrorMessage = nil
+        let startTime = resolveShiftDateTime(
+            choice: timeChoice,
+            standardMinute: shiftWindow.startMinute,
+            customTime: customTime,
+            on: workDate
+        )
+        switch store.transferActiveEquipmentResult(
+            equipmentId: equipmentId,
+            toWorkerId: workerId,
+            siteId: selectedSiteId,
+            shift: selectedShift,
+            notes: notes,
+            startTime: startTime
+        ) {
+        case .success:
+            DSHaptics.success()
+            dismiss()
+        case .failure(let error):
+            localErrorMessage = error.localizedDescription
         }
     }
 }
@@ -694,14 +905,14 @@ struct ShiftCheckOutSheet: View {
                                 HStack(spacing: DSSpacing.sm) {
                                     DSMetricTile(
                                         title: "Giờ phiên này",
-                                        value: MinuteFormatter.formatDurationCompact(preview.sessionDurationMinutes),
+                                        value: MinuteFormatter.formatDurationShortVietnamese(preview.sessionDurationMinutes),
                                         subtitle: "\(MinuteFormatter.formatClockColonWithNextDay(preview.startMinute))–\(MinuteFormatter.formatClockColonWithNextDay(preview.endMinute))",
                                         tone: .completed
                                     )
                                     DSMetricTile(
                                         title: "Tổng giờ trong ca",
-                                        value: MinuteFormatter.formatDurationCompact(preview.totalShiftCompletedMinutes),
-                                        subtitle: preview.netShiftAdjustmentMinutes.map { "So chuẩn 4h: \(ShiftEngine.formatSignedMinutes($0))" } ?? "Đã hoàn tất",
+                                        value: MinuteFormatter.formatDurationShortVietnamese(preview.totalShiftCompletedMinutes),
+                                        subtitle: preview.netShiftAdjustmentMinutes.flatMap { $0 == 0 ? nil : "Chênh chuẩn: \(ShiftEngine.formatSignedMinutes($0))" } ?? "Đã hoàn tất",
                                         tone: (preview.netShiftAdjustmentMinutes ?? 0) < 0 ? .warning : .active
                                     )
                                 }
@@ -752,7 +963,7 @@ struct ShiftCheckOutSheet: View {
                 let standardInFuture = AttendanceService.isFutureMinute(standardEndDate, relativeTo: Date())
                 if standardInFuture || operationalDate == .today() {
                     timeChoice = .current
-                    customTime = Date()
+                    customTime = floorToFiveMinuteIncrement(Date())
                 } else {
                     timeChoice = .standard
                     customTime = standardEndDate
@@ -788,6 +999,8 @@ struct BulkShiftCheckInSheet: View {
     @State private var newEquipmentCode = ""
     @State private var sharedTimeChoice: ShiftTimeChoice = .current
     @State private var sharedCustomTime = Date()
+    @State private var overlapRetryWorkerIds: [UUID] = []
+    @State private var overlapAlertMessage: String? = nil
 
     init(workDate: WorkDate, initialShift: WorkShift) {
         self.workDate = workDate
@@ -800,9 +1013,13 @@ struct BulkShiftCheckInSheet: View {
     }
 
     private var eligibleWorkers: [Worker] {
-        let activeWorkerIds = Set(store.db.sessions.filter { !$0.isDeleted && $0.state == .active }.map(\.workerId))
+        let genuineActiveIds = Set(
+            store.db.sessions
+                .filter { !$0.isDeleted && $0.state == .active && !ShiftEngine.isStalePreviousDayActive($0, schedules: store.db.shiftSchedules) }
+                .map(\.workerId)
+        )
         return VietnameseSearch.searchWorkers(query: query, in: store.db.workers)
-            .filter { !activeWorkerIds.contains($0.id) }
+            .filter { !genuineActiveIds.contains($0.id) }
     }
 
     private var availableEquipment: [Equipment] {
@@ -875,20 +1092,18 @@ struct BulkShiftCheckInSheet: View {
                                 .disabled(newEquipmentCode.trimmingCharacters(in: .whitespaces).isEmpty)
                             }
 
-                            if !store.db.sites.filter({ !$0.isDeleted && $0.isActive }).isEmpty {
-                                HStack {
-                                    Text("Công trình chung")
-                                        .font(.subheadline)
-                                        .foregroundStyle(DSColor.inkSecondary)
-                                    Spacer()
-                                    Picker("Công trình", selection: $selectedSiteId) {
-                                        Text("Không chọn").tag(UUID?.none)
-                                        ForEach(VietnameseSearch.searchSites(query: "", in: store.db.sites)) { site in
-                                            Text(site.name).tag(UUID?.some(site.id))
-                                        }
+                            HStack {
+                                Label("Site chung", systemImage: "building.2")
+                                    .font(.subheadline)
+                                    .foregroundStyle(DSColor.inkSecondary)
+                                Spacer()
+                                Picker("Site", selection: $selectedSiteId) {
+                                    Text("Không chọn").tag(UUID?.none)
+                                    ForEach(VietnameseSearch.searchSites(query: "", in: store.db.sites)) { site in
+                                        Text(site.name).tag(UUID?.some(site.id))
                                     }
-                                    .labelsHidden()
                                 }
+                                .labelsHidden()
                             }
                         }
                     }
@@ -971,7 +1186,7 @@ struct BulkShiftCheckInSheet: View {
                                                     customTimeOverrides.removeValue(forKey: worker.id)
                                                 } else {
                                                     let base = resolveShiftDateTime(choice: sharedTimeChoice, standardMinute: shiftWindow.startMinute, customTime: sharedCustomTime, on: workDate) ?? Date()
-                                                    customTimeOverrides[worker.id] = base
+                                                    customTimeOverrides[worker.id] = floorToFiveMinuteIncrement(base)
                                                 }
                                             } label: {
                                                 Label(hasOverride ? "Bỏ giờ riêng" : "Giờ riêng", systemImage: "clock.badge.exclamationmark")
@@ -982,17 +1197,16 @@ struct BulkShiftCheckInSheet: View {
                                         }
 
                                         if hasOverride {
-                                            DatePicker(
-                                                "Giờ vào riêng",
+                                            DSFiveMinuteTimePicker(
+                                                title: "Giờ vào riêng (5p)",
                                                 selection: Binding(
-                                                    get: { customTimeOverrides[worker.id] ?? Date() },
+                                                    get: { customTimeOverrides[worker.id] ?? floorToFiveMinuteIncrement(Date()) },
                                                     set: { customTimeOverrides[worker.id] = $0 }
                                                 ),
-                                                in: workDate == .today() ? (workDate.toStartOfDayDate()...Date()) : (workDate.toStartOfDayDate()...workDate.toStartOfDayDate().addingTimeInterval(23 * 3600 + 59 * 60)),
-                                                displayedComponents: .hourAndMinute
+                                                minDate: workDate.toStartOfDayDate(),
+                                                maxDate: workDate == .today() ? Date() : workDate.toStartOfDayDate().addingTimeInterval(23 * 3600 + 59 * 60),
+                                                style: .compact
                                             )
-                                            .environment(\.locale, Locale(identifier: "vi_VN"))
-                                            .font(.caption)
                                         }
                                     }
                                 }
@@ -1001,7 +1215,7 @@ struct BulkShiftCheckInSheet: View {
                     }
 
                     Button {
-                        submit()
+                        submit(workerIds: Array(selectedIds), allowOverlap: false)
                     } label: {
                         Text("Vào \(selectedShift.displayNameVietnamese) (\(selectedIds.count) nhân công)")
                     }
@@ -1018,18 +1232,40 @@ struct BulkShiftCheckInSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Hủy") { dismiss() } }
             }
             .onAppear {
+                if selectedSiteId == nil {
+                    selectedSiteId = store.ensureDefaultSiteId()
+                }
                 if workDate == .today() {
                     sharedTimeChoice = .current
-                    sharedCustomTime = Date()
+                    sharedCustomTime = floorToFiveMinuteIncrement(Date())
                 } else {
                     sharedTimeChoice = .standard
                     sharedCustomTime = shiftWindow.startDate(on: workDate)
                 }
             }
+            .alert("Trùng giờ mã máy", isPresented: Binding(
+                get: { overlapAlertMessage != nil },
+                set: { if !$0 { overlapAlertMessage = nil; overlapRetryWorkerIds = [] } }
+            )) {
+                Button("Vẫn cấp máy") {
+                    let retryIds = overlapRetryWorkerIds
+                    overlapAlertMessage = nil
+                    overlapRetryWorkerIds = []
+                    submit(workerIds: retryIds, allowOverlap: true)
+                }
+                Button("Chọn máy khác", role: .cancel) {
+                    overlapAlertMessage = nil
+                    overlapRetryWorkerIds = []
+                }
+            } message: {
+                if let msg = overlapAlertMessage {
+                    Text("\(msg)\n\nBạn có muốn vẫn cấp máy cho các nhân công này không?")
+                }
+            }
         }
     }
 
-    private func submit() {
+    private func submit(workerIds: [UUID], allowOverlap: Bool) {
         let sharedStart = resolveShiftDateTime(
             choice: sharedTimeChoice,
             standardMinute: shiftWindow.startMinute,
@@ -1042,16 +1278,27 @@ struct BulkShiftCheckInSheet: View {
             anchoredOverrides[wid] = workDate.toStartOfDayDate().addingTimeInterval(TimeInterval(min * 60))
         }
         let res = store.bulkCheckIn(
-            workerIds: Array(selectedIds),
+            workerIds: workerIds,
             equipmentByWorker: equipmentByWorker,
             siteId: selectedSiteId,
             shift: selectedShift,
             startTime: sharedStart,
-            startTimeByWorker: anchoredOverrides
+            startTimeByWorker: anchoredOverrides,
+            allowEquipmentTimeOverlap: allowOverlap
         )
+        // Deselect already-succeeded workers
+        for sid in res.succeededWorkerIds {
+            selectedIds.remove(sid)
+        }
         if res.failures.isEmpty {
             DSHaptics.success()
             dismiss()
+        } else if !allowOverlap {
+            let overlapFailures = res.failures.filter { $0.message.contains("trùng giờ") }
+            if !overlapFailures.isEmpty {
+                overlapRetryWorkerIds = overlapFailures.map(\.workerId)
+                overlapAlertMessage = overlapFailures.prefix(2).map(\.message).joined(separator: "\n")
+            }
         }
     }
 }
@@ -1070,9 +1317,12 @@ struct BulkShiftCheckOutSheet: View {
     @State private var sharedCustomTime = Date()
     @State private var customTimeOverrides: [UUID: Date] = [:]
 
+    /// Build 10 (Sec 15B): Strictly scopes eligible active workers to `effectiveShiftDate == workDate`
+    /// so unresolved previous-day sessions are never swept into today's bulk checkout, while genuine
+    /// overnight continuations whose operational shift date is `workDate` remain eligible.
     private var activeItems: [(worker: Worker, session: AttendanceSession)] {
         let activeSessions = store.db.sessions.filter { session in
-            guard !session.isDeleted && session.state == .active else { return false }
+            guard !session.isDeleted && session.state == .active && session.effectiveShiftDate == workDate else { return false }
             if let shiftFilter {
                 return ShiftEngine.resolvedShift(for: session, schedules: store.db.shiftSchedules) == shiftFilter
             }
@@ -1202,8 +1452,8 @@ struct BulkShiftCheckOutSheet: View {
                                                     if hasOverride {
                                                         customTimeOverrides.removeValue(forKey: item.worker.id)
                                                     } else {
-                                                        let base = resolveShiftDateTime(choice: sharedTimeChoice, standardMinute: standardEndMinute, customTime: sharedCustomTime, on: item.session.workDate) ?? Date()
-                                                        customTimeOverrides[item.worker.id] = base
+                                                        let base = resolveShiftDateTime(choice: sharedTimeChoice, standardMinute: standardEndMinute, customTime: sharedCustomTime, on: item.session.effectiveShiftDate, allowNextDay: true) ?? Date()
+                                                        customTimeOverrides[item.worker.id] = floorToFiveMinuteIncrement(base)
                                                     }
                                                 } label: {
                                                     Label(hasOverride ? "Dùng giờ chung" : "Đặt giờ ra riêng", systemImage: "clock.badge.checkmark")
@@ -1216,18 +1466,17 @@ struct BulkShiftCheckOutSheet: View {
                                             if hasOverride {
                                                 let itemStart = item.session.workDate.toStartOfDayDate().addingTimeInterval(TimeInterval((item.session.startMinute ?? 0) * 60))
                                                 let now = Date()
-                                                let maxEnd = min(now, item.session.workDate.addingDays(1).toStartOfDayDate().addingTimeInterval(TimeInterval((23 * 60 + 59) * 60)))
-                                                DatePicker(
-                                                    "Giờ ra riêng",
+                                                let maxEnd = min(now, item.session.effectiveShiftDate.addingDays(1).toStartOfDayDate().addingTimeInterval(TimeInterval((23 * 60 + 59) * 60)))
+                                                DSFiveMinuteTimePicker(
+                                                    title: "Giờ ra riêng (5p)",
                                                     selection: Binding(
-                                                        get: { customTimeOverrides[item.worker.id] ?? min(now, maxEnd) },
+                                                        get: { customTimeOverrides[item.worker.id] ?? floorToFiveMinuteIncrement(min(now, maxEnd)) },
                                                         set: { customTimeOverrides[item.worker.id] = $0 }
                                                     ),
-                                                    in: min(itemStart, maxEnd)...maxEnd,
-                                                    displayedComponents: item.session.workDate < .today() ? [.date, .hourAndMinute] : [.hourAndMinute]
+                                                    minDate: min(itemStart, maxEnd),
+                                                    maxDate: maxEnd,
+                                                    style: .compact
                                                 )
-                                                .environment(\.locale, Locale(identifier: "vi_VN"))
-                                                .font(.caption)
                                             }
                                         }
                                     }
@@ -1258,7 +1507,7 @@ struct BulkShiftCheckOutSheet: View {
                 let standardDate = workDate.toStartOfDayDate().addingTimeInterval(TimeInterval(standardEndMinute * 60))
                 if workDate == .today() || AttendanceService.isFutureMinute(standardDate, relativeTo: Date()) {
                     sharedTimeChoice = .current
-                    sharedCustomTime = Date()
+                    sharedCustomTime = floorToFiveMinuteIncrement(Date())
                 } else {
                     sharedTimeChoice = .standard
                     sharedCustomTime = standardDate
@@ -1283,6 +1532,7 @@ struct BulkShiftCheckOutSheet: View {
         }
         let res = store.bulkCheckOut(
             workerIds: Array(selectedIds),
+            operationalDate: workDate,
             shift: shiftFilter,
             endTime: sharedEnd,
             endTimeByWorker: anchoredOverrides
@@ -1320,6 +1570,8 @@ struct EditDayAttendanceSheet: View {
     @State private var structEquipmentId: UUID? = nil
     @State private var structNewEquipmentCode = ""
     @State private var structSiteId: UUID? = nil
+    @State private var overlapAlertInfo: (isQuickText: Bool, code: String, holder: String, range: String)? = nil
+    @State private var localErrorMessage: String? = nil
 
     private var summary: DailyAttendanceSummary {
         PayrollEngine.dailySummary(
@@ -1400,7 +1652,7 @@ struct EditDayAttendanceSheet: View {
                             HStack(spacing: DSSpacing.sm) {
                                 DSMetricTile(
                                     title: "Tổng giờ cả ngày",
-                                    value: MinuteFormatter.formatDurationCompact(summary.totalCompletedMinutes),
+                                    value: MinuteFormatter.formatDurationShortVietnamese(summary.totalCompletedMinutes),
                                     subtitle: summary.totalCompletedMinutes >= 480 ? "Mức ≥8h (30.000đ/h)" : "Mức <8h (25.000đ/h)",
                                     tone: .completed
                                 )
@@ -1439,9 +1691,13 @@ struct EditDayAttendanceSheet: View {
                                             )
                                             Spacer()
                                             if let net = shiftSum.formattedNetAdjustmentVietnamese {
-                                                Text("\(MinuteFormatter.formatDurationCompact(shiftSum.completedMinutes)) · \(net)")
+                                                Text("\(MinuteFormatter.formatDurationShortVietnamese(shiftSum.completedMinutes)) · \(net)")
                                                     .font(.caption.weight(.semibold).monospacedDigit())
                                                     .foregroundStyle((shiftSum.netAdjustmentMinutes ?? 0) < 0 ? DSColor.warning : DSColor.success)
+                                            } else if shiftSum.completedMinutes > 0 {
+                                                Text(MinuteFormatter.formatDurationShortVietnamese(shiftSum.completedMinutes))
+                                                    .font(.caption.weight(.semibold).monospacedDigit())
+                                                    .foregroundStyle(DSColor.inkSecondary)
                                             }
                                         } else {
                                             DSStatusPill(text: "Chưa phân ca", icon: "questionmark.circle", tone: .warning)
@@ -1457,12 +1713,12 @@ struct EditDayAttendanceSheet: View {
                                                     .foregroundStyle(DSColor.inkPrimary)
                                                 HStack(spacing: 6) {
                                                     if let dur = session.durationMinutes {
-                                                        Text(MinuteFormatter.formatDurationCompact(dur))
+                                                        Text(MinuteFormatter.formatDurationShortVietnamese(dur))
                                                             .font(.caption.monospacedDigit())
                                                             .foregroundStyle(DSColor.inkSecondary)
                                                     }
                                                     if let eq = store.equipment(by: session.equipmentId)?.code {
-                                                        DSStatusPill(text: eq, tone: .completed)
+                                                        DSStatusPill(text: eq, icon: "camera.fill", tone: .completed)
                                                     } else {
                                                         DSStatusPill(text: "Thiếu mã máy", tone: .warning)
                                                     }
@@ -1475,10 +1731,13 @@ struct EditDayAttendanceSheet: View {
                                                 }
                                             }
                                             Spacer()
-                                            Button("Sửa") {
+                                            DSIconButton(
+                                                systemName: "pencil",
+                                                accessibilityLabelText: "Sửa phiên",
+                                                tone: .editSubtle
+                                            ) {
                                                 editingSession = session
                                             }
-                                            .buttonStyle(DSActionButtonStyle(variant: .compactSecondary))
 
                                             Button(role: .destructive) {
                                                 store.deleteSession(session.id)
@@ -1487,7 +1746,7 @@ struct EditDayAttendanceSheet: View {
                                                 Image(systemName: "trash")
                                                     .font(.subheadline)
                                                     .foregroundStyle(DSColor.destructive)
-                                                    .frame(width: 36, height: 36)
+                                                    .frame(width: 44, height: 44)
                                             }
                                             .buttonStyle(.plain)
                                             .accessibilityLabel("Xóa phiên")
@@ -1534,12 +1793,18 @@ struct EditDayAttendanceSheet: View {
                                 }
                                 .pickerStyle(.segmented)
 
-                                DatePicker("Giờ vào", selection: $structStart, displayedComponents: .hourAndMinute)
-                                    .environment(\.locale, Locale(identifier: "vi_VN"))
+                                DSFiveMinuteTimePicker(
+                                    title: "Giờ vào (5p)",
+                                    selection: $structStart,
+                                    style: .compact
+                                )
 
                                 if !structIsActive {
-                                    DatePicker("Giờ ra", selection: $structEnd, displayedComponents: .hourAndMinute)
-                                        .environment(\.locale, Locale(identifier: "vi_VN"))
+                                    DSFiveMinuteTimePicker(
+                                        title: "Giờ ra (5p)",
+                                        selection: $structEnd,
+                                        style: .compact
+                                    )
                                     Toggle("Làm qua nửa đêm (+1 ngày)", isOn: $structOvernight)
                                         .font(.subheadline)
                                 }
@@ -1581,10 +1846,10 @@ struct EditDayAttendanceSheet: View {
                                 }
 
                                 HStack {
-                                    Text("Công trình")
+                                    Text("Site")
                                         .font(.subheadline)
                                     Spacer()
-                                    Picker("Công trình", selection: $structSiteId) {
+                                    Picker("Site", selection: $structSiteId) {
                                         Text("Không chọn").tag(UUID?.none)
                                         ForEach(VietnameseSearch.searchSites(query: "", in: store.db.sites)) { site in
                                             Text(site.name).tag(UUID?.some(site.id))
@@ -1593,25 +1858,12 @@ struct EditDayAttendanceSheet: View {
                                     .labelsHidden()
                                 }
 
+                                if let err = localErrorMessage {
+                                    DSBanner(icon: "exclamationmark.triangle.fill", title: err, tone: .destructive)
+                                }
+
                                 Button("Lưu phiên mới") {
-                                    let sMin = MinuteFormatter.minuteOfDay(from: structStart)
-                                    let eMin: Int? = structIsActive ? nil : MinuteFormatter.minuteOfDay(from: structEnd)
-                                    if store.upsertStructuredSession(
-                                        workerId: worker.id,
-                                        workDate: workDate,
-                                        startMinute: sMin,
-                                        endMinute: eMin,
-                                        crossesMidnight: structIsActive ? false : structOvernight,
-                                        shift: structShift,
-                                        updateShift: true,
-                                        equipmentId: structEquipmentId,
-                                        siteId: structSiteId,
-                                        requireEquipmentForNewActive: true
-                                    ) {
-                                        DSHaptics.success()
-                                        showStructuredAdd = false
-                                        syncFieldsFromCurrentSummary()
-                                    }
+                                    saveNewStructuredSession(allowOverlap: false)
                                 }
                                 .buttonStyle(DSActionButtonStyle(variant: .primary))
                                 .disabled(structIsActive && structEquipmentId == nil)
@@ -1669,7 +1921,7 @@ struct EditDayAttendanceSheet: View {
                                 if hasHeterogeneousMetadata {
                                     DSBanner(
                                         icon: "info.circle.fill",
-                                        title: "Bảo toàn ca, mã máy & công trình từng phiên",
+                                        title: "Bảo toàn ca, mã máy & Site từng phiên",
                                         message: "Hệ thống tự khớp theo mốc giờ (không phụ thuộc thứ tự dòng). Nếu muốn đổi nhiều khoảng giờ cùng lúc hoặc thêm/bớt phiên, hãy chỉnh trực tiếp từng phiên ở trên.",
                                         tone: .completed
                                     )
@@ -1687,10 +1939,10 @@ struct EditDayAttendanceSheet: View {
                                         .labelsHidden()
                                     }
                                     HStack {
-                                        Text("Công trình")
+                                        Text("Site")
                                             .font(.caption)
                                         Spacer()
-                                        Picker("Công trình", selection: $selectedSiteId) {
+                                        Picker("Site", selection: $selectedSiteId) {
                                             Text("Không chọn").tag(UUID?.none)
                                             ForEach(VietnameseSearch.searchSites(query: "", in: store.db.sites)) { site in
                                                 Text(site.name).tag(UUID?.some(site.id))
@@ -1701,17 +1953,7 @@ struct EditDayAttendanceSheet: View {
                                 }
 
                                 Button("Lưu theo chuỗi giờ") {
-                                    if store.saveDaySessionsFromText(
-                                        workerId: worker.id,
-                                        workDate: workDate,
-                                        text: quickText,
-                                        equipmentId: hasHeterogeneousMetadata ? nil : selectedEquipmentId,
-                                        siteId: hasHeterogeneousMetadata ? nil : selectedSiteId,
-                                        allowIncomplete: true
-                                    ) {
-                                        DSHaptics.success()
-                                        syncFieldsFromCurrentSummary()
-                                    }
+                                    saveQuickText(allowOverlap: false)
                                 }
                                 .buttonStyle(DSActionButtonStyle(variant: .secondary))
                             }
@@ -1768,9 +2010,92 @@ struct EditDayAttendanceSheet: View {
                     structStart = win.startDate(on: workDate)
                     structEnd = win.endDate(on: workDate)
                     structIsActive = false
+                    if structSiteId == nil {
+                        structSiteId = store.ensureDefaultSiteId()
+                    }
                     didLoadInitialFields = true
                 }
             }
+            .alert("Trùng giờ mã máy", isPresented: Binding(
+                get: { overlapAlertInfo != nil },
+                set: { if !$0 { overlapAlertInfo = nil } }
+            )) {
+                Button("Vẫn cấp máy") {
+                    let isQuick = overlapAlertInfo?.isQuickText ?? false
+                    overlapAlertInfo = nil
+                    if isQuick {
+                        saveQuickText(allowOverlap: true)
+                    } else {
+                        saveNewStructuredSession(allowOverlap: true)
+                    }
+                }
+                Button("Chọn máy khác") {
+                    if overlapAlertInfo?.isQuickText == true {
+                        selectedEquipmentId = nil
+                    } else {
+                        structEquipmentId = nil
+                    }
+                    overlapAlertInfo = nil
+                }
+                Button("Hủy", role: .cancel) { overlapAlertInfo = nil }
+            } message: {
+                if let info = overlapAlertInfo {
+                    Text("Mã máy \(info.code) có khoảng giờ trùng với \(info.holder) (\(info.range)). Bạn vẫn muốn lưu với mã máy này không?")
+                }
+            }
+        }
+    }
+
+    private func saveNewStructuredSession(allowOverlap: Bool) {
+        localErrorMessage = nil
+        let sMin = MinuteFormatter.minuteOfDay(from: structStart)
+        let eMin: Int? = structIsActive ? nil : MinuteFormatter.minuteOfDay(from: structEnd)
+        switch store.upsertStructuredSessionResult(
+            workerId: worker.id,
+            workDate: workDate,
+            startMinute: sMin,
+            endMinute: eMin,
+            crossesMidnight: structIsActive ? false : structOvernight,
+            shift: structShift,
+            updateShift: true,
+            equipmentId: structEquipmentId,
+            siteId: structSiteId,
+            requireEquipmentForNewActive: true,
+            allowEquipmentTimeOverlap: allowOverlap
+        ) {
+        case .success:
+            DSHaptics.success()
+            showStructuredAdd = false
+            syncFieldsFromCurrentSummary()
+        case .failure(let error):
+            if case let DomainError.equipmentTimeConflict(code, holder, range) = error {
+                overlapAlertInfo = (false, code, holder, range)
+                return
+            }
+            localErrorMessage = error.localizedDescription
+        }
+    }
+
+    private func saveQuickText(allowOverlap: Bool) {
+        localErrorMessage = nil
+        switch store.saveDaySessionsFromTextResult(
+            workerId: worker.id,
+            workDate: workDate,
+            text: quickText,
+            equipmentId: hasHeterogeneousMetadata ? nil : selectedEquipmentId,
+            siteId: hasHeterogeneousMetadata ? nil : selectedSiteId,
+            allowIncomplete: true,
+            allowEquipmentTimeOverlap: allowOverlap
+        ) {
+        case .success:
+            DSHaptics.success()
+            syncFieldsFromCurrentSummary()
+        case .failure(let error):
+            if case let DomainError.equipmentTimeConflict(code, holder, range) = error {
+                overlapAlertInfo = (true, code, holder, range)
+                return
+            }
+            store.errorBanner = error.localizedDescription
         }
     }
 
@@ -1778,8 +2103,8 @@ struct EditDayAttendanceSheet: View {
     private var statusPill: some View {
         switch summary.status {
         case .active: DSStatusPill(text: "Đang làm", icon: "circle.fill", tone: .active)
-        case .completed: DSStatusPill(text: "Đã ra ca", icon: "checkmark", tone: .completed)
-        case .incomplete: DSStatusPill(text: "Thiếu giờ", icon: "exclamationmark.triangle.fill", tone: .warning)
+        case .completed: DSStatusPill(text: "Hoàn tất", icon: "checkmark", tone: .completed)
+        case .incomplete: DSStatusPill(text: "Chưa chốt giờ", icon: "exclamationmark.triangle.fill", tone: .warning)
         case .empty: DSStatusPill(text: "Chưa chấm", tone: .neutral)
         }
     }
@@ -1825,6 +2150,8 @@ struct EditSingleSessionSheet: View {
     @State private var siteId: UUID? = nil
     @State private var notes = ""
     @State private var newEquipmentCode = ""
+    @State private var overlapAlertInfo: (code: String, holder: String, range: String)? = nil
+    @State private var localErrorMessage: String? = nil
 
     init(
         worker: Worker,
@@ -1843,6 +2170,14 @@ struct EditSingleSessionSheet: View {
     var body: some View {
         NavigationStack {
             Form {
+                if let err = localErrorMessage {
+                    Section {
+                        Text(err)
+                            .font(.caption)
+                            .foregroundStyle(DSColor.destructive)
+                    }
+                }
+
                 Section("Phiên làm việc · \(worker.displayNameWithBirthYear)") {
                     LabeledContent("Ngày", value: session.workDate.displayDDMMYYYY)
 
@@ -1859,17 +2194,20 @@ struct EditSingleSessionSheet: View {
                     }
                     .pickerStyle(.segmented)
 
-                    DatePicker("Giờ vào", selection: $startDate, displayedComponents: .hourAndMinute)
-                        .environment(\.locale, Locale(identifier: "vi_VN"))
+                    DSFiveMinuteTimePicker(
+                        title: "Giờ vào",
+                        selection: $startDate,
+                        style: .compact
+                    )
 
                     if !isActiveSession {
-                        if session.workDate == .today() && !crossesMidnight {
-                            DatePicker("Giờ ra", selection: $endDate, in: session.workDate.toStartOfDayDate()...Date(), displayedComponents: .hourAndMinute)
-                                .environment(\.locale, Locale(identifier: "vi_VN"))
-                        } else {
-                            DatePicker("Giờ ra", selection: $endDate, displayedComponents: .hourAndMinute)
-                                .environment(\.locale, Locale(identifier: "vi_VN"))
-                        }
+                        DSFiveMinuteTimePicker(
+                            title: "Giờ ra",
+                            selection: $endDate,
+                            minDate: session.workDate.toStartOfDayDate(),
+                            maxDate: (session.workDate == .today() && !crossesMidnight) ? Date() : nil,
+                            style: .compact
+                        )
                         Toggle("Làm qua nửa đêm (+1 ngày)", isOn: $crossesMidnight)
                         if crossesMidnight && session.workDate >= .today() {
                             Text("Lưu ý: không thể hoàn tất giờ ra sang ngày mai khi chưa đến thời điểm đó.")
@@ -1883,7 +2221,7 @@ struct EditSingleSessionSheet: View {
                     }
                 }
 
-                Section("Mã máy & Công trình của riêng phiên này") {
+                Section("Mã máy & Site của riêng phiên này") {
                     HStack {
                         TextField("Thêm mã máy mới (VD: IL20)", text: $newEquipmentCode)
                             .textInputAutocapitalization(.characters)
@@ -1908,7 +2246,7 @@ struct EditSingleSessionSheet: View {
                         }
                     }
 
-                    Picker("Công trình", selection: $siteId) {
+                    Picker("Site", selection: $siteId) {
                         Text("Không chọn").tag(UUID?.none)
                         ForEach(VietnameseSearch.searchSites(query: "", in: store.db.sites)) { site in
                             Text(site.name).tag(UUID?.some(site.id))
@@ -1933,10 +2271,10 @@ struct EditSingleSessionSheet: View {
                     }
                 } else if session.workDate == .today() {
                     let nowMin = MinuteFormatter.minuteOfDay(from: Date())
-                    defaultEndMin = nowMin > sMin ? nowMin : min(sMin + 60, 23 * 60 + 59)
+                    defaultEndMin = nowMin > sMin ? (nowMin / 5) * 5 : min(sMin + 60, 23 * 60 + 55)
                     crossesMidnight = false
                 } else {
-                    defaultEndMin = min(sMin + 60, 23 * 60 + 59)
+                    defaultEndMin = min(sMin + 60, 23 * 60 + 55)
                     crossesMidnight = false
                 }
                 startDate = base.addingTimeInterval(TimeInterval(sMin * 60))
@@ -1950,29 +2288,60 @@ struct EditSingleSessionSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Hủy") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Lưu phiên") {
-                        let sMin = MinuteFormatter.minuteOfDay(from: startDate)
-                        let eMin: Int? = isActiveSession ? nil : MinuteFormatter.minuteOfDay(from: endDate)
-                        if store.upsertStructuredSession(
-                            sessionId: session.id,
-                            workerId: worker.id,
-                            workDate: session.workDate,
-                            startMinute: sMin,
-                            endMinute: eMin,
-                            crossesMidnight: isActiveSession ? false : crossesMidnight,
-                            shift: selectedShift,
-                            updateShift: true,
-                            equipmentId: equipmentId,
-                            siteId: siteId,
-                            notes: notes,
-                            requireEquipmentForNewActive: true
-                        ) {
-                            DSHaptics.success()
-                            onSaved()
-                            dismiss()
-                        }
+                        saveEdit(allowOverlap: false)
                     }
                 }
             }
+            .alert("Trùng giờ mã máy", isPresented: Binding(
+                get: { overlapAlertInfo != nil },
+                set: { if !$0 { overlapAlertInfo = nil } }
+            )) {
+                Button("Vẫn cấp máy") {
+                    overlapAlertInfo = nil
+                    saveEdit(allowOverlap: true)
+                }
+                Button("Chọn máy khác") {
+                    overlapAlertInfo = nil
+                    equipmentId = nil
+                }
+                Button("Hủy", role: .cancel) { overlapAlertInfo = nil }
+            } message: {
+                if let info = overlapAlertInfo {
+                    Text("Mã máy \(info.code) có khoảng giờ trùng với \(info.holder) (\(info.range)). Bạn vẫn muốn lưu phiên này với mã máy \(info.code) không?")
+                }
+            }
+        }
+    }
+
+    private func saveEdit(allowOverlap: Bool) {
+        localErrorMessage = nil
+        let sMin = MinuteFormatter.minuteOfDay(from: startDate)
+        let eMin: Int? = isActiveSession ? nil : MinuteFormatter.minuteOfDay(from: endDate)
+        switch store.upsertStructuredSessionResult(
+            sessionId: session.id,
+            workerId: worker.id,
+            workDate: session.workDate,
+            startMinute: sMin,
+            endMinute: eMin,
+            crossesMidnight: isActiveSession ? false : crossesMidnight,
+            shift: selectedShift,
+            updateShift: true,
+            equipmentId: equipmentId,
+            siteId: siteId,
+            notes: notes,
+            requireEquipmentForNewActive: true,
+            allowEquipmentTimeOverlap: allowOverlap
+        ) {
+        case .success:
+            DSHaptics.success()
+            onSaved()
+            dismiss()
+        case .failure(let error):
+            if case let DomainError.equipmentTimeConflict(code, holder, range) = error {
+                overlapAlertInfo = (code, holder, range)
+                return
+            }
+            localErrorMessage = error.localizedDescription
         }
     }
 }

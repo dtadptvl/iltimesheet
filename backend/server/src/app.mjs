@@ -169,8 +169,11 @@ export function buildApp({
       capSet.has('shift_schedules') ||
       String(request.query?.includeShiftSchedules || '').toLowerCase() === '1' ||
       String(request.query?.includeShiftSchedules || '').toLowerCase() === 'true';
+    const backfillShiftSchedules =
+      String(request.query?.backfillShiftSchedules || '').toLowerCase() === '1' ||
+      String(request.query?.backfillShiftSchedules || '').toLowerCase() === 'true';
 
-    return pullSince(db, since, { includeShiftSchedules });
+    return pullSince(db, since, { includeShiftSchedules, backfillShiftSchedules });
   });
 
   // Reject any unexpected routes cleanly (no web admin UI)
