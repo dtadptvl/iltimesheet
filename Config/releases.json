@@ -154,6 +154,15 @@
       "gitCommit": "e3f4d981a447ba30297ec80e6471ff8b405a0709",
       "ipaSha256": "bbd431e89e1c646b441ecfd915d03ed4a452cdbc1749f129aaf957319389a271",
       "notes": "Quick-text stale overwrite revision guard, end-to-end client+server canonical equipment uniqueness & offline/concurrent auto-remap, production IL43 duplicate reconciliation; Telegram message_id 99"
+    },
+    {
+      "marketingVersion": "2.3.0",
+      "buildNumber": 18,
+      "releaseType": "minor",
+      "date": "2026-12-25",
+      "gitCommit": "b38d21f07b97f6c02ef63ed806ec3ede765fb2fb",
+      "ipaSha256": "3b562a40e333b3e5752cb329a2925408563d0f0f4c1d251ce85c9b1b5ed895ae",
+      "notes": "Responsive web application at https://il.esma.eu.org, scrypt passcode auth + HttpOnly/SameSite=Strict/Secure sessions + CSRF + per-IP/global rate limits, unified Năm sinh / CCCD with masking & Build <=17 backward-compatible sync; Telegram message_id 100"
     }
   ]
 }
