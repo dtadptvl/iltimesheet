@@ -15,12 +15,44 @@ DIST_DIR="$ROOT_DIR/dist"
 IPA_PATH="$DIST_DIR/ILTimesheet-unsigned.ipa"
 
 CLEAN_BUILD=0
-for arg in "$@"; do
-  case "$arg" in
-    --clean) CLEAN_BUILD=1 ;;
-    *) echo "Unknown argument: $arg" >&2; exit 2 ;;
+RELEASE_BUMP_TYPE=""
+VERIFY_RELEASE=0
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --clean)
+      CLEAN_BUILD=1
+      shift
+      ;;
+    --release)
+      shift
+      if [[ $# -eq 0 ]]; then
+        echo "ERROR: --release requires patch|minor|major|auto" >&2
+        exit 2
+      fi
+      RELEASE_BUMP_TYPE="$1"
+      VERIFY_RELEASE=1
+      shift
+      ;;
+    --verify-release)
+      VERIFY_RELEASE=1
+      shift
+      ;;
+    *)
+      echo "Unknown argument: $1" >&2
+      exit 2
+      ;;
   esac
 done
+
+if [[ -n "$RELEASE_BUMP_TYPE" ]]; then
+  echo "==> Ensuring automatic release version bump ($RELEASE_BUMP_TYPE)..."
+  python3 "$ROOT_DIR/scripts/release_version.py" bump --type "$RELEASE_BUMP_TYPE" --ensure
+fi
+
+if [[ "$VERIFY_RELEASE" -eq 1 ]]; then
+  echo "==> Pre-build release version guard check..."
+  python3 "$ROOT_DIR/scripts/release_version.py" verify --for-release
+fi
 
 if ! command -v xcodebuild >/dev/null 2>&1; then
   echo "ERROR: xcodebuild not found. Install Xcode 26.3 (or 16.4) and run xcode-select." >&2
@@ -91,7 +123,8 @@ rm -rf "$PAYLOAD_DIR/ILTimesheet.app/_CodeSignature" "$PAYLOAD_DIR/ILTimesheet.a
 echo "==> Verifying IPA contents, Info.plist, architecture, unsigned state, and SHA-256..."
 ls -lh "$IPA_PATH"
 stat -f "%z bytes" "$IPA_PATH" 2>/dev/null || wc -c "$IPA_PATH"
-shasum -a 256 "$IPA_PATH"
+IPA_SHA256="$(shasum -a 256 "$IPA_PATH" | awk '{print $1}')"
+echo "$IPA_SHA256  $IPA_PATH"
 
 PLIST="$PAYLOAD_DIR/ILTimesheet.app/Info.plist"
 BINARY="$PAYLOAD_DIR/ILTimesheet.app/ILTimesheet"
@@ -102,6 +135,14 @@ echo "CFBundleShortVersionString: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleS
 echo "CFBundleVersion:            $(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$PLIST")"
 echo "ILServerBaseURL:            $(/usr/libexec/PlistBuddy -c 'Print :ILServerBaseURL' "$PLIST")"
 echo "MinimumOSVersion:           $(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$PLIST")"
+
+if [[ "$VERIFY_RELEASE" -eq 1 ]]; then
+  echo "==> Verifying release version increment & Info.plist parity..."
+  python3 "$ROOT_DIR/scripts/release_version.py" verify --plist "$PLIST" --for-release --ipa-sha256 "$IPA_SHA256"
+else
+  echo "==> Verifying xcconfig & Info.plist version parity (dev build)..."
+  python3 "$ROOT_DIR/scripts/release_version.py" verify --plist "$PLIST"
+fi
 echo "Binary architecture:"
 file "$BINARY"
 lipo -info "$BINARY"

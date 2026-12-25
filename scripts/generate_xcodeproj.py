@@ -38,6 +38,19 @@ PRODUCTS_GROUP_ID = uid("group:products")
 
 TARGET_ID = uid("target:ILTimesheet")
 APP_PRODUCT_ID = uid("product:ILTimesheet.app")
+UITEST_TARGET_ID = uid("target:ILTimesheetUITests")
+UITEST_PRODUCT_ID = uid("product:ILTimesheetUITests.xctest")
+UITEST_GROUP_ID = uid("group:uitests")
+UITEST_SOURCES_PHASE_ID = uid("phase:uitest:sources")
+UITEST_FRAMEWORKS_PHASE_ID = uid("phase:uitest:frameworks")
+UITEST_RESOURCES_PHASE_ID = uid("phase:uitest:resources")
+UITEST_CONFIG_LIST_ID = uid("configlist:uitest")
+UITEST_DEBUG_CONFIG_ID = uid("config:uitest:Debug")
+UITEST_RELEASE_CONFIG_ID = uid("config:uitest:Release")
+UITEST_TARGET_DEP_ID = uid("targetdep:uitest:app")
+UITEST_CONTAINER_PROXY_ID = uid("proxy:uitest:app")
+UITEST_FILE_REF_ID = uid("fileref:App/ILTimesheetUITests/ILTimesheetUITests.swift")
+UITEST_BUILD_FILE_ID = uid("buildfile:App/ILTimesheetUITests/ILTimesheetUITests.swift")
 
 SOURCES_PHASE_ID = uid("phase:sources")
 FRAMEWORKS_PHASE_ID = uid("phase:frameworks")
@@ -90,6 +103,16 @@ file_refs.append(
 file_refs.append(
     f'\t\t{APP_PRODUCT_ID} /* ILTimesheet.app */ = {{isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "ILTimesheet.app"; sourceTree = BUILT_PRODUCTS_DIR; }};'
 )
+file_refs.append(
+    f'\t\t{UITEST_PRODUCT_ID} /* ILTimesheetUITests.xctest */ = {{isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = "ILTimesheetUITests.xctest"; sourceTree = BUILT_PRODUCTS_DIR; }};'
+)
+file_refs.append(
+    f'\t\t{UITEST_FILE_REF_ID} /* ILTimesheetUITests.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ILTimesheetUITests.swift"; path = "App/ILTimesheetUITests/ILTimesheetUITests.swift"; sourceTree = SOURCE_ROOT; }};'
+)
+
+build_files.append(
+    f'\t\t{UITEST_BUILD_FILE_ID} /* ILTimesheetUITests.swift in Sources */ = {{isa = PBXBuildFile; fileRef = {UITEST_FILE_REF_ID} /* ILTimesheetUITests.swift */; }};'
+)
 
 build_files.append(
     f'\t\t{ASSETS_BUILD_ID} /* Assets.xcassets in Resources */ = {{isa = PBXBuildFile; fileRef = {ASSETS_REF_ID} /* Assets.xcassets */; }};'
@@ -116,12 +139,29 @@ pbx = f"""// !$*UTF8*$!
 {chr(10).join(file_refs)}
 /* End PBXFileReference section */
 
+/* Begin PBXContainerItemProxy section */
+\t\t{UITEST_CONTAINER_PROXY_ID} /* PBXContainerItemProxy */ = {{
+\t\t\tisa = PBXContainerItemProxy;
+\t\t\tcontainerPortal = {PROJECT_ID} /* Project object */;
+\t\t\tproxyType = 1;
+\t\t\tremoteGlobalIDString = {TARGET_ID};
+\t\t\tremoteInfo = ILTimesheet;
+\t\t}};
+/* End PBXContainerItemProxy section */
+
 /* Begin PBXFrameworksBuildPhase section */
 \t\t{FRAMEWORKS_PHASE_ID} /* Frameworks */ = {{
 \t\t\tisa = PBXFrameworksBuildPhase;
 \t\t\tbuildActionMask = 2147483647;
 \t\t\tfiles = (
 \t\t\t\t{PKG_BUILD_FILE_ID} /* ILTimesheetCore in Frameworks */,
+\t\t\t);
+\t\t\trunOnlyForDeploymentPostprocessing = 0;
+\t\t}};
+\t\t{UITEST_FRAMEWORKS_PHASE_ID} /* Frameworks */ = {{
+\t\t\tisa = PBXFrameworksBuildPhase;
+\t\t\tbuildActionMask = 2147483647;
+\t\t\tfiles = (
 \t\t\t);
 \t\t\trunOnlyForDeploymentPostprocessing = 0;
 \t\t}};
@@ -132,6 +172,7 @@ pbx = f"""// !$*UTF8*$!
 \t\t\tisa = PBXGroup;
 \t\t\tchildren = (
 \t\t\t\t{APP_GROUP_ID} /* App */,
+\t\t\t\t{UITEST_GROUP_ID} /* ILTimesheetUITests */,
 \t\t\t\t{CONFIG_GROUP_ID} /* Config */,
 \t\t\t\t{PRODUCTS_GROUP_ID} /* Products */,
 \t\t\t);
@@ -157,8 +198,17 @@ pbx = f"""// !$*UTF8*$!
 \t\t\tisa = PBXGroup;
 \t\t\tchildren = (
 \t\t\t\t{APP_PRODUCT_ID} /* ILTimesheet.app */,
+\t\t\t\t{UITEST_PRODUCT_ID} /* ILTimesheetUITests.xctest */,
 \t\t\t);
 \t\t\tname = Products;
+\t\t\tsourceTree = "<group>";
+\t\t}};
+\t\t{UITEST_GROUP_ID} /* ILTimesheetUITests */ = {{
+\t\t\tisa = PBXGroup;
+\t\t\tchildren = (
+\t\t\t\t{UITEST_FILE_REF_ID} /* ILTimesheetUITests.swift */,
+\t\t\t);
+\t\t\tname = ILTimesheetUITests;
 \t\t\tsourceTree = "<group>";
 \t\t}};
 /* End PBXGroup section */
@@ -184,6 +234,24 @@ pbx = f"""// !$*UTF8*$!
 \t\t\tproductReference = {APP_PRODUCT_ID} /* ILTimesheet.app */;
 \t\t\tproductType = "com.apple.product-type.application";
 \t\t}};
+\t\t{UITEST_TARGET_ID} /* ILTimesheetUITests */ = {{
+\t\t\tisa = PBXNativeTarget;
+\t\t\tbuildConfigurationList = {UITEST_CONFIG_LIST_ID} /* Build configuration list for PBXNativeTarget "ILTimesheetUITests" */;
+\t\t\tbuildPhases = (
+\t\t\t\t{UITEST_SOURCES_PHASE_ID} /* Sources */,
+\t\t\t\t{UITEST_FRAMEWORKS_PHASE_ID} /* Frameworks */,
+\t\t\t\t{UITEST_RESOURCES_PHASE_ID} /* Resources */,
+\t\t\t);
+\t\t\tbuildRules = (
+\t\t\t);
+\t\t\tdependencies = (
+\t\t\t\t{UITEST_TARGET_DEP_ID} /* PBXTargetDependency */,
+\t\t\t);
+\t\t\tname = ILTimesheetUITests;
+\t\t\tproductName = ILTimesheetUITests;
+\t\t\tproductReference = {UITEST_PRODUCT_ID} /* ILTimesheetUITests.xctest */;
+\t\t\tproductType = "com.apple.product-type.bundle.ui-testing";
+\t\t}};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -196,6 +264,10 @@ pbx = f"""// !$*UTF8*$!
 \t\t\t\tTargetAttributes = {{
 \t\t\t\t\t{TARGET_ID} = {{
 \t\t\t\t\t\tCreatedOnToolsVersion = 16.4;
+\t\t\t\t\t}};
+\t\t\t\t\t{UITEST_TARGET_ID} = {{
+\t\t\t\t\t\tCreatedOnToolsVersion = 16.4;
+\t\t\t\t\t\tTestTargetID = {TARGET_ID};
 \t\t\t\t\t}};
 \t\t\t\t}};
 \t\t\t}};
@@ -216,6 +288,7 @@ pbx = f"""// !$*UTF8*$!
 \t\t\tprojectRoot = "";
 \t\t\ttargets = (
 \t\t\t\t{TARGET_ID} /* ILTimesheet */,
+\t\t\t\t{UITEST_TARGET_ID} /* ILTimesheetUITests */,
 \t\t\t);
 \t\t}};
 /* End PBXProject section */
@@ -226,6 +299,13 @@ pbx = f"""// !$*UTF8*$!
 \t\t\tbuildActionMask = 2147483647;
 \t\t\tfiles = (
 \t\t\t\t{ASSETS_BUILD_ID} /* Assets.xcassets in Resources */,
+\t\t\t);
+\t\t\trunOnlyForDeploymentPostprocessing = 0;
+\t\t}};
+\t\t{UITEST_RESOURCES_PHASE_ID} /* Resources */ = {{
+\t\t\tisa = PBXResourcesBuildPhase;
+\t\t\tbuildActionMask = 2147483647;
+\t\t\tfiles = (
 \t\t\t);
 \t\t\trunOnlyForDeploymentPostprocessing = 0;
 \t\t}};
@@ -240,7 +320,23 @@ pbx = f"""// !$*UTF8*$!
 \t\t\t);
 \t\t\trunOnlyForDeploymentPostprocessing = 0;
 \t\t}};
+\t\t{UITEST_SOURCES_PHASE_ID} /* Sources */ = {{
+\t\t\tisa = PBXSourcesBuildPhase;
+\t\t\tbuildActionMask = 2147483647;
+\t\t\tfiles = (
+\t\t\t\t{UITEST_BUILD_FILE_ID} /* ILTimesheetUITests.swift in Sources */,
+\t\t\t);
+\t\t\trunOnlyForDeploymentPostprocessing = 0;
+\t\t}};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+\t\t{UITEST_TARGET_DEP_ID} /* PBXTargetDependency */ = {{
+\t\t\tisa = PBXTargetDependency;
+\t\t\ttarget = {TARGET_ID} /* ILTimesheet */;
+\t\t\ttargetProxy = {UITEST_CONTAINER_PROXY_ID} /* PBXContainerItemProxy */;
+\t\t}};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 \t\t{PROJ_DEBUG_CONFIG_ID} /* Debug */ = {{
@@ -320,6 +416,36 @@ pbx = f"""// !$*UTF8*$!
 \t\t\t}};
 \t\t\tname = Release;
 \t\t}};
+\t\t{UITEST_DEBUG_CONFIG_ID} /* Debug */ = {{
+\t\t\tisa = XCBuildConfiguration;
+\t\t\tbuildSettings = {{
+\t\t\t\tCODE_SIGN_STYLE = Automatic;
+\t\t\t\tGENERATE_INFOPLIST_FILE = YES;
+\t\t\t\tIPHONEOS_DEPLOYMENT_TARGET = 17.0;
+\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = com.dtadptvl.iltimesheet.uitests;
+\t\t\t\tPRODUCT_NAME = "$(TARGET_NAME)";
+\t\t\t\tSWIFT_EMIT_LOC_STRINGS = NO;
+\t\t\t\tSWIFT_VERSION = 6.0;
+\t\t\t\tTARGETED_DEVICE_FAMILY = 1;
+\t\t\t\tTEST_TARGET_NAME = ILTimesheet;
+\t\t\t}};
+\t\t\tname = Debug;
+\t\t}};
+\t\t{UITEST_RELEASE_CONFIG_ID} /* Release */ = {{
+\t\t\tisa = XCBuildConfiguration;
+\t\t\tbuildSettings = {{
+\t\t\t\tCODE_SIGN_STYLE = Automatic;
+\t\t\t\tGENERATE_INFOPLIST_FILE = YES;
+\t\t\t\tIPHONEOS_DEPLOYMENT_TARGET = 17.0;
+\t\t\t\tPRODUCT_BUNDLE_IDENTIFIER = com.dtadptvl.iltimesheet.uitests;
+\t\t\t\tPRODUCT_NAME = "$(TARGET_NAME)";
+\t\t\t\tSWIFT_EMIT_LOC_STRINGS = NO;
+\t\t\t\tSWIFT_VERSION = 6.0;
+\t\t\t\tTARGETED_DEVICE_FAMILY = 1;
+\t\t\t\tTEST_TARGET_NAME = ILTimesheet;
+\t\t\t}};
+\t\t\tname = Release;
+\t\t}};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -337,6 +463,15 @@ pbx = f"""// !$*UTF8*$!
 \t\t\tbuildConfigurations = (
 \t\t\t\t{TARGET_DEBUG_CONFIG_ID} /* Debug */,
 \t\t\t\t{TARGET_RELEASE_CONFIG_ID} /* Release */,
+\t\t\t);
+\t\t\tdefaultConfigurationIsVisible = 0;
+\t\t\tdefaultConfigurationName = Release;
+\t\t}};
+\t\t{UITEST_CONFIG_LIST_ID} /* Build configuration list for PBXNativeTarget "ILTimesheetUITests" */ = {{
+\t\t\tisa = XCConfigurationList;
+\t\t\tbuildConfigurations = (
+\t\t\t\t{UITEST_DEBUG_CONFIG_ID} /* Debug */,
+\t\t\t\t{UITEST_RELEASE_CONFIG_ID} /* Release */,
 \t\t\t);
 \t\t\tdefaultConfigurationIsVisible = 0;
 \t\t\tdefaultConfigurationName = Release;
@@ -378,6 +513,14 @@ scheme_xml = f"""<?xml version="1.0" encoding="UTF-8"?>
          </BuildActionEntry>
       </BuildActionEntries>
    </BuildAction>
+   <TestAction buildConfiguration = "Debug" selectedDebuggerIdentifier = "Xcode.DebuggerFoundation.Debugger.LLDB" selectedLauncherIdentifier = "Xcode.DebuggerFoundation.Launcher.LLDB" shouldUseLaunchSchemeArgsEnv = "YES">
+      <Testables>
+         <TestableReference skipped = "NO">
+            <BuildableReference BuildableIdentifier = "primary" BlueprintIdentifier = "{UITEST_TARGET_ID}" BuildableName = "ILTimesheetUITests.xctest" BlueprintName = "ILTimesheetUITests" ReferencedContainer = "container:ILTimesheet.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
+      </Testables>
+   </TestAction>
    <LaunchAction buildConfiguration = "Debug" selectedDebuggerIdentifier = "Xcode.DebuggerFoundation.Debugger.LLDB" selectedLauncherIdentifier = "Xcode.DebuggerFoundation.Launcher.LLDB" launchStyle = "0" useCustomWorkingDirectory = "NO" ignoresPersistentStateOnLaunch = "NO" debugDocumentVersioning = "YES" debugServiceExtension = "internal" allowLocationSimulation = "YES">
       <BuildableProductRunnable runnableDebuggingMode = "0">
          <BuildableReference BuildableIdentifier = "primary" BlueprintIdentifier = "{TARGET_ID}" BuildableName = "ILTimesheet.app" BlueprintName = "ILTimesheet" ReferencedContainer = "container:ILTimesheet.xcodeproj">

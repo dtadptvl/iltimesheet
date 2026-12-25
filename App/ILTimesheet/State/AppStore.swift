@@ -570,6 +570,47 @@ final class AppStore: ObservableObject {
         return res
     }
 
+    func bulkRecordAttendance(
+        workerIds: [UUID],
+        workDate: WorkDate,
+        equipmentByWorker: [UUID: UUID],
+        siteId: UUID? = nil,
+        shift: WorkShift? = nil,
+        startMinute: Int,
+        useCurrentTimeForStart: Bool = false,
+        endMinute: Int? = nil,
+        startMinuteByWorker: [UUID: Int] = [:],
+        endMinuteByWorker: [UUID: Int?] = [:],
+        allowEquipmentTimeOverlap: Bool = false
+    ) -> BulkOperationResult {
+        let res = AttendanceService.bulkRecordAttendance(
+            in: &db,
+            workerIds: workerIds,
+            workDate: workDate,
+            equipmentByWorker: equipmentByWorker,
+            siteId: siteId,
+            shift: shift,
+            startMinute: startMinute,
+            useCurrentTimeForStart: useCurrentTimeForStart,
+            endMinute: endMinute,
+            startMinuteByWorker: startMinuteByWorker,
+            endMinuteByWorker: endMinuteByWorker,
+            allowEquipmentTimeOverlap: allowEquipmentTimeOverlap
+        )
+        persist()
+        scheduleAutoSync()
+        if !res.succeededWorkerIds.isEmpty {
+            let shiftLabel = shift.map { " \($0.displayNameVietnamese)" } ?? ""
+            let verb = endMinute == nil ? "vào" : "lưu chấm công"
+            showToast("Đã \(verb)\(shiftLabel) cho \(res.succeededWorkerIds.count) nhân công")
+        }
+        if !res.failures.isEmpty {
+            let summary = res.failures.prefix(2).map(\.message).joined(separator: " • ")
+            errorBanner = "Không thể lưu cho \(res.failures.count) người: \(summary)"
+        }
+        return res
+    }
+
     func bulkCheckOut(
         workerIds: [UUID],
         operationalDate: WorkDate? = nil,
@@ -958,11 +999,13 @@ final class AppStore: ObservableObject {
                     siteId: siteTrinhXa,
                     now: nowReal
                 )
-            } else if maxSafeEnd >= 11 * 60 + 30 {
-                _ = try? AttendanceService.upsertStructuredSession(in: &demo, workerId: workers[4].id, workDate: today, startMinute: 7 * 60 + 30, endMinute: 11 * 60 + 30, shift: .morning, updateShift: true, equipmentId: eqIds[4], siteId: siteTrinhXa, now: nowReal)
-                _ = try? AttendanceService.upsertStructuredSession(in: &demo, workerId: workers[5].id, workDate: today, startMinute: 7 * 60, endMinute: 11 * 60 + 30, shift: .morning, updateShift: true, equipmentId: eqIds[5], siteId: siteTrinhXa, now: nowReal)
-                _ = try? AttendanceService.upsertStructuredSession(in: &demo, workerId: workers[6].id, workDate: today, startMinute: 7 * 60 + 45, endMinute: 10 * 60, shift: .morning, updateShift: true, equipmentId: eqIds[6], siteId: siteB, now: nowReal)
-                _ = try? AttendanceService.upsertStructuredSession(in: &demo, workerId: workers[7].id, workDate: today, startMinute: 8 * 60 + 3, endMinute: 10 * 60 + 17, shift: .morning, updateShift: true, equipmentId: eqIds[7], siteId: siteTrinhXa, now: nowReal)
+            } else if maxSafeEnd >= 10 * 60 + 8 {
+                _ = try? AttendanceService.upsertStructuredSession(in: &demo, workerId: workers[4].id, workDate: today, startMinute: 7 * 60, endMinute: 10 * 60 + 8, shift: .morning, updateShift: true, equipmentId: eqIds[4], siteId: siteTrinhXa, now: nowReal)
+                if maxSafeEnd >= 11 * 60 + 30 {
+                    _ = try? AttendanceService.upsertStructuredSession(in: &demo, workerId: workers[5].id, workDate: today, startMinute: 7 * 60, endMinute: 11 * 60 + 30, shift: .morning, updateShift: true, equipmentId: eqIds[5], siteId: siteTrinhXa, now: nowReal)
+                    _ = try? AttendanceService.upsertStructuredSession(in: &demo, workerId: workers[6].id, workDate: today, startMinute: 7 * 60 + 45, endMinute: 10 * 60, shift: .morning, updateShift: true, equipmentId: eqIds[6], siteId: siteB, now: nowReal)
+                    _ = try? AttendanceService.upsertStructuredSession(in: &demo, workerId: workers[7].id, workDate: today, startMinute: 8 * 60 + 3, endMinute: 10 * 60 + 17, shift: .morning, updateShift: true, equipmentId: eqIds[7], siteId: siteTrinhXa, now: nowReal)
+                }
             } else {
                 _ = try? AttendanceService.upsertStructuredSession(in: &demo, workerId: workers[4].id, workDate: today, startMinute: max(0, maxSafeEnd - 90), endMinute: maxSafeEnd, shift: activeShift, updateShift: true, equipmentId: eqIds[4], siteId: siteTrinhXa, now: nowReal)
             }

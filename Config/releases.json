@@ -1,0 +1,105 @@
+{
+  "policy": "semver-monotonic-build",
+  "bundleIdentifier": "com.dtadptvl.iltimesheet",
+  "releases": [
+    {
+      "marketingVersion": "1.0.0",
+      "buildNumber": 1,
+      "releaseType": "major",
+      "date": "2026-12-24",
+      "gitCommit": "209aa23078df6850ef0ce5da6fed14839a0e633d",
+      "ipaSha256": null,
+      "notes": "V1 self-hosted MiniPC backend migration and per-session equipment handover"
+    },
+    {
+      "marketingVersion": "1.0.0",
+      "buildNumber": 2,
+      "releaseType": "patch",
+      "date": "2026-12-24",
+      "gitCommit": "7c8958bf32baf158c92a511bfa024b3cd25f08b1",
+      "ipaSha256": "75ebe74c6e8abde616c108a2f9f7fa1e28647084bac7d8655ba3cf4f2a7d3037",
+      "notes": "Historical per-session edit, non-stalling sync scheduler, cross-record conflict semantics"
+    },
+    {
+      "marketingVersion": "1.0.0",
+      "buildNumber": 3,
+      "releaseType": "patch",
+      "date": "2026-12-24",
+      "gitCommit": "f839d25",
+      "ipaSha256": "8a72ecea0b03e100575f1df7a7bb924daa54ad9acaa325dfe3959c801c5f173b",
+      "notes": "SQLite v2 equipment assignment referential integrity"
+    },
+    {
+      "marketingVersion": "1.0.0",
+      "buildNumber": 4,
+      "releaseType": "patch",
+      "date": "2026-12-24",
+      "gitCommit": "6ac4f38",
+      "ipaSha256": "50cc6c66ec1f40829ee70261e5ef4c4437c18688e1b5d9b1d38911142f7c0929",
+      "notes": "Vietnamese worker name automatic word capitalization"
+    },
+    {
+      "marketingVersion": "1.0.0",
+      "buildNumber": 5,
+      "releaseType": "patch",
+      "date": "2026-12-24",
+      "gitCommit": "b110367635d1cfb6f48257c948abfe8ab6ae3321",
+      "ipaSha256": null,
+      "notes": "Active start-only session semantics and Local Xcode First"
+    },
+    {
+      "marketingVersion": "1.0.0",
+      "buildNumber": 6,
+      "releaseType": "patch",
+      "date": "2026-12-24",
+      "gitCommit": "830283ef36f6f64d360d45f796d1bb05358d0ee4",
+      "ipaSha256": null,
+      "notes": "Structured active/completed editing, custom check-in time, uppercase equipment, multiline input"
+    },
+    {
+      "marketingVersion": "1.0.0",
+      "buildNumber": 7,
+      "releaseType": "patch",
+      "date": "2026-12-24",
+      "gitCommit": "4f0d9699beea897b734d202b1189062e8af81b36",
+      "ipaSha256": null,
+      "notes": "Order-independent quick text session identity preservation"
+    },
+    {
+      "marketingVersion": "2.0.0",
+      "buildNumber": 8,
+      "releaseType": "major",
+      "date": "2026-12-24",
+      "gitCommit": "ce3691949cb0705140d59ef6be67be22f84eeb5e",
+      "ipaSha256": null,
+      "notes": "V2 shift-first workforce model and complete UI/UX redesign"
+    },
+    {
+      "marketingVersion": "2.0.0",
+      "buildNumber": 9,
+      "releaseType": "patch",
+      "date": "2026-12-24",
+      "gitCommit": "c3c7de5e5143e2bcb77289f9fa86f6c51e1a9c87",
+      "ipaSha256": null,
+      "notes": "Synchronized evening shift schedules (SQLite v3), future checkout guard, overnight integrity"
+    },
+    {
+      "marketingVersion": "2.0.0",
+      "buildNumber": 10,
+      "releaseType": "minor",
+      "date": "2026-12-25",
+      "gitCommit": "d51739b8ce795bac4416801fe31b84f41766f24b",
+      "ipaSha256": "117c09ab9239166f0c39ebc97eb5eee4950b97c8f45c75b99cd69ffcdf71ece7",
+      "notes": "Compact cards, unified duration formatter, FABs, cross-date independence, soft-delete, default Site"
+    },
+    {
+      "marketingVersion": "2.0.0",
+      "buildNumber": 11,
+      "releaseType": "patch",
+      "date": "2026-12-25",
+      "gitCommit": "bdce4d6a8f6267a1d7d8477b4c9e18af09d4b2e2",
+      "ipaSha256": "24fa3a2a4fdd34628fef31fa3074fe81ae938e14f591b3231904ad929b4a3da2",
+      "notes": "Attendance date/scope card rendering integrity and durable equipment-overlap checkout lifecycle"
+    }
+  ]
+}

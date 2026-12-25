@@ -995,6 +995,31 @@ struct SyncAndConflictTests {
         #expect(finalB28.state == .completed && finalB28.durationMinutes == 210)
         #expect(finalB28.approvedConflictSessionIds(for: eq99.id) == [hist28.id])
         #expect(freshB11Final.equipmentAssignments.first { $0.sessionId == approvedB28.id }?.returnedAt != nil)
+
+        // v2.1.0 Build 12 Live SQLite E2E: Bulk completed historical attendance on Dec 26 for a worker
+        // who is actively working on Dec 27 (holding eq20) syncs cleanly and survives fresh-install recovery
+        // without touching the live Dec 27 active session or equipment custody!
+        let bulkHistB12 = AttendanceService.bulkRecordAttendance(
+            in: &freshB11Final,
+            workerIds: [localOnlyWorker.id],
+            workDate: dec26,
+            equipmentByWorker: [localOnlyWorker.id: eq20.id],
+            siteId: nil,
+            shift: .afternoon,
+            startMinute: 13 * 60,
+            endMinute: 17 * 60,
+            now: makeVNDate(2026, 12, 27, 10, 0)
+        )
+        #expect(bulkHistB12.succeededWorkerIds == [localOnlyWorker.id] && bulkHistB12.failures.isEmpty)
+        let b12Sync = try await engine.synchronize(db: &freshB11Final, deviceId: "live-b12-dev")
+        #expect(b12Sync.conflictsDetected == 0 && freshB11Final.pendingMutations.isEmpty)
+
+        var freshB12 = DatabaseSnapshot()
+        _ = try await engine.synchronize(db: &freshB12, deviceId: "live-fresh-b12")
+        let recLive27 = freshB12.sessions.first { $0.id == activeNew.id }!
+        let recHist26 = freshB12.sessions.first { !$0.isDeleted && $0.workerId == localOnlyWorker.id && $0.workDate == dec26 && $0.state == .completed }!
+        #expect(recLive27.state == .active && recLive27.equipmentId == eq20.id && recLive27.endMinute == nil)
+        #expect(recHist26.durationMinutes == 240 && recHist26.equipmentId == eq20.id)
     }
 
     @Test("Build 9 P1-1: ShiftScheduleConfig syncs offline edits, retries idempotently, resolves revision & cross-date conflicts, and restores cleanly on fresh install")

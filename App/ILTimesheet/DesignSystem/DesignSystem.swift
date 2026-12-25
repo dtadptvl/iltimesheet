@@ -497,134 +497,402 @@ struct DSIconButton: View {
     }
 }
 
-// MARK: - 5-Minute Time Picker (Preserves Untouched Exact Minutes)
+// MARK: - Pure Native SwiftUI Time Dropdowns (Visible, Tappable, 5-Minute Steps, Exact-Minute Preservation)
 
-/// Native iOS `UIDatePicker` configured with `minuteInterval = 5` in `Asia/Ho_Chi_Minh`.
-/// CRITICAL: Only writes back to `selection` when the user actively changes the control (`.valueChanged`),
-/// NEVER on initial display or parent re-render — guaranteeing untouched exact timestamps (e.g. `08:03`, `10:17`)
-/// are NEVER silently rounded when opening or saving an editor!
-struct FiveMinuteUIDatePicker: UIViewRepresentable {
-    @Binding var selection: Date
-    var minDate: Date? = nil
-    var maxDate: Date? = nil
-    var style: UIDatePickerStyle = .compact
+/// Shared 5-minute step catalog (`00, 05, 10, ..., 55`) grouped cleanly by hour so dropdowns never
+/// present an unstructured 288-item flat list and never suffer UIKit `UIViewRepresentable` sizing collapse.
+private enum DSTimeMenuCatalog {
+    static let fiveMinuteSteps = [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55]
 
-    func makeCoordinator() -> Coordinator {
-        Coordinator(selection: $selection)
-    }
-
-    func makeUIView(context: Context) -> UIDatePicker {
-        let picker = UIDatePicker()
-        picker.datePickerMode = .time
-        picker.preferredDatePickerStyle = style
-        picker.minuteInterval = 5
-        picker.locale = Locale(identifier: "vi_VN")
-        picker.timeZone = .hoChiMinh
-        picker.minimumDate = minDate
-        picker.maximumDate = maxDate
-        picker.date = selection
-        picker.addTarget(context.coordinator, action: #selector(Coordinator.valueChanged(_:)), for: .valueChanged)
-        return picker
-    }
-
-    func updateUIView(_ uiView: UIDatePicker, context: Context) {
-        uiView.minimumDate = minDate
-        uiView.maximumDate = maxDate
-        uiView.timeZone = .hoChiMinh
-        if uiView.minuteInterval != 5 {
-            uiView.minuteInterval = 5
-        }
-        // Only sync visual picker date when external selection differs by >= 5 min or is an exact multiple of 5
-        let currentMin = MinuteFormatter.minuteOfDay(from: uiView.date)
-        let targetMin = MinuteFormatter.minuteOfDay(from: selection)
-        if targetMin % 5 == 0 && abs(uiView.date.timeIntervalSince(selection)) >= 30 {
-            uiView.setDate(selection, animated: false)
-        } else if abs(currentMin - targetMin) >= 5 {
-            uiView.setDate(selection, animated: false)
+    static func validMinutes(forHour hour: Int, minMinute: Int, maxMinute: Int) -> [Int] {
+        fiveMinuteSteps.compactMap { m in
+            let total = hour * 60 + m
+            guard total >= minMinute && total <= maxMinute && total <= 23 * 60 + 55 else { return nil }
+            return total
         }
     }
 
-    final class Coordinator: NSObject {
-        @Binding var selection: Date
+    static func validHours(in range: ClosedRange<Int>, minMinute: Int, maxMinute: Int) -> [Int] {
+        range.filter { !validMinutes(forHour: $0, minMinute: minMinute, maxMinute: maxMinute).isEmpty }
+    }
+}
 
-        init(selection: Binding<Date>) {
-            _selection = selection
-        }
+/// Pure native SwiftUI tappable time dropdown for concrete start/end times (`Giờ vào`, `Giờ ra` checkout, `Ca tối`).
+/// - Always displays the exact selected value (`HH:mm`, including untouched exact timestamps like `08:03` or `10:08`).
+/// - Presents 1-tap `Giờ hiện tại` / `Chuẩn ca` shortcuts (when valid) plus clean Hour -> 5-minute submenus.
+/// - Never silently rounds untouched timestamps; writes back ONLY when the owner explicitly selects an option.
+struct DSTimeMinuteDropdown: View {
+    let title: String
+    @Binding var minute: Int
+    var minMinute: Int = 0
+    var maxMinute: Int = 23 * 60 + 55
+    var quickCurrentMinute: Int? = nil
+    var quickStandardMinute: Int? = nil
+    var isCurrentTimeLive: Bool = false
+    var onSelectCurrentTime: (() -> Void)? = nil
+    var onUserChanged: (() -> Void)? = nil
 
-        @objc func valueChanged(_ sender: UIDatePicker) {
-            selection = sender.date
+    private var clampedMax: Int { min(max(maxMinute, minMinute), 23 * 60 + 55) }
+    private var primaryHours: [Int] { DSTimeMenuCatalog.validHours(in: 5...23, minMinute: minMinute, maxMinute: clampedMax) }
+    private var earlyHours: [Int] { DSTimeMenuCatalog.validHours(in: 0...4, minMinute: minMinute, maxMinute: clampedMax) }
+
+    private var validQuickCurrent: Int? {
+        guard let cur = quickCurrentMinute, cur >= minMinute && cur <= max(maxMinute, cur) else { return nil }
+        return cur
+    }
+
+    private var validQuickStandard: Int? {
+        guard let std = quickStandardMinute, std >= minMinute && std <= clampedMax else { return nil }
+        return std
+    }
+
+    var body: some View {
+        HStack(spacing: DSSpacing.sm) {
+            Text(title)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(DSColor.inkPrimary)
+
+            Spacer(minLength: 8)
+
+            Menu {
+                if let cur = validQuickCurrent {
+                    Button {
+                        DSHaptics.selection()
+                        minute = cur
+                        if let onSelectCurrentTime {
+                            onSelectCurrentTime()
+                        } else {
+                            onUserChanged?()
+                        }
+                    } label: {
+                        Label(
+                            "Giờ hiện tại (\(MinuteFormatter.formatClockColon(cur)))",
+                            systemImage: isCurrentTimeLive ? "checkmark.circle.fill" : "clock.fill"
+                        )
+                    }
+                }
+
+                if let std = validQuickStandard {
+                    Button {
+                        DSHaptics.selection()
+                        minute = std
+                        onUserChanged?()
+                    } label: {
+                        Label(
+                            "Chuẩn ca (\(MinuteFormatter.formatClockColon(std)))",
+                            systemImage: (!isCurrentTimeLive && minute == std) ? "checkmark" : "calendar.badge.clock"
+                        )
+                    }
+                }
+
+                if validQuickCurrent != nil || validQuickStandard != nil {
+                    Divider()
+                }
+
+                ForEach(primaryHours, id: \.self) { hour in
+                    Menu {
+                        ForEach(DSTimeMenuCatalog.validMinutes(forHour: hour, minMinute: minMinute, maxMinute: clampedMax), id: \.self) { total in
+                            Button {
+                                DSHaptics.selection()
+                                minute = total
+                                onUserChanged?()
+                            } label: {
+                                if !isCurrentTimeLive && minute == total {
+                                    Label(MinuteFormatter.formatClockColon(total), systemImage: "checkmark")
+                                } else {
+                                    Text(MinuteFormatter.formatClockColon(total))
+                                }
+                            }
+                        }
+                    } label: {
+                        let isCurrentHour = (minute / 60 == hour)
+                        if isCurrentHour {
+                            Label(String(format: "%02d giờ", hour), systemImage: "checkmark")
+                        } else {
+                            Text(String(format: "%02d giờ", hour))
+                        }
+                    }
+                }
+
+                if !earlyHours.isEmpty {
+                    Menu("00h – 04h") {
+                        ForEach(earlyHours, id: \.self) { hour in
+                            Menu(String(format: "%02d giờ", hour)) {
+                                ForEach(DSTimeMenuCatalog.validMinutes(forHour: hour, minMinute: minMinute, maxMinute: clampedMax), id: \.self) { total in
+                                    Button {
+                                        DSHaptics.selection()
+                                        minute = total
+                                        onUserChanged?()
+                                    } label: {
+                                        if !isCurrentTimeLive && minute == total {
+                                            Label(MinuteFormatter.formatClockColon(total), systemImage: "checkmark")
+                                        } else {
+                                            Text(MinuteFormatter.formatClockColon(total))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "clock")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(DSColor.primaryText)
+                    Text(MinuteFormatter.formatClockColon(minute))
+                        .font(.subheadline.weight(.bold).monospacedDigit())
+                        .foregroundStyle(DSColor.inkPrimary)
+                    if isCurrentTimeLive {
+                        Text("Hiện tại")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(DSColor.primaryText)
+                    }
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(DSColor.inkSecondary)
+                }
+                .padding(.horizontal, 12)
+                .frame(minWidth: 112, minHeight: 42)
+                .background(DSColor.primarySoft.opacity(0.65), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(DSColor.primary.opacity(0.32), lineWidth: 1)
+                )
+            }
+            .accessibilityLabel("\(title): \(MinuteFormatter.formatClockColon(minute))")
         }
     }
 }
 
-/// Reusable 5-minute time picker row that preserves exact non-5-minute timestamps (`08:03`, `10:17`, `16:12`)
-/// until the user explicitly chooses to adjust the time in 5-minute steps.
-struct DSFiveMinuteTimePicker: View {
+/// Pure native SwiftUI unified `Giờ ra` dropdown where the FIRST option is ALWAYS `Đang làm` (`nil`),
+/// followed by valid concrete end times strictly after `startMinute` in 5-minute increments grouped by hour.
+struct DSEndTimeDropdown: View {
     let title: String
-    @Binding var selection: Date
-    var minDate: Date? = nil
-    var maxDate: Date? = nil
-    var style: UIDatePickerStyle = .compact
+    @Binding var endMinute: Int?
+    let startMinute: Int
+    var maxMinute: Int = 23 * 60 + 55
+    var quickCurrentMinute: Int? = nil
+    var quickStandardEndMinute: Int? = nil
+    var onUserChanged: (() -> Void)? = nil
 
-    @State private var unlockedExactMinutePicker = false
-
-    private var minuteOfDay: Int {
-        MinuteFormatter.minuteOfDay(from: selection)
+    private var minEndMinute: Int { min(startMinute + 1, 23 * 60 + 55) }
+    private var clampedMax: Int { min(maxMinute, 23 * 60 + 55) }
+    private var hasConcreteOptions: Bool { clampedMax >= minEndMinute }
+    private var primaryHours: [Int] {
+        guard hasConcreteOptions else { return [] }
+        return DSTimeMenuCatalog.validHours(in: 5...23, minMinute: minEndMinute, maxMinute: clampedMax)
+    }
+    private var earlyHours: [Int] {
+        guard hasConcreteOptions else { return [] }
+        return DSTimeMenuCatalog.validHours(in: 0...4, minMinute: minEndMinute, maxMinute: clampedMax)
     }
 
-    private var isExactNonFiveMinute: Bool {
-        minuteOfDay % 5 != 0
+    private var validQuickCurrent: Int? {
+        guard let cur = quickCurrentMinute, cur > startMinute && cur <= maxMinute else { return nil }
+        return cur
     }
+
+    private var validQuickStandard: Int? {
+        guard let std = quickStandardEndMinute, std > startMinute && std <= clampedMax else { return nil }
+        return std
+    }
+
+    private var isActive: Bool { endMinute == nil }
 
     var body: some View {
-        if isExactNonFiveMinute && !unlockedExactMinutePicker {
-            HStack(spacing: DSSpacing.sm) {
-                Text(title)
-                    .font(.subheadline)
-                    .foregroundStyle(DSColor.inkPrimary)
-                Spacer()
-                Text(MinuteFormatter.formatClockColon(minuteOfDay))
-                    .font(.subheadline.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(DSColor.primaryText)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(DSColor.primarySoft, in: RoundedRectangle(cornerRadius: 8))
-                Button("Đổi (5p)") {
+        HStack(spacing: DSSpacing.sm) {
+            Text(title)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(DSColor.inkPrimary)
+
+            Spacer(minLength: 8)
+
+            Menu {
+                // FIRST option is ALWAYS "Đang làm"
+                Button {
                     DSHaptics.selection()
-                    unlockedExactMinutePicker = true
+                    endMinute = nil
+                    onUserChanged?()
+                } label: {
+                    Label("Đang làm", systemImage: isActive ? "checkmark.circle.fill" : "circle.fill")
                 }
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(DSColor.primaryText)
-                .padding(.horizontal, 10)
-                .frame(minHeight: 34)
-                .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 8))
-                .buttonStyle(.plain)
-            }
-        } else if style == .wheels {
-            VStack(alignment: .leading, spacing: DSSpacing.xs) {
-                HStack {
-                    Text(title)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(DSColor.inkPrimary)
-                    Spacer()
-                    Text(MinuteFormatter.formatClockColon(minuteOfDay))
-                        .font(.subheadline.weight(.bold).monospacedDigit())
-                        .foregroundStyle(DSColor.primaryText)
+
+                if validQuickCurrent != nil || validQuickStandard != nil || !primaryHours.isEmpty || !earlyHours.isEmpty {
+                    Divider()
                 }
-                FiveMinuteUIDatePicker(selection: $selection, minDate: minDate, maxDate: maxDate, style: .wheels)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 150)
-                    .clipped()
+
+                if let cur = validQuickCurrent {
+                    Button {
+                        DSHaptics.selection()
+                        endMinute = cur
+                        onUserChanged?()
+                    } label: {
+                        Label(
+                            "Giờ hiện tại (\(MinuteFormatter.formatClockColon(cur)))",
+                            systemImage: endMinute == cur ? "checkmark" : "clock.fill"
+                        )
+                    }
+                }
+
+                if let std = validQuickStandard {
+                    Button {
+                        DSHaptics.selection()
+                        endMinute = std
+                        onUserChanged?()
+                    } label: {
+                        Label(
+                            "Chuẩn ca (\(MinuteFormatter.formatClockColon(std)))",
+                            systemImage: endMinute == std ? "checkmark" : "calendar.badge.clock"
+                        )
+                    }
+                }
+
+                if (validQuickCurrent != nil || validQuickStandard != nil) && (!primaryHours.isEmpty || !earlyHours.isEmpty) {
+                    Divider()
+                }
+
+                ForEach(primaryHours, id: \.self) { hour in
+                    Menu {
+                        ForEach(DSTimeMenuCatalog.validMinutes(forHour: hour, minMinute: minEndMinute, maxMinute: clampedMax), id: \.self) { total in
+                            Button {
+                                DSHaptics.selection()
+                                endMinute = total
+                                onUserChanged?()
+                            } label: {
+                                if endMinute == total {
+                                    Label(MinuteFormatter.formatClockColon(total), systemImage: "checkmark")
+                                } else {
+                                    Text(MinuteFormatter.formatClockColon(total))
+                                }
+                            }
+                        }
+                    } label: {
+                        let isCurrentHour = endMinute.map { $0 / 60 == hour } ?? false
+                        if isCurrentHour {
+                            Label(String(format: "%02d giờ", hour), systemImage: "checkmark")
+                        } else {
+                            Text(String(format: "%02d giờ", hour))
+                        }
+                    }
+                }
+
+                if !earlyHours.isEmpty {
+                    Menu("00h – 04h") {
+                        ForEach(earlyHours, id: \.self) { hour in
+                            Menu(String(format: "%02d giờ", hour)) {
+                                ForEach(DSTimeMenuCatalog.validMinutes(forHour: hour, minMinute: minEndMinute, maxMinute: clampedMax), id: \.self) { total in
+                                    Button {
+                                        DSHaptics.selection()
+                                        endMinute = total
+                                        onUserChanged?()
+                                    } label: {
+                                        if endMinute == total {
+                                            Label(MinuteFormatter.formatClockColon(total), systemImage: "checkmark")
+                                        } else {
+                                            Text(MinuteFormatter.formatClockColon(total))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    if let concrete = endMinute {
+                        Image(systemName: "clock.badge.checkmark")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(DSColor.primaryText)
+                        Text(MinuteFormatter.formatClockColon(concrete))
+                            .font(.subheadline.weight(.bold).monospacedDigit())
+                            .foregroundStyle(DSColor.inkPrimary)
+                    } else {
+                        Circle()
+                            .fill(DSColor.success)
+                            .frame(width: 8, height: 8)
+                        Text("Đang làm")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(DSColor.success)
+                    }
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(isActive ? DSColor.success : DSColor.inkSecondary)
+                }
+                .padding(.horizontal, 12)
+                .frame(minWidth: 112, minHeight: 42)
+                .background(
+                    isActive ? DSColor.successBg : DSColor.primarySoft.opacity(0.65),
+                    in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(isActive ? DSColor.success.opacity(0.42) : DSColor.primary.opacity(0.32), lineWidth: 1)
+                )
             }
-        } else {
-            HStack {
-                Text(title)
-                    .font(.subheadline)
-                    .foregroundStyle(DSColor.inkPrimary)
-                Spacer()
-                FiveMinuteUIDatePicker(selection: $selection, minDate: minDate, maxDate: maxDate, style: .compact)
-                    .fixedSize()
+            .accessibilityLabel("\(title): \(endMinute.map { MinuteFormatter.formatClockColon($0) } ?? "Đang làm")")
+        }
+    }
+}
+
+/// Compact editable attendance date row preventing future dates and allowing 1-tap previous/next day or calendar selection.
+struct DSDateSelectorRow: View {
+    let title: String
+    @Binding var workDate: WorkDate
+
+    private var today: WorkDate { .today() }
+
+    var body: some View {
+        HStack(spacing: DSSpacing.sm) {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(DSColor.inkPrimary)
+
+            Spacer(minLength: 4)
+
+            Button {
+                DSHaptics.selection()
+                workDate = workDate.addingDays(-1)
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(DSColor.primaryText)
+                    .frame(width: 34, height: 34)
+                    .background(DSColor.primarySoft, in: Circle())
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Ngày trước")
+
+            DatePicker(
+                title,
+                selection: Binding(
+                    get: { workDate.toStartOfDayDate() },
+                    set: {
+                        let picked = WorkDate(date: $0)
+                        workDate = min(picked, today)
+                    }
+                ),
+                in: ...Date(),
+                displayedComponents: .date
+            )
+            .labelsHidden()
+            .datePickerStyle(.compact)
+            .environment(\.locale, Locale(identifier: "vi_VN"))
+
+            Button {
+                guard workDate < today else { return }
+                DSHaptics.selection()
+                workDate = min(workDate.addingDays(1), today)
+            } label: {
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(workDate < today ? DSColor.primaryText : DSColor.inkMuted.opacity(0.4))
+                    .frame(width: 34, height: 34)
+                    .background(workDate < today ? DSColor.primarySoft : DSColor.surfaceMuted, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .disabled(workDate >= today)
+            .accessibilityLabel("Ngày sau")
         }
     }
 }
@@ -635,6 +903,10 @@ func floorToFiveMinuteIncrement(_ date: Date) -> Date {
     let min = MinuteFormatter.minuteOfDay(from: date)
     let floored = (min / 5) * 5
     return day.toStartOfDayDate().addingTimeInterval(TimeInterval(floored * 60))
+}
+
+func flooredFiveMinute(from date: Date = Date()) -> Int {
+    (MinuteFormatter.minuteOfDay(from: date) / 5) * 5
 }
 
 // MARK: - Floating Action Button Cluster (Primary `+` + Secondary Group Menu)
@@ -837,214 +1109,71 @@ struct DSShiftSelectorBar: View {
     }
 }
 
-// MARK: - 3-Way Time Choice Control (Giờ chuẩn ca / Giờ hiện tại / Giờ khác)
+// MARK: - Compact Quick-Time Shortcut Strip (Used by Checkout & Entry Forms)
 
-enum ShiftTimeChoice: String, CaseIterable, Identifiable {
-    case standard = "Giờ chuẩn ca"
-    case current = "Giờ hiện tại"
-    case custom = "Giờ khác"
-    var id: String { rawValue }
-}
-
-struct DSTimeChoiceControl: View {
-    let label: String
+struct DSQuickTimeShortcutRow: View {
+    let isToday: Bool
     let standardMinute: Int
-    let standardHint: String
-    let allowFuture: Bool
-    var allowNextDay: Bool = false
-    let workDate: WorkDate
-    @Binding var choice: ShiftTimeChoice
-    @Binding var customTime: Date
+    let standardLabel: String
+    let isUsingCurrentLive: Bool
+    let selectedMinute: Int
+    let onSelectCurrent: () -> Void
+    let onSelectStandard: () -> Void
 
-    private var nowDate: Date { Date() }
-
-    private var standardDate: Date {
-        workDate.toStartOfDayDate().addingTimeInterval(TimeInterval(standardMinute * 60))
-    }
-
-    private var isStandardUnavailable: Bool {
-        !allowFuture && AttendanceService.isFutureMinute(standardDate, relativeTo: nowDate)
-    }
-
-    private var isCustomOnNextDay: Bool {
-        WorkDate(date: customTime) > workDate
-    }
-
-    private var canSelectNextDayCustom: Bool {
-        guard allowNextDay else { return false }
-        if allowFuture { return true }
-        return workDate.addingDays(1) <= WorkDate(date: nowDate)
-    }
-
-    private var resolvedClockString: String {
-        switch choice {
-        case .standard:
-            return MinuteFormatter.formatClockColonWithNextDay(standardMinute)
-        case .current:
-            return MinuteFormatter.formatClockColon(MinuteFormatter.minuteOfDay(from: nowDate))
-        case .custom:
-            let m = MinuteFormatter.minuteOfDay(from: customTime)
-            return isCustomOnNextDay ? "\(MinuteFormatter.formatClockColon(m)) (+1 ngày)" : MinuteFormatter.formatClockColon(m)
-        }
-    }
-
-    private var customDateBounds: ClosedRange<Date> {
-        let day = isCustomOnNextDay ? workDate.addingDays(1) : workDate
-        let startOfDay = day.toStartOfDayDate()
-        let endOfDay = startOfDay.addingTimeInterval(TimeInterval((23 * 60 + 59) * 60))
-        if !allowFuture && day == WorkDate(date: nowDate) {
-            return startOfDay...max(startOfDay, nowDate)
-        }
-        return startOfDay...endOfDay
-    }
+    private var nowMinute: Int { MinuteFormatter.minuteOfDay(from: Date()) }
+    private var isStandardFutureToday: Bool { isToday && standardMinute > nowMinute }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: DSSpacing.md) {
-            HStack {
-                Text(label)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(DSColor.inkPrimary)
-                Spacer()
-                Text(resolvedClockString)
-                    .font(.headline.weight(.bold).monospacedDigit())
-                    .foregroundStyle(choice == .standard && isStandardUnavailable ? DSColor.destructive : DSColor.primaryText)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(choice == .standard && isStandardUnavailable ? DSColor.destructiveBg : DSColor.primarySoft, in: Capsule())
-            }
-
-            HStack(spacing: 6) {
-                ForEach(ShiftTimeChoice.allCases) { option in
-                    let isSelected = choice == option
-                    let isDisabled = (option == .standard && isStandardUnavailable)
-                    Button {
-                        guard !isDisabled else { return }
-                        DSHaptics.selection()
-                        choice = option
-                        if option == .custom {
-                            if !allowFuture && AttendanceService.isFutureMinute(standardDate, relativeTo: nowDate) {
-                                customTime = floorToFiveMinuteIncrement(min(nowDate, workDate.toStartOfDayDate().addingTimeInterval(TimeInterval((23 * 60 + 59) * 60))))
-                            } else {
-                                customTime = floorToFiveMinuteIncrement(standardDate)
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 3) {
-                            if isDisabled {
-                                Image(systemName: "clock.badge.xmark")
-                                    .font(.caption2)
-                            }
-                            Text(option.rawValue)
-                                .font(.caption.weight(.semibold))
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.8)
-                        }
-                        .foregroundStyle(isDisabled ? DSColor.inkMuted : (isSelected ? Color.white : DSColor.inkPrimary))
-                        .frame(maxWidth: .infinity)
-                        .frame(minHeight: 38)
-                        .background(
-                            isDisabled ? DSColor.surfaceMuted.opacity(0.6) : (isSelected ? DSColor.primary : DSColor.surfaceMuted),
-                            in: RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        )
+        HStack(spacing: 6) {
+            if isToday {
+                Button {
+                    DSHaptics.selection()
+                    onSelectCurrent()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "clock.fill")
+                            .font(.caption2)
+                        Text("Giờ hiện tại (\(MinuteFormatter.formatClockColon(nowMinute)))")
+                            .font(.caption.weight(.semibold).monospacedDigit())
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                     }
-                    .buttonStyle(.plain)
-                    .disabled(isDisabled)
+                    .foregroundStyle(isUsingCurrentLive ? .white : DSColor.inkPrimary)
+                    .frame(maxWidth: .infinity)
+                    .frame(minHeight: 36)
+                    .padding(.horizontal, 8)
+                    .background(isUsingCurrentLive ? DSColor.primary : DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                 }
+                .buttonStyle(.plain)
             }
 
-            if isStandardUnavailable {
-                DSBanner(
-                    icon: "clock.badge.exclamationmark",
-                    title: "Chưa đến giờ chuẩn ca (\(MinuteFormatter.formatClockColonWithNextDay(standardMinute)))",
-                    message: "Hiện tại là \(MinuteFormatter.formatClockColon(MinuteFormatter.minuteOfDay(from: nowDate))). Chỉ có thể ghi nhận giờ hiện tại hoặc giờ trước đó.",
-                    tone: .warning
-                )
-            } else if choice == .standard {
-                Text(standardHint)
-                    .font(.caption)
-                    .foregroundStyle(DSColor.inkSecondary)
-            } else if choice == .current {
-                Text("Sử dụng giờ thực tế ngay khi bấm xác nhận.")
-                    .font(.caption)
-                    .foregroundStyle(DSColor.inkSecondary)
-            }
-
-            if choice == .custom {
-                if allowNextDay {
-                    HStack(spacing: 6) {
-                        Button {
-                            DSHaptics.selection()
-                            let m = MinuteFormatter.minuteOfDay(from: customTime)
-                            let candidate = workDate.toStartOfDayDate().addingTimeInterval(TimeInterval(m * 60))
-                            customTime = (!allowFuture && AttendanceService.isFutureMinute(candidate, relativeTo: nowDate)) ? nowDate : candidate
-                        } label: {
-                            Text("Ngày \(workDate.displayDDMM)")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(!isCustomOnNextDay ? Color.white : DSColor.inkPrimary)
-                                .frame(maxWidth: .infinity)
-                                .frame(minHeight: 32)
-                                .background(!isCustomOnNextDay ? DSColor.primary : DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 8))
-                        }
-                        .buttonStyle(.plain)
-
-                        Button {
-                            guard canSelectNextDayCustom else { return }
-                            DSHaptics.selection()
-                            let nextDay = workDate.addingDays(1)
-                            let defaultMin = standardMinute > 1440 ? (standardMinute - 1440) : 30
-                            let candidate = nextDay.toStartOfDayDate().addingTimeInterval(TimeInterval(defaultMin * 60))
-                            customTime = (!allowFuture && AttendanceService.isFutureMinute(candidate, relativeTo: nowDate)) ? nowDate : candidate
-                        } label: {
-                            Text("Hôm sau \(workDate.addingDays(1).displayDDMM) (+1)")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(!canSelectNextDayCustom ? DSColor.inkMuted : (isCustomOnNextDay ? Color.white : DSColor.inkPrimary))
-                                .frame(maxWidth: .infinity)
-                                .frame(minHeight: 32)
-                                .background(
-                                    !canSelectNextDayCustom ? DSColor.surfaceMuted.opacity(0.6) : (isCustomOnNextDay ? DSColor.evening : DSColor.surfaceMuted),
-                                    in: RoundedRectangle(cornerRadius: 8)
-                                )
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(!canSelectNextDayCustom)
+            Button {
+                guard !isStandardFutureToday else { return }
+                DSHaptics.selection()
+                onSelectStandard()
+            } label: {
+                let isSelected = !isUsingCurrentLive && selectedMinute == standardMinute
+                HStack(spacing: 4) {
+                    if isStandardFutureToday {
+                        Image(systemName: "clock.badge.xmark")
+                            .font(.caption2)
                     }
+                    Text("\(standardLabel) (\(MinuteFormatter.formatClockColon(min(standardMinute, 23 * 60 + 55))))")
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                 }
-
-                DSFiveMinuteTimePicker(
-                    title: "Chọn giờ thực tế (bước 5 phút)",
-                    selection: $customTime,
-                    minDate: customDateBounds.lowerBound,
-                    maxDate: customDateBounds.upperBound,
-                    style: .compact
+                .foregroundStyle(isStandardFutureToday ? DSColor.inkMuted : (isSelected ? .white : DSColor.inkPrimary))
+                .frame(maxWidth: .infinity)
+                .frame(minHeight: 36)
+                .padding(.horizontal, 8)
+                .background(
+                    isStandardFutureToday ? DSColor.surfaceMuted.opacity(0.55) : (isSelected ? DSColor.primary : DSColor.surfaceMuted),
+                    in: RoundedRectangle(cornerRadius: 9, style: .continuous)
                 )
             }
+            .buttonStyle(.plain)
+            .disabled(isStandardFutureToday)
         }
-        .onChange(of: standardMinute) { _, _ in
-            if choice == .standard && isStandardUnavailable {
-                choice = .current
-            }
-        }
-    }
-}
-
-/// Helper computing an anchored Vietnam-timezone `Date` for a selected shift time option.
-/// Preserves next-day overnight times when `standardMinute > 1440` or `allowNextDay == true`.
-func resolveShiftDateTime(
-    choice: ShiftTimeChoice,
-    standardMinute: Int,
-    customTime: Date,
-    on workDate: WorkDate,
-    allowNextDay: Bool = false
-) -> Date? {
-    switch choice {
-    case .current:
-        return nil // Domain layer uses exact `Date()` at confirm time
-    case .standard:
-        return workDate.toStartOfDayDate().addingTimeInterval(TimeInterval(standardMinute * 60))
-    case .custom:
-        let minute = MinuteFormatter.minuteOfDay(from: customTime)
-        let customDay = WorkDate(date: customTime)
-        let anchoredDay = (allowNextDay && customDay > workDate) ? workDate.addingDays(1) : workDate
-        return anchoredDay.toStartOfDayDate().addingTimeInterval(TimeInterval(minute * 60))
     }
 }

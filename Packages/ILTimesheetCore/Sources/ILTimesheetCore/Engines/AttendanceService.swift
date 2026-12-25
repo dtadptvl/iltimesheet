@@ -1307,6 +1307,166 @@ public enum AttendanceService {
         )
     }
 
+    /// Unified bulk attendance entry for BOTH active check-ins (`endMinute == nil`, "Đang làm")
+    /// AND completed intervals (`endMinute != nil`, e.g. historical date or completed same-day shift).
+    /// - Completed entries call `upsertStructuredSession` directly without ever creating a temporary
+    ///   active session and without interfering with today's live active sessions or live equipment custody.
+    /// - Rejects future dates and future actual timestamps cleanly.
+    public static func bulkRecordAttendance(
+        in db: inout DatabaseSnapshot,
+        workerIds: [UUID],
+        workDate: WorkDate,
+        equipmentByWorker: [UUID: UUID],
+        siteId: UUID? = nil,
+        shift: WorkShift? = nil,
+        startMinute: Int,
+        useCurrentTimeForStart: Bool = false,
+        endMinute: Int? = nil,
+        startMinuteByWorker: [UUID: Int] = [:],
+        endMinuteByWorker: [UUID: Int?] = [:],
+        requireEquipment: Bool = true,
+        allowEquipmentTimeOverlap: Bool = false,
+        now: Date = Date(),
+        source: RecordSource = .iosApp
+    ) -> BulkOperationResult {
+        var succeeded: [UUID] = []
+        var failures: [(UUID, String)] = []
+        var overlapConflictWorkerIds: [UUID] = []
+
+        let today = WorkDate(date: now)
+        if workDate > today {
+            let msg = "Không thể chấm công cho ngày trong tương lai (\(workDate.displayDDMMYYYY))."
+            return BulkOperationResult(
+                succeededWorkerIds: [],
+                failures: workerIds.map { ($0, msg) },
+                equipmentOverlapConflictWorkerIds: []
+            )
+        }
+
+        for workerId in workerIds {
+            do {
+                let eqId = equipmentByWorker[workerId]
+                let hasCustomStart = startMinuteByWorker[workerId] != nil
+                let effectiveStartMin = startMinuteByWorker[workerId] ?? startMinute
+                let effectiveEndMin: Int? = endMinuteByWorker.keys.contains(workerId)
+                    ? (endMinuteByWorker[workerId] ?? nil)
+                    : endMinute
+
+                if let resolvedEnd = effectiveEndMin {
+                    if requireEquipment && eqId == nil {
+                        throw DomainError.equipmentRequired
+                    }
+                    let finalStart = (!hasCustomStart && useCurrentTimeForStart && workDate == today)
+                        ? MinuteFormatter.minuteOfDay(from: now)
+                        : effectiveStartMin
+                    _ = try upsertStructuredSession(
+                        in: &db,
+                        sessionId: nil,
+                        workerId: workerId,
+                        workDate: workDate,
+                        startMinute: finalStart,
+                        endMinute: resolvedEnd,
+                        crossesMidnight: false,
+                        shift: shift,
+                        updateShift: true,
+                        equipmentId: eqId,
+                        siteId: siteId,
+                        notes: "",
+                        requireEquipmentForNewActive: requireEquipment,
+                        allowEquipmentTimeOverlap: allowEquipmentTimeOverlap,
+                        now: now,
+                        source: source
+                    )
+                } else {
+                    guard let requiredEq = eqId else {
+                        throw DomainError.equipmentRequired
+                    }
+                    let startDate: Date? = (!hasCustomStart && useCurrentTimeForStart && workDate == today)
+                        ? nil
+                        : workDate.toStartOfDayDate().addingTimeInterval(TimeInterval(effectiveStartMin * 60))
+                    _ = try startRealTimeSession(
+                        in: &db,
+                        workerId: workerId,
+                        equipmentId: requiredEq,
+                        siteId: siteId,
+                        shift: shift,
+                        startTime: startDate,
+                        allowEquipmentTimeOverlap: allowEquipmentTimeOverlap,
+                        now: now,
+                        source: source
+                    )
+                }
+                succeeded.append(workerId)
+            } catch {
+                if case DomainError.equipmentTimeConflict = error {
+                    overlapConflictWorkerIds.append(workerId)
+                }
+                failures.append((workerId, error.localizedDescription))
+            }
+        }
+        return BulkOperationResult(
+            succeededWorkerIds: succeeded,
+            failures: failures,
+            equipmentOverlapConflictWorkerIds: overlapConflictWorkerIds
+        )
+    }
+
+    /// Suggests a clean 5-minute non-overlapping start minute for adding a new session for `workerId`
+    /// on `workDate` (e.g. after an existing completed `07:00–10:08` session, suggests `10:10` rather
+    /// than overlapping `07:30`, while never exceeding `now` on today).
+    public static func suggestedNonOverlappingStartMinute(
+        workerId: UUID,
+        workDate: WorkDate,
+        shift: WorkShift?,
+        in db: DatabaseSnapshot,
+        now: Date = Date()
+    ) -> Int {
+        let today = WorkDate(date: now)
+        let nowMinute = MinuteFormatter.minuteOfDay(from: now)
+        let maxMinute = (workDate == today) ? nowMinute : (23 * 60 + 55)
+        let targetShift = shift ?? ShiftEngine.suggestedShift(at: now, schedules: db.shiftSchedules)
+        let window = ShiftEngine.window(for: targetShift, on: workDate, schedules: db.shiftSchedules)
+        let defaultStart = min(window.startMinute, maxMinute)
+
+        let existing = db.sessions
+            .filter { !$0.isDeleted && $0.workerId == workerId && $0.workDate == workDate && $0.state != .incomplete }
+            .sorted { ($0.startMinute ?? 0) < ($1.startMinute ?? 0) }
+
+        guard !existing.isEmpty else {
+            return (defaultStart / 5) * 5
+        }
+
+        // Check if `defaultStart` falls inside any existing completed interval [s, e)
+        var candidate = defaultStart
+        for s in existing {
+            guard let st = s.startMinute else { continue }
+            if let en = s.endMinute {
+                if candidate >= st && candidate < en {
+                    candidate = en
+                }
+            }
+        }
+
+        // Round candidate UP to the next 5-minute increment if it isn't already a multiple of 5,
+        // unless rounding up would exceed `now` on today (in which case keep exact boundary `candidate`).
+        if candidate != defaultStart {
+            let roundedUp = min(23 * 60 + 55, ((candidate + 4) / 5) * 5)
+            candidate = (roundedUp <= maxMinute) ? roundedUp : min(candidate, maxMinute)
+            // Ensure the rounded-up candidate still doesn't fall inside another later session
+            for s in existing {
+                guard let st = s.startMinute, let en = s.endMinute else { continue }
+                if candidate >= st && candidate < en {
+                    let nextUp = min(23 * 60 + 55, ((en + 4) / 5) * 5)
+                    candidate = (nextUp <= maxMinute) ? nextUp : min(en, maxMinute)
+                }
+            }
+        } else {
+            candidate = (candidate / 5) * 5
+        }
+
+        return min(max(candidate, 0), maxMinute)
+    }
+
     /// Bulk check-out: ends each selected worker's active session scoped to optional `operationalDate` and `shift`,
     /// supporting a shared checkout time plus individual per-worker time overrides,
     /// AND returns each worker's assigned equipment immediately.

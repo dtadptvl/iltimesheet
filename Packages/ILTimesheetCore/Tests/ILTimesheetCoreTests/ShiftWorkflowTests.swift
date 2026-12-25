@@ -809,6 +809,139 @@ struct ShiftWorkflowTests {
         #expect(AttendanceService.isEquipmentAvailable(eq43.id, in: restarted))
     }
 
+    @Test("v2.1.0 Build 12: Historical attendance independence (single & bulk), non-overlapping defaults after 07:00-10:08, active/completed edit & exact-minute preservation")
+    func build12HistoricalIndependenceAndUnifiedEntry() throws {
+        var db = DatabaseSnapshot()
+        let dec24 = WorkDate(year: 2026, month: 12, day: 24)
+        let dec25 = WorkDate(year: 2026, month: 12, day: 25)
+        let dec26 = WorkDate(year: 2026, month: 12, day: 26)
+        let nowDec25 = makeVNDate(2026, 12, 25, 10, 35)
+
+        let site = AttendanceService.ensureDefaultSite(in: &db, preferredName: "Trịnh Xá", now: nowDec25)
+        let wA = try AttendanceService.createWorker(in: &db, fullName: "Nguyễn Văn An", birthYear: 1980, now: nowDec25).worker
+        let wB = try AttendanceService.createWorker(in: &db, fullName: "Trần Thị Bình", birthYear: 1985, now: nowDec25).worker
+        let wC = try AttendanceService.createWorker(in: &db, fullName: "Lê Văn Cường", birthYear: 1990, now: nowDec25).worker
+        let eq43 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL43", now: nowDec25)
+        let eq50 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL50", now: nowDec25)
+
+        // 1. Worker A & Worker B are ACTIVELY working today (Dec 25) holding IL43 and IL50.
+        let activeA = try AttendanceService.startRealTimeSession(
+            in: &db, workerId: wA.id, equipmentId: eq43.id, siteId: site.id, shift: .morning,
+            startTime: makeVNDate(2026, 12, 25, 7, 30), now: nowDec25
+        )
+        let activeB = try AttendanceService.startRealTimeSession(
+            in: &db, workerId: wB.id, equipmentId: eq50.id, siteId: site.id, shift: .morning,
+            startTime: makeVNDate(2026, 12, 25, 7, 35), now: nowDec25
+        )
+        #expect(!AttendanceService.isEquipmentAvailable(eq43.id, in: db))
+        #expect(!AttendanceService.isEquipmentAvailable(eq50.id, in: db))
+
+        // 2. Single historical completed entry on Dec 24 (13:00-17:00) for active Worker A using SAME IL43 -> SUCCEEDS without touching Dec 25!
+        let histA = try AttendanceService.upsertStructuredSession(
+            in: &db, sessionId: nil, workerId: wA.id, workDate: dec24,
+            startMinute: 13 * 60, endMinute: 17 * 60, crossesMidnight: false,
+            shift: .afternoon, updateShift: true,
+            equipmentId: eq43.id, siteId: site.id, now: nowDec25
+        )
+        #expect(histA.count == 1 && histA[0].state == .completed && histA[0].durationMinutes == 240)
+        // Dec 25 active session & live custody remain 100% untouched!
+        let stillActiveA = db.sessions.first { $0.id == activeA.id }!
+        #expect(stillActiveA.state == .active && stillActiveA.endMinute == nil && stillActiveA.equipmentId == eq43.id)
+        #expect(!AttendanceService.isEquipmentAvailable(eq43.id, in: db))
+
+        // 3. Bulk completed historical entry on Dec 24 (07:30-11:30) for BOTH active workers (wA & wB) using their same today equipment -> SUCCEEDS!
+        let bulkHist = AttendanceService.bulkRecordAttendance(
+            in: &db,
+            workerIds: [wA.id, wB.id],
+            workDate: dec24,
+            equipmentByWorker: [wA.id: eq43.id, wB.id: eq50.id],
+            siteId: site.id,
+            shift: .morning,
+            startMinute: 7 * 60 + 30,
+            endMinute: 11 * 60 + 30,
+            now: nowDec25
+        )
+        #expect(Set(bulkHist.succeededWorkerIds) == Set([wA.id, wB.id]))
+        #expect(bulkHist.failures.isEmpty)
+        #expect(db.sessions.first { $0.id == activeA.id }?.state == .active)
+        #expect(db.sessions.first { $0.id == activeB.id }?.state == .active)
+        // Dec 24 payroll for wA: 4h morning + 4h afternoon = 8h -> 240,000 VND!
+        let payA24 = PayrollEngine.dailySummary(workerId: wA.id, date: dec24, sessions: db.sessions)
+        #expect(payA24.totalCompletedMinutes == 480 && payA24.dailyWageVND == 240_000)
+
+        // Future date rejected in bulkRecordAttendance
+        let futureBulk = AttendanceService.bulkRecordAttendance(
+            in: &db, workerIds: [wC.id], workDate: dec26,
+            equipmentByWorker: [wC.id: eq43.id], siteId: site.id, shift: .morning,
+            startMinute: 7 * 60 + 30, endMinute: 11 * 60 + 30, now: nowDec25
+        )
+        #expect(futureBulk.succeededWorkerIds.isEmpty && futureBulk.failures.count == 1)
+
+        // 4. Structured session defaults & overlap validation (Acceptance: existing 07:00-10:08)
+        let eq60 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL60", now: nowDec25)
+        let completedC = try AttendanceService.upsertStructuredSession(
+            in: &db, workerId: wC.id, workDate: dec25,
+            startMinute: 7 * 60, endMinute: 10 * 60 + 8, crossesMidnight: false,
+            shift: .morning, updateShift: true,
+            equipmentId: eq60.id, siteId: site.id, now: nowDec25
+        )[0]
+        #expect(completedC.startMinute == 420 && completedC.endMinute == 608)
+
+        // Suggested non-overlapping start minute after 07:00-10:08 MUST be 10:10 (610), NOT 07:30 (450)!
+        let suggested = AttendanceService.suggestedNonOverlappingStartMinute(
+            workerId: wC.id, workDate: dec25, shift: .morning, in: db, now: nowDec25
+        )
+        #expect(suggested == 10 * 60 + 10)
+
+        // Starting a new active session at 10:00 MUST be rejected due to overlap with 07:00-10:08
+        #expect(throws: DomainError.self) {
+            _ = try AttendanceService.upsertStructuredSession(
+                in: &db, workerId: wC.id, workDate: dec25,
+                startMinute: 10 * 60, endMinute: nil,
+                shift: .morning, updateShift: true,
+                equipmentId: eq60.id, siteId: site.id, now: nowDec25
+            )
+        }
+
+        // Starting a new active session at 10:30 with Giờ ra = Đang làm (endMinute == nil) MUST SUCCEED and remain active!
+        let activeC2 = try AttendanceService.upsertStructuredSession(
+            in: &db, workerId: wC.id, workDate: dec25,
+            startMinute: 10 * 60 + 30, endMinute: nil,
+            shift: .morning, updateShift: true,
+            equipmentId: eq60.id, siteId: site.id, now: nowDec25
+        )[0]
+        #expect(activeC2.state == .active && activeC2.endMinute == nil && activeC2.startMinute == 10 * 60 + 30)
+        #expect(!AttendanceService.isEquipmentAvailable(eq60.id, in: db))
+
+        // 5. Editing active session: change start time (10:30 -> 10:25) while keeping Giờ ra = Đang làm -> stays active!
+        let editedActiveC2 = try AttendanceService.upsertStructuredSession(
+            in: &db, sessionId: activeC2.id, workerId: wC.id, workDate: dec25,
+            startMinute: 10 * 60 + 25, endMinute: nil,
+            shift: .morning, updateShift: true,
+            equipmentId: eq60.id, siteId: site.id, now: nowDec25
+        )[0]
+        #expect(editedActiveC2.state == .active && editedActiveC2.endMinute == nil && editedActiveC2.startMinute == 10 * 60 + 25)
+
+        // Select concrete end time (10:35) -> completes & immediately returns eq60!
+        let completedC2 = try AttendanceService.upsertStructuredSession(
+            in: &db, sessionId: activeC2.id, workerId: wC.id, workDate: dec25,
+            startMinute: 10 * 60 + 25, endMinute: 10 * 60 + 35,
+            shift: .morning, updateShift: true,
+            equipmentId: eq60.id, siteId: site.id, now: nowDec25
+        )[0]
+        #expect(completedC2.state == .completed && completedC2.durationMinutes == 10)
+        #expect(AttendanceService.isEquipmentAvailable(eq60.id, in: db))
+
+        // 6. Exact-minute preservation: open 07:00-10:08, update notes without changing times -> exact 07:00 & 10:08 preserved!
+        let exactPreserved = try AttendanceService.upsertStructuredSession(
+            in: &db, sessionId: completedC.id, workerId: wC.id, workDate: dec25,
+            startMinute: 420, endMinute: 608,
+            shift: .morning, updateShift: true,
+            equipmentId: eq60.id, siteId: site.id, notes: "Giữ nguyên phút lẻ", now: nowDec25
+        )[0]
+        #expect(exactPreserved.startMinute == 420 && exactPreserved.endMinute == 608 && exactPreserved.notes == "Giữ nguyên phút lẻ")
+    }
+
     private func makeVNDate(_ y: Int, _ m: Int, _ d: Int, _ h: Int, _ min: Int, _ sec: Int = 0) -> Date {
         var c = DateComponents()
         c.year = y; c.month = m; c.day = d; c.hour = h; c.minute = min; c.second = sec

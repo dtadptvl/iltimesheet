@@ -18,6 +18,7 @@
 		5CF9720BCA23AB015A023FB4 /* PayrollTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC3F6907CD66A76F864FDDDF /* PayrollTabView.swift */; };
 		3914115C933FE5002CEAFD17 /* ReportsTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00CAE6C5618E1536624B0254 /* ReportsTabView.swift */; };
 		BC2D88785E0D18DA63A14B17 /* SettingsAndSyncSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 69A1A5DB8B5DA9F66EC30077 /* SettingsAndSyncSheet.swift */; };
+		6149A39442B44F0BC1165424 /* ILTimesheetUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F16D8BFDC0200CEDA214413 /* ILTimesheetUITests.swift */; };
 		BCDEA934D2501353B4C4CE9F /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 721A9129E5361D39FCF6C12F /* Assets.xcassets */; };
 		C11B7FB16D3F2B2C5CD3B9F0 /* ILTimesheetCore in Frameworks */ = {isa = PBXBuildFile; productRef = 033F87E269E70EF8623AA5AD /* ILTimesheetCore */; };
 /* End PBXBuildFile section */
@@ -38,7 +39,19 @@
 		721A9129E5361D39FCF6C12F /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; name = "Assets.xcassets"; path = "App/ILTimesheet/Assets.xcassets"; sourceTree = SOURCE_ROOT; };
 		0E635CACA2F87824FF944FE1 /* Default.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = "Default.xcconfig"; path = "Config/Default.xcconfig"; sourceTree = SOURCE_ROOT; };
 		E75835678E0B60F60B316E36 /* ILTimesheet.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "ILTimesheet.app"; sourceTree = BUILT_PRODUCTS_DIR; };
+		667A1AA80290A590CA513756 /* ILTimesheetUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = "ILTimesheetUITests.xctest"; sourceTree = BUILT_PRODUCTS_DIR; };
+		6F16D8BFDC0200CEDA214413 /* ILTimesheetUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ILTimesheetUITests.swift"; path = "App/ILTimesheetUITests/ILTimesheetUITests.swift"; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
+
+/* Begin PBXContainerItemProxy section */
+		D20E593F5F1D7CD6C12F2998 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 98F54143AB4E86B28C3AFEE0 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 52411D2731318B3873426005;
+			remoteInfo = ILTimesheet;
+		};
+/* End PBXContainerItemProxy section */
 
 /* Begin PBXFrameworksBuildPhase section */
 		CF5BDB0BEAFE176F9629192A /* Frameworks */ = {
@@ -49,6 +62,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		4CC28E8063397C3277FB7B0E /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -56,6 +76,7 @@
 			isa = PBXGroup;
 			children = (
 				CF8D0BD4B75E8C2C174692A5 /* App */,
+				AE732EC76C6881743F80375B /* ILTimesheetUITests */,
 				D35BDCF6803CCB1A9C4483A8 /* Config */,
 				00C45FD35CB0F9C5F764F070 /* Products */,
 			);
@@ -93,8 +114,17 @@
 			isa = PBXGroup;
 			children = (
 				E75835678E0B60F60B316E36 /* ILTimesheet.app */,
+				667A1AA80290A590CA513756 /* ILTimesheetUITests.xctest */,
 			);
 			name = Products;
+			sourceTree = "<group>";
+		};
+		AE732EC76C6881743F80375B /* ILTimesheetUITests */ = {
+			isa = PBXGroup;
+			children = (
+				6F16D8BFDC0200CEDA214413 /* ILTimesheetUITests.swift */,
+			);
+			name = ILTimesheetUITests;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -120,6 +150,24 @@
 			productReference = E75835678E0B60F60B316E36 /* ILTimesheet.app */;
 			productType = "com.apple.product-type.application";
 		};
+		ED86921899902916C91A5642 /* ILTimesheetUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 5CE454F59610110BEE0600C2 /* Build configuration list for PBXNativeTarget "ILTimesheetUITests" */;
+			buildPhases = (
+				396387BF1E063AF9DAEAED11 /* Sources */,
+				4CC28E8063397C3277FB7B0E /* Frameworks */,
+				D6E83E063B4FEAF2000CE7E0 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				4EE9C34523357BC10F962BA4 /* PBXTargetDependency */,
+			);
+			name = ILTimesheetUITests;
+			productName = ILTimesheetUITests;
+			productReference = 667A1AA80290A590CA513756 /* ILTimesheetUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -132,6 +180,10 @@
 				TargetAttributes = {
 					52411D2731318B3873426005 = {
 						CreatedOnToolsVersion = 16.4;
+					};
+					ED86921899902916C91A5642 = {
+						CreatedOnToolsVersion = 16.4;
+						TestTargetID = 52411D2731318B3873426005;
 					};
 				};
 			};
@@ -152,6 +204,7 @@
 			projectRoot = "";
 			targets = (
 				52411D2731318B3873426005 /* ILTimesheet */,
+				ED86921899902916C91A5642 /* ILTimesheetUITests */,
 			);
 		};
 /* End PBXProject section */
@@ -162,6 +215,13 @@
 			buildActionMask = 2147483647;
 			files = (
 				BCDEA934D2501353B4C4CE9F /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D6E83E063B4FEAF2000CE7E0 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -186,7 +246,23 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		396387BF1E063AF9DAEAED11 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				6149A39442B44F0BC1165424 /* ILTimesheetUITests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		4EE9C34523357BC10F962BA4 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 52411D2731318B3873426005 /* ILTimesheet */;
+			targetProxy = D20E593F5F1D7CD6C12F2998 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		877A6BA951A2EA0025A2ABE8 /* Debug */ = {
@@ -266,6 +342,36 @@
 			};
 			name = Release;
 		};
+		99B0632104F2AEE495F61EC5 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.dtadptvl.iltimesheet.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = ILTimesheet;
+			};
+			name = Debug;
+		};
+		BC3FE7C4BBD74833474231E2 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.dtadptvl.iltimesheet.uitests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = ILTimesheet;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -283,6 +389,15 @@
 			buildConfigurations = (
 				1E0DDAF384B911BF23BC77ED /* Debug */,
 				A1EFC270D4D6011185E1BD4D /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		5CE454F59610110BEE0600C2 /* Build configuration list for PBXNativeTarget "ILTimesheetUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				99B0632104F2AEE495F61EC5 /* Debug */,
+				BC3FE7C4BBD74833474231E2 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
