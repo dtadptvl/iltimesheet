@@ -252,11 +252,6 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
                     <tr key={p.worker.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40">
                       <td className="py-2.5 px-4 font-semibold">
                         <div>{workerDisplayName(p.worker)}</div>
-                        {p.isMultiSiteWeek && (
-                          <div className="text-[11px] font-normal text-slate-500">
-                            Tổng cả tuần (nhiều Site): {formatVND(p.totalWageVND)}
-                          </div>
-                        )}
                       </td>
                       <td className="py-2.5 px-2 text-center tabular-nums text-xs text-slate-600 dark:text-slate-400">
                         {p.scopedAttendanceDayCount}
@@ -312,11 +307,8 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
 
                 <div className="grid grid-cols-3 gap-2 text-xs tabular-nums pt-1">
                   <div>
-                    <p className="text-slate-500">{p.isMultiSiteWeek ? 'Tại Site này' : 'Lương tuần'}</p>
-                    <p className="font-bold text-blue-600 dark:text-blue-400">{formatVND(p.scopedWageVND)}</p>
-                    {p.isMultiSiteWeek && (
-                      <p className="text-[10px] text-slate-500">Cả tuần: {formatVND(p.totalWageVND)}</p>
-                    )}
+                    <p className="text-slate-500">Lương tuần</p>
+                    <p className="font-bold text-blue-600 dark:text-blue-400">{formatVND(p.totalWageVND)}</p>
                   </div>
                   <div>
                     <p className="text-slate-500">Đã trả</p>

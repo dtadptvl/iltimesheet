@@ -123,13 +123,11 @@ public struct ReportSummary: Sendable, Equatable {
 
 public enum ReportingEngine {
     /// Generates an exact, reconciled report for any period (Week/Month/Quarter/Year/Custom),
-    /// optionally filtered by worker and/or work site.
+    /// optionally filtered by worker and/or work site under Independent Site Payroll (`D031`).
     ///
-    /// Multi-site rule: When a worker works at multiple sites on the same day, the daily 8h threshold
-    /// and 5,000 VND upward rounding are ALWAYS computed on the worker's full-day aggregated minutes first.
-    /// Site-level reporting then allocates that exact full-day wage proportionally across the sites worked
-    /// on that day (using exact integer largest-remainder allocation) so summing across sites ALWAYS equals
-    /// the exact daily payroll and never falsely downgrades an 8h+ day to the 25,000 VND/h rate!
+    /// Each Site computes its own 8-hour threshold and 5,000 VND upward rounding independently.
+    /// When viewing "Tất cả Site" (`siteId == nil`), combined payroll totals are the exact sum of
+    /// independent Site totals without recomputing an 8-hour threshold across Sites.
     public static func generate(
         query: ReportQuery,
         db: DatabaseSnapshot
@@ -137,9 +135,9 @@ public enum ReportingEngine {
         let workersById = Dictionary(uniqueKeysWithValues: db.workers.map { ($0.id, $0) })
         let equipmentById = Dictionary(uniqueKeysWithValues: db.equipment.map { ($0.id, $0.code) })
         let sitesById = Dictionary(uniqueKeysWithValues: db.sites.map { ($0.id, $0.name) })
+        let legacyDefaultSiteId = AttendanceService.canonicalLegacyDefaultSiteId(in: db.sites)
 
-        // Filter non-deleted sessions inside date range (and worker filter if set).
-        // IMPORTANT: Do NOT filter by siteId yet — we need ALL sessions on each worker-date to compute true daily threshold!
+        // Filter non-deleted sessions inside date range, worker filter, and Site filter (if set).
         let rangeSessions = db.sessions.filter { session in
             guard !session.isDeleted,
                   session.workDate >= query.startDate,
@@ -149,10 +147,14 @@ public enum ReportingEngine {
             if let filterWorker = query.workerId, session.workerId != filterWorker {
                 return false
             }
+            if let filterSite = query.siteId,
+               !AttendanceService.sessionMatchesSite(session, siteId: filterSite, legacyDefaultSiteId: legacyDefaultSiteId) {
+                return false
+            }
             return true
         }
 
-        // Group by (workerId, workDate)
+        // Group by (workerId, workDate) and compute each Site bucket's daily wage independently
         struct WorkerDayKey: Hashable {
             let workerId: UUID
             let workDate: WorkDate
@@ -161,7 +163,6 @@ public enum ReportingEngine {
             WorkerDayKey(workerId: $0.workerId, workDate: $0.workDate)
         }
 
-        // Precompute daily contributions per worker-day (handling multi-site allocation cleanly!)
         struct DayContribution {
             let workerId: UUID
             let workDate: WorkDate
@@ -175,83 +176,48 @@ public enum ReportingEngine {
 
         var contributions: [DayContribution] = []
         var incompleteWarnings: [ReportIncompleteWarning] = []
-        let legacyDefaultSiteId = AttendanceService.canonicalLegacyDefaultSiteId(in: db.sites)
 
         for (key, daySessions) in sessionsByWorkerDay {
-            let fullDaySummary = PayrollEngine.dailySummary(
-                workerId: key.workerId,
-                date: key.workDate,
-                sessions: daySessions,
-                rules: db.payrollRules
-            )
+            let sessionsBySite = Dictionary(grouping: daySessions) { $0.siteId ?? legacyDefaultSiteId }
+            var totalDayMinutes = 0
+            var totalDayWage = 0
+            var anyIncomplete = false
+            var dayWarnings: [String] = []
 
-            if let filterSite = query.siteId {
-                let siteSessions = daySessions.filter {
-                    AttendanceService.sessionMatchesSite($0, siteId: filterSite, legacyDefaultSiteId: legacyDefaultSiteId)
-                }
-                guard !siteSessions.isEmpty else { continue }
-
-                let siteAllocation = allocateDailyWageBySite(
-                    daySessions: daySessions,
-                    fullDayWageVND: fullDaySummary.dailyWageVND,
-                    legacyDefaultSiteId: legacyDefaultSiteId
+            for (_, siteSessions) in sessionsBySite {
+                let siteSummary = PayrollEngine.dailySummary(
+                    workerId: key.workerId,
+                    date: key.workDate,
+                    sessions: siteSessions,
+                    rules: db.payrollRules
                 )
-                let siteMinutes = siteSessions.compactMap(\.durationMinutes).reduce(0, +)
-                let allocatedWage = siteAllocation[filterSite] ?? 0
-                let siteHasIncomplete = siteSessions.contains { $0.state == .incomplete }
-                let siteWarnings = siteSessions.compactMap { s -> String? in
-                    switch s.state {
-                    case .active, .completed: return nil
-                    case .incomplete: return s.validationIssue ?? "Thiếu mốc giờ (\(s.formattedRangeVietnamese))"
-                    }
-                }
+                totalDayMinutes += siteSummary.totalCompletedMinutes
+                totalDayWage += siteSummary.dailyWageVND
+                if siteSummary.hasIncompleteSession { anyIncomplete = true }
+                dayWarnings.append(contentsOf: siteSummary.warnings)
+            }
 
-                contributions.append(DayContribution(
-                    workerId: key.workerId,
-                    workDate: key.workDate,
-                    minutes: siteMinutes,
-                    payrollVND: allocatedWage,
-                    hasIncomplete: siteHasIncomplete,
-                    warnings: siteWarnings,
-                    equipmentIds: Set(siteSessions.compactMap(\.equipmentId)),
-                    siteIds: Set(siteSessions.compactMap(\.siteId))
-                ))
+            contributions.append(DayContribution(
+                workerId: key.workerId,
+                workDate: key.workDate,
+                minutes: totalDayMinutes,
+                payrollVND: totalDayWage,
+                hasIncomplete: anyIncomplete,
+                warnings: dayWarnings,
+                equipmentIds: Set(daySessions.compactMap(\.equipmentId)),
+                siteIds: Set(daySessions.compactMap(\.siteId))
+            ))
 
-                if !siteWarnings.isEmpty {
-                    let workerName = workersById[key.workerId]?.displayNameWithBirthYear ?? "Nhân công"
-                    for w in siteWarnings {
-                        incompleteWarnings.append(ReportIncompleteWarning(
-                            id: "\(key.workerId.uuidString)|\(key.workDate.isoString)|\(w)",
-                            workerId: key.workerId,
-                            workerDisplayName: workerName,
-                            workDate: key.workDate,
-                            message: w
-                        ))
-                    }
-                }
-            } else {
-                contributions.append(DayContribution(
-                    workerId: key.workerId,
-                    workDate: key.workDate,
-                    minutes: fullDaySummary.totalCompletedMinutes,
-                    payrollVND: fullDaySummary.dailyWageVND,
-                    hasIncomplete: fullDaySummary.hasIncompleteSession,
-                    warnings: fullDaySummary.warnings,
-                    equipmentIds: Set(daySessions.compactMap(\.equipmentId)),
-                    siteIds: Set(daySessions.compactMap(\.siteId))
-                ))
-
-                if !fullDaySummary.warnings.isEmpty {
-                    let workerName = workersById[key.workerId]?.displayNameWithBirthYear ?? "Nhân công"
-                    for w in fullDaySummary.warnings {
-                        incompleteWarnings.append(ReportIncompleteWarning(
-                            id: "\(key.workerId.uuidString)|\(key.workDate.isoString)|\(w)",
-                            workerId: key.workerId,
-                            workerDisplayName: workerName,
-                            workDate: key.workDate,
-                            message: w
-                        ))
-                    }
+            if !dayWarnings.isEmpty {
+                let workerName = workersById[key.workerId]?.displayNameWithBirthYear ?? "Nhân công"
+                for w in dayWarnings {
+                    incompleteWarnings.append(ReportIncompleteWarning(
+                        id: "\(key.workerId.uuidString)|\(key.workDate.isoString)|\(w)",
+                        workerId: key.workerId,
+                        workerDisplayName: workerName,
+                        workDate: key.workDate,
+                        message: w
+                    ))
                 }
             }
         }
@@ -268,12 +234,15 @@ public enum ReportingEngine {
 
         let workerIdsWithActivity = Set(contributions.map(\.workerId))
         let workerIdsWithPayments = Set(
-            db.payments.filter { !$0.isVoided && relevantWeeks.contains($0.weekStart) }.map(\.workerId)
+            db.payments.filter { p in
+                guard !p.isVoided && relevantWeeks.contains(p.weekStart) else { return false }
+                if let filterSite = query.siteId {
+                    return workersById[p.workerId]?.siteId == filterSite
+                }
+                return true
+            }.map(\.workerId)
         )
-        var allWorkerIds = workerIdsWithActivity
-        if query.siteId == nil {
-            allWorkerIds.formUnion(workerIdsWithPayments)
-        }
+        var allWorkerIds = workerIdsWithActivity.union(workerIdsWithPayments)
         if let filterWorker = query.workerId {
             allWorkerIds = allWorkerIds.intersection([filterWorker])
         }
@@ -296,7 +265,7 @@ public enum ReportingEngine {
                 guard weekPaid > 0 else { continue }
 
                 let weekFullyInside = weekStart >= query.startDate && weekEnd <= query.endDate
-                if weekFullyInside && query.siteId == nil {
+                if weekFullyInside {
                     totalAttributedPaid += weekPaid
                 } else {
                     // Proportionally attribute weekly payment to the portion of that week's payroll inside the query
@@ -305,7 +274,9 @@ public enum ReportingEngine {
                         weekStart: weekStart,
                         sessions: db.sessions,
                         payments: [],
-                        rules: db.payrollRules
+                        rules: db.payrollRules,
+                        siteId: query.siteId,
+                        legacyDefaultSiteId: legacyDefaultSiteId
                     ).totalWageVND
                     let scopeWeekPayroll = (contribByWorkerWeek["\(workerId.uuidString)|\(weekStart.isoString)"] ?? [])
                         .reduce(0) { $0 + $1.payrollVND }
@@ -396,7 +367,8 @@ public enum ReportingEngine {
             if let filterWorker = query.workerId, session.workerId != filterWorker {
                 return false
             }
-            if let filterSite = query.siteId, session.siteId != filterSite {
+            if let filterSite = query.siteId,
+               !AttendanceService.sessionMatchesSite(session, siteId: filterSite, legacyDefaultSiteId: legacyDefaultSiteId) {
                 return false
             }
             return true
@@ -418,7 +390,7 @@ public enum ReportingEngine {
             shiftBreakdown: shiftBreakdown,
             timeSeries: timeSeries,
             workerRows: workerRows,
-            isSiteAllocated: query.siteId != nil,
+            isSiteAllocated: false,
             isReconciled: isReconciled
         )
     }
@@ -493,65 +465,6 @@ public enum ReportingEngine {
         }
 
         return rows
-    }
-
-    /// Allocates an exact full-day rounded wage across the sites worked on that day
-    /// using largest-remainder integer allocation. Ensures:
-    /// 1. Sum across all sites on that day == `fullDayWageVND` (exact reconciliation).
-    /// 2. Daily 8h threshold is NEVER recalculated per site!
-    public static func allocateDailyWageBySite(
-        daySessions: [AttendanceSession],
-        fullDayWageVND: Int,
-        legacyDefaultSiteId: UUID? = nil
-    ) -> [UUID?: Int] {
-        var minutesBySite: [UUID?: Int] = [:]
-        var totalMinutes = 0
-
-        for s in daySessions {
-            guard let dur = s.durationMinutes, dur > 0 else { continue }
-            let bucketKey = s.siteId ?? legacyDefaultSiteId
-            minutesBySite[bucketKey, default: 0] += dur
-            totalMinutes += dur
-        }
-
-        guard totalMinutes > 0, fullDayWageVND > 0 else { return [:] }
-
-        // Deterministic sort order for tie-breaking
-        let orderedKeys: [UUID?] = minutesBySite.keys.sorted { lhs, rhs in
-            let l = lhs?.uuidString ?? ""
-            let r = rhs?.uuidString ?? ""
-            return l < r
-        }
-
-        var result: [UUID?: Int] = [:]
-        var remainders: [(key: UUID?, rem: Int64)] = []
-        var allocatedSum = 0
-
-        for key in orderedKeys {
-            let m = Int64(minutesBySite[key] ?? 0)
-            let numer = Int64(fullDayWageVND) * m
-            let denom = Int64(totalMinutes)
-            let floorShare = Int(numer / denom)
-            let rem = numer % denom
-            result[key] = floorShare
-            allocatedSum += floorShare
-            remainders.append((key, rem))
-        }
-
-        var leftover = fullDayWageVND - allocatedSum
-        remainders.sort { lhs, rhs in
-            if lhs.rem != rhs.rem { return lhs.rem > rhs.rem }
-            return (lhs.key?.uuidString ?? "") < (rhs.key?.uuidString ?? "")
-        }
-
-        var idx = 0
-        while leftover > 0 && idx < remainders.count {
-            result[remainders[idx].key, default: 0] += 1
-            leftover -= 1
-            idx += 1
-        }
-
-        return result
     }
 
     private static func buildTimeSeries(

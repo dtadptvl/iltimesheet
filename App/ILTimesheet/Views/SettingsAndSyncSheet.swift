@@ -164,8 +164,7 @@ struct SettingsAndSyncSheet: View {
     private var equipmentQuickManageSection: some View {
         let activeSiteId = store.resolvedDefaultSiteId
         let avail = AttendanceService.equipmentAvailability(in: store.db, siteId: activeSiteId)
-        let otherSites = VietnameseSearch.searchSites(query: "", in: store.db.sites).filter { $0.id != activeSiteId }
-        let deleted = store.db.equipment.filter { $0.isDeleted }.sorted { $0.code < $1.code }
+        let deleted = store.db.equipment.filter { $0.isDeleted && (activeSiteId == nil || $0.siteId == activeSiteId) }.sorted(by: VietnameseSearch.compareEquipment)
         return VStack(alignment: .leading, spacing: DSSpacing.sm) {
             DSSectionHeader(title: "Mã máy · \(store.activeSiteName)")
             DSCard {
@@ -179,16 +178,6 @@ struct SettingsAndSyncSheet: View {
                                 Label(eq.code, systemImage: "camera.fill")
                                     .font(.subheadline.weight(.semibold).monospacedDigit())
                                 Spacer()
-                                if !otherSites.isEmpty {
-                                    Menu("Chuyển Site") {
-                                        ForEach(otherSites) { dest in
-                                            Button(dest.name) {
-                                                _ = store.transferEquipmentSite(equipmentId: eq.id, toSiteId: dest.id)
-                                            }
-                                        }
-                                    }
-                                    .font(.caption.weight(.semibold))
-                                }
                                 Button("Xóa", role: .destructive) {
                                     equipmentPendingDelete = eq
                                 }

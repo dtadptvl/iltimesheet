@@ -1418,8 +1418,8 @@ struct SyncAndConflictTests {
         #expect(decodedFallback == .server)
     }
 
-    @Test("v2.4.0 Build 20: Site ownership, scoping, cross-Site uniqueness, active transfer guards, historical preservation & cross-Site daily/weekly payroll")
-    func build20SiteManagementTransferAndCrossSitePayroll() throws {
+    @Test("v2.5.0 Build 21: Independent Sites, Site-local uniqueness, non-merging equipment reconciliation, independent payroll (4h+4h=200k), Build <=20 upgrade backfill & live elapsed helper")
+    func build21IndependentSitesUpgradeBackfillAndLiveElapsed() throws {
         var db = DatabaseSnapshot()
         let t0 = makeVNDate(2026, 12, 25, 7, 30)
         let day = WorkDate(year: 2026, month: 12, day: 25)
@@ -1427,109 +1427,129 @@ struct SyncAndConflictTests {
         let siteA = try AttendanceService.findOrCreateSite(in: &db, name: "Trịnh Xá", now: t0)
         let siteB = try AttendanceService.findOrCreateSite(in: &db, name: "Đông Anh", now: t0)
 
-        // New worker & equipment created in Site A receive siteA.id
+        // 1. Site-local uniqueness: identical name, CCCD & equipment code allowed independently in Site A and Site B!
         let wA = try AttendanceService.createWorker(
             in: &db, fullName: "Nguyễn Văn An", birthYear: 1990, cccd: "001090000123", siteId: siteA.id, now: t0
         ).worker
-        let eq04 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL04", siteId: siteA.id, now: t0)
-        #expect(wA.siteId == siteA.id)
-        #expect(eq04.siteId == siteA.id)
+        let wB = try AttendanceService.createWorker(
+            in: &db, fullName: "Nguyễn Văn An", birthYear: 1990, cccd: "001090000123", siteId: siteB.id, now: t0
+        ).worker
+        #expect(wA.id != wB.id)
+        #expect(wA.siteId == siteA.id && wB.siteId == siteB.id)
 
-        // Explicit JSON wire encoding includes "siteId" key even when nil (Build <=19 omission protection)
+        let eqA = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL04", siteId: siteA.id, now: t0)
+        let eqB = try AttendanceService.findOrCreateEquipment(in: &db, code: "il04", siteId: siteB.id, now: t0)
+        #expect(eqA.id != eqB.id)
+        #expect(eqA.code == "IL04" && eqB.code == "IL04")
+        #expect(eqA.siteId == siteA.id && eqB.siteId == siteB.id)
+
+        // Duplicate CCCD within the SAME Site MUST still be rejected
+        #expect(throws: DomainError.self) {
+            _ = try AttendanceService.createWorker(in: &db, fullName: "Trùng Trong Site", birthYear: 1990, cccd: "001090000123", siteId: siteA.id, now: t0)
+        }
+        // Soft-deleting & re-creating with same CCCD or equipment code in the SAME Site restores existing UUID!
+        _ = try AttendanceService.softDeleteWorker(in: &db, workerId: wB.id, now: t0)
+        let restoredWB = try AttendanceService.createWorker(
+            in: &db, fullName: "Nguyễn Văn An", birthYear: 1990, cccd: "001090000123", siteId: siteB.id, now: t0
+        ).worker
+        #expect(restoredWB.id == wB.id && !restoredWB.isDeleted)
+
+        _ = try AttendanceService.softDeleteEquipment(in: &db, equipmentId: eqB.id, now: t0)
+        let restoredEqB = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL04", siteId: siteB.id, now: t0)
+        #expect(restoredEqB.id == eqB.id && !restoredEqB.isDeleted)
+
+        // Explicit JSON wire encoding includes "siteId" key (Build <=19 omission protection)
         let encodedWorkerJSON = String(data: try SelfHostedJSONCodec.makeEncoder().encode(wA), encoding: .utf8) ?? ""
-        let encodedEqJSON = String(data: try SelfHostedJSONCodec.makeEncoder().encode(eq04), encoding: .utf8) ?? ""
         #expect(encodedWorkerJSON.contains("\"siteId\""))
-        #expect(encodedEqJSON.contains("\"siteId\""))
 
-        // Switching to empty Site B yields empty operational lists; switching back to Site A restores records
-        #expect(VietnameseSearch.searchWorkers(query: "", in: db.workers, siteId: siteB.id).isEmpty)
-        #expect(VietnameseSearch.searchEquipment(query: "", in: db.equipment, siteId: siteB.id).isEmpty)
-        #expect(AttendanceService.equipmentAvailability(in: db, siteId: siteB.id).available.isEmpty)
+        // 2. Global equipment reconciliation MUST NEVER merge identical codes across different Sites!
+        let mergedAcrossSites = SelfHostedSyncEngine.reconcileCanonicalEquipment(in: &db, now: t0)
+        #expect(mergedAcrossSites == 0)
+        #expect(db.equipment.filter { !$0.isDeleted && $0.code == "IL04" }.count == 2)
+
+        // Switching Sites isolates workers & equipment cleanly
         #expect(VietnameseSearch.searchWorkers(query: "", in: db.workers, siteId: siteA.id).map(\.id) == [wA.id])
-        #expect(VietnameseSearch.searchEquipment(query: "", in: db.equipment, siteId: siteA.id).map(\.id) == [eq04.id])
+        #expect(VietnameseSearch.searchWorkers(query: "", in: db.workers, siteId: siteB.id).map(\.id) == [wB.id])
+        #expect(VietnameseSearch.searchEquipment(query: "", in: db.equipment, siteId: siteA.id).map(\.id) == [eqA.id])
+        #expect(VietnameseSearch.searchEquipment(query: "", in: db.equipment, siteId: siteB.id).map(\.id) == [eqB.id])
 
-        // Global uniqueness across Sites: duplicate CCCD & duplicate equipment code blocked with other-Site transfer errors
-        do {
-            _ = try AttendanceService.createWorker(in: &db, fullName: "Trùng CCCD", birthYear: 1990, cccd: "001090000123", siteId: siteB.id, now: t0)
-            Issue.record("Expected workerBelongsToOtherSite")
-        } catch let err as DomainError {
-            if case .workerBelongsToOtherSite(let id, _, let curSite, _) = err {
-                #expect(id == wA.id && curSite == siteA.id)
-            } else {
-                Issue.record("Unexpected error: \(err)")
-            }
-        }
-        do {
-            _ = try AttendanceService.findOrCreateEquipment(in: &db, code: "il04", siteId: siteB.id, now: t0)
-            Issue.record("Expected equipmentBelongsToOtherSite")
-        } catch let err as DomainError {
-            if case .equipmentBelongsToOtherSite(let id, let code, let curSite, _) = err {
-                #expect(id == eq04.id && code == "IL04" && curSite == siteA.id)
-            } else {
-                Issue.record("Unexpected error: \(err)")
-            }
-        }
-
-        // Start active session in Site A -> active worker & active equipment transfers MUST be rejected!
-        let sMorning = try AttendanceService.startRealTimeSession(
-            in: &db, workerId: wA.id, equipmentId: eq04.id, siteId: siteA.id,
-            startTime: makeVNDate(2026, 12, 25, 7, 30), now: makeVNDate(2026, 12, 25, 7, 35)
-        )
-        #expect(throws: DomainError.self) {
-            try AttendanceService.transferWorkerSite(in: &db, workerId: wA.id, toSiteId: siteB.id, now: makeVNDate(2026, 12, 25, 8, 0))
-        }
-        #expect(throws: DomainError.self) {
-            try AttendanceService.transferEquipmentSite(in: &db, equipmentId: eq04.id, toSiteId: siteB.id, now: makeVNDate(2026, 12, 25, 8, 0))
-        }
-
-        // Complete 4h morning session (07:30–11:30) at Site A, then transfer worker & equipment to Site B
-        _ = try AttendanceService.endRealTimeSession(
-            in: &db, sessionId: sMorning.id,
-            endTime: makeVNDate(2026, 12, 25, 11, 30), now: makeVNDate(2026, 12, 25, 11, 30)
-        )
-        let transferredW = try AttendanceService.transferWorkerSite(in: &db, workerId: wA.id, toSiteId: siteB.id, now: makeVNDate(2026, 12, 25, 12, 0))
-        let transferredEq = try AttendanceService.transferEquipmentSite(in: &db, equipmentId: eq04.id, toSiteId: siteB.id, now: makeVNDate(2026, 12, 25, 12, 0))
-        #expect(transferredW.id == wA.id && transferredW.siteId == siteB.id)
-        #expect(transferredEq.id == eq04.id && transferredEq.siteId == siteB.id)
-
-        // Historical morning session retains Site A verbatim!
-        let storedMorning = try #require(db.sessions.first(where: { $0.id == sMorning.id }))
-        #expect(storedMorning.siteId == siteA.id)
-        #expect(AttendanceService.sessionMatchesSite(storedMorning, siteId: siteA.id, legacyDefaultSiteId: siteA.id))
-        #expect(!AttendanceService.sessionMatchesSite(storedMorning, siteId: siteB.id, legacyDefaultSiteId: siteA.id))
-
-        // Work 4h afternoon (13:00–17:00) at Site B -> combined daily = 8h = 480 min -> 30,000 VND/h -> 240,000 VND total!
+        // 3. Independent Site Payroll: 4h at Site A (100,000) + 4h at Site B (100,000) = 200,000 VND (NOT 240,000!)
         _ = try AttendanceService.upsertStructuredSession(
             in: &db, workerId: wA.id, workDate: day,
+            startMinute: 7 * 60 + 30, endMinute: 11 * 60 + 30,
+            equipmentId: eqA.id, siteId: siteA.id,
+            now: makeVNDate(2026, 12, 25, 11, 30)
+        )
+        _ = try AttendanceService.upsertStructuredSession(
+            in: &db, workerId: wB.id, workDate: day,
             startMinute: 13 * 60, endMinute: 17 * 60,
-            equipmentId: eq04.id, siteId: siteB.id,
+            equipmentId: eqB.id, siteId: siteB.id,
             now: makeVNDate(2026, 12, 25, 17, 0)
         )
-
-        let fullDay = PayrollEngine.dailySummary(workerId: wA.id, date: day, sessions: db.sessions, rules: db.payrollRules)
-        let siteADay = PayrollEngine.dailySiteSummary(workerId: wA.id, date: day, siteId: siteA.id, legacyDefaultSiteId: siteA.id, allSessions: db.sessions, rules: db.payrollRules)
-        let siteBDay = PayrollEngine.dailySiteSummary(workerId: wA.id, date: day, siteId: siteB.id, legacyDefaultSiteId: siteA.id, allSessions: db.sessions, rules: db.payrollRules)
-        #expect(fullDay.totalCompletedMinutes == 480 && fullDay.dailyWageVND == 240_000)
-        #expect(siteADay.totalCompletedMinutes == 240 && siteADay.dailyWageVND == 120_000) // NOT downgraded to 100,000!
-        #expect(siteBDay.totalCompletedMinutes == 240 && siteBDay.dailyWageVND == 120_000)
-        #expect(siteADay.dailyWageVND + siteBDay.dailyWageVND == fullDay.dailyWageVND)
-
-        // Record partial payment 150,000 VND -> authoritative outstanding = 90,000 VND across BOTH Sites (never duplicated!)
         let weekStart = day.weekStartMonday()
         _ = try AttendanceService.recordPayment(
-            in: &db, workerId: wA.id, weekStart: weekStart, amountVND: 150_000, note: "Ứng lương", now: makeVNDate(2026, 12, 25, 18, 0)
+            in: &db, workerId: wA.id, weekStart: weekStart, amountVND: 60_000, note: "Ứng Site A", now: makeVNDate(2026, 12, 25, 18, 0)
         )
-        let wpA = PayrollEngine.weeklyPayroll(worker: transferredW, weekStart: weekStart, sessions: db.sessions, payments: db.payments, equipment: db.equipment, sites: db.sites, rules: db.payrollRules, siteId: siteA.id, legacyDefaultSiteId: siteA.id)
-        let wpB = PayrollEngine.weeklyPayroll(worker: transferredW, weekStart: weekStart, sessions: db.sessions, payments: db.payments, equipment: db.equipment, sites: db.sites, rules: db.payrollRules, siteId: siteB.id, legacyDefaultSiteId: siteA.id)
-        #expect(wpA.scopedWageVND == 120_000 && wpA.totalWageVND == 240_000 && wpA.totalPaidVND == 150_000 && wpA.outstandingVND == 90_000 && wpA.isMultiSiteWeek)
-        #expect(wpB.scopedWageVND == 120_000 && wpB.totalWageVND == 240_000 && wpB.totalPaidVND == 150_000 && wpB.outstandingVND == 90_000 && wpB.isMultiSiteWeek)
 
-        // Reports reconcile across Sites & All Sites
+        let siteADay = PayrollEngine.dailySiteSummary(workerId: wA.id, date: day, siteId: siteA.id, legacyDefaultSiteId: siteA.id, allSessions: db.sessions, rules: db.payrollRules)
+        let siteBDay = PayrollEngine.dailySiteSummary(workerId: wB.id, date: day, siteId: siteB.id, legacyDefaultSiteId: siteA.id, allSessions: db.sessions, rules: db.payrollRules)
+        #expect(siteADay.dailyWageVND == 100_000)
+        #expect(siteBDay.dailyWageVND == 100_000)
+
+        let wpA = PayrollEngine.weeklyPayroll(worker: wA, weekStart: weekStart, sessions: db.sessions, payments: db.payments, equipment: db.equipment, sites: db.sites, rules: db.payrollRules, siteId: siteA.id, legacyDefaultSiteId: siteA.id)
+        let wpB = PayrollEngine.weeklyPayroll(worker: wB, weekStart: weekStart, sessions: db.sessions, payments: db.payments, equipment: db.equipment, sites: db.sites, rules: db.payrollRules, siteId: siteB.id, legacyDefaultSiteId: siteA.id)
+        #expect(wpA.totalWageVND == 100_000 && wpA.totalPaidVND == 60_000 && wpA.outstandingVND == 40_000 && !wpA.isMultiSiteWeek)
+        #expect(wpB.totalWageVND == 100_000 && wpB.totalPaidVND == 0 && wpB.outstandingVND == 100_000 && !wpB.isMultiSiteWeek)
+
         let repA = ReportingEngine.generate(query: .week(containing: day, siteId: siteA.id), db: db)
         let repB = ReportingEngine.generate(query: .week(containing: day, siteId: siteB.id), db: db)
         let repAll = ReportingEngine.generate(query: .week(containing: day, siteId: nil), db: db)
-        #expect(repA.totalPayrollVND == 120_000 && repB.totalPayrollVND == 120_000 && repAll.totalPayrollVND == 240_000)
-        #expect(repA.totalPaidVND + repB.totalPaidVND == repAll.totalPaidVND)
+        #expect(repA.totalPayrollVND == 100_000 && repB.totalPayrollVND == 100_000 && repAll.totalPayrollVND == 200_000)
+        #expect(repAll.totalPaidVND == 60_000 && repAll.outstandingVND == 140_000 && repAll.isReconciled)
+
+        // 4. Build <=20 Upgrade Backfill: client advanced lastSyncSeq past migration while dropping siteId,
+        //    has an active session AND an offline pending mutation -> backfill recovers Trịnh Xá without data loss!
+        var legacyDB = DatabaseSnapshot()
+        var legacyW = wA; legacyW.siteId = nil
+        var legacyEq = eqA; legacyEq.siteId = nil
+        legacyDB.sites = [siteA]
+        legacyDB.workers = [legacyW]
+        legacyDB.equipment = [legacyEq]
+        legacyDB.syncMetadata.lastSyncSeq = 558
+        legacyDB.syncMetadata.didBackfillSiteOwnership = false
+        let liveActive = try AttendanceService.startRealTimeSession(
+            in: &legacyDB, workerId: legacyW.id, equipmentId: legacyEq.id, siteId: siteA.id,
+            startTime: makeVNDate(2026, 12, 26, 7, 0), now: makeVNDate(2026, 12, 26, 7, 5)
+        )
+        let batch1 = SelfHostedSyncEngine.prepareSyncBatch(from: legacyDB, deviceId: "DEV-UPGRADE")
+        #expect(batch1.backfillSiteOwnership == true)
+        let pullWithBackfill = SyncPullResponse(
+            fullSnapshot: false,
+            snapshot: nil,
+            changes: [],
+            siteOwnershipBackfill: SyncSiteOwnershipBackfillPayload(sites: [siteA], workers: [wA], equipment: [eqA]),
+            latestSeq: 558,
+            serverTime: makeVNDate(2026, 12, 26, 10, 5)
+        )
+        _ = SelfHostedSyncEngine.mergeSyncResults(into: &legacyDB, batch: batch1, pushResponse: nil, pullResponse: pullWithBackfill, now: makeVNDate(2026, 12, 26, 10, 5))
+        #expect(legacyDB.workers.first(where: { $0.id == wA.id })?.siteId == siteA.id)
+        #expect(legacyDB.equipment.first(where: { $0.id == eqA.id })?.siteId == siteA.id)
+        #expect(legacyDB.syncMetadata.didBackfillSiteOwnership == true)
+        #expect(legacyDB.sessions.contains(where: { $0.id == liveActive.id && $0.state == .active }))
+        #expect(legacyDB.pendingMutations.contains(where: { $0.entity == .session && $0.entityId == liveActive.id }))
+        let batch2 = SelfHostedSyncEngine.prepareSyncBatch(from: legacyDB, deviceId: "DEV-UPGRADE")
+        #expect(batch2.backfillSiteOwnership == false)
+
+        // 5. Live elapsed & 8-hour indicator helper (local-only, future-safe)
+        let d26 = WorkDate(year: 2026, month: 12, day: 26)
+        let elapsed1 = MinuteFormatter.liveElapsedMinutes(startMinute: 7 * 60, workDate: d26, now: makeVNDate(2026, 12, 26, 10, 5))
+        #expect(elapsed1 == 185)
+        #expect(MinuteFormatter.formatLiveElapsed(elapsed1) == "3h05p")
+        #expect(MinuteFormatter.formatLiveElapsed(0) == "0p")
+        #expect(MinuteFormatter.formatLiveElapsed(45) == "45p")
+        #expect(MinuteFormatter.formatLiveElapsed(180) == "3h")
+        // Future start safely clamps to 0
+        #expect(MinuteFormatter.liveElapsedMinutes(startMinute: 12 * 60, workDate: d26, now: makeVNDate(2026, 12, 26, 10, 5)) == 0)
     }
 
     private func makeVNDate(_ y: Int, _ m: Int, _ d: Int, _ h: Int, _ min: Int, _ sec: Int = 0) -> Date {

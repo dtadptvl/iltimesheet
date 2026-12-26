@@ -161,13 +161,14 @@ public enum VietnameseSearch {
         return filtered.sorted(by: compareWorkers)
     }
 
-    /// Finds potential duplicate workers without blocking creation.
-    /// Exact CCCD collisions are rejected directly in `AttendanceService`.
+    /// Finds potential duplicate workers within the target Site (or globally when `siteId == nil`)
+    /// without blocking creation. Exact Site-local CCCD collisions are handled directly in `AttendanceService`.
     public static func potentialDuplicates(
         fullName: String,
         birthYear: Int?,
         cccd: String? = nil,
         excludingId: UUID? = nil,
+        siteId: UUID? = nil,
         in workers: [Worker]
     ) -> [Worker] {
         let foldedName = fold(fullName)
@@ -175,6 +176,7 @@ public enum VietnameseSearch {
         let normalizedCccd = Worker.normalizeCCCD(cccd)
         return workers.filter { worker in
             guard !worker.isDeleted, worker.id != excludingId else { return false }
+            if let siteId, worker.siteId != siteId { return false }
             let sameName = fold(worker.fullName) == foldedName
             if !sameName { return false }
             // Different non-nil CCCDs belong to different individuals even if names match.

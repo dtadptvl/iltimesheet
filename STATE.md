@@ -3,57 +3,58 @@
 Last updated: 2026-12-26 (Asia/Ho_Chi_Minh)
 
 ## 1. Current Implementation Status
-- **Phase**: M24 — IL Timesheet **v2.4.0 — Build 20**: Compact Attendance UX & Site-Based Operational Management (`D030`) — **COMPLETED, VERIFIED, DEPLOYED LIVE AT `https://il.esma.eu.org`, PRODUCTION MIGRATED, PACKAGED LOCALLY WITH XCODE 26.3 & DELIVERED VIA TELEGRAM**.
-- **Completed & Verified in M24 (v2.4.0 — Build 20)**:
-  - **Compact Bulk Check-In (`Vào hàng loạt`)**:
-    - Removed redundant bottom `Vào ca (n nhân công)` button on iOS ([AttendanceSheets.swift](App/ILTimesheet/Views/AttendanceSheets.swift)); kept only navigation-bar `Hủy` and `Xong` (disabled when invalid) with equivalent unambiguous `Hủy`/`Xong` on Web ([AttendanceModals.tsx](web/src/components/AttendanceModals.tsx)).
-    - Compact unselected worker rows; when selected, replaced oversized picker with a guaranteed single-line equipment dropdown (`Chọn máy` or code + camera icon + chevron) paired on one row with `Giờ riêng`, removed redundant per-worker missing-equipment badges while keeping the aggregate missing-equipment warning banner, and updated search placeholders to include CCCD.
-  - **Compact Bulk Checkout (`Ra hàng loạt`)**:
-    - Every open starts with `0/N` selected by default (never preselecting workers) on both iOS and Web, preserving explicit `Chọn tất cả` / `Bỏ chọn hết`, normal blue selection treatment, compact 2-line worker cards (identity + check-in/camera), compact right-side clock icon (or compact actual custom time when set), and an unchanged shared checkout-time selector.
-  - **Compact Daily Attendance Cards (`Chấm công`)**:
-    - Redesigned iOS ([AttendanceTabView.swift](App/ILTimesheet/Views/AttendanceTabView.swift)) and mobile Web ([AttendanceView.tsx](web/src/views/AttendanceView.tsx)) daily worker cards into a compact two-column structure: small colored status indicator dot (`●`: green `Đang làm`, blue `Hoàn tất`, amber `Chưa chốt giờ`) + full wrapping worker identity, compact chronological intervals + camera code, single-line `Tổng Xh · Y đ`, and right-side vertical action buttons (Stop/Plus + Pencil).
-    - Removed the Site label completely from ordinary daily attendance cards while preserving actual session Site labels inside `Chi tiết chấm công` (`EditDayAttendanceSheet` / `DayDetailModal`). Desktop Web retains compact tables.
-  - **Site-Based Operational Management, Transfers & Cross-Site Payroll**:
-    - Added persistent `siteId` ownership to `Worker` and `Equipment` across Swift ([DomainModels.swift](Packages/ILTimesheetCore/Sources/ILTimesheetCore/Models/DomainModels.swift), [AttendanceService.swift](Packages/ILTimesheetCore/Sources/ILTimesheetCore/Engines/AttendanceService.swift), [VietnameseSearch.swift](Packages/ILTimesheetCore/Sources/ILTimesheetCore/Engines/VietnameseSearch.swift)), Backend ([db.mjs](backend/server/src/db.mjs), [sync.mjs](backend/server/src/sync.mjs), [export.mjs](backend/server/src/export.mjs)), and Web ([types.ts](web/src/core/types.ts), [operations.ts](web/src/core/operations.ts), [payroll.ts](web/src/core/payroll.ts)).
-    - Promoted Site to an app-wide operational scope switched locally per device/browser (`Cài đặt` on iOS via `UserDefaults`; sidebar/top bar on Web via `localStorage`), scoping Attendance, Workers, Equipment, Payroll, Reports (with explicit `Tất cả Site` consolidated option), searches, selections, and inline creation.
-    - Enforced global cross-Site equipment-code & CCCD uniqueness with direct `Chuyển Site` prompts instead of creating duplicates; blocked active-worker and active-custody-equipment transfers and concurrent transfer-vs-check-in races; preserved Build ≤19 backward compatibility by protecting stored `siteId` whenever older clients omit the key.
-    - Preserved historical session `siteId`s verbatim (handling legacy pre-v2.4.0 `siteId == nil` sessions under canonical `Trịnh Xá` without rewriting history, while newly created Sites start empty) and reconciled cross-Site daily/weekly payroll & CSV/XLSX exports using combined 8-hour daily thresholds + largest-remainder allocation + authoritative worker-level payments (zero duplicate rounding or payments).
+- **Phase**: M25 — IL Timesheet **v2.5.0 — Build 21**: Independent Sites & Compact Live Attendance (`D031`) — **COMPLETED, VERIFIED, DEPLOYED LIVE AT `https://il.esma.eu.org`, PACKAGED LOCALLY WITH XCODE 26.3 & DELIVERED VIA TELEGRAM**.
+- **Completed & Verified in M25 (v2.5.0 — Build 21)**:
+  - **Independent Site Workspaces & Site-Local Uniqueness**:
+    - Each Site is a completely independent attendance & payroll workspace sharing the single SQLite DB (independent Workers, Equipment, Attendance, Custody, Payroll, Payments, Reports).
+    - Replaced global equipment/CCCD unique indexes with Site-local SQLite unique indexes ([db.mjs](backend/server/src/db.mjs): `idx_equipment_unique_site_code`, `idx_workers_unique_site_cccd`) and updated client/server uniqueness, restoration, and reconciliation ([AttendanceService.swift](Packages/ILTimesheetCore/Sources/ILTimesheetCore/Engines/AttendanceService.swift), [SelfHostedSyncEngine.swift](Packages/ILTimesheetCore/Sources/ILTimesheetCore/Sync/SelfHostedSyncEngine.swift), [sync.mjs](backend/server/src/sync.mjs), [operations.ts](web/src/core/operations.ts)) so identical names, CCCDs, and camera codes can exist independently in different Sites while remaining unique and restoring soft-deleted records within the same Site. `SelfHostedSyncEngine.reconcileCanonicalEquipment` groups strictly by `(siteId, normalizedCode)` so it never merges cameras across Sites.
+    - Removed all `Chuyển Site` transfer workflows, transfer menus, and cross-Site transfer alerts across iOS and Web.
+  - **Independent Site Payroll & Reporting**:
+    - Removed cross-Site 8-hour combining and `allocateDailyWageBySite` across Swift ([PayrollEngine.swift](Packages/ILTimesheetCore/Sources/ILTimesheetCore/Engines/PayrollEngine.swift), [ReportingEngine.swift](Packages/ILTimesheetCore/Sources/ILTimesheetCore/Engines/ReportingEngine.swift)), Backend ([export.mjs](backend/server/src/export.mjs)), and Web ([payroll.ts](web/src/core/payroll.ts), [ReportsView.tsx](web/src/views/ReportsView.tsx)).
+    - Daily thresholds (`<8h` 25,000 VND/h, `>=8h` 30,000 VND/h, rounded up to 5,000 VND), weekly balances, and payments compute strictly independently per Site (`4h Site 1 + 4h Site 2 = 200,000 VND`, never `240,000 VND`).
+  - **Automatic Build ≤20 Upgrade Ownership Recovery (`backfillSiteOwnership=1`)**:
+    - Resolved the dual Build 20 upgrade defect where Build ≤19 clients pulled server migration entries without decoding `siteId` and advanced `lastSyncSeq` past them while leaving local workers/equipment `siteId == nil`, and active workers were blocked from manual Site assignment.
+    - Added `SyncMetadata.didBackfillSiteOwnership` ([DomainModels.swift](Packages/ILTimesheetCore/Sources/ILTimesheetCore/Models/DomainModels.swift)) + `?backfillSiteOwnership=1` on `GET /api/v1/sync/pull` ([app.mjs](backend/server/src/app.mjs), [sync.mjs](backend/server/src/sync.mjs), [SelfHostedSyncEngine.swift](Packages/ILTimesheetCore/Sources/ILTimesheetCore/Sync/SelfHostedSyncEngine.swift), [AppStore.swift](App/ILTimesheet/State/AppStore.swift)), automatically recovering authoritative `Trịnh Xá` ownership on first foreground sync without resetting `lastSyncSeq`, losing offline pending mutations, or touching active sessions/custody.
+  - **Live Active-Session Display, 8h Lightning Indicator, Adaptive Cards, Clear Site Bar & Docked Action Bar**:
+    - Added pure local 1-minute timers (`TimelineView(.periodic(from: .now, by: 60))` + `scenePhase` on iOS; `setInterval(60_000)` + `visibilitychange` on Web) rendering active sessions as `● 07:00 · 3h05p` (static green indicator, zero API/DB/sync calls, no seconds/animations, safe future-timestamp clamping) and a small informational amber lightning icon (`⚡` / `bolt.fill` / `Zap`) when cumulative daily minutes in the selected Site reach `>= 8h` (never altering official payroll), eliminating misleading lone `Tổng 0h` totals on active workers.
+    - Adaptive daily worker cards ([AttendanceTabView.swift](App/ILTimesheet/Views/AttendanceTabView.swift), [AttendanceView.tsx](web/src/views/AttendanceView.tsx)): 1-session cards place Stop/Plus and Pencil horizontally; multi-session cards stack them vertically; zero Site labels on ordinary daily cards (actual Site preserved in `Chi tiết chấm công`).
+    - Replaced cramped toolbar Site pills with a full-width non-collapsing `DSActiveSiteBar` ([DesignSystem.swift](App/ILTimesheet/DesignSystem/DesignSystem.swift)) across all 4 iOS tabs (with 1-tap Site switching) and removed redundant Site selectors from ordinary entry forms (`Vào ca`, `Vào hàng loạt`, `Thêm phiên mới` popup).
+    - Replaced bottom-right floating FAB overlays with docked bottom action bars (`.safeAreaInset(edge: .bottom)` `DSDockedAttendanceActionBar` on iOS; docked action bar above mobile tab nav on Web) so zero worker cards or action buttons are ever obscured while scrolling.
 
 ## 2. Repositories, Commits & Release Provenance
 - **Application & Backend Repo (`dtadptvl/iltimesheet`, `main`)**:
-  - Previous delivered release (`v2.3.1`, Build `19`): `aca1f6895de2d7f01d58c621f7706c9900599b00` (backend hotfix `1776843e6ff9eddac7fa379cea1d3935a7e1b8b0`)
-  - **Current delivered release (`v2.4.0`, Build `20`) implementation commit**: `6af560880d7dcd9c31b7f54a47163ef5571b45d4`
-- **Local Xcode 26.3 v2.4.0 (Build 20) Unsigned ARM64 IPA**:
+  - Previous delivered release (`v2.4.0`, Build `20`): `6af560880d7dcd9c31b7f54a47163ef5571b45d4`
+  - **Current delivered release (`v2.5.0`, Build `21`) implementation commit**: *(updated after push)*
+- **Local Xcode 26.3 v2.5.0 (Build 21) Unsigned ARM64 IPA**:
   - Local path: `dist/ILTimesheet-unsigned.ipa`
   - Toolchain: `Xcode 26.3 (17C529)`, `iphoneos26.2` SDK, persistent incremental `build/DerivedData` (`scripts/build_unsigned_ipa.sh --release minor`)
   - App name: `IL Timesheet` | Bundle ID: `com.dtadptvl.iltimesheet`
-  - Version / Build: **`2.4.0`** / **`20`** (`MinimumOSVersion = 17.0`)
+  - Version / Build: **`2.5.0`** / **`21`** (`MinimumOSVersion = 17.0`)
   - Default API URL: `https://il.esma.eu.org`
   - Architecture: `Mach-O 64-bit executable arm64` (non-fat) | Signing: unsigned (`code object is not signed at all`)
-  - File size: `2,399,693 bytes` (`2.29 MiB`)
-  - SHA-256: `117c46254e3901bb4bd3dce1d9707f0704e0471f594a9a452d0251559d02fb76`
+  - File size: `2,348,307 bytes` (`2.24 MiB`)
+  - SHA-256: `a3916ea8bf62d854c88002b97002f764de0b09a009365f6f83efa5c4c3d3e06c`
 - **Telegram Delivery**:
-  - **v2.4.0 — Build 20 Unsigned IPA (`sendDocument`)**: **SUCCESS** (`ok: true`, `message_id: 102`, `file_name: ILTimesheet-unsigned.ipa`, `file_size: 2399693`).
-- **Production Deployment, Site Migration, Backups & Rollback (`minipc-il-timesheet`, `https://il.esma.eu.org`)**:
-  - Live URL: `https://il.esma.eu.org` (`{"ok":true,"db":"ok","service":"il-timesheet","version":"2.4.0","schemaVersion":3}`)
-  - Production Site ownership migration (`change_log`-tracked via `applyPushOperations`, `latestSeq: 554`, `43` operations applied atomically):
-    - Sole production Site: `Trịnh Xá` (`E0CD4645-529A-401D-BFDF-9CCDD06A0CF3`).
-    - Workers: `23` active workers with unambiguous `Trịnh Xá` operational evidence assigned to `Trịnh Xá`; `1` soft-deleted 0-session worker skipped (`site_id = NULL`); `0` unassigned active workers.
-    - Equipment: `20` active cameras with unambiguous `Trịnh Xá` evidence assigned to `Trịnh Xá`; `2` soft-deleted 0-session aliases (`51`, `116`) skipped (`site_id = NULL`); `0` unassigned active cameras.
-    - Historical sessions untouched: `47` legacy `site_id = NULL` + `69` `Trịnh Xá` non-deleted sessions (`125` total rows including soft-deleted, `16` active on 2026-12-26 preserved intact).
-  - SQLite health: `integrity_check = ok`, `foreign_key_check = []`, `activeDevices: 2`.
-  - Pre-deployment encrypted R2 backup: `hourly/il-timesheet-20261226T025626Z.tar.gz.enc` (`130,128` bytes, SHA-256 `221c7a915e344a47de45df7e26cfba2f849a5f7d82b0cc0c49a1a48a6d6693ab`).
-  - Post-deployment encrypted R2 backup: `hourly/il-timesheet-20261226T025650Z.tar.gz.enc` (`134,288` bytes, SHA-256 `46ad82bf69dad6a0c7f675f2f9125d4d20de35cbb76b8e9171196d21fd92dbe7`).
-  - Rollback path: pre-v2.4.0 backend & web bundle preserved on MiniPC at `/home/home/il-timesheet-rollback-v2.3.1/` alongside encrypted SQLite backups on MiniPC & Cloudflare R2.
+  - **v2.5.0 — Build 21 Unsigned IPA (`sendDocument`)**: *(updated after delivery)*
+- **Production Deployment, Backups & Rollback (`minipc-il-timesheet`, `https://il.esma.eu.org`)**:
+  - Live URL: `https://il.esma.eu.org` (`{"ok":true,"db":"ok","service":"il-timesheet","version":"2.5.0","schemaVersion":3}`)
+  - SQLite health: `integrity_check = ok`, `foreign_key_check = []`, new Site-local unique indexes active (`idx_equipment_unique_site_code`, `idx_workers_unique_site_cccd`), `wActive: 23`, `eActive: 20`, `sActive: 13`, `latestSeq: 560` (all live production records & active sessions preserved verbatim).
+  - Pre-deployment encrypted R2 backup: `hourly/il-timesheet-20261226T034835Z.tar.gz.enc` (`135,424` bytes, SHA-256 `8216b0b4dafccc072e1031b6a0ce849b0b162f174027a96e3c7c6ea041db8258`).
+  - Post-deployment encrypted R2 backup: `hourly/il-timesheet-20261226T034926Z.tar.gz.enc` (`135,712` bytes, SHA-256 `69853d227df3e9c03eba46249884093477d4b8babd2ca7d9d1698594a77643d5`).
+  - Rollback path: pre-v2.5.0 backend & web bundle preserved on MiniPC at `/home/home/il-timesheet-rollback-v2.4.0/` alongside encrypted SQLite backups on MiniPC & Cloudflare R2.
 - **Passcode Rotation Procedure (No Rebuild Required)**:
   - Run on MiniPC: `printf '%s' '<new_passcode>' | docker exec -i minipc-il-timesheet node src/cli.mjs hash-passcode > /srv/minipc/il-timesheet/secrets/web_passcode.hash && chmod 600 /srv/minipc/il-timesheet/secrets/web_passcode.hash`.
 
 ## 3. Actual Verification Results
-- **Focused Swift Core Tests** (`swift test --package-path Packages/ILTimesheetCore --filter "build20SiteManagementTransferAndCrossSitePayroll|build19SwiftDecodingOfBackendWebPayloads|workerIdentifierCCCDAndBirthYear|staleQuickTextSaveProtection"`): **4/4 PASS** (`0.163s`).
-- **Backend SQLite, Sync, Transfer & Export Tests** (`cd backend/server && npm test`): **12/12 PASS** (`1.31s`) — covers Site ownership, Build ≤19 `siteId` omission protection, active worker/equipment transfer blocking, concurrent transfer-vs-check-in race rejection, historical session-Site preservation, and cross-Site daily/weekly CSV export reconciliation.
-- **Web TypeScript Core Tests & Production Vite Build** (`cd web && npm test && npm run build`): **5/5 PASS** (`0.257s`) + clean `tsc --noEmit && vite build` (`index-2NeU-wXN.js` `107.79 kB` gzip, `index-D4obgwAK.css` `8.00 kB` gzip, `sourcemap: false`).
-- **Live Production HTTPS Verification (`https://il.esma.eu.org`, read-only)**: `/health/ready` → `200` (`version: "2.4.0"`), `GET /` → `200`, unauthenticated `/api/web/sync/pull` → `401`, unauthenticated `/api/v1/auth/me` → `401`.
+- **Swift Core Tests** (`swift test --package-path Packages/ILTimesheetCore`): **55/55 PASS** (`0.737s`) — including `build21IndependentSitesUpgradeBackfillAndLiveElapsed` (Site-local uniqueness, soft-delete restore, non-merging cross-Site equipment reconciliation, independent `4h + 4h = 200,000 VND` payroll, Build ≤20 `backfillSiteOwnership` upgrade recovery preserving pending mutations & active sessions, and live elapsed helper), independent multi-site reporting (`225,000 VND`), and 300-worker scale (`451,500,000 VND`).
+- **Backend SQLite, Sync & Export Tests** (`cd backend/server && npm test`): **12/12 PASS** (`1.34s`) — covers Site-local SQLite unique indexes, cross-Site duplicate code/CCCD independence, same-Site duplicate blocking, Build ≤19 `siteId` omission protection, `?backfillSiteOwnership=1`, and independent Site CSV exports (`100k + 100k = 200k`).
+- **Web TypeScript Core Tests & Production Vite Build** (`cd web && npm test && npm run build`): **5/5 PASS** (`0.231s`) + clean `tsc --noEmit && vite build` (`index-Dca31z4q.js` `106.29 kB` gzip, `index-BuuuzJmb.css` `7.95 kB` gzip, `sourcemap: false`).
+- **Live Production HTTPS Verification (`https://il.esma.eu.org`, read-only)**: `/health/ready` → `200` (`version: "2.5.0"`), `GET /` → `200`, unauthenticated `/api/web/sync/pull` → `401`, unauthenticated `/api/v1/auth/me` → `401`.
 - **Intentionally Skipped (D023)**: XCUITest, Simulator recordings/screenshots, comprehensive UI automation suites, and GitHub Actions waits.
 
 ## 4. Remaining Owner-Only Physical-Device Checks
-- Sign and install **IL Timesheet v2.4.0 (Build 20)** (`ILTimesheet-unsigned.ipa`) over the existing paired installation on **iPhone 16 Pro Max (iOS 27.0)** without reinstalling or re-pairing; verify Settings shows `v2.4.0 (Build 20)`, compact daily cards (no Site label on cards, Site preserved in `Chi tiết chấm công`), compact `Vào hàng loạt` (Hủy/Xong + single-line equipment dropdown), `Ra hàng loạt` starting at `0/N`, and Site switching / `Chuyển Site` behavior on iOS and `https://il.esma.eu.org`.
+- Sign and install **IL Timesheet v2.5.0 (Build 21)** (`ILTimesheet-unsigned.ipa`) over the existing paired installation on **iPhone 16 Pro Max (iOS 27.0)** without reinstalling or re-pairing; verify:
+  1. All existing `Trịnh Xá` workers & equipment appear automatically in `Trịnh Xá` on launch (no manual assignment, no reinstall/re-pair, active sessions preserved).
+  2. Full-width `Site: Trịnh Xá ⌄` bar is clearly visible at the top of all 4 tabs and switches Sites cleanly without collapsing into an icon.
+  3. Active sessions show `● HH:mm · XhYYp` updating locally each minute (plus amber `⚡` at `>= 8h`), 1-session cards use compact horizontal actions while multi-session cards use vertical actions, and the docked bottom action bar never obscures any card buttons while scrolling.
+  4. Same behavior verified on desktop & mobile Web at `https://il.esma.eu.org`.

@@ -971,6 +971,10 @@ public struct SyncMetadata: Codable, Sendable, Equatable {
     /// Build 10 (Sec 15C): Tracks whether an existing Build 8/9 client has performed its one-time
     /// shift-schedule backfill pull so previously skipped `shift_schedules` are recovered without resetting `lastSyncSeq`.
     public var didBackfillShiftSchedules: Bool
+    /// Build 21 (v2.5.0): Tracks whether a client upgraded from Build <=20 (whose sync cursor may have
+    /// already passed server Site-ownership migration entries before decoding `siteId`) has backfilled
+    /// authoritative `siteId` values from the server without resetting `lastSyncSeq` or losing local edits.
+    public var didBackfillSiteOwnership: Bool
 
     public init(
         serverBaseURL: String? = nil,
@@ -978,7 +982,8 @@ public struct SyncMetadata: Codable, Sendable, Equatable {
         lastSyncSeq: Int64 = 0,
         lastSyncedAt: Date? = nil,
         lastError: String? = nil,
-        didBackfillShiftSchedules: Bool = false
+        didBackfillShiftSchedules: Bool = false,
+        didBackfillSiteOwnership: Bool = false
     ) {
         self.serverBaseURL = serverBaseURL
         self.deviceId = deviceId
@@ -986,10 +991,11 @@ public struct SyncMetadata: Codable, Sendable, Equatable {
         self.lastSyncedAt = lastSyncedAt
         self.lastError = lastError
         self.didBackfillShiftSchedules = didBackfillShiftSchedules
+        self.didBackfillSiteOwnership = didBackfillSiteOwnership
     }
 
     private enum CodingKeys: String, CodingKey {
-        case serverBaseURL, deviceId, lastSyncSeq, lastSyncedAt, lastError, didBackfillShiftSchedules
+        case serverBaseURL, deviceId, lastSyncSeq, lastSyncedAt, lastError, didBackfillShiftSchedules, didBackfillSiteOwnership
     }
 
     public init(from decoder: Decoder) throws {
@@ -1000,6 +1006,7 @@ public struct SyncMetadata: Codable, Sendable, Equatable {
         self.lastSyncedAt = try c.decodeIfPresent(Date.self, forKey: .lastSyncedAt)
         self.lastError = try c.decodeIfPresent(String.self, forKey: .lastError)
         self.didBackfillShiftSchedules = try c.decodeIfPresent(Bool.self, forKey: .didBackfillShiftSchedules) ?? false
+        self.didBackfillSiteOwnership = try c.decodeIfPresent(Bool.self, forKey: .didBackfillSiteOwnership) ?? false
     }
 }
 

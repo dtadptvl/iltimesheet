@@ -85,43 +85,10 @@ export function dailySummaryForWorker(
   return { workerId, workDate, sessions, totalCompletedMinutes, hourlyRateVND: rate, dailyWageVND: wage, status };
 }
 
-export function allocateDailyWageBySite(
-  daySessions: AttendanceSession[],
-  fullDayWageVND: number,
-  legacyDefaultSiteId: string | null = null
-): Map<string, number> {
-  const minsBySite = new Map<string, number>();
-  let totalMinutes = 0;
-  for (const s of daySessions) {
-    const dur = sessionCompletedMinutes(s);
-    if (dur <= 0) continue;
-    const key = s.siteId || legacyDefaultSiteId || '__none__';
-    minsBySite.set(key, (minsBySite.get(key) || 0) + dur);
-    totalMinutes += dur;
-  }
-  const result = new Map<string, number>();
-  if (totalMinutes <= 0 || fullDayWageVND <= 0) return result;
-
-  const keys = [...minsBySite.keys()].sort();
-  const remainders: Array<{ key: string; rem: bigint }> = [];
-  let allocated = 0;
-  for (const key of keys) {
-    const numer = BigInt(fullDayWageVND) * BigInt(minsBySite.get(key) || 0);
-    const denom = BigInt(totalMinutes);
-    const share = Number(numer / denom);
-    const rem = numer % denom;
-    result.set(key, share);
-    allocated += share;
-    remainders.push({ key, rem });
-  }
-  let leftover = fullDayWageVND - allocated;
-  remainders.sort((a, b) => (a.rem !== b.rem ? (b.rem > a.rem ? 1 : -1) : a.key.localeCompare(b.key)));
-  for (let i = 0; i < remainders.length && leftover > 0; i++, leftover--) {
-    result.set(remainders[i].key, (result.get(remainders[i].key) || 0) + 1);
-  }
-  return result;
-}
-
+/**
+ * Independent Site daily summary (D031): calculates the 8-hour threshold and 5,000 VND upward rounding
+ * strictly from sessions belonging to `siteId` without combining hours across Sites.
+ */
 export function dailySiteSummaryForWorker(
   workerId: string,
   workDate: string,
@@ -130,37 +97,35 @@ export function dailySiteSummaryForWorker(
   allSessions: AttendanceSession[],
   rules: PayrollRule[]
 ): DailyAttendanceSummary {
-  const fullDay = dailySummaryForWorker(workerId, workDate, allSessions, rules);
-  const siteSessions = fullDay.sessions.filter((s) =>
-    s.siteId ? s.siteId === siteId : Boolean(legacyDefaultSiteId) && siteId === legacyDefaultSiteId
+  const siteSessions = allSessions.filter(
+    (s) =>
+      !s.deletedAt &&
+      s.workerId === workerId &&
+      s.workDate === workDate &&
+      (s.siteId ? s.siteId === siteId : Boolean(legacyDefaultSiteId) && siteId === legacyDefaultSiteId)
   );
-  if (siteSessions.length === 0) {
-    return {
-      workerId,
-      workDate,
-      sessions: [],
-      totalCompletedMinutes: 0,
-      hourlyRateVND: fullDay.hourlyRateVND,
-      dailyWageVND: 0,
-      status: 'empty'
-    };
-  }
-  const allocation = allocateDailyWageBySite(fullDay.sessions, fullDay.dailyWageVND, legacyDefaultSiteId);
-  const siteMinutes = siteSessions.reduce((acc, s) => acc + sessionCompletedMinutes(s), 0);
-  const siteWage = allocation.get(siteId) || 0;
-  let status: DailyAttendanceSummary['status'] = 'completed';
-  if (siteSessions.some((s) => s.state === 'active')) status = 'active';
-  else if (siteSessions.some((s) => s.state === 'incomplete')) status = 'incomplete';
+  return dailySummaryForWorker(workerId, workDate, siteSessions, rules);
+}
 
-  return {
-    workerId,
-    workDate,
-    sessions: siteSessions,
-    totalCompletedMinutes: siteMinutes,
-    hourlyRateVND: fullDay.hourlyRateVND,
-    dailyWageVND: siteWage,
-    status
-  };
+export function computeIndependentDayWage(
+  daySessions: AttendanceSession[],
+  workDate: string,
+  rules: PayrollRule[],
+  legacyDefaultSiteId: string | null = null
+): number {
+  const minsBySite = new Map<string, number>();
+  for (const s of daySessions) {
+    const dur = sessionCompletedMinutes(s);
+    if (dur <= 0) continue;
+    const key = s.siteId || legacyDefaultSiteId || '__none__';
+    minsBySite.set(key, (minsBySite.get(key) || 0) + dur);
+  }
+  const rule = ruleForDate(workDate, rules);
+  let total = 0;
+  for (const mins of minsBySite.values()) {
+    total += dailyWageVND(mins, rule);
+  }
+  return total;
 }
 
 export interface WeeklyWorkerPayroll {
@@ -196,19 +161,17 @@ export function weeklyPayrollForWorker(
   const days = weekDaysISO(monday);
   const sunday = addDaysISO(monday, 6);
 
-  const fullDaySummaries = days.map((d) => dailySummaryForWorker(worker.id, d, allSessions, rules));
   const dailySummaries = siteId
     ? days.map((d) => dailySiteSummaryForWorker(worker.id, d, siteId, legacyDefaultSiteId, allSessions, rules))
-    : fullDaySummaries;
+    : days.map((d) => {
+        const base = dailySummaryForWorker(worker.id, d, allSessions, rules);
+        const independentWage = computeIndependentDayWage(base.sessions, d, rules, legacyDefaultSiteId);
+        return { ...base, dailyWageVND: independentWage };
+      });
 
-  const attendanceDayCount = fullDaySummaries.filter((d) => d.sessions.length > 0).length;
-  const totalMinutes = fullDaySummaries.reduce((acc, d) => acc + d.totalCompletedMinutes, 0);
-  const totalWageVND = fullDaySummaries.reduce((acc, d) => acc + d.dailyWageVND, 0);
-
-  const scopedAttendanceDayCount = dailySummaries.filter((d) => d.sessions.length > 0).length;
-  const scopedMinutes = dailySummaries.reduce((acc, d) => acc + d.totalCompletedMinutes, 0);
-  const scopedWageVND = dailySummaries.reduce((acc, d) => acc + d.dailyWageVND, 0);
-  const isMultiSiteWeek = Boolean(siteId) && (scopedWageVND !== totalWageVND || scopedMinutes !== totalMinutes);
+  const attendanceDayCount = dailySummaries.filter((d) => d.sessions.length > 0).length;
+  const totalMinutes = dailySummaries.reduce((acc, d) => acc + d.totalCompletedMinutes, 0);
+  const totalWageVND = dailySummaries.reduce((acc, d) => acc + d.dailyWageVND, 0);
 
   const hasIncompleteOrActive = dailySummaries.some((d) => d.status === 'active' || d.status === 'incomplete');
 
@@ -241,10 +204,10 @@ export function weeklyPayrollForWorker(
     attendanceDayCount,
     totalMinutes,
     totalWageVND,
-    scopedAttendanceDayCount,
-    scopedMinutes,
-    scopedWageVND,
-    isMultiSiteWeek,
+    scopedAttendanceDayCount: attendanceDayCount,
+    scopedMinutes: totalMinutes,
+    scopedWageVND: totalWageVND,
+    isMultiSiteWeek: false,
     payments,
     totalPaidVND,
     outstandingVND,

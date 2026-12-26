@@ -89,23 +89,47 @@ export function buildCreateWorkerOps(
   const cccd = parsed.value.kind === 'cccd' ? parsed.value.cccd : null;
   const targetSiteId = input.siteId ?? null;
 
+  const nowIso = new Date().toISOString();
+
   if (cccd) {
-    const existing = dataset.workers.find((w) => w.cccd === cccd);
-    if (existing) {
-      if (!existing.deletedAt && existing.siteId && targetSiteId && existing.siteId !== targetSiteId) {
-        const otherSiteName = dataset.sites.find((s) => s.id === existing.siteId)?.name || 'Site khác';
-        throw new DomainValidationError(
-          `Nhân công ${existing.fullName} (cùng CCCD) hiện đang thuộc Site ${otherSiteName}. Hãy dùng Chuyển Site thay vì tạo trùng.`,
-          'worker_in_other_site',
-          { workerId: existing.id, workerName: existing.fullName, siteName: otherSiteName }
-        );
-      }
-      const suffix = existing.deletedAt ? ' (trong danh sách đã xóa)' : '';
-      throw new DomainValidationError(`Số CCCD ${maskCCCD(cccd)} đã thuộc về nhân công ${existing.fullName}${suffix}.`);
+    // Site-local CCCD uniqueness: independent across Sites, unique within the same Site,
+    // and restores a soft-deleted identity within the same Site rather than duplicating.
+    const activeExisting = dataset.workers.find(
+      (w) => !w.deletedAt && (w.siteId ?? null) === targetSiteId && w.cccd === cccd
+    );
+    if (activeExisting) {
+      throw new DomainValidationError(`Số CCCD ${maskCCCD(cccd)} đã thuộc về nhân công ${activeExisting.fullName} trong Site này.`);
+    }
+    const deletedExisting = dataset.workers.find(
+      (w) => Boolean(w.deletedAt) && (w.siteId ?? null) === targetSiteId && w.cccd === cccd
+    );
+    if (deletedExisting) {
+      const restored: Worker = {
+        ...deletedExisting,
+        fullName,
+        birthYear: birthYear ?? deletedExisting.birthYear ?? null,
+        notes: (input.notes || '').trim() || deletedExisting.notes || '',
+        deletedAt: null,
+        isActive: true,
+        lastUsedAt: nowIso,
+        updatedAt: nowIso,
+        revision: deletedExisting.revision + 1
+      };
+      return {
+        worker: restored,
+        ops: [
+          {
+            operationId: newUUID(),
+            entity: 'worker',
+            entityId: restored.id,
+            baseRevision: deletedExisting.revision,
+            payload: { worker: restored }
+          }
+        ]
+      };
     }
   }
 
-  const nowIso = new Date().toISOString();
   const worker: Worker = {
     id: newUUID(),
     fullName,
@@ -127,20 +151,22 @@ export function buildCreateWorkerOps(
   };
 }
 
-export function buildTransferWorkerSiteOps(
+export function buildAssignUnassignedWorkerSiteOps(
   dataset: AppDataset,
   worker: Worker,
   toSiteId: string
 ): SyncPushOperation[] {
-  if (worker.deletedAt) throw new DomainValidationError('Không thể chuyển Site cho nhân công đã xóa.');
+  if (worker.deletedAt) throw new DomainValidationError('Không thể gán Site cho nhân công đã xóa.');
   const destSite = dataset.sites.find((s) => s.id === toSiteId && !s.deletedAt && s.isActive);
   if (!destSite) throw new DomainValidationError('Site đích không tồn tại.');
   if ((worker.siteId ?? null) === toSiteId) return [];
+  if (worker.siteId) throw new DomainValidationError('Nhân công đã thuộc một Site khác.');
 
-  if (activeSessionForWorker(dataset, worker.id)) {
-    throw new DomainValidationError(
-      `Không thể chuyển Site khi ${worker.fullName} đang có phiên làm việc chưa kết thúc. Hãy kết thúc phiên trước.`
-    );
+  if (worker.cccd) {
+    const dup = dataset.workers.find((w) => w.id !== worker.id && (w.siteId ?? null) === toSiteId && w.cccd === worker.cccd);
+    if (dup) {
+      throw new DomainValidationError(`Số CCCD ${maskCCCD(worker.cccd)} đã thuộc về nhân công ${dup.fullName} trong Site ${destSite.name}.`);
+    }
   }
 
   const nowIso = new Date().toISOString();
@@ -161,28 +187,23 @@ export function buildTransferWorkerSiteOps(
   ];
 }
 
-export function buildTransferEquipmentSiteOps(
+export function buildAssignUnassignedEquipmentSiteOps(
   dataset: AppDataset,
   equipment: Equipment,
   toSiteId: string
 ): SyncPushOperation[] {
-  if (equipment.deletedAt) throw new DomainValidationError('Không thể chuyển Site cho mã máy đã xóa.');
+  if (equipment.deletedAt) throw new DomainValidationError('Không thể gán Site cho mã máy đã xóa.');
   const destSite = dataset.sites.find((s) => s.id === toSiteId && !s.deletedAt && s.isActive);
   if (!destSite) throw new DomainValidationError('Site đích không tồn tại.');
   if ((equipment.siteId ?? null) === toSiteId) return [];
+  if (equipment.siteId) throw new DomainValidationError('Mã máy đã thuộc một Site khác.');
 
-  const holderSess = activeSessionForEquipment(dataset, equipment.id);
-  if (holderSess) {
-    const holderName = dataset.workers.find((w) => w.id === holderSess.workerId)?.fullName || 'nhân công khác';
-    throw new DomainValidationError(
-      `Không thể chuyển Site khi mã máy ${equipment.code} đang được ${holderName} sử dụng. Hãy trả máy trước.`
-    );
-  }
-  const activeAssign = dataset.equipmentAssignments.find(
-    (a) => !a.deletedAt && !a.returnedAt && a.equipmentId === equipment.id
+  const canonical = normalizeEquipmentCode(equipment.code);
+  const dup = dataset.equipment.find(
+    (e) => e.id !== equipment.id && (e.siteId ?? null) === toSiteId && normalizeEquipmentCode(e.code) === canonical
   );
-  if (activeAssign) {
-    throw new DomainValidationError(`Không thể chuyển Site khi mã máy ${equipment.code} chưa được trả về kho.`);
+  if (dup) {
+    throw new DomainValidationError(`Mã máy ${canonical} đã tồn tại trong Site ${destSite.name}.`);
   }
 
   const nowIso = new Date().toISOString();
@@ -226,9 +247,12 @@ export function buildUpdateWorkerOps(
   }
 
   if (cccd) {
-    const dup = dataset.workers.find((w) => w.id !== existing.id && w.cccd === cccd);
+    const existingSiteId = existing.siteId ?? null;
+    const dup = dataset.workers.find(
+      (w) => w.id !== existing.id && (w.siteId ?? null) === existingSiteId && w.cccd === cccd
+    );
     if (dup) {
-      const suffix = dup.deletedAt ? ' (trong danh sách đã xóa)' : '';
+      const suffix = dup.deletedAt ? ' (trong danh sách đã xóa của Site này)' : ' trong Site này';
       throw new DomainValidationError(`Số CCCD ${maskCCCD(cccd)} đã thuộc về nhân công ${dup.fullName}${suffix}.`);
     }
   }
@@ -330,43 +354,24 @@ export function buildFindOrCreateEquipmentOps(
   if (!canonical) throw new DomainValidationError('Mã máy không được để trống.');
   const targetSiteId = siteId ?? null;
 
-  const activeExisting = dataset.equipment.find((e) => !e.deletedAt && normalizeEquipmentCode(e.code) === canonical);
+  // Site-local equipment uniqueness: reuse active or restore deleted record ONLY within the same Site.
+  const activeExisting = dataset.equipment.find(
+    (e) => !e.deletedAt && (e.siteId ?? null) === targetSiteId && normalizeEquipmentCode(e.code) === canonical
+  );
   if (activeExisting) {
-    if (activeExisting.siteId && targetSiteId && activeExisting.siteId !== targetSiteId) {
-      const otherSiteName = dataset.sites.find((s) => s.id === activeExisting.siteId)?.name || 'Site khác';
-      throw new DomainValidationError(
-        `Mã máy ${activeExisting.code} hiện đang thuộc Site ${otherSiteName}. Hãy dùng Chuyển Site thay vì tạo trùng.`,
-        'equipment_in_other_site',
-        { equipmentId: activeExisting.id, equipmentCode: activeExisting.code, siteName: otherSiteName }
-      );
-    }
-    if (!activeExisting.siteId && targetSiteId) {
-      const nowIso = new Date().toISOString();
-      const updated: Equipment = {
-        ...activeExisting,
-        code: canonical,
-        normalizedCode: canonical,
-        siteId: targetSiteId,
-        updatedAt: nowIso,
-        revision: activeExisting.revision + 1
-      };
-      return {
-        equipment: updated,
-        ops: [{ operationId: newUUID(), entity: 'equipment', entityId: updated.id, baseRevision: activeExisting.revision, payload: { equipment: updated } }],
-        reused: true
-      };
-    }
     return { equipment: activeExisting, ops: [], reused: true };
   }
 
-  const deletedExisting = dataset.equipment.find((e) => !!e.deletedAt && normalizeEquipmentCode(e.code) === canonical);
+  const deletedExisting = dataset.equipment.find(
+    (e) => Boolean(e.deletedAt) && (e.siteId ?? null) === targetSiteId && normalizeEquipmentCode(e.code) === canonical
+  );
   const nowIso = new Date().toISOString();
   if (deletedExisting) {
     const restored: Equipment = {
       ...deletedExisting,
       code: canonical,
       normalizedCode: canonical,
-      siteId: targetSiteId ?? deletedExisting.siteId ?? null,
+      siteId: targetSiteId,
       deletedAt: null,
       isActive: true,
       lastUsedAt: nowIso,
@@ -415,9 +420,12 @@ export function buildSoftDeleteEquipmentOps(dataset: AppDataset, eq: Equipment):
 
 export function buildRestoreEquipmentOps(dataset: AppDataset, eq: Equipment): SyncPushOperation[] {
   const canonical = normalizeEquipmentCode(eq.code);
-  const conflict = dataset.equipment.find((e) => e.id !== eq.id && !e.deletedAt && normalizeEquipmentCode(e.code) === canonical);
+  const eqSite = eq.siteId ?? null;
+  const conflict = dataset.equipment.find(
+    (e) => e.id !== eq.id && !e.deletedAt && (e.siteId ?? null) === eqSite && normalizeEquipmentCode(e.code) === canonical
+  );
   if (conflict) {
-    throw new DomainValidationError(`Mã máy ${canonical} đã tồn tại trong danh sách đang hoạt động.`);
+    throw new DomainValidationError(`Mã máy ${canonical} đã tồn tại trong danh sách đang hoạt động của Site này.`);
   }
   const nowIso = new Date().toISOString();
   const updated: Equipment = {

@@ -190,7 +190,7 @@ export function buildApp({
   app.get('/health/live', async () => ({
     ok: true,
     service: 'il-timesheet',
-    version: '2.4.0'
+    version: '2.5.0'
   }));
 
   app.get('/health/ready', async (_request, reply) => {
@@ -203,7 +203,7 @@ export function buildApp({
         ok: true,
         db: 'ok',
         service: 'il-timesheet',
-        version: '2.4.0',
+        version: '2.5.0',
         schemaVersion: SCHEMA_VERSION
       };
     } catch {
@@ -303,8 +303,11 @@ export function buildApp({
     const backfillShiftSchedules =
       String(request.query?.backfillShiftSchedules || '').toLowerCase() === '1' ||
       String(request.query?.backfillShiftSchedules || '').toLowerCase() === 'true';
+    const backfillSiteOwnership =
+      String(request.query?.backfillSiteOwnership || '').toLowerCase() === '1' ||
+      String(request.query?.backfillSiteOwnership || '').toLowerCase() === 'true';
 
-    return pullSince(db, since, { includeShiftSchedules, backfillShiftSchedules });
+    return pullSince(db, since, { includeShiftSchedules, backfillShiftSchedules, backfillSiteOwnership });
   });
 
   // ============================================================

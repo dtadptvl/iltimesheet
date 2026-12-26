@@ -156,12 +156,14 @@ export function potentialDuplicateWorkers(
   birthYear: number | null,
   cccd: string | null,
   workers: Worker[],
-  excludingId?: string
+  excludingId?: string,
+  siteId?: string | null
 ): Worker[] {
   const folded = foldVietnamese(fullName);
   if (!folded) return [];
   return workers.filter((w) => {
     if (w.deletedAt || w.id === excludingId) return false;
+    if (siteId && w.siteId !== siteId) return false;
     if (foldVietnamese(w.fullName) !== folded) return false;
     if (cccd && w.cccd && cccd !== w.cccd) return false;
     if (birthYear != null && w.birthYear != null) return birthYear === w.birthYear;

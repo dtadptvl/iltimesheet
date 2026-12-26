@@ -336,11 +336,28 @@ public struct SyncFullSnapshotPayload: Codable, Sendable, Equatable {
     }
 }
 
+public struct SyncSiteOwnershipBackfillPayload: Codable, Sendable, Equatable {
+    public let sites: [WorkSite]
+    public let workers: [Worker]
+    public let equipment: [Equipment]
+
+    public init(
+        sites: [WorkSite] = [],
+        workers: [Worker] = [],
+        equipment: [Equipment] = []
+    ) {
+        self.sites = sites
+        self.workers = workers
+        self.equipment = equipment
+    }
+}
+
 public struct SyncPullResponse: Codable, Sendable, Equatable {
     public let fullSnapshot: Bool
     public let snapshot: SyncFullSnapshotPayload?
     public let changes: [SyncChangeEntry]
     public let shiftSchedules: [ShiftScheduleConfig]?
+    public let siteOwnershipBackfill: SyncSiteOwnershipBackfillPayload?
     public let latestSeq: Int64
     public let serverTime: Date
 
@@ -349,6 +366,7 @@ public struct SyncPullResponse: Codable, Sendable, Equatable {
         snapshot: SyncFullSnapshotPayload?,
         changes: [SyncChangeEntry],
         shiftSchedules: [ShiftScheduleConfig]? = nil,
+        siteOwnershipBackfill: SyncSiteOwnershipBackfillPayload? = nil,
         latestSeq: Int64,
         serverTime: Date
     ) {
@@ -356,6 +374,7 @@ public struct SyncPullResponse: Codable, Sendable, Equatable {
         self.snapshot = snapshot
         self.changes = changes
         self.shiftSchedules = shiftSchedules
+        self.siteOwnershipBackfill = siteOwnershipBackfill
         self.latestSeq = latestSeq
         self.serverTime = serverTime
     }
@@ -367,19 +386,22 @@ public struct PreparedSyncBatch: Sendable {
     public let operations: [SyncPushOperation]
     public let skippedConflictCount: Int
     public let backfillShiftSchedules: Bool
+    public let backfillSiteOwnership: Bool
 
     public init(
         deviceId: String,
         sinceSeq: Int64,
         operations: [SyncPushOperation],
         skippedConflictCount: Int,
-        backfillShiftSchedules: Bool = false
+        backfillShiftSchedules: Bool = false,
+        backfillSiteOwnership: Bool = false
     ) {
         self.deviceId = deviceId
         self.sinceSeq = sinceSeq
         self.operations = operations
         self.skippedConflictCount = skippedConflictCount
         self.backfillShiftSchedules = backfillShiftSchedules
+        self.backfillSiteOwnership = backfillSiteOwnership
     }
 }
 
@@ -470,11 +492,18 @@ public final class SelfHostedAPIClient: Sendable {
         return try SelfHostedJSONCodec.makeDecoder().decode(SyncPushResponse.self, from: resp.body)
     }
 
-    public func pull(since seq: Int64, backfillShiftSchedules: Bool = false) async throws -> SyncPullResponse {
+    public func pull(
+        since seq: Int64,
+        backfillShiftSchedules: Bool = false,
+        backfillSiteOwnership: Bool = false
+    ) async throws -> SyncPullResponse {
         let clamped = max(0, seq)
         var path = "/api/v1/sync/pull?since=\(clamped)&capabilities=shift_schedules"
         if clamped > 0 && backfillShiftSchedules {
             path += "&backfillShiftSchedules=1"
+        }
+        if clamped > 0 && backfillSiteOwnership {
+            path += "&backfillSiteOwnership=1"
         }
         let req = try await makeAuthorizedRequest(path: path, method: "GET")
         let resp = try await sendAndValidate(req)
@@ -635,12 +664,15 @@ public final class SelfHostedSyncEngine: Sendable {
             ))
         }
 
+        let hasUnassignedActiveRecords = db.workers.contains { !$0.isDeleted && $0.siteId == nil }
+            || db.equipment.contains { !$0.isDeleted && $0.siteId == nil }
         return PreparedSyncBatch(
             deviceId: deviceId,
             sinceSeq: db.syncMetadata.lastSyncSeq,
             operations: ops,
             skippedConflictCount: skipped,
-            backfillShiftSchedules: db.syncMetadata.lastSyncSeq > 0 && !db.syncMetadata.didBackfillShiftSchedules
+            backfillShiftSchedules: db.syncMetadata.lastSyncSeq > 0 && !db.syncMetadata.didBackfillShiftSchedules,
+            backfillSiteOwnership: db.syncMetadata.lastSyncSeq > 0 && (!db.syncMetadata.didBackfillSiteOwnership || hasUnassignedActiveRecords)
         )
     }
 
@@ -652,7 +684,11 @@ public final class SelfHostedSyncEngine: Sendable {
         if !batch.operations.isEmpty {
             pushResp = try await api.push(SyncPushRequest(deviceId: batch.deviceId, operations: batch.operations))
         }
-        let pullResp = try await api.pull(since: batch.sinceSeq, backfillShiftSchedules: batch.backfillShiftSchedules)
+        let pullResp = try await api.pull(
+            since: batch.sinceSeq,
+            backfillShiftSchedules: batch.backfillShiftSchedules,
+            backfillSiteOwnership: batch.backfillSiteOwnership
+        )
         return (pushResp, pullResp)
     }
 
@@ -750,7 +786,9 @@ public final class SelfHostedSyncEngine: Sendable {
                         let localEq = liveDB.equipment.first(where: { $0.id == res.entityId }) ?? localPayload?.equipment
                         let serverCode = Equipment.normalize(canonicalServerEq.code)
                         let localCode = localEq.map { Equipment.normalize($0.code) } ?? serverCode
-                        if !serverCode.isEmpty && serverCode == localCode {
+                        // Strictly Site-local remap: NEVER coalesce equipment across different Sites!
+                        let sameSite = localEq?.siteId == canonicalServerEq.siteId
+                        if sameSite && !serverCode.isEmpty && serverCode == localCode {
                             let wantsActive = localEq.map { !$0.isDeleted } ?? true
                             remapEquipmentIdentity(
                                 from: res.entityId,
@@ -829,6 +867,7 @@ public final class SelfHostedSyncEngine: Sendable {
                 protectedKeys: pendingKeysNow.union(conflictedKeysNow)
             )
             liveDB.syncMetadata.didBackfillShiftSchedules = true
+            liveDB.syncMetadata.didBackfillSiteOwnership = true
         } else {
             let protectedKeys = pendingKeysNow.union(conflictedKeysNow)
             if let backfilledSchedules = pullResponse.shiftSchedules {
@@ -837,6 +876,52 @@ public final class SelfHostedSyncEngine: Sendable {
                     pulledCount += 1
                 }
                 liveDB.syncMetadata.didBackfillShiftSchedules = true
+            }
+            if let siteBackfill = pullResponse.siteOwnershipBackfill {
+                for site in siteBackfill.sites where !protectedKeys.contains(entityKey(.workSite, site.id)) {
+                    upsert(site, into: &liveDB.sites)
+                    pulledCount += 1
+                }
+                for serverWorker in siteBackfill.workers {
+                    let key = entityKey(.worker, serverWorker.id)
+                    if protectedKeys.contains(key) {
+                        // Preserve offline local edits while restoring authoritative server Site ownership if local was nil
+                        if let idx = liveDB.workers.firstIndex(where: { $0.id == serverWorker.id }),
+                           liveDB.workers[idx].siteId == nil,
+                           let authoritativeSite = serverWorker.siteId {
+                            liveDB.workers[idx].siteId = authoritativeSite
+                            pulledCount += 1
+                        }
+                    } else if let idx = liveDB.workers.firstIndex(where: { $0.id == serverWorker.id }) {
+                        if liveDB.workers[idx].siteId == nil || serverWorker.revision >= liveDB.workers[idx].revision {
+                            liveDB.workers[idx] = serverWorker
+                            pulledCount += 1
+                        }
+                    } else {
+                        liveDB.workers.append(serverWorker)
+                        pulledCount += 1
+                    }
+                }
+                for serverEq in siteBackfill.equipment {
+                    let key = entityKey(.equipment, serverEq.id)
+                    if protectedKeys.contains(key) {
+                        if let idx = liveDB.equipment.firstIndex(where: { $0.id == serverEq.id }),
+                           liveDB.equipment[idx].siteId == nil,
+                           let authoritativeSite = serverEq.siteId {
+                            liveDB.equipment[idx].siteId = authoritativeSite
+                            pulledCount += 1
+                        }
+                    } else if let idx = liveDB.equipment.firstIndex(where: { $0.id == serverEq.id }) {
+                        if liveDB.equipment[idx].siteId == nil || serverEq.revision >= liveDB.equipment[idx].revision {
+                            liveDB.equipment[idx] = serverEq
+                            pulledCount += 1
+                        }
+                    } else {
+                        liveDB.equipment.append(serverEq)
+                        pulledCount += 1
+                    }
+                }
+                liveDB.syncMetadata.didBackfillSiteOwnership = true
             }
             for change in pullResponse.changes {
                 let key = entityKey(change.entity, change.entityId)
@@ -1061,7 +1146,13 @@ public final class SelfHostedSyncEngine: Sendable {
             }
         }
 
-        let grouped = Dictionary(grouping: db.equipment, by: { Equipment.normalize($0.code) })
+        struct SiteCodeKey: Hashable {
+            let siteId: UUID?
+            let code: String
+        }
+        let grouped = Dictionary(grouping: db.equipment, by: {
+            SiteCodeKey(siteId: $0.siteId, code: Equipment.normalize($0.code))
+        })
         let unpushedEquipmentIds = Set(
             db.pendingMutations
                 .filter { $0.entity == .equipment && $0.baseRevision == 0 }
@@ -1069,7 +1160,7 @@ public final class SelfHostedSyncEngine: Sendable {
         )
         var mergedCount = 0
 
-        for (canonical, group) in grouped where !canonical.isEmpty && group.count > 1 {
+        for (groupKey, group) in grouped where !groupKey.code.isEmpty && group.count > 1 {
             // Pick authoritative keeper:
             // 1. Server-acknowledged (not an unpushed baseRevision==0 local creation)
             // 2. Non-deleted over soft-deleted

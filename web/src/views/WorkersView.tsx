@@ -1,6 +1,5 @@
 import React, { useMemo, useState } from 'react';
 import {
-  ArrowLeftRight,
   Camera,
   Eye,
   EyeOff,
@@ -12,7 +11,7 @@ import {
   Trash2,
   UserPlus
 } from 'lucide-react';
-import type { AppDataset, Equipment, SyncPushOperation, Worker } from '../core/types';
+import type { AppDataset, SyncPushOperation, Worker } from '../core/types';
 import {
   compareEquipment,
   compareSites,
@@ -27,7 +26,8 @@ import {
 } from '../core/vietnamese';
 import {
   activeSessionForEquipment,
-  activeSessionForWorker,
+  buildAssignUnassignedEquipmentSiteOps,
+  buildAssignUnassignedWorkerSiteOps,
   buildCreateSiteOps,
   buildCreateWorkerOps,
   buildFindOrCreateEquipmentOps,
@@ -35,10 +35,7 @@ import {
   buildRestoreWorkerOps,
   buildSoftDeleteEquipmentOps,
   buildSoftDeleteWorkerOps,
-  buildTransferEquipmentSiteOps,
-  buildTransferWorkerSiteOps,
-  buildUpdateWorkerOps,
-  DomainValidationError
+  buildUpdateWorkerOps
 } from '../core/operations';
 import { Modal } from '../components/Modal';
 
@@ -61,16 +58,6 @@ export const WorkersView: React.FC<WorkersViewProps> = ({ dataset, selectedSiteI
   const [viewingWorker, setViewingWorker] = useState<Worker | null>(null);
   const [revealCCCD, setRevealCCCD] = useState(false);
 
-  // Site transfer modal state
-  const [transferTarget, setTransferTarget] = useState<
-    { kind: 'worker'; item: Worker } | { kind: 'equipment'; item: Equipment } | null
-  >(null);
-  const [transferDestSiteId, setTransferDestSiteId] = useState('');
-  const [transferError, setTransferError] = useState<string | null>(null);
-  const [crossSiteConflict, setCrossSiteConflict] = useState<
-    { kind: 'worker' | 'equipment'; id: string; label: string; fromSite: string } | null
-  >(null);
-
   // Worker editor fields
   const [formName, setFormName] = useState('');
   const [formIdent, setFormIdent] = useState('');
@@ -91,72 +78,9 @@ export const WorkersView: React.FC<WorkersViewProps> = ({ dataset, selectedSiteI
   );
   const currentSiteName = activeSites.find((s) => s.id === selectedSiteId)?.name || 'Site hiện tại';
 
-  const openTransferModal = (target: { kind: 'worker'; item: Worker } | { kind: 'equipment'; item: Equipment }) => {
-    const curSite = target.item.siteId || null;
-    const firstOther = activeSites.find((s) => s.id !== curSite);
-    setTransferTarget(target);
-    setTransferDestSiteId(firstOther?.id || '');
-    setTransferError(null);
-  };
-
-  const handleConfirmTransfer = async () => {
-    if (!transferTarget || !transferDestSiteId) return;
-    setTransferError(null);
-    try {
-      const destName = activeSites.find((s) => s.id === transferDestSiteId)?.name || 'Site mới';
-      const ops =
-        transferTarget.kind === 'worker'
-          ? buildTransferWorkerSiteOps(dataset, transferTarget.item, transferDestSiteId)
-          : buildTransferEquipmentSiteOps(dataset, transferTarget.item, transferDestSiteId);
-      setSaving(true);
-      const label = transferTarget.kind === 'worker' ? transferTarget.item.fullName : `mã máy ${transferTarget.item.code}`;
-      const ok = await onCommit(ops, `Đã chuyển ${label} sang ${destName}`);
-      if (ok) setTransferTarget(null);
-    } catch (e) {
-      setTransferError(e instanceof Error ? e.message : 'Không thể chuyển Site.');
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleConfirmCrossSiteConflict = async () => {
-    if (!crossSiteConflict || !selectedSiteId) return;
-    setInlineError(null);
-    setFormError(null);
-    try {
-      setSaving(true);
-      if (crossSiteConflict.kind === 'worker') {
-        const w = dataset.workers.find((x) => x.id === crossSiteConflict.id);
-        if (!w) return;
-        const ops = buildTransferWorkerSiteOps(dataset, w, selectedSiteId);
-        const ok = await onCommit(ops, `Đã chuyển ${w.fullName} sang ${currentSiteName}`);
-        if (ok) {
-          setCrossSiteConflict(null);
-          setEditingWorker(null);
-        }
-      } else {
-        const eq = dataset.equipment.find((x) => x.id === crossSiteConflict.id);
-        if (!eq) return;
-        const ops = buildTransferEquipmentSiteOps(dataset, eq, selectedSiteId);
-        const ok = await onCommit(ops, `Đã chuyển mã máy ${eq.code} sang ${currentSiteName}`);
-        if (ok) {
-          setCrossSiteConflict(null);
-          setNewEqCode('');
-        }
-      }
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : 'Không thể chuyển Site.';
-      if (editingWorker) setFormError(msg);
-      else setInlineError(msg);
-    } finally {
-      setSaving(false);
-    }
-  };
-
   const openWorkerModal = (w: Worker | 'new') => {
     setFormError(null);
     setDupConfirm(null);
-    setCrossSiteConflict(null);
     if (w === 'new') {
       setFormName('');
       setFormIdent('');
@@ -174,7 +98,6 @@ export const WorkersView: React.FC<WorkersViewProps> = ({ dataset, selectedSiteI
   const handleSaveWorker = async (forceDup = false) => {
     setFormError(null);
     setDupConfirm(null);
-    setCrossSiteConflict(null);
     try {
       if (editingWorker === 'new') {
         const { worker, ops } = buildCreateWorkerOps(dataset, {
@@ -184,7 +107,7 @@ export const WorkersView: React.FC<WorkersViewProps> = ({ dataset, selectedSiteI
           siteId: selectedSiteId
         });
         if (!forceDup) {
-          const dups = potentialDuplicateWorkers(worker.fullName, worker.birthYear, worker.cccd, dataset.workers);
+          const dups = potentialDuplicateWorkers(worker.fullName, worker.birthYear, worker.cccd, dataset.workers, worker.id, selectedSiteId);
           if (dups.length > 0) {
             setDupConfirm(dups);
             return;
@@ -206,7 +129,8 @@ export const WorkersView: React.FC<WorkersViewProps> = ({ dataset, selectedSiteI
             worker.birthYear,
             worker.cccd,
             dataset.workers,
-            editingWorker.id
+            editingWorker.id,
+            editingWorker.siteId ?? selectedSiteId
           );
           if (dups.length > 0) {
             setDupConfirm(dups);
@@ -218,16 +142,7 @@ export const WorkersView: React.FC<WorkersViewProps> = ({ dataset, selectedSiteI
         if (ok) setEditingWorker(null);
       }
     } catch (e) {
-      if (e instanceof DomainValidationError && e.code === 'worker_in_other_site' && e.meta) {
-        setCrossSiteConflict({
-          kind: 'worker',
-          id: String(e.meta.workerId),
-          label: String(e.meta.workerName),
-          fromSite: String(e.meta.siteName)
-        });
-      } else {
-        setFormError(e instanceof Error ? e.message : 'Không thể lưu nhân công.');
-      }
+      setFormError(e instanceof Error ? e.message : 'Không thể lưu nhân công.');
     } finally {
       setSaving(false);
     }
@@ -236,7 +151,11 @@ export const WorkersView: React.FC<WorkersViewProps> = ({ dataset, selectedSiteI
   const visibleWorkers = useMemo(
     () =>
       dataset.workers
-        .filter((w) => (showDeleted ? Boolean(w.deletedAt) : !w.deletedAt && (!selectedSiteId || w.siteId === selectedSiteId)))
+        .filter((w) =>
+          showDeleted
+            ? Boolean(w.deletedAt) && (!selectedSiteId || w.siteId === selectedSiteId)
+            : !w.deletedAt && (!selectedSiteId || w.siteId === selectedSiteId)
+        )
         .filter((w) => !search.trim() || matchesSearch(search, workerSearchableText(w)))
         .sort(compareWorkers),
     [dataset.workers, showDeleted, search, selectedSiteId]
@@ -256,7 +175,11 @@ export const WorkersView: React.FC<WorkersViewProps> = ({ dataset, selectedSiteI
   const visibleEquipment = useMemo(
     () =>
       dataset.equipment
-        .filter((e) => (showDeleted ? Boolean(e.deletedAt) : !e.deletedAt && (!selectedSiteId || e.siteId === selectedSiteId)))
+        .filter((e) =>
+          showDeleted
+            ? Boolean(e.deletedAt) && (!selectedSiteId || e.siteId === selectedSiteId)
+            : !e.deletedAt && (!selectedSiteId || e.siteId === selectedSiteId)
+        )
         .filter((e) => !search.trim() || matchesSearch(search, `${e.code} ${e.notes || ''}`))
         .sort(compareEquipment),
     [dataset.equipment, showDeleted, search, selectedSiteId]
@@ -379,7 +302,6 @@ export const WorkersView: React.FC<WorkersViewProps> = ({ dataset, selectedSiteI
               disabled={saving || !newEqCode.trim()}
               onClick={async () => {
                 setInlineError(null);
-                setCrossSiteConflict(null);
                 try {
                   const { equipment, ops, reused } = buildFindOrCreateEquipmentOps(dataset, newEqCode, selectedSiteId);
                   if (ops.length > 0) {
@@ -390,16 +312,7 @@ export const WorkersView: React.FC<WorkersViewProps> = ({ dataset, selectedSiteI
                   }
                   setNewEqCode('');
                 } catch (e) {
-                  if (e instanceof DomainValidationError && e.code === 'equipment_in_other_site' && e.meta) {
-                    setCrossSiteConflict({
-                      kind: 'equipment',
-                      id: String(e.meta.equipmentId),
-                      label: String(e.meta.equipmentCode),
-                      fromSite: String(e.meta.siteName)
-                    });
-                  } else {
-                    setInlineError(e instanceof Error ? e.message : 'Không thể thêm mã máy.');
-                  }
+                  setInlineError(e instanceof Error ? e.message : 'Không thể thêm mã máy.');
                 } finally {
                   setSaving(false);
                 }
@@ -451,31 +364,6 @@ export const WorkersView: React.FC<WorkersViewProps> = ({ dataset, selectedSiteI
       {inlineError && (
         <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300">
           {inlineError}
-        </div>
-      )}
-
-      {crossSiteConflict && !editingWorker && (
-        <div className="p-3 rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 text-xs text-blue-900 dark:text-blue-200 flex flex-wrap items-center justify-between gap-2">
-          <span>
-            Mã máy <strong>{crossSiteConflict.label}</strong> hiện thuộc Site <strong>{crossSiteConflict.fromSite}</strong>. Chuyển sang <strong>{currentSiteName}</strong>?
-          </span>
-          <div className="flex gap-2">
-            <button
-              type="button"
-              disabled={saving}
-              onClick={handleConfirmCrossSiteConflict}
-              className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold cursor-pointer"
-            >
-              Chuyển Site
-            </button>
-            <button
-              type="button"
-              onClick={() => setCrossSiteConflict(null)}
-              className="px-3 py-1.5 rounded-lg border border-blue-300 bg-white dark:bg-slate-800 cursor-pointer"
-            >
-              Hủy
-            </button>
-          </div>
         </div>
       )}
 
@@ -541,22 +429,6 @@ export const WorkersView: React.FC<WorkersViewProps> = ({ dataset, selectedSiteI
                           </button>
                         ) : (
                           <>
-                            {activeSites.length > 1 && (
-                              <button
-                                type="button"
-                                disabled={Boolean(activeSessionForWorker(dataset, w.id))}
-                                onClick={() => openTransferModal({ kind: 'worker', item: w })}
-                                title={
-                                  activeSessionForWorker(dataset, w.id)
-                                    ? 'Không thể chuyển Site khi đang làm việc'
-                                    : 'Chuyển Site'
-                                }
-                                aria-label={`Chuyển Site cho ${w.fullName}`}
-                                className="w-9 h-9 rounded-lg hover:bg-blue-50 dark:hover:bg-blue-950/40 disabled:opacity-30 inline-flex items-center justify-center text-blue-600 dark:text-blue-400 cursor-pointer"
-                              >
-                                <ArrowLeftRight className="w-4 h-4" />
-                              </button>
-                            )}
                             <button
                               type="button"
                               onClick={() => openWorkerModal(w)}
@@ -613,17 +485,6 @@ export const WorkersView: React.FC<WorkersViewProps> = ({ dataset, selectedSiteI
                     </button>
                   ) : (
                     <>
-                      {activeSites.length > 1 && (
-                        <button
-                          type="button"
-                          disabled={Boolean(activeSessionForWorker(dataset, w.id))}
-                          onClick={() => openTransferModal({ kind: 'worker', item: w })}
-                          aria-label={`Chuyển Site cho ${w.fullName}`}
-                          className="min-h-11 min-w-11 rounded-xl bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 disabled:opacity-30 inline-flex items-center justify-center cursor-pointer"
-                        >
-                          <ArrowLeftRight className="w-4 h-4" />
-                        </button>
-                      )}
                       <button
                         type="button"
                         onClick={() => openWorkerModal(w)}
@@ -663,7 +524,7 @@ export const WorkersView: React.FC<WorkersViewProps> = ({ dataset, selectedSiteI
                     <button
                       type="button"
                       onClick={() =>
-                        onCommit(buildTransferWorkerSiteOps(dataset, w, selectedSiteId), `Đã gán ${w.fullName} vào ${currentSiteName}`)
+                        onCommit(buildAssignUnassignedWorkerSiteOps(dataset, w, selectedSiteId), `Đã gán ${w.fullName} vào ${currentSiteName}`)
                       }
                       className="px-2.5 py-1 rounded-lg bg-blue-600 text-white text-xs font-semibold cursor-pointer"
                     >
@@ -725,18 +586,6 @@ export const WorkersView: React.FC<WorkersViewProps> = ({ dataset, selectedSiteI
                     </button>
                   ) : (
                     <div className="flex items-center gap-1">
-                      {activeSites.length > 1 && (
-                        <button
-                          type="button"
-                          disabled={Boolean(holder)}
-                          onClick={() => openTransferModal({ kind: 'equipment', item: eq })}
-                          title={holder ? 'Không thể chuyển Site khi máy đang sử dụng' : 'Chuyển Site'}
-                          aria-label={`Chuyển Site mã máy ${eq.code}`}
-                          className="min-h-10 min-w-10 rounded-xl text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40 disabled:opacity-30 inline-flex items-center justify-center cursor-pointer"
-                        >
-                          <ArrowLeftRight className="w-4 h-4" />
-                        </button>
-                      )}
                       <button
                         type="button"
                         disabled={Boolean(holder)}
@@ -771,7 +620,7 @@ export const WorkersView: React.FC<WorkersViewProps> = ({ dataset, selectedSiteI
                     key={eq.id}
                     type="button"
                     onClick={() =>
-                      onCommit(buildTransferEquipmentSiteOps(dataset, eq, selectedSiteId), `Đã gán máy ${eq.code} vào ${currentSiteName}`)
+                      onCommit(buildAssignUnassignedEquipmentSiteOps(dataset, eq, selectedSiteId), `Đã gán máy ${eq.code} vào ${currentSiteName}`)
                     }
                     className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-amber-300 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                   >
@@ -928,89 +777,7 @@ export const WorkersView: React.FC<WorkersViewProps> = ({ dataset, selectedSiteI
             </div>
           )}
 
-          {crossSiteConflict && editingWorker && (
-            <div className="p-3 rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-300 text-xs text-blue-900 dark:text-blue-200 space-y-2">
-              <p>
-                Nhân công <strong>{crossSiteConflict.label}</strong> (cùng CCCD) hiện thuộc Site <strong>{crossSiteConflict.fromSite}</strong>. Chuyển sang <strong>{currentSiteName}</strong> thay vì tạo trùng?
-              </p>
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={handleConfirmCrossSiteConflict}
-                  className="px-3 py-1.5 rounded-lg bg-blue-600 text-white font-semibold cursor-pointer"
-                >
-                  Chuyển sang {currentSiteName}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCrossSiteConflict(null)}
-                  className="px-3 py-1.5 rounded-lg border border-blue-300 bg-white dark:bg-slate-800 cursor-pointer"
-                >
-                  Hủy
-                </button>
-              </div>
-            </div>
-          )}
-
           {formError && <p className="text-xs text-red-600 dark:text-red-400 font-medium">{formError}</p>}
-        </div>
-      </Modal>
-
-      {/* Transfer Site Modal (Worker or Equipment) */}
-      <Modal
-        open={Boolean(transferTarget)}
-        title="Chuyển Site"
-        subtitle={
-          transferTarget
-            ? transferTarget.kind === 'worker'
-              ? workerDisplayName(transferTarget.item)
-              : `Mã máy ${transferTarget.item.code}`
-            : ''
-        }
-        onClose={() => setTransferTarget(null)}
-        maxWidthClass="max-w-sm"
-        footer={
-          <div className="flex justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setTransferTarget(null)}
-              className="min-h-10 px-4 rounded-xl border border-slate-300 dark:border-slate-700 text-sm cursor-pointer"
-            >
-              Hủy
-            </button>
-            <button
-              type="button"
-              disabled={saving || !transferDestSiteId}
-              onClick={handleConfirmTransfer}
-              className="min-h-10 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white text-sm font-semibold cursor-pointer"
-            >
-              {saving ? 'Đang chuyển...' : 'Xác nhận chuyển'}
-            </button>
-          </div>
-        }
-      >
-        <div className="space-y-3">
-          <div className="space-y-1">
-            <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">Site đích</label>
-            <select
-              value={transferDestSiteId}
-              onChange={(e) => setTransferDestSiteId(e.target.value)}
-              className="w-full min-h-11 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
-            >
-              {activeSites
-                .filter((s) => s.id !== (transferTarget?.item.siteId || null))
-                .map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}
-                  </option>
-                ))}
-            </select>
-          </div>
-          <p className="text-xs text-slate-500">
-            Giữ nguyên mã định danh và toàn bộ lịch sử chấm công, trả lương tại Site cũ.
-          </p>
-          {transferError && <p className="text-xs text-red-600 dark:text-red-400 font-medium">{transferError}</p>}
         </div>
       </Modal>
 

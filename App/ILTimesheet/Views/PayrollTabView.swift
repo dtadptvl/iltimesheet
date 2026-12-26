@@ -86,6 +86,17 @@ struct PayrollTabView: View {
         NavigationStack {
             ScrollView {
                 LazyVStack(spacing: DSSpacing.md) {
+                    DSActiveSiteBar(
+                        activeSiteName: store.activeSiteName,
+                        sites: VietnameseSearch.searchSites(query: "", in: store.db.sites),
+                        activeSiteId: store.resolvedDefaultSiteId,
+                        onSelectSite: { site in
+                            store.setDefaultSite(id: site.id)
+                            store.showToast("Đã chuyển sang Site: \(site.name)")
+                        },
+                        onOpenSettings: onOpenSettings
+                    )
+
                     weekSummaryHeroCard
 
                     if incompleteWorkersCount > 0 {
@@ -133,32 +144,13 @@ struct PayrollTabView: View {
             .searchable(text: $searchText, prompt: "Tìm tên, năm sinh hoặc CCCD...")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    HStack(spacing: 8) {
-                        Button {
-                            onOpenSettings()
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "building.2.fill")
-                                    .font(.caption2.weight(.semibold))
-                                Text(store.activeSiteName)
-                                    .font(.caption.weight(.semibold))
-                                    .lineLimit(1)
-                            }
-                            .foregroundStyle(DSColor.primaryText)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 5)
-                            .background(DSColor.primarySoft, in: Capsule())
+                    let thisMonday = WorkDate.today().weekStartMonday()
+                    if store.selectedWeekStart != thisMonday {
+                        Button("Tuần này") {
+                            DSHaptics.selection()
+                            store.selectedWeekStart = thisMonday
                         }
-                        .buttonStyle(.plain)
-
-                        let thisMonday = WorkDate.today().weekStartMonday()
-                        if store.selectedWeekStart != thisMonday {
-                            Button("Tuần này") {
-                                DSHaptics.selection()
-                                store.selectedWeekStart = thisMonday
-                            }
-                            .font(.subheadline.weight(.semibold))
-                        }
+                        .font(.subheadline.weight(.semibold))
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -322,18 +314,9 @@ private struct WeeklyPayrollCard: View {
 
                 HStack(alignment: .bottom) {
                     VStack(alignment: .leading, spacing: 2) {
-                        if payroll.isMultiSiteWeek {
-                            Text("Tại Site này: \(CurrencyFormatter.formatVND(payroll.scopedWageVND))")
-                                .font(.caption.weight(.semibold).monospacedDigit())
-                                .foregroundStyle(DSColor.primaryText)
-                            Text("Tổng cả tuần (nhiều Site): \(CurrencyFormatter.formatVND(payroll.totalWageVND))")
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(DSColor.inkSecondary)
-                        } else {
-                            Text("Tổng lương: \(CurrencyFormatter.formatVND(payroll.totalWageVND))")
-                                .font(.subheadline.weight(.semibold).monospacedDigit())
-                                .foregroundStyle(DSColor.inkPrimary)
-                        }
+                        Text("Tổng lương: \(CurrencyFormatter.formatVND(payroll.totalWageVND))")
+                            .font(.subheadline.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(DSColor.inkPrimary)
                         Text("Đã trả: \(CurrencyFormatter.formatVND(payroll.totalPaidVND))")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(DSColor.inkSecondary)
@@ -406,7 +389,9 @@ struct WorkerWeeklyPaymentSheet: View {
             payments: store.db.payments,
             equipment: store.db.equipment,
             sites: store.db.sites,
-            rules: store.db.payrollRules
+            rules: store.db.payrollRules,
+            siteId: store.resolvedDefaultSiteId,
+            legacyDefaultSiteId: store.legacyDefaultSiteId
         )
     }
 

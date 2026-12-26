@@ -361,11 +361,14 @@ function migrate(db) {
   }
 
   db.exec(`
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_equipment_unique_canonical_code
-      ON equipment(UPPER(TRIM(normalized_code)));
+    DROP INDEX IF EXISTS idx_equipment_unique_canonical_code;
+    DROP INDEX IF EXISTS idx_workers_unique_cccd;
 
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_workers_unique_cccd
-      ON workers(cccd)
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_equipment_unique_site_code
+      ON equipment(COALESCE(site_id, ''), UPPER(TRIM(normalized_code)));
+
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_workers_unique_site_cccd
+      ON workers(COALESCE(site_id, ''), cccd)
       WHERE cccd IS NOT NULL;
 
     CREATE INDEX IF NOT EXISTS idx_web_login_failures_time

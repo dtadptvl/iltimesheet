@@ -56,8 +56,6 @@ import {
   buildFindOrCreateEquipmentOps,
   buildQuickTextSaveOps,
   buildRecordSessionOps,
-  buildTransferEquipmentSiteOps,
-  buildTransferWorkerSiteOps,
   buildUpdateSessionOps,
   canonicalLegacyDefaultSiteId,
   DomainValidationError,
@@ -98,7 +96,6 @@ export const CheckInModal: React.FC<{
 
   const [equipmentId, setEquipmentId] = useState<string>('');
   const [newEqCode, setNewEqCode] = useState('');
-  const [siteId, setSiteId] = useState<string>(() => selectedSiteId || findDefaultSiteId(dataset) || '');
   const [startMinute, setStartMinute] = useState<number>(() =>
     isToday ? suggestedRoundedStartMinute(nowMin) : 7 * 60 + 30
   );
@@ -107,10 +104,9 @@ export const CheckInModal: React.FC<{
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [transferConfirm, setTransferConfirm] = useState<{ code: string; holder: string } | null>(null);
-  const [crossSiteTransfer, setCrossSiteTransfer] = useState<{ kind: 'worker' | 'equipment'; id: string; label: string; siteName: string } | null>(null);
   const [dupWorkerConfirm, setDupWorkerConfirm] = useState<Worker[] | null>(null);
 
-  const effectiveSiteId = siteId || selectedSiteId || null;
+  const effectiveSiteId = selectedSiteId || findDefaultSiteId(dataset) || null;
 
   const activeWorkers = useMemo(
     () =>
@@ -129,16 +125,10 @@ export const CheckInModal: React.FC<{
     [dataset.equipment, effectiveSiteId]
   );
 
-  const sortedSites = useMemo(
-    () => dataset.sites.filter((s) => !s.deletedAt && s.isActive).sort(compareSites),
-    [dataset.sites]
-  );
-
   const selectedWorker = dataset.workers.find((w) => w.id === workerId);
 
   const handleCreateInlineWorker = async (force = false) => {
     setError(null);
-    setCrossSiteTransfer(null);
     try {
       const { worker, ops } = buildCreateWorkerOps(dataset, {
         fullName: newWorkerName,
@@ -146,7 +136,7 @@ export const CheckInModal: React.FC<{
         siteId: effectiveSiteId
       });
       if (!force) {
-        const dups = potentialDuplicateWorkers(worker.fullName, worker.birthYear, worker.cccd, dataset.workers);
+        const dups = potentialDuplicateWorkers(worker.fullName, worker.birthYear, worker.cccd, dataset.workers, worker.id, effectiveSiteId);
         if (dups.length > 0) {
           setDupWorkerConfirm(dups);
           return;
@@ -163,16 +153,7 @@ export const CheckInModal: React.FC<{
         setShowNewWorker(false);
       }
     } catch (e) {
-      if (e instanceof DomainValidationError && e.code === 'worker_in_other_site' && e.meta) {
-        setCrossSiteTransfer({
-          kind: 'worker',
-          id: String(e.meta.workerId),
-          label: String(e.meta.workerName),
-          siteName: String(e.meta.siteName)
-        });
-      } else {
-        setError(e instanceof Error ? e.message : 'Không thể thêm nhân công.');
-      }
+      setError(e instanceof Error ? e.message : 'Không thể thêm nhân công.');
     } finally {
       setSaving(false);
     }
@@ -180,7 +161,6 @@ export const CheckInModal: React.FC<{
 
   const handleAddInlineEquipment = async () => {
     setError(null);
-    setCrossSiteTransfer(null);
     try {
       const { equipment, ops } = buildFindOrCreateEquipmentOps(dataset, newEqCode, effectiveSiteId);
       if (ops.length > 0) {
@@ -191,49 +171,7 @@ export const CheckInModal: React.FC<{
       setEquipmentId(equipment.id);
       setNewEqCode('');
     } catch (e) {
-      if (e instanceof DomainValidationError && e.code === 'equipment_in_other_site' && e.meta) {
-        setCrossSiteTransfer({
-          kind: 'equipment',
-          id: String(e.meta.equipmentId),
-          label: String(e.meta.equipmentCode),
-          siteName: String(e.meta.siteName)
-        });
-      } else {
-        setError(e instanceof Error ? e.message : 'Không thể thêm mã máy.');
-      }
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleConfirmCrossSiteTransfer = async () => {
-    if (!crossSiteTransfer || !effectiveSiteId) return;
-    setError(null);
-    try {
-      setSaving(true);
-      if (crossSiteTransfer.kind === 'worker') {
-        const w = dataset.workers.find((x) => x.id === crossSiteTransfer.id);
-        if (!w) return;
-        const ops = buildTransferWorkerSiteOps(dataset, w, effectiveSiteId);
-        const ok = await onCommit(ops, `Đã chuyển ${w.fullName} sang Site hiện tại`);
-        if (ok) {
-          setWorkerId(w.id);
-          setShowNewWorker(false);
-          setCrossSiteTransfer(null);
-        }
-      } else {
-        const eq = dataset.equipment.find((x) => x.id === crossSiteTransfer.id);
-        if (!eq) return;
-        const ops = buildTransferEquipmentSiteOps(dataset, eq, effectiveSiteId);
-        const ok = await onCommit(ops, `Đã chuyển mã máy ${eq.code} sang Site hiện tại`);
-        if (ok) {
-          setEquipmentId(eq.id);
-          setNewEqCode('');
-          setCrossSiteTransfer(null);
-        }
-      }
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Không thể chuyển Site.');
+      setError(e instanceof Error ? e.message : 'Không thể thêm mã máy.');
     } finally {
       setSaving(false);
     }
@@ -253,7 +191,7 @@ export const CheckInModal: React.FC<{
         startMinute,
         endMinute,
         equipmentId: equipmentId || null,
-        siteId: siteId || null,
+        siteId: effectiveSiteId,
         notes,
         transferOccupiedEquipment: allowTransfer
       });
@@ -504,23 +442,6 @@ export const CheckInModal: React.FC<{
         quickCurrentMinute={isToday ? nowMin : null}
       />
 
-      {/* Site */}
-      <div className="space-y-1">
-        <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">Site</label>
-        <select
-          value={siteId}
-          onChange={(e) => setSiteId(e.target.value)}
-          className="w-full min-h-11 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
-        >
-          <option value="">Không chọn</option>
-          {sortedSites.map((s) => (
-            <option key={s.id} value={s.id}>
-              {s.name}
-            </option>
-          ))}
-        </select>
-      </div>
-
       {transferConfirm && (
         <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200 space-y-2">
           <div className="flex items-start gap-2">
@@ -542,32 +463,6 @@ export const CheckInModal: React.FC<{
               type="button"
               onClick={() => setTransferConfirm(null)}
               className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-amber-300 dark:border-slate-700 cursor-pointer"
-            >
-              Hủy
-            </button>
-          </div>
-        </div>
-      )}
-
-      {crossSiteTransfer && (
-        <div className="p-3 rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-300 dark:border-blue-800 text-xs text-blue-900 dark:text-blue-200 space-y-2">
-          <p>
-            {crossSiteTransfer.kind === 'worker' ? 'Nhân công' : 'Mã máy'}{' '}
-            <strong>{crossSiteTransfer.label}</strong> hiện thuộc Site <strong>{crossSiteTransfer.siteName}</strong>. Chuyển sang Site hiện tại thay vì tạo trùng?
-          </p>
-          <div className="flex gap-2">
-            <button
-              type="button"
-              disabled={saving}
-              onClick={handleConfirmCrossSiteTransfer}
-              className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold cursor-pointer"
-            >
-              Chuyển sang Site này
-            </button>
-            <button
-              type="button"
-              onClick={() => setCrossSiteTransfer(null)}
-              className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 border border-blue-300 dark:border-slate-700 cursor-pointer"
             >
               Hủy
             </button>
@@ -615,12 +510,11 @@ export const QuickAddSessionModal: React.FC<{
   );
   const [equipmentId, setEquipmentId] = useState<string>('');
   const [newEqCode, setNewEqCode] = useState('');
-  const [siteId, setSiteId] = useState<string>(selectedSiteId || daySessions[0]?.siteId || findDefaultSiteId(dataset) || '');
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [transferConfirm, setTransferConfirm] = useState<{ code: string; holder: string } | null>(null);
 
-  const effectiveSiteId = siteId || selectedSiteId || null;
+  const effectiveSiteId = selectedSiteId || worker.siteId || daySessions[0]?.siteId || findDefaultSiteId(dataset) || null;
 
   const sortedEquipment = useMemo(
     () =>
@@ -628,10 +522,6 @@ export const QuickAddSessionModal: React.FC<{
         .filter((e) => !e.deletedAt && e.isActive && (!effectiveSiteId || e.siteId === effectiveSiteId))
         .sort(compareEquipment),
     [dataset.equipment, effectiveSiteId]
-  );
-  const sortedSites = useMemo(
-    () => dataset.sites.filter((s) => !s.deletedAt && s.isActive).sort(compareSites),
-    [dataset.sites]
   );
 
   const handleSave = async (allowTransfer = false) => {
@@ -644,7 +534,7 @@ export const QuickAddSessionModal: React.FC<{
         startMinute,
         endMinute,
         equipmentId: equipmentId || null,
-        siteId: siteId || null,
+        siteId: effectiveSiteId,
         transferOccupiedEquipment: allowTransfer
       });
       setSaving(true);
@@ -744,22 +634,6 @@ export const QuickAddSessionModal: React.FC<{
             Thêm
           </button>
         </div>
-      </div>
-
-      <div className="space-y-1">
-        <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">Site</label>
-        <select
-          value={siteId}
-          onChange={(e) => setSiteId(e.target.value)}
-          className="w-full min-h-11 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
-        >
-          <option value="">Không chọn</option>
-          {sortedSites.map((s) => (
-            <option key={s.id} value={s.id}>
-              {s.name}
-            </option>
-          ))}
-        </select>
       </div>
 
       {transferConfirm && (
@@ -937,9 +811,13 @@ export const DayDetailModal: React.FC<{
   const [generalError, setGeneralError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
+  const workerSiteId = worker.siteId || findDefaultSiteId(dataset) || null;
   const sortedEquipment = useMemo(
-    () => dataset.equipment.filter((e) => !e.deletedAt && e.isActive).sort(compareEquipment),
-    [dataset.equipment]
+    () =>
+      dataset.equipment
+        .filter((e) => !e.deletedAt && e.isActive && (!workerSiteId || e.siteId === workerSiteId))
+        .sort(compareEquipment),
+    [dataset.equipment, workerSiteId]
   );
   const sortedSites = useMemo(
     () => dataset.sites.filter((s) => !s.deletedAt && s.isActive).sort(compareSites),
@@ -1471,7 +1349,6 @@ export const BulkCheckInModal: React.FC<{
 
   const [startMinute, setStartMinute] = useState(() => (isToday ? suggestedRoundedStartMinute(nowMin) : 7 * 60 + 30));
   const [endMinute, setEndMinute] = useState<number | null>(() => (isToday ? null : 11 * 60 + 30));
-  const [siteId, setSiteId] = useState(() => selectedSiteId || findDefaultSiteId(dataset) || '');
   const [query, setQuery] = useState('');
   const [selectedMap, setSelectedMap] = useState<Record<string, string>>({}); // workerId -> equipmentId
   const [customStartMap, setCustomStartMap] = useState<Record<string, number>>({});
@@ -1479,7 +1356,7 @@ export const BulkCheckInModal: React.FC<{
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  const effectiveSiteId = siteId || selectedSiteId || null;
+  const effectiveSiteId = selectedSiteId || findDefaultSiteId(dataset) || null;
 
   const workers = useMemo(
     () =>
@@ -1503,11 +1380,6 @@ export const BulkCheckInModal: React.FC<{
         )
         .sort(compareEquipment),
     [dataset, isToday, endMinute, effectiveSiteId]
-  );
-
-  const sortedSites = useMemo(
-    () => dataset.sites.filter((s) => !s.deletedAt && s.isActive).sort(compareSites),
-    [dataset.sites]
   );
 
   const selectedIds = Object.keys(selectedMap);
@@ -1620,42 +1492,20 @@ export const BulkCheckInModal: React.FC<{
         </div>
       }
     >
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-        <div className="space-y-1">
-          <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">Ngày</label>
-          <input
-            type="date"
-            max={today}
-            value={workDate}
-            onChange={(e) => {
-              const d = e.target.value;
-              if (!d) return;
-              setWorkDate(d);
-              if (d !== today && endMinute === null) setEndMinute(Math.min(startMinute + 240, 23 * 60 + 55));
-            }}
-            className="w-full min-h-10 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
-          />
-        </div>
-        <div className="space-y-1">
-          <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">Site</label>
-          <select
-            value={siteId}
-            onChange={(e) => {
-              setSiteId(e.target.value);
-              setSelectedMap({});
-              setCustomStartMap({});
-              setCustomEndMap({});
-            }}
-            className="w-full min-h-10 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
-          >
-            <option value="">Không chọn</option>
-            {sortedSites.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name}
-              </option>
-            ))}
-          </select>
-        </div>
+      <div className="space-y-1">
+        <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">Ngày</label>
+        <input
+          type="date"
+          max={today}
+          value={workDate}
+          onChange={(e) => {
+            const d = e.target.value;
+            if (!d) return;
+            setWorkDate(d);
+            if (d !== today && endMinute === null) setEndMinute(Math.min(startMinute + 240, 23 * 60 + 55));
+          }}
+          className="w-full min-h-10 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+        />
       </div>
 
       <TimePickerControl

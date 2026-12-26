@@ -15,9 +15,6 @@ public enum DomainError: LocalizedError, Sendable, Equatable {
     case activeSessionAlreadyExists(workerName: String)
     case duplicatePaymentBlocked(String)
     case noActiveSessionToClose
-    case workerBelongsToOtherSite(workerId: UUID, workerName: String, currentSiteId: UUID, currentSiteName: String)
-    case equipmentBelongsToOtherSite(equipmentId: UUID, equipmentCode: String, currentSiteId: UUID, currentSiteName: String)
-    case activeTransferBlocked(String)
 
     public var errorDescription: String? {
         switch self {
@@ -44,12 +41,6 @@ public enum DomainError: LocalizedError, Sendable, Equatable {
             return reason
         case .noActiveSessionToClose:
             return "Không có phiên đang làm việc để kết thúc."
-        case .workerBelongsToOtherSite(_, let name, _, let siteName):
-            return "Nhân công \(name) hiện đang thuộc Site \(siteName). Hãy dùng chức năng Chuyển Site thay vì tạo trùng."
-        case .equipmentBelongsToOtherSite(_, let code, _, let siteName):
-            return "Mã máy \(code) hiện đang thuộc Site \(siteName). Hãy dùng chức năng Chuyển Site thay vì tạo trùng."
-        case .activeTransferBlocked(let reason):
-            return reason
         }
     }
 }
@@ -113,18 +104,36 @@ public enum AttendanceService {
             guard Worker.isValidCCCD(normalizedCccd) else {
                 throw DomainError.invalidInput("Số CCCD phải gồm đúng 12 chữ số.")
             }
-            if let existing = db.workers.first(where: { $0.cccd == normalizedCccd }) {
-                if !existing.isDeleted, let existingSiteId = existing.siteId, let siteId, existingSiteId != siteId {
-                    let siteName = db.sites.first(where: { $0.id == existingSiteId })?.name ?? "Site khác"
-                    throw DomainError.workerBelongsToOtherSite(
-                        workerId: existing.id,
-                        workerName: existing.fullName,
-                        currentSiteId: existingSiteId,
-                        currentSiteName: siteName
-                    )
-                }
-                let statusSuffix = existing.isDeleted ? " (trong danh sách đã xóa)" : ""
-                throw DomainError.invalidInput("Số CCCD \(Worker.maskCCCD(normalizedCccd)) đã thuộc về nhân công \(existing.fullName)\(statusSuffix).")
+            // Site-local CCCD uniqueness: same CCCD is independent across different Sites,
+            // unique within the same Site, and restores a soft-deleted identity in the same Site.
+            if let existing = db.workers.first(where: { !$0.isDeleted && $0.siteId == siteId && $0.cccd == normalizedCccd }) {
+                throw DomainError.invalidInput("Số CCCD \(Worker.maskCCCD(normalizedCccd)) đã thuộc về nhân công \(existing.fullName) trong Site này.")
+            }
+            if let deletedIdx = db.workers.firstIndex(where: { $0.isDeleted && $0.siteId == siteId && $0.cccd == normalizedCccd }) {
+                let before = db.workers[deletedIdx]
+                var restored = before
+                restored.fullName = trimmed
+                if let birthYear { restored.birthYear = birthYear }
+                if !notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { restored.notes = notes }
+                restored.deletedAt = nil
+                restored.isActive = true
+                restored.lastUsedAt = now
+                restored.updatedAt = now
+                restored.revision += 1
+                db.workers[deletedIdx] = restored
+                recordMutation(in: &db, entity: .worker, entityId: restored.id, baseRevision: before.revision, now: now, workerId: restored.id)
+                recordAudit(
+                    in: &db,
+                    entityType: "worker",
+                    entityId: restored.id.uuidString,
+                    action: "restore",
+                    now: now,
+                    source: source,
+                    summary: "Khôi phục nhân công \(restored.displayNameWithBirthYear)",
+                    before: before.redactedForAudit,
+                    after: restored.redactedForAudit
+                )
+                return WorkerCreationResult(worker: restored, duplicateWarnings: [])
             }
         }
 
@@ -132,6 +141,7 @@ public enum AttendanceService {
             fullName: trimmed,
             birthYear: birthYear,
             cccd: normalizedCccd,
+            siteId: siteId,
             in: db.workers
         )
 
@@ -192,8 +202,8 @@ public enum AttendanceService {
             guard Worker.isValidCCCD(targetCccd) else {
                 throw DomainError.invalidInput("Số CCCD phải gồm đúng 12 chữ số.")
             }
-            if let existing = db.workers.first(where: { $0.id != workerId && $0.cccd == targetCccd }) {
-                let statusSuffix = existing.isDeleted ? " (trong danh sách đã xóa)" : ""
+            if let existing = db.workers.first(where: { $0.id != workerId && $0.siteId == before.siteId && $0.cccd == targetCccd }) {
+                let statusSuffix = existing.isDeleted ? " (trong danh sách đã xóa của Site này)" : " trong Site này"
                 throw DomainError.invalidInput("Số CCCD \(Worker.maskCCCD(targetCccd)) đã thuộc về nhân công \(existing.fullName)\(statusSuffix).")
             }
         }
@@ -284,6 +294,10 @@ public enum AttendanceService {
             throw DomainError.workerNotFound(workerId)
         }
         let before = db.workers[idx]
+        if let cccd = before.cccd,
+           let conflict = db.workers.first(where: { $0.id != workerId && !$0.isDeleted && $0.siteId == before.siteId && $0.cccd == cccd }) {
+            throw DomainError.invalidInput("Số CCCD \(Worker.maskCCCD(cccd)) đang thuộc về nhân công \(conflict.fullName) trong Site này.")
+        }
         var updated = before
         updated.deletedAt = nil
         updated.isActive = true
@@ -306,8 +320,9 @@ public enum AttendanceService {
         return updated
     }
 
+    /// Assigns an operational Site to a legacy unassigned worker (`siteId == nil`) without blocking active sessions.
     @discardableResult
-    public static func transferWorkerSite(
+    public static func assignUnassignedWorkerSite(
         in db: inout DatabaseSnapshot,
         workerId: UUID,
         toSiteId: UUID,
@@ -321,37 +336,37 @@ public enum AttendanceService {
             throw DomainError.invalidInput("Site đích không tồn tại hoặc đã ngừng hoạt động.")
         }
         let before = db.workers[idx]
-        if before.siteId == toSiteId {
-            return before
+        if before.siteId == toSiteId { return before }
+        guard before.siteId == nil else {
+            throw DomainError.invalidInput("Nhân công \(before.fullName) đã thuộc một Site khác. Mỗi Site quản lý danh sách nhân công độc lập.")
         }
-        if db.sessions.contains(where: { !$0.isDeleted && $0.workerId == workerId && $0.state == .active }) {
-            throw DomainError.activeTransferBlocked("Không thể chuyển Site khi \(before.fullName) đang có phiên làm việc chưa kết thúc. Hãy kết thúc phiên trước.")
+        if let cccd = before.cccd,
+           let dup = db.workers.first(where: { $0.id != workerId && $0.siteId == toSiteId && $0.cccd == cccd }) {
+            throw DomainError.invalidInput("Số CCCD \(Worker.maskCCCD(cccd)) đã thuộc về nhân công \(dup.fullName) trong Site \(destSite.name).")
         }
-
         var updated = before
         updated.siteId = toSiteId
         updated.updatedAt = now
         updated.revision += 1
         db.workers[idx] = updated
-
-        let fromName = before.siteId.flatMap { sid in db.sites.first(where: { $0.id == sid })?.name } ?? "Chưa gán Site"
         recordMutation(in: &db, entity: .worker, entityId: updated.id, baseRevision: before.revision, now: now, workerId: updated.id)
         recordAudit(
             in: &db,
             entityType: "worker",
             entityId: updated.id.uuidString,
-            action: "transfer_site",
+            action: "assign_site",
             now: now,
             source: source,
-            summary: "Chuyển nhân công \(updated.fullName) từ \(fromName) sang \(destSite.name)",
+            summary: "Gán nhân công \(updated.fullName) vào Site \(destSite.name)",
             before: before.redactedForAudit,
             after: updated.redactedForAudit
         )
         return updated
     }
 
+    /// Assigns an operational Site to a legacy unassigned equipment record (`siteId == nil`) without blocking active custody.
     @discardableResult
-    public static func transferEquipmentSite(
+    public static func assignUnassignedEquipmentSite(
         in db: inout DatabaseSnapshot,
         equipmentId: UUID,
         toSiteId: UUID,
@@ -365,33 +380,31 @@ public enum AttendanceService {
             throw DomainError.invalidInput("Site đích không tồn tại hoặc đã ngừng hoạt động.")
         }
         let before = db.equipment[idx]
-        if before.siteId == toSiteId {
-            return before
+        if before.siteId == toSiteId { return before }
+        guard before.siteId == nil else {
+            throw DomainError.invalidInput("Mã máy \(before.code) đã thuộc một Site khác. Mỗi Site quản lý danh sách mã máy độc lập.")
         }
-        if let holderSession = activeSession(forEquipment: equipmentId, in: db) {
-            let holderName = db.workers.first(where: { $0.id == holderSession.workerId })?.fullName ?? "nhân công khác"
-            throw DomainError.activeTransferBlocked("Không thể chuyển Site khi mã máy \(before.code) đang được \(holderName) sử dụng. Hãy trả máy trước.")
+        let canonical = Equipment.normalize(before.code)
+        if db.equipment.contains(where: {
+            $0.id != equipmentId && $0.siteId == toSiteId &&
+            (Equipment.normalize($0.code) == canonical || Equipment.normalize($0.normalizedCode) == canonical)
+        }) {
+            throw DomainError.invalidInput("Mã máy \(canonical) đã tồn tại trong Site \(destSite.name).")
         }
-        if activeAssignment(forEquipment: equipmentId, in: db) != nil {
-            throw DomainError.activeTransferBlocked("Không thể chuyển Site khi mã máy \(before.code) chưa được trả về kho.")
-        }
-
         var updated = before
         updated.siteId = toSiteId
         updated.updatedAt = now
         updated.revision += 1
         db.equipment[idx] = updated
-
-        let fromName = before.siteId.flatMap { sid in db.sites.first(where: { $0.id == sid })?.name } ?? "Chưa gán Site"
         recordMutation(in: &db, entity: .equipment, entityId: updated.id, baseRevision: before.revision, now: now)
         recordAudit(
             in: &db,
             entityType: "equipment",
             entityId: updated.id.uuidString,
-            action: "transfer_site",
+            action: "assign_site",
             now: now,
             source: source,
-            summary: "Chuyển mã máy \(updated.code) từ \(fromName) sang \(destSite.name)",
+            summary: "Gán mã máy \(updated.code) vào Site \(destSite.name)",
             before: before,
             after: updated
         )
@@ -438,49 +451,25 @@ public enum AttendanceService {
         guard !normalized.isEmpty else {
             throw DomainError.invalidInput("Mã máy không được để trống.")
         }
+        // Site-local equipment uniqueness: reuse active or restore soft-deleted record ONLY within the SAME Site.
+        // Identical equipment codes in different Sites are completely independent records with distinct UUIDs.
         if let idx = db.equipment.firstIndex(where: {
-            !$0.isDeleted && (Equipment.normalize($0.code) == normalized || Equipment.normalize($0.normalizedCode) == normalized)
+            !$0.isDeleted && $0.siteId == siteId && (Equipment.normalize($0.code) == normalized || Equipment.normalize($0.normalizedCode) == normalized)
         }) {
-            let existing = db.equipment[idx]
-            if let existingSiteId = existing.siteId, let siteId, existingSiteId != siteId {
-                let siteName = db.sites.first(where: { $0.id == existingSiteId })?.name ?? "Site khác"
-                throw DomainError.equipmentBelongsToOtherSite(
-                    equipmentId: existing.id,
-                    equipmentCode: existing.code,
-                    currentSiteId: existingSiteId,
-                    currentSiteName: siteName
-                )
-            }
-            if existing.siteId == nil, let siteId {
-                var updated = existing
-                updated.code = normalized
-                updated.normalizedCode = normalized
-                updated.siteId = siteId
-                updated.lastUsedAt = now
-                updated.isActive = true
-                updated.updatedAt = now
-                updated.revision += 1
-                db.equipment[idx] = updated
-                recordMutation(in: &db, entity: .equipment, entityId: updated.id, baseRevision: existing.revision, now: now)
-                return updated
-            }
             db.equipment[idx].code = normalized
             db.equipment[idx].normalizedCode = normalized
             db.equipment[idx].lastUsedAt = now
             db.equipment[idx].isActive = true
             return db.equipment[idx]
         }
-        // Restore previously soft-deleted canonical code instead of creating a duplicate UUID!
+        // Restore previously soft-deleted canonical code within the SAME Site instead of creating a duplicate UUID!
         if let deletedIdx = db.equipment.firstIndex(where: {
-            $0.isDeleted && (Equipment.normalize($0.code) == normalized || Equipment.normalize($0.normalizedCode) == normalized)
+            $0.isDeleted && $0.siteId == siteId && (Equipment.normalize($0.code) == normalized || Equipment.normalize($0.normalizedCode) == normalized)
         }) {
             let before = db.equipment[deletedIdx]
             var restored = before
             restored.code = normalized
             restored.normalizedCode = normalized
-            if let siteId {
-                restored.siteId = siteId
-            }
             restored.deletedAt = nil
             restored.isActive = true
             restored.lastUsedAt = now
@@ -581,10 +570,10 @@ public enum AttendanceService {
         let before = db.equipment[idx]
         let canonical = Equipment.normalize(before.code)
         if db.equipment.contains(where: {
-            $0.id != equipmentId && !$0.isDeleted
+            $0.id != equipmentId && !$0.isDeleted && $0.siteId == before.siteId
                 && (Equipment.normalize($0.code) == canonical || Equipment.normalize($0.normalizedCode) == canonical)
         }) {
-            throw DomainError.invalidInput("Mã máy \(canonical) đã tồn tại trong danh sách đang hoạt động.")
+            throw DomainError.invalidInput("Mã máy \(canonical) đã tồn tại trong danh sách đang hoạt động của Site này.")
         }
         var updated = before
         updated.code = canonical

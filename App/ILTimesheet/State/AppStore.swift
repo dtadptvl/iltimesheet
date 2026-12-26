@@ -71,6 +71,9 @@ final class AppStore: ObservableObject {
                 )
                 self.db.syncMetadata.serverBaseURL = self.auth.serverBaseURLString
                 self.db.syncMetadata.deviceId = self.auth.deviceId
+                if self.defaultSiteId == nil || !self.db.sites.contains(where: { $0.id == self.defaultSiteId && !$0.isDeleted && $0.isActive }) {
+                    self.defaultSiteId = Self.resolveInitialDefaultSiteId(in: self.db)
+                }
                 self.persist()
                 var parts: [String] = ["Đã đồng bộ"]
                 if outcome.pushedApplied > 0 { parts.append("đẩy \(outcome.pushedApplied)") }
@@ -107,6 +110,15 @@ final class AppStore: ObservableObject {
 
         self.syncCoordinator.refreshDerivedState()
         startNetworkMonitoring()
+        if self.auth.isPaired && self.needsSiteOwnershipBackfill {
+            self.syncCoordinator.scheduleSync(immediate: true)
+        }
+    }
+
+    var needsSiteOwnershipBackfill: Bool {
+        let hasUnassigned = db.workers.contains { !$0.isDeleted && $0.siteId == nil }
+            || db.equipment.contains { !$0.isDeleted && $0.siteId == nil }
+        return db.syncMetadata.lastSyncSeq > 0 && (!db.syncMetadata.didBackfillSiteOwnership || hasUnassigned)
     }
 
     deinit {
@@ -143,6 +155,9 @@ final class AppStore: ObservableObject {
         isAppActive = active
         if active {
             syncCoordinator.handleAppBecameActive()
+            if auth.isPaired && needsSiteOwnershipBackfill {
+                syncCoordinator.scheduleSync(immediate: true)
+            }
         } else {
             syncCoordinator.handleAppBackgrounded()
         }
@@ -156,8 +171,8 @@ final class AppStore: ObservableObject {
                 let wasOffline = !self.isOnline
                 self.isOnline = online
                 if online {
-                    if wasOffline || SelfHostedSyncEngine.syncablePendingCount(in: self.db) > 0 {
-                        self.syncCoordinator.scheduleSync(immediate: wasOffline)
+                    if wasOffline || SelfHostedSyncEngine.syncablePendingCount(in: self.db) > 0 || self.needsSiteOwnershipBackfill {
+                        self.syncCoordinator.scheduleSync(immediate: wasOffline || self.needsSiteOwnershipBackfill)
                     } else {
                         self.syncCoordinator.refreshDerivedState()
                     }
@@ -279,13 +294,13 @@ final class AppStore: ObservableObject {
         }
     }
 
-    func transferWorkerSite(workerId: UUID, toSiteId: UUID) -> Bool {
+    func assignUnassignedWorkerSite(workerId: UUID, toSiteId: UUID) -> Bool {
         do {
-            let updated = try AttendanceService.transferWorkerSite(in: &db, workerId: workerId, toSiteId: toSiteId)
+            let updated = try AttendanceService.assignUnassignedWorkerSite(in: &db, workerId: workerId, toSiteId: toSiteId)
             persist()
             scheduleAutoSync()
-            let siteName = site(by: toSiteId)?.name ?? "Site mới"
-            showToast("Đã chuyển \(updated.fullName) sang \(siteName)")
+            let siteName = site(by: toSiteId)?.name ?? "Site"
+            showToast("Đã gán \(updated.fullName) vào \(siteName)")
             return true
         } catch {
             errorBanner = error.localizedDescription
@@ -293,13 +308,13 @@ final class AppStore: ObservableObject {
         }
     }
 
-    func transferEquipmentSite(equipmentId: UUID, toSiteId: UUID) -> Bool {
+    func assignUnassignedEquipmentSite(equipmentId: UUID, toSiteId: UUID) -> Bool {
         do {
-            let updated = try AttendanceService.transferEquipmentSite(in: &db, equipmentId: equipmentId, toSiteId: toSiteId)
+            let updated = try AttendanceService.assignUnassignedEquipmentSite(in: &db, equipmentId: equipmentId, toSiteId: toSiteId)
             persist()
             scheduleAutoSync()
-            let siteName = site(by: toSiteId)?.name ?? "Site mới"
-            showToast("Đã chuyển mã máy \(updated.code) sang \(siteName)")
+            let siteName = site(by: toSiteId)?.name ?? "Site"
+            showToast("Đã gán mã máy \(updated.code) vào \(siteName)")
             return true
         } catch {
             errorBanner = error.localizedDescription

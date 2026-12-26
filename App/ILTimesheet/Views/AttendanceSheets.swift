@@ -37,7 +37,6 @@ struct ShiftCheckInSheet: View {
 
     // Interactive alerts & inline checkout
     @State private var transferAlertInfo: (equipmentId: UUID, code: String, holder: String)? = nil
-    @State private var crossSiteTransferAlert: (kind: String, id: UUID, label: String, fromSite: String)? = nil
     @State private var checkoutTargetFromSheet: (worker: Worker, session: AttendanceSession)? = nil
     @State private var localErrorMessage: String? = nil
 
@@ -252,35 +251,7 @@ struct ShiftCheckInSheet: View {
                 Button("Hủy", role: .cancel) {}
             } message: {
                 let names = duplicateConfirmWorkers.map(\.displayNameWithBirthYear).joined(separator: ", ")
-                Text("Đã có nhân công trùng tên/năm sinh: \(names). Bạn có chắc muốn tạo hồ sơ mới cho người khác không?")
-            }
-            .alert("Đang thuộc Site khác", isPresented: Binding(
-                get: { crossSiteTransferAlert != nil },
-                set: { if !$0 { crossSiteTransferAlert = nil } }
-            )) {
-                Button("Chuyển sang Site này") {
-                    if let info = crossSiteTransferAlert, let destId = effectiveSiteScopeId {
-                        if info.kind == "equipment" {
-                            if store.transferEquipmentSite(equipmentId: info.id, toSiteId: destId) {
-                                selectedEquipmentId = info.id
-                                newEquipmentCode = ""
-                            }
-                        } else {
-                            if store.transferWorkerSite(workerId: info.id, toSiteId: destId) {
-                                selectedWorkerId = info.id
-                                workerQuery = ""
-                                showInlineNewWorker = false
-                            }
-                        }
-                    }
-                    crossSiteTransferAlert = nil
-                }
-                Button("Hủy", role: .cancel) { crossSiteTransferAlert = nil }
-            } message: {
-                if let info = crossSiteTransferAlert {
-                    let noun = info.kind == "equipment" ? "Mã máy" : "Nhân công"
-                    Text("\(noun) \(info.label) hiện thuộc Site \(info.fromSite). Chuyển sang Site hiện tại thay vì tạo trùng?")
-                }
+                Text("Đã có nhân công trùng tên/năm sinh trong Site này: \(names). Bạn có chắc muốn tạo hồ sơ mới cho người khác không?")
             }
         }
     }
@@ -513,11 +484,7 @@ struct ShiftCheckInSheet: View {
                             selectedEquipmentId = eq.id
                             newEquipmentCode = ""
                         case .failure(let error):
-                            if case let DomainError.equipmentBelongsToOtherSite(eqId, code, _, siteName) = error {
-                                crossSiteTransferAlert = ("equipment", eqId, code, siteName)
-                            } else {
-                                localErrorMessage = error.localizedDescription
-                            }
+                            localErrorMessage = error.localizedDescription
                         }
                     }
                     .buttonStyle(DSActionButtonStyle(variant: .compactPrimary))
@@ -668,22 +635,6 @@ struct ShiftCheckInSheet: View {
 
     @ViewBuilder
     private var siteAndConfirmSection: some View {
-        DSCard(padding: DSSpacing.md) {
-            HStack {
-                Label("Site", systemImage: "building.2")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(DSColor.inkPrimary)
-                Spacer()
-                Picker("Site", selection: $selectedSiteId) {
-                    Text("Không chọn").tag(UUID?.none)
-                    ForEach(VietnameseSearch.searchSites(query: "", in: store.db.sites)) { site in
-                        Text(site.name).tag(UUID?.some(site.id))
-                    }
-                }
-                .labelsHidden()
-            }
-        }
-
         if let timeErr = timeValidationError {
             DSBanner(icon: "exclamationmark.triangle.fill", title: timeErr, tone: .destructive)
         } else if let err = localErrorMessage {
@@ -725,7 +676,13 @@ struct ShiftCheckInSheet: View {
             year = nil; cccd = digits
         }
         if !forceAllowDuplicate {
-            let dups = VietnameseSearch.potentialDuplicates(fullName: newWorkerName, birthYear: year, cccd: cccd, in: store.db.workers)
+            let dups = VietnameseSearch.potentialDuplicates(
+                fullName: newWorkerName,
+                birthYear: year,
+                cccd: cccd,
+                siteId: effectiveSiteScopeId,
+                in: store.db.workers
+            )
             if !dups.isEmpty {
                 duplicateConfirmWorkers = dups
                 showDuplicateAlert = true
@@ -740,11 +697,7 @@ struct ShiftCheckInSheet: View {
             newWorkerBirthYear = ""
             showInlineNewWorker = false
         case .failure(let error):
-            if case let DomainError.workerBelongsToOtherSite(wId, wName, _, siteName) = error {
-                crossSiteTransferAlert = ("worker", wId, wName, siteName)
-            } else {
-                localErrorMessage = error.localizedDescription
-            }
+            localErrorMessage = error.localizedDescription
         }
     }
 
@@ -1018,7 +971,6 @@ struct BulkShiftCheckInSheet: View {
     @State private var customEndOverrides: [UUID: Int?] = [:]
     @State private var selectedSiteId: UUID? = nil
     @State private var newEquipmentCode = ""
-    @State private var crossSiteEqTransfer: (equipmentId: UUID, code: String, fromSite: String)? = nil
 
     @State private var sharedStartMinute: Int = 7 * 60 + 30
     @State private var useCurrentTimeForStart = false
@@ -1157,29 +1109,6 @@ struct BulkShiftCheckInSheet: View {
                         .disabled(!canSubmit)
                 }
             }
-            .alert("Mã máy thuộc Site khác", isPresented: Binding(
-                get: { crossSiteEqTransfer != nil },
-                set: { if !$0 { crossSiteEqTransfer = nil } }
-            )) {
-                Button("Chuyển sang Site này") {
-                    if let info = crossSiteEqTransfer, let destId = effectiveSiteScopeId {
-                        _ = store.transferEquipmentSite(equipmentId: info.equipmentId, toSiteId: destId)
-                        newEquipmentCode = ""
-                    }
-                    crossSiteEqTransfer = nil
-                }
-                Button("Hủy", role: .cancel) { crossSiteEqTransfer = nil }
-            } message: {
-                if let info = crossSiteEqTransfer {
-                    Text("Mã máy \(info.code) hiện thuộc Site \(info.fromSite). Chuyển mã máy sang Site này?")
-                }
-            }
-            .onChange(of: selectedSiteId) { _, _ in
-                selectedIds.removeAll()
-                equipmentByWorker.removeAll()
-                customStartOverrides.removeAll()
-                customEndOverrides.removeAll()
-            }
             .onAppear {
                 if selectedSiteId == nil {
                     selectedSiteId = store.ensureDefaultSiteId()
@@ -1246,46 +1175,26 @@ struct BulkShiftCheckInSheet: View {
 
     private var bulkEquipmentAndSiteCard: some View {
         DSCard(padding: DSSpacing.md) {
-            VStack(spacing: DSSpacing.sm) {
-                HStack(spacing: DSSpacing.sm) {
-                    TextField("Thêm nhanh mã máy mới (VD: IL43)", text: $newEquipmentCode)
-                        .textInputAutocapitalization(.characters)
-                        .autocorrectionDisabled()
-                        .padding(9)
-                        .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 9))
-                        .onChange(of: newEquipmentCode) { _, newValue in
-                            let upper = Equipment.uppercaseInput(newValue)
-                            if upper != newValue { newEquipmentCode = upper }
-                        }
-                    Button("Thêm") {
-                        switch store.findOrCreateEquipmentResult(code: newEquipmentCode, siteId: effectiveSiteScopeId) {
-                        case .success:
-                            newEquipmentCode = ""
-                        case .failure(let error):
-                            if case let DomainError.equipmentBelongsToOtherSite(eqId, code, _, siteName) = error {
-                                crossSiteEqTransfer = (eqId, code, siteName)
-                            } else {
-                                store.errorBanner = error.localizedDescription
-                            }
-                        }
+            HStack(spacing: DSSpacing.sm) {
+                TextField("Thêm nhanh mã máy mới (VD: IL43)", text: $newEquipmentCode)
+                    .textInputAutocapitalization(.characters)
+                    .autocorrectionDisabled()
+                    .padding(9)
+                    .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 9))
+                    .onChange(of: newEquipmentCode) { _, newValue in
+                        let upper = Equipment.uppercaseInput(newValue)
+                        if upper != newValue { newEquipmentCode = upper }
                     }
-                    .buttonStyle(DSActionButtonStyle(variant: .compactPrimary))
-                    .disabled(newEquipmentCode.trimmingCharacters(in: .whitespaces).isEmpty)
-                }
-
-                HStack {
-                    Label("Site", systemImage: "building.2")
-                        .font(.subheadline)
-                        .foregroundStyle(DSColor.inkSecondary)
-                    Spacer()
-                    Picker("Site", selection: $selectedSiteId) {
-                        Text("Không chọn").tag(UUID?.none)
-                        ForEach(VietnameseSearch.searchSites(query: "", in: store.db.sites)) { site in
-                            Text(site.name).tag(UUID?.some(site.id))
-                        }
+                Button("Thêm") {
+                    switch store.findOrCreateEquipmentResult(code: newEquipmentCode, siteId: effectiveSiteScopeId) {
+                    case .success:
+                        newEquipmentCode = ""
+                    case .failure(let error):
+                        store.errorBanner = error.localizedDescription
                     }
-                    .labelsHidden()
                 }
+                .buttonStyle(DSActionButtonStyle(variant: .compactPrimary))
+                .disabled(newEquipmentCode.trimmingCharacters(in: .whitespaces).isEmpty)
             }
         }
     }
@@ -2061,22 +1970,6 @@ struct QuickAddWorkerSessionSheet: View {
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(DSColor.inkSecondary)
                             }
-
-                            Divider()
-
-                            HStack {
-                                Label("Site", systemImage: "building.2")
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(DSColor.inkPrimary)
-                                Spacer()
-                                Picker("Site", selection: $selectedSiteId) {
-                                    Text("Không chọn").tag(UUID?.none)
-                                    ForEach(VietnameseSearch.searchSites(query: "", in: store.db.sites)) { site in
-                                        Text(site.name).tag(UUID?.some(site.id))
-                                    }
-                                }
-                                .labelsHidden()
-                            }
                         }
                     }
                 }
@@ -2274,8 +2167,12 @@ struct EditDayAttendanceSheet: View {
 
     private var quickParsePreview: SessionParseResult { SessionTextParser.parse(quickText) }
 
+    private var effectiveSiteScopeId: UUID? {
+        worker.siteId ?? store.resolvedDefaultSiteId
+    }
+
     private var availableEquipment: [Equipment] {
-        AttendanceService.equipmentAvailability(in: store.db).available
+        AttendanceService.equipmentAvailability(in: store.db, siteId: effectiveSiteScopeId).available
     }
 
     private var workerDayAuditEvents: [AuditEvent] {
@@ -2629,7 +2526,7 @@ struct EditDayAttendanceSheet: View {
                                             if upper != newValue { structNewEquipmentCode = upper }
                                         }
                                     Button("Thêm") {
-                                        if let eq = store.findOrCreateEquipment(code: structNewEquipmentCode) {
+                                        if let eq = store.findOrCreateEquipment(code: structNewEquipmentCode, siteId: effectiveSiteScopeId) {
                                             structEquipmentId = eq.id
                                             structNewEquipmentCode = ""
                                             addErrorMessage = nil
@@ -2641,7 +2538,7 @@ struct EditDayAttendanceSheet: View {
 
                                 let choices = structIsActive
                                     ? availableEquipment
-                                    : VietnameseSearch.searchEquipment(query: "", in: store.db.equipment)
+                                    : VietnameseSearch.searchEquipment(query: "", in: store.db.equipment, siteId: effectiveSiteScopeId)
                                 HStack {
                                     Text(structIsActive ? "Mã máy (bắt buộc)" : "Mã máy")
                                         .font(.subheadline)
@@ -2654,20 +2551,6 @@ struct EditDayAttendanceSheet: View {
                                     }
                                     .labelsHidden()
                                     .onChange(of: structEquipmentId) { _, _ in addErrorMessage = nil }
-                                }
-
-                                HStack {
-                                    Text("Site")
-                                        .font(.subheadline)
-                                    Spacer()
-                                    Picker("Site", selection: $structSiteId) {
-                                        Text("Không chọn").tag(UUID?.none)
-                                        ForEach(VietnameseSearch.searchSites(query: "", in: store.db.sites)) { site in
-                                            Text(site.name).tag(UUID?.some(site.id))
-                                        }
-                                    }
-                                    .labelsHidden()
-                                    .onChange(of: structSiteId) { _, _ in addErrorMessage = nil }
                                 }
 
                                 if let err = addErrorMessage ?? structAddValidationError {

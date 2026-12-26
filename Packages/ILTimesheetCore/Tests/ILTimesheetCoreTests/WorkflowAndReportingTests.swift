@@ -350,7 +350,7 @@ struct WorkflowAndReportingTests {
         #expect(payroll.hasPostPaymentAdjustment)
     }
 
-    @Test("Multi-site same-day reporting preserves daily 8h threshold and reconciles across periods")
+    @Test("Independent multi-site same-day reporting computes each Site independently and reconciles across periods (D031)")
     func multiSiteSameDayReportingPreservesDailyThresholdAndReconciles() throws {
         var db = DatabaseSnapshot()
         let worker = try AttendanceService.createWorker(in: &db, fullName: "Đỗ Văn Phúc", birthYear: 1989).worker
@@ -358,6 +358,7 @@ struct WorkflowAndReportingTests {
         let siteB = try AttendanceService.findOrCreateSite(in: &db, name: "Khu B")
         let monday = WorkDate(year: 2026, month: 12, day: 21)
 
+        // 5h at Site A (125,000 VND) + 4h at Site B (100,000 VND) = 225,000 VND independently (NOT 270,000 combined!)
         _ = try AttendanceService.upsertStructuredSession(
             in: &db, workerId: worker.id, workDate: monday, startMinute: 420, endMinute: 720, siteId: siteA.id
         )
@@ -373,17 +374,17 @@ struct WorkflowAndReportingTests {
         #expect(siteAReport.isReconciled)
         #expect(siteBReport.isReconciled)
 
-        #expect(allReport.totalPayrollVND == 270_000)
-        #expect(siteAReport.totalPayrollVND == 150_000)
-        #expect(siteBReport.totalPayrollVND == 120_000)
+        #expect(allReport.totalPayrollVND == 225_000)
+        #expect(siteAReport.totalPayrollVND == 125_000)
+        #expect(siteBReport.totalPayrollVND == 100_000)
         #expect(siteAReport.totalPayrollVND + siteBReport.totalPayrollVND == allReport.totalPayrollVND)
 
         let monthReport = ReportingEngine.generate(query: .month(year: 2026, month: 12), db: db)
         let quarterReport = ReportingEngine.generate(query: .quarter(year: 2026, quarter: 4), db: db)
         let yearReport = ReportingEngine.generate(query: .year(2026), db: db)
-        #expect(monthReport.totalPayrollVND == 270_000)
-        #expect(quarterReport.totalPayrollVND == 270_000)
-        #expect(yearReport.totalPayrollVND == 270_000)
+        #expect(monthReport.totalPayrollVND == 225_000)
+        #expect(quarterReport.totalPayrollVND == 225_000)
+        #expect(yearReport.totalPayrollVND == 225_000)
         #expect(yearReport.timeSeries.count == 12)
         #expect(monthReport.isReconciled && quarterReport.isReconciled && yearReport.isReconciled)
     }
@@ -491,7 +492,8 @@ struct WorkflowAndReportingTests {
         #expect(report.uniqueWorkerCount == 300)
         #expect(report.attendanceDayCount == 2100)
         #expect(report.totalMinutes == 300 * 7 * 510)
-        #expect(report.totalPayrollVND == 300 * 7 * 255_000)
+        // 4.5h at site1 (115,000 VND) + 4h at site2 (100,000 VND) = 215,000 VND per day independently
+        #expect(report.totalPayrollVND == 300 * 7 * 215_000)
         #expect(report.isReconciled)
         #expect(elapsed < 5.0)
     }

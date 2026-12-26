@@ -52,6 +52,17 @@ struct ReportsTabView: View {
         NavigationStack {
             ScrollView {
                 LazyVStack(spacing: DSSpacing.md) {
+                    DSActiveSiteBar(
+                        activeSiteName: store.activeSiteName,
+                        sites: VietnameseSearch.searchSites(query: "", in: store.db.sites),
+                        activeSiteId: store.resolvedDefaultSiteId,
+                        onSelectSite: { site in
+                            store.setDefaultSite(id: site.id)
+                            store.showToast("Đã chuyển sang Site: \(site.name)")
+                        },
+                        onOpenSettings: onOpenSettings
+                    )
+
                     periodAndFilterCard
                     headlineKPIGrid
 
@@ -88,24 +99,6 @@ struct ReportsTabView: View {
                 filterWorkerId = nil
             }
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        onOpenSettings()
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "building.2.fill")
-                                .font(.caption2.weight(.semibold))
-                            Text(store.activeSiteName)
-                                .font(.caption.weight(.semibold))
-                                .lineLimit(1)
-                        }
-                        .foregroundStyle(DSColor.primaryText)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 5)
-                        .background(DSColor.primarySoft, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
                 ToolbarItem(placement: .topBarTrailing) {
                     SyncToolbarButton(onOpenSettings: onOpenSettings)
                 }
@@ -208,7 +201,7 @@ struct ReportsTabView: View {
                 HStack(spacing: DSSpacing.sm) {
                     Menu {
                         Button("Tất cả nhân công") { filterWorkerId = nil }
-                        ForEach(VietnameseSearch.searchWorkers(query: "", in: store.db.workers, includeInactive: true)) { w in
+                        ForEach(VietnameseSearch.searchWorkers(query: "", in: store.db.workers, includeInactive: true, siteId: filterSiteId)) { w in
                             Button(w.displayNameWithBirthYear) { filterWorkerId = w.id }
                         }
                     } label: {

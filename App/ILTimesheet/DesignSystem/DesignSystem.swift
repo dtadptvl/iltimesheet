@@ -1125,7 +1125,158 @@ func flooredFiveMinute(from date: Date = Date()) -> Int {
     (MinuteFormatter.minuteOfDay(from: date) / 5) * 5
 }
 
-// MARK: - Floating Action Button Cluster (Primary `+` + Secondary Group Menu)
+// MARK: - Full-Width Non-Collapsing Active Site Bar & Docked Attendance Action Bar
+
+/// Prominent, full-width Site switcher bar placed in screen content (never cramped inside iOS toolbars)
+/// so the active Site name is always 100% visible and switchable in one tap.
+struct DSActiveSiteBar: View {
+    let activeSiteName: String
+    let sites: [WorkSite]
+    let activeSiteId: UUID?
+    let onSelectSite: (WorkSite) -> Void
+    let onOpenSettings: () -> Void
+
+    var body: some View {
+        Menu {
+            ForEach(sites) { site in
+                Button {
+                    DSHaptics.selection()
+                    onSelectSite(site)
+                } label: {
+                    if site.id == activeSiteId {
+                        Label(site.name, systemImage: "checkmark")
+                    } else {
+                        Text(site.name)
+                    }
+                }
+            }
+            Divider()
+            Button {
+                onOpenSettings()
+            } label: {
+                Label("Quản lý Site & Cài đặt", systemImage: "gearshape")
+            }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "building.2.fill")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(DSColor.primaryText)
+                Text("Site:")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(DSColor.inkSecondary)
+                Text(activeSiteName)
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(DSColor.inkPrimary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(DSColor.primaryText)
+            }
+            .padding(.horizontal, 12)
+            .frame(minHeight: 40)
+            .background(DSColor.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(DSColor.primary.opacity(0.24), lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Site đang làm việc: \(activeSiteName). Chạm để đổi Site.")
+    }
+}
+
+/// Non-overlapping docked bottom action bar for daily attendance (`+ Vào ca`, `Vào loạt`, `Ra loạt (N)`).
+/// Attached via `.safeAreaInset(edge: .bottom)` so worker cards and their right-side Stop/Plus/Pencil
+/// buttons are NEVER obscured at any scroll position.
+struct DSDockedAttendanceActionBar: View {
+    let bulkCheckOutCount: Int
+    let onSingleCheckIn: () -> Void
+    let onBulkCheckIn: () -> Void
+    let onBulkCheckOut: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Divider()
+            HStack(spacing: 8) {
+                Button {
+                    DSHaptics.impactLight()
+                    onSingleCheckIn()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "plus")
+                            .font(.subheadline.weight(.bold))
+                        Text("Vào ca")
+                            .font(.subheadline.weight(.bold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .frame(minHeight: 44)
+                    .background(DSColor.primary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Vào ca mới")
+
+                Button {
+                    DSHaptics.selection()
+                    onBulkCheckIn()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "person.2.badge.plus")
+                            .font(.caption.weight(.bold))
+                        Text("Vào loạt")
+                            .font(.caption.weight(.bold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(DSColor.primaryText)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 44)
+                    .background(DSColor.primarySoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(DSColor.primary.opacity(0.22), lineWidth: 1)
+                    )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Vào hàng loạt")
+
+                Button {
+                    guard bulkCheckOutCount > 0 else { return }
+                    DSHaptics.selection()
+                    onBulkCheckOut()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "stop.circle.fill")
+                            .font(.caption.weight(.bold))
+                        Text("Ra loạt (\(bulkCheckOutCount))")
+                            .font(.caption.weight(.bold).monospacedDigit())
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(bulkCheckOutCount > 0 ? DSColor.destructive : DSColor.inkMuted)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 44)
+                    .background(
+                        bulkCheckOutCount > 0 ? DSColor.destructiveBg : DSColor.surfaceMuted,
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(bulkCheckOutCount > 0 ? DSColor.destructive.opacity(0.25) : DSColor.border, lineWidth: 1)
+                    )
+                }
+                .buttonStyle(.plain)
+                .disabled(bulkCheckOutCount == 0)
+                .accessibilityLabel("Ra hàng loạt (\(bulkCheckOutCount) người đang làm)")
+            }
+            .padding(.horizontal, DSSpacing.lg)
+            .padding(.vertical, 8)
+            .background(DSColor.surface.opacity(0.97))
+        }
+    }
+}
+
+// MARK: - Floating Action Button Cluster (Legacy Reference)
 
 struct DSFloatingActionCluster: View {
     let bulkCheckOutCount: Int

@@ -10,7 +10,7 @@ import {
   todayVN,
   weekStartMondayISO
 } from '../core/time';
-import { allocateDailyWageBySite, dailyWageVND, ruleForDate, sessionCompletedMinutes } from '../core/payroll';
+import { computeIndependentDayWage, sessionCompletedMinutes } from '../core/payroll';
 import { canonicalLegacyDefaultSiteId, sessionMatchesSite } from '../core/operations';
 
 interface ReportsViewProps {
@@ -28,47 +28,49 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ dataset, selectedSiteI
   const [includeFullCccd, setIncludeFullCccd] = useState(false);
 
   const sites = useMemo(() => dataset.sites.filter((s) => !s.deletedAt && s.isActive).sort(compareSites), [dataset.sites]);
-  const workers = useMemo(() => dataset.workers.filter((w) => !w.deletedAt).sort(compareWorkers), [dataset.workers]);
+  const workers = useMemo(
+    () =>
+      dataset.workers
+        .filter((w) => !w.deletedAt && (!siteId || w.siteId === siteId))
+        .sort(compareWorkers),
+    [dataset.workers, siteId]
+  );
   const eqById = useMemo(() => new Map(dataset.equipment.map((e) => [e.id, e.code])), [dataset.equipment]);
   const siteById = useMemo(() => new Map(dataset.sites.map((s) => [s.id, s.name])), [dataset.sites]);
+  const workerById = useMemo(() => new Map(dataset.workers.map((w) => [w.id, w])), [dataset.workers]);
   const legacyDefaultSiteId = useMemo(() => canonicalLegacyDefaultSiteId(dataset), [dataset]);
 
   const report = useMemo(() => {
-    // Load ALL sessions in date range across ALL Sites first so the combined 8h threshold & 5,000 VND rounding apply once!
-    const rangeSessions = dataset.sessions.filter((s) => {
+    const matchingSessions = dataset.sessions.filter((s) => {
       if (s.deletedAt) return false;
       if (s.workDate < startDate || s.workDate > endDate) return false;
       if (workerId && s.workerId !== workerId) return false;
+      if (siteId && !sessionMatchesSite(s, siteId, legacyDefaultSiteId)) return false;
       return true;
     });
-
-    const matchingSessions = siteId
-      ? rangeSessions.filter((s) => sessionMatchesSite(s, siteId, legacyDefaultSiteId))
-      : rangeSessions;
 
     const matchingPayments = dataset.payments.filter((p) => {
       if (p.isVoided) return false;
       if (workerId && p.workerId !== workerId) return false;
+      if (siteId && workerById.get(p.workerId)?.siteId !== siteId) return false;
       const wStart = weekStartMondayISO(p.weekStart);
       const wEnd = addDaysISO(wStart, 6);
       return wStart <= endDate && wEnd >= startDate;
     });
 
     const involvedIds = new Set(matchingSessions.map((s) => s.workerId));
-    if (!siteId) {
-      for (const p of matchingPayments) involvedIds.add(p.workerId);
-    }
+    for (const p of matchingPayments) involvedIds.add(p.workerId);
     const involvedWorkers = dataset.workers.filter((w) => involvedIds.has(w.id)).sort(compareWorkers);
 
     const dailyAgg = new Map<string, { workers: Set<string>; minutes: number; wage: number }>();
 
     const rows = involvedWorkers.map((w) => {
-      const wAllRange = rangeSessions.filter((s) => s.workerId === w.id);
-      const fullByDate = new Map<string, typeof wAllRange>();
-      for (const s of wAllRange) {
-        const list = fullByDate.get(s.workDate) || [];
+      const wSessions = matchingSessions.filter((s) => s.workerId === w.id);
+      const byDate = new Map<string, typeof wSessions>();
+      for (const s of wSessions) {
+        const list = byDate.get(s.workDate) || [];
         list.push(s);
-        fullByDate.set(s.workDate, list);
+        byDate.set(s.workDate, list);
       }
 
       let daysCount = 0;
@@ -78,19 +80,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ dataset, selectedSiteI
       const siteSet = new Set<string>();
       const scopedWageByWeek = new Map<string, number>();
 
-      for (const [d, allDayList] of fullByDate.entries()) {
-        const siteDayList = siteId
-          ? allDayList.filter((s) => sessionMatchesSite(s, siteId, legacyDefaultSiteId))
-          : allDayList;
-        if (siteDayList.length === 0) continue;
-
+      for (const [d, dayList] of byDate.entries()) {
         daysCount++;
-        const fullDayMin = allDayList.reduce((a, s) => a + sessionCompletedMinutes(s), 0);
-        const fullDayWage = dailyWageVND(fullDayMin, ruleForDate(d, dataset.payrollRules));
-        const dayMin = siteDayList.reduce((a, s) => a + sessionCompletedMinutes(s), 0);
-        const dayWage = siteId
-          ? (allocateDailyWageBySite(allDayList, fullDayWage, legacyDefaultSiteId).get(siteId) || 0)
-          : fullDayWage;
+        const dayMin = dayList.reduce((a, s) => a + sessionCompletedMinutes(s), 0);
+        const dayWage = computeIndependentDayWage(dayList, d, dataset.payrollRules, legacyDefaultSiteId);
 
         totalMinutes += dayMin;
         totalWage += dayWage;
@@ -103,13 +96,12 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ dataset, selectedSiteI
         bucket.wage += dayWage;
         dailyAgg.set(d, bucket);
 
-        for (const s of siteDayList) {
+        for (const s of dayList) {
           if (s.equipmentId && eqById.has(s.equipmentId)) eqSet.add(eqById.get(s.equipmentId)!);
           if (s.siteId && siteById.has(s.siteId)) siteSet.add(siteById.get(s.siteId)!);
         }
       }
 
-      // Reconcile paid attribution across Sites without duplicating payments
       let paid = 0;
       const relevantWeeks = new Set([
         ...scopedWageByWeek.keys(),
@@ -121,11 +113,16 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ dataset, selectedSiteI
           .filter((p) => !p.isVoided && p.workerId === w.id && weekStartMondayISO(p.weekStart) === wk)
           .reduce((a, p) => a + p.amountVND, 0);
         if (weekPaid <= 0) continue;
-        if (!siteId && wk >= startDate && wkEnd <= endDate) {
+        if (wk >= startDate && wkEnd <= endDate) {
           paid += weekPaid;
         } else {
           const weekAll = dataset.sessions.filter(
-            (s) => !s.deletedAt && s.workerId === w.id && s.workDate >= wk && s.workDate <= wkEnd
+            (s) =>
+              !s.deletedAt &&
+              s.workerId === w.id &&
+              s.workDate >= wk &&
+              s.workDate <= wkEnd &&
+              (!siteId || sessionMatchesSite(s, siteId, legacyDefaultSiteId))
           );
           const wkByDate = new Map<string, typeof weekAll>();
           for (const s of weekAll) {
@@ -135,8 +132,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ dataset, selectedSiteI
           }
           let fullWeekWage = 0;
           for (const [d, list] of wkByDate.entries()) {
-            const dm = list.reduce((a, s) => a + sessionCompletedMinutes(s), 0);
-            fullWeekWage += dailyWageVND(dm, ruleForDate(d, dataset.payrollRules));
+            fullWeekWage += computeIndependentDayWage(list, d, dataset.payrollRules, legacyDefaultSiteId);
           }
           const scopeWage = scopedWageByWeek.get(wk) || 0;
           if (fullWeekWage > 0 && scopeWage > 0) {
@@ -174,7 +170,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ dataset, selectedSiteI
       .map(([date, info]) => ({ date, workerCount: info.workers.size, minutes: info.minutes, wage: info.wage }));
 
     return { rows, totals, dailyRows };
-  }, [dataset, startDate, endDate, siteId, workerId, eqById, siteById, legacyDefaultSiteId]);
+  }, [dataset, startDate, endDate, siteId, workerId, eqById, siteById, workerById, legacyDefaultSiteId]);
 
   const buildExportUrl = (format: 'csv' | 'xlsx') => {
     const params = new URLSearchParams({

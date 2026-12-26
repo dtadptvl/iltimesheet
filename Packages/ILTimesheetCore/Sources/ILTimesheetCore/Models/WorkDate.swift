@@ -272,6 +272,32 @@ public enum MinuteFormatter {
         return String(format: "%d:%02d", h, m)
     }
 
+    /// Computes live elapsed minutes for an active session starting at `startMinute` on `workDate` relative to `now`.
+    /// Pure local calculation (never mutates DB or calls API); safely clamps future/invalid timestamps to `0`.
+    public static func liveElapsedMinutes(
+        startMinute: Int,
+        workDate: WorkDate,
+        now: Date = Date()
+    ) -> Int {
+        guard startMinute >= 0 && startMinute < 1440 else { return 0 }
+        let startDate = workDate.toStartOfDayDate().addingTimeInterval(TimeInterval(startMinute * 60))
+        let diffSeconds = now.timeIntervalSince(startDate)
+        guard diffSeconds > 0 else { return 0 }
+        return Int(floor(diffSeconds / 60.0))
+    }
+
+    /// Compact live elapsed duration formatter (e.g. `0 -> 0p`, `45 -> 45p`, `180 -> 3h`, `185 -> 3h05p`).
+    /// Never includes seconds.
+    public static func formatLiveElapsed(_ totalMinutes: Int) -> String {
+        let safe = max(0, totalMinutes)
+        if safe == 0 { return "0p" }
+        let h = safe / 60
+        let m = safe % 60
+        if h == 0 { return "\(m)p" }
+        if m == 0 { return "\(h)h" }
+        return String(format: "%dh%02dp", h, m)
+    }
+
     public static func minuteOfDay(from date: Date, calendar: Calendar = .vietnam) -> Int {
         let comps = calendar.dateComponents([.hour, .minute], from: date)
         return (comps.hour ?? 0) * 60 + (comps.minute ?? 0)

@@ -497,42 +497,13 @@ export function applyPushOperations(
         }
       }
 
-      // Prevent transferring a worker while they have an active attendance session!
-      // Initial assignment from unassigned (`null`) to the exact Site of the worker's running session is permitted.
-      const priorWorkerSite = existingSiteId === '__INVALID__' ? null : existingSiteId;
-      if (existing && !record.deletedAt && resolvedSiteId !== priorWorkerSite) {
-        const activeSess = db.prepare(`
-          SELECT id, revision, site_id, payload_json
-          FROM attendance_sessions
-          WHERE worker_id = ? AND state = 'active' AND deleted_at IS NULL
-        `).get(entityId);
-        const isSafeInitialAssignment = priorWorkerSite === null && activeSess && activeSess.site_id === resolvedSiteId;
-        if (activeSess && !isSafeInitialAssignment) {
-          return {
-            operationId,
-            entity,
-            entityId,
-            status: 'conflict',
-            conflictKind: 'business_rule_cross_record',
-            conflictingEntityId: activeSess.id,
-            serverRevision: currentRev,
-            conflictingServerRevision: Number(activeSess.revision),
-            seq: null,
-            reason: 'Không thể chuyển Site khi nhân công đang có phiên làm việc hoạt động trên máy chủ',
-            serverPayload: wrapPayload('session', JSON.parse(activeSess.payload_json))
-          };
-        }
-      }
-
       if (resolvedCccd !== null) {
         const dupByCccd = db.prepare(`
           SELECT id, revision, site_id, payload_json
           FROM workers
-          WHERE cccd = ? AND id != ?
-        `).get(resolvedCccd, entityId);
+          WHERE COALESCE(site_id, '') = COALESCE(?, '') AND cccd = ? AND id != ?
+        `).get(resolvedSiteId ?? '', resolvedCccd, entityId);
         if (dupByCccd) {
-          const otherSiteName = getSiteNameById(db, dupByCccd.site_id);
-          const siteHint = otherSiteName ? ` (đang thuộc Site ${otherSiteName} — hãy dùng Chuyển Site)` : '';
           return {
             operationId,
             entity,
@@ -543,7 +514,7 @@ export function applyPushOperations(
             serverRevision: currentRev,
             conflictingServerRevision: Number(dupByCccd.revision),
             seq: null,
-            reason: `Số CCCD ••••••••${resolvedCccd.slice(-4)} đã thuộc về nhân công khác trên máy chủ${siteHint}`,
+            reason: `Số CCCD ••••••••${resolvedCccd.slice(-4)} đã thuộc về nhân công khác trong Site này trên máy chủ`,
             serverPayload: wrapPayload('worker', JSON.parse(dupByCccd.payload_json))
           };
         }
@@ -613,61 +584,12 @@ export function applyPushOperations(
         }
       }
 
-      // Prevent transferring equipment while it remains in active physical custody!
-      // Initial assignment from unassigned (`null`) to the exact Site of the running holder session is permitted.
-      const priorEqSite = existingSiteId === '__INVALID__' ? null : existingSiteId;
-      if (existing && !record.deletedAt && resolvedSiteId !== priorEqSite) {
-        const activeHolder = db.prepare(`
-          SELECT id, revision, site_id, payload_json
-          FROM attendance_sessions
-          WHERE equipment_id = ? AND state = 'active' AND deleted_at IS NULL
-        `).get(entityId);
-        const isSafeInitialEqAssignment = priorEqSite === null && activeHolder && activeHolder.site_id === resolvedSiteId;
-        if (activeHolder && !isSafeInitialEqAssignment) {
-          return {
-            operationId,
-            entity,
-            entityId,
-            status: 'conflict',
-            conflictKind: 'business_rule_cross_record',
-            conflictingEntityId: activeHolder.id,
-            serverRevision: currentRev,
-            conflictingServerRevision: Number(activeHolder.revision),
-            seq: null,
-            reason: `Không thể chuyển Site khi mã máy ${canonicalCode} đang được sử dụng trên máy chủ`,
-            serverPayload: wrapPayload('session', JSON.parse(activeHolder.payload_json))
-          };
-        }
-        const activeAssign = db.prepare(`
-          SELECT id, revision, payload_json
-          FROM equipment_assignments
-          WHERE equipment_id = ? AND returned_at IS NULL AND deleted_at IS NULL
-        `).get(entityId);
-        if (activeAssign && !isSafeInitialEqAssignment) {
-          return {
-            operationId,
-            entity,
-            entityId,
-            status: 'conflict',
-            conflictKind: 'business_rule_cross_record',
-            conflictingEntityId: activeAssign.id,
-            serverRevision: currentRev,
-            conflictingServerRevision: Number(activeAssign.revision),
-            seq: null,
-            reason: `Không thể chuyển Site khi mã máy ${canonicalCode} chưa được trả về kho trên máy chủ`,
-            serverPayload: wrapPayload('equipmentAssignment', JSON.parse(activeAssign.payload_json))
-          };
-        }
-      }
-
       const existingByCode = db.prepare(`
         SELECT id, revision, site_id, payload_json
         FROM equipment
-        WHERE UPPER(TRIM(normalized_code)) = ? AND id != ?
-      `).get(canonicalCode, entityId);
+        WHERE COALESCE(site_id, '') = COALESCE(?, '') AND UPPER(TRIM(normalized_code)) = ? AND id != ?
+      `).get(resolvedSiteId ?? '', canonicalCode, entityId);
       if (existingByCode) {
-        const otherSiteName = getSiteNameById(db, existingByCode.site_id);
-        const siteHint = otherSiteName ? ` (hiện thuộc Site ${otherSiteName} — hãy dùng Chuyển Site)` : '';
         return {
           operationId,
           entity,
@@ -678,7 +600,7 @@ export function applyPushOperations(
           serverRevision: currentRev,
           conflictingServerRevision: Number(existingByCode.revision),
           seq: null,
-          reason: `Mã máy ${canonicalCode} đã tồn tại trên máy chủ${siteHint}`,
+          reason: `Mã máy ${canonicalCode} đã tồn tại trong Site này trên máy chủ`,
           serverPayload: wrapPayload('equipment', JSON.parse(existingByCode.payload_json))
         };
       }
@@ -1342,7 +1264,11 @@ export function applyPushOperationGroups(db, deviceId, groups, { now = new Date(
  * `shiftSchedule` entries are omitted from incremental `changes[]` so Build 8 never fails JSON decoding,
  * while `snapshot.shiftSchedules` is always included on full snapshot pulls (safely ignored by Build 8).
  */
-export function pullSince(db, sinceSeq, { includeShiftSchedules = true, backfillShiftSchedules = false } = {}) {
+export function pullSince(
+  db,
+  sinceSeq,
+  { includeShiftSchedules = true, backfillShiftSchedules = false, backfillSiteOwnership = false } = {}
+) {
   const parsedSince = Number.isFinite(Number(sinceSeq)) ? Math.max(0, Math.floor(Number(sinceSeq))) : 0;
   const latestSeq = getLatestSeq(db);
   const serverTime = new Date().toISOString();
@@ -1411,6 +1337,16 @@ export function pullSince(db, sinceSeq, { includeShiftSchedules = true, backfill
       .prepare('SELECT payload_json FROM shift_schedules')
       .all()
       .map((row) => JSON.parse(row.payload_json));
+  }
+
+  if (backfillSiteOwnership) {
+    const readTable = (table) =>
+      db.prepare(`SELECT payload_json FROM ${table}`).all().map((row) => JSON.parse(row.payload_json));
+    response.siteOwnershipBackfill = {
+      sites: readTable('work_sites'),
+      workers: readTable('workers'),
+      equipment: readTable('equipment')
+    };
   }
 
   return response;

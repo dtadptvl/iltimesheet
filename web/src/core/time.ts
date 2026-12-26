@@ -99,6 +99,37 @@ export function formatSessionRangeVietnamese(session: AttendanceSession): string
 }
 
 /**
+ * Pure local live elapsed minutes for an active session relative to `now` in Asia/Ho_Chi_Minh (+07:00).
+ * Safely clamps future/invalid timestamps to 0 without ever calling backend APIs or mutating state.
+ */
+export function liveElapsedMinutes(startMinute: number | null | undefined, workDateIso: string, now: Date = new Date()): number {
+  if (startMinute == null || !Number.isFinite(startMinute) || startMinute < 0 || startMinute >= 1440) return 0;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(workDateIso);
+  if (!m) return 0;
+  const h = Math.floor(startMinute / 60);
+  const min = startMinute % 60;
+  const startMs = Date.parse(`${m[1]}-${m[2]}-${m[3]}T${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}:00+07:00`);
+  if (!Number.isFinite(startMs)) return 0;
+  const diffMs = now.getTime() - startMs;
+  if (diffMs <= 0) return 0;
+  return Math.floor(diffMs / 60000);
+}
+
+/**
+ * Compact live elapsed duration matching iOS (`0 -> 0p`, `45 -> 45p`, `180 -> 3h`, `185 -> 3h05p`).
+ * Never displays seconds.
+ */
+export function formatLiveElapsed(minutes: number): string {
+  const safe = Math.max(0, Math.floor(minutes));
+  if (safe === 0) return '0p';
+  const h = Math.floor(safe / 60);
+  const m = safe % 60;
+  if (h === 0) return `${m}p`;
+  if (m === 0) return `${h}h`;
+  return `${h}h${String(m).padStart(2, '0')}p`;
+}
+
+/**
  * Worker-friendly start-time rounding: floor downward to preceding 15-minute boundary.
  * 07:38 -> 07:30 | 13:14 -> 13:00 | 13:22 -> 13:15 | 13:30 -> 13:30 | 13:59 -> 13:45
  */
