@@ -217,6 +217,15 @@
       "gitCommit": "87582b64327e51f9579943733bd5cb624f24309a",
       "ipaSha256": "432152ba2b6455930f1e87fed8b6d775a29e87b831af8613bb9c28ec15655a0a",
       "notes": "v2.6.0 Build 24: Flexible 7-day Sunday-Saturday payroll cycles, 1,000 VND rounding effective 2026-12-20, overlap-safe day allocations, and print-ready A4 landscape PDF/XLSX Cash Payment Sheets on iOS and Web."
+    },
+    {
+      "marketingVersion": "2.6.1",
+      "buildNumber": 25,
+      "releaseType": "patch",
+      "date": "2026-12-26",
+      "gitCommit": "90a8b9fed8fa53d55b8fef7401ceb4af52b1dcd6",
+      "ipaSha256": "d030d4a72dcdf2b9a3435a82207e66f82c4e63b4791b7d3c17562dcadab415f2",
+      "notes": "v2.6.1 Build 25: Payroll payment integrity hotfix — server-authoritative daily allocation validation & payment immutability (P1-1), durable iOS PendingMutation expectedOutstandingVND guard & live balance drift review (P1-2)."
     }
   ]
 }

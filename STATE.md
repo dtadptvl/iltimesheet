@@ -19,7 +19,7 @@ Last updated: 2026-12-26 (Asia/Ho_Chi_Minh)
 ## 2. Repositories, Commits & Release Provenance
 - **Application & Backend Repo (`dtadptvl/iltimesheet`, `main`)**:
   - Previous delivered release (`v2.6.0`, Build `24`): `87582b64327e51f9579943733bd5cb624f24309a` (provenance `1f8eae989235dced9c93bb51ebaa07fb7c70ff8c`)
-  - **Current delivered release (`v2.6.1`, Build `25`) implementation commit**: `PENDING_COMMIT_SHA`
+  - **Current delivered release (`v2.6.1`, Build `25`) implementation commit**: `90a8b9fed8fa53d55b8fef7401ceb4af52b1dcd6`
 - **Local Xcode 26.3 v2.6.1 (Build 25) Unsigned ARM64 IPA**:
   - Local path: `dist/ILTimesheet-unsigned.ipa`
   - Toolchain: `Xcode 26.3 (17C529)`, `iphoneos26.2` SDK, persistent incremental `build/DerivedData` (`scripts/build_unsigned_ipa.sh --release patch`)
@@ -30,7 +30,7 @@ Last updated: 2026-12-26 (Asia/Ho_Chi_Minh)
   - File size: `2,473,144 bytes` (`2.36 MiB`)
   - SHA-256: `d030d4a72dcdf2b9a3435a82207e66f82c4e63b4791b7d3c17562dcadab415f2`
 - **Telegram Delivery**:
-  - **v2.6.1 — Build 25 Unsigned IPA (`sendDocument`)**: `PENDING_TELEGRAM_DELIVERY`
+  - **v2.6.1 — Build 25 Unsigned IPA (`sendDocument`)**: **SUCCESS** (`ok: true`, `message_id: 107`, `file_name: ILTimesheet-unsigned.ipa`, `file_size: 2473144`).
 - **Production Audit, Deployment, Backups & Rollback (`minipc-il-timesheet`, `https://il.esma.eu.org`)**:
   - Live URL: `https://il.esma.eu.org` (`index-C79r-nRX.js` / `v2.6.1 Web`, `index-CDy593Gd.css`; backend `GET /health/ready` → `{"ok":true,"db":"ok","service":"il-timesheet","version":"2.6.1","schemaVersion":3}`).
   - Independent production audit (pre- and post-deploy): `integrity_check = ok`, `foreign_key_check = []`, `paymentsCount = 0` (zero existing payments before Sunday Dec 27 payroll), `127` attendance sessions & `latestSeq = 624` preserved untouched.
