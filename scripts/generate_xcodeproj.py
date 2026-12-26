@@ -20,6 +20,7 @@ SWIFT_FILES = [
     ("App/ILTimesheet/Auth/SelfHostedAuthManager.swift", "SelfHostedAuthManager.swift"),
     ("App/ILTimesheet/State/AppStore.swift", "AppStore.swift"),
     ("App/ILTimesheet/DesignSystem/DesignSystem.swift", "DesignSystem.swift"),
+    ("App/ILTimesheet/Services/CashPaymentSheetPDFRenderer.swift", "CashPaymentSheetPDFRenderer.swift"),
     ("App/ILTimesheet/Views/MainTabView.swift", "MainTabView.swift"),
     ("App/ILTimesheet/Views/AttendanceTabView.swift", "AttendanceTabView.swift"),
     ("App/ILTimesheet/Views/AttendanceSheets.swift", "AttendanceSheets.swift"),

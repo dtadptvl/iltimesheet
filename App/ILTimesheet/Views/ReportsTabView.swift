@@ -7,7 +7,7 @@ struct ReportsTabView: View {
 
     @State private var periodKind: ReportPeriodKind = .week
     @State private var anchorDate: WorkDate = .today()
-    @State private var customStart: WorkDate = WorkDate.today().weekStartMonday()
+    @State private var customStart: WorkDate = WorkDate.defaultPayrollCycleStart()
     @State private var customEnd: WorkDate = WorkDate.today()
     @State private var filterWorkerId: UUID? = nil
     @State private var filterSiteId: UUID? = nil
@@ -476,16 +476,16 @@ struct ReportsTabView: View {
         let data: Data
         let filename: String
         if periodKind == .week && filterSiteId == nil && filterWorkerId == nil {
-            let monday = query.startDate.weekStartMonday()
+            let cycleStart = query.startDate
             let payrolls = store.db.workers.map {
                 PayrollEngine.weeklyPayroll(
-                    worker: $0, weekStart: monday, sessions: store.db.sessions,
+                    worker: $0, weekStart: cycleStart, sessions: store.db.sessions,
                     payments: store.db.payments, equipment: store.db.equipment,
                     sites: store.db.sites, rules: store.db.payrollRules
                 )
             }.filter { $0.attendanceDayCount > 0 || $0.totalPaidVND > 0 }
-            data = ReportExporter.exportWeeklyXLSX(payrolls: payrolls, weekStart: monday)
-            filename = "ILTimesheet_Tuan_\(monday.isoString).xlsx"
+            data = ReportExporter.exportWeeklyXLSX(payrolls: payrolls, weekStart: cycleStart)
+            filename = "ILTimesheet_Ky_\(cycleStart.isoString).xlsx"
         } else {
             data = ReportExporter.exportPeriodReportXLSX(report: report)
             filename = "ILTimesheet_BaoCao_\(query.startDate.isoString)_\(query.endDate.isoString).xlsx"
@@ -497,16 +497,16 @@ struct ReportsTabView: View {
         let data: Data
         let filename: String
         if periodKind == .week && filterSiteId == nil && filterWorkerId == nil {
-            let monday = query.startDate.weekStartMonday()
+            let cycleStart = query.startDate
             let payrolls = store.db.workers.map {
                 PayrollEngine.weeklyPayroll(
-                    worker: $0, weekStart: monday, sessions: store.db.sessions,
+                    worker: $0, weekStart: cycleStart, sessions: store.db.sessions,
                     payments: store.db.payments, equipment: store.db.equipment,
                     sites: store.db.sites, rules: store.db.payrollRules
                 )
             }.filter { $0.attendanceDayCount > 0 || $0.totalPaidVND > 0 }
-            data = ReportExporter.exportWeeklyCSV(payrolls: payrolls, weekStart: monday)
-            filename = "ILTimesheet_Tuan_\(monday.isoString).csv"
+            data = ReportExporter.exportWeeklyCSV(payrolls: payrolls, weekStart: cycleStart)
+            filename = "ILTimesheet_Ky_\(cycleStart.isoString).csv"
         } else {
             data = ReportExporter.exportReportCSV(report: report)
             filename = "ILTimesheet_BaoCao_\(query.startDate.isoString)_\(query.endDate.isoString).csv"

@@ -21,6 +21,8 @@ import {
   buildWebSessionCookie
 } from './webAuth.mjs';
 import { generateCSV, generateXLSX } from './export.mjs';
+import { generateCashPaymentSheetPDF, generateCashPaymentSheetXLSX } from './paymentSheet.mjs';
+import { defaultPayrollCycleStartISO } from './payroll.mjs';
 
 const STATIC_MIME_TYPES = Object.freeze({
   '.html': 'text/html; charset=utf-8',
@@ -205,12 +207,12 @@ export function buildApp({
 
   function requireIndependentSitesCapability(request, reply) {
     const capSet = extractCapabilities(request);
-    if (!capSet.has('independent_sites')) {
+    if (!capSet.has('independent_sites') || !capSet.has('flexible_payroll')) {
       reply.code(426).send({
         error: 'upgrade_required',
-        minVersion: '2.5.1',
-        requiredCapability: 'independent_sites',
-        message: 'Phiên bản IL Timesheet hiện tại quá cũ và không tương thích với chế độ Site độc lập. Vui lòng cập nhật ứng dụng lên bản mới nhất để tiếp tục đồng bộ (dữ liệu trên máy vẫn được giữ nguyên).'
+        minVersion: '2.6.0',
+        requiredCapability: 'flexible_payroll',
+        message: 'Phiên bản IL Timesheet hiện tại đã cũ và không tương thích với chu kỳ lương 7 ngày & làm tròn 1.000đ mới. Vui lòng cập nhật lên bản mới nhất để tiếp tục đồng bộ (dữ liệu và thay đổi trên máy vẫn được giữ nguyên).'
       });
       return null;
     }
@@ -221,7 +223,7 @@ export function buildApp({
   app.get('/health/live', async () => ({
     ok: true,
     service: 'il-timesheet',
-    version: '2.5.1'
+    version: '2.6.0'
   }));
 
   app.get('/health/ready', async (_request, reply) => {
@@ -234,7 +236,7 @@ export function buildApp({
         ok: true,
         db: 'ok',
         service: 'il-timesheet',
-        version: '2.5.1',
+        version: '2.6.0',
         schemaVersion: SCHEMA_VERSION
       };
     } catch {
@@ -517,8 +519,42 @@ export function buildApp({
     const params = parseExportQuery(request.query || {});
     const buf = generateXLSX(db, params);
     const filename = params.mode === 'weekly'
-      ? `IL_Timesheet_Tuan_${params.weekStart}.xlsx`
+      ? `IL_Timesheet_Ky_${params.weekStart}.xlsx`
       : `IL_Timesheet_${params.startDate}_${params.endDate}.xlsx`;
+    reply.header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    reply.header('Content-Disposition', `attachment; filename="${filename}"`);
+    reply.header('Cache-Control', 'no-store, private');
+    return reply.send(buf);
+  });
+
+  function parsePaymentSheetQuery(query) {
+    const isoRe = /^\d{4}-\d{2}-\d{2}$/;
+    const todayVN = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date());
+    const cycleStart = isoRe.test(String(query?.cycleStart || query?.weekStart || ''))
+      ? String(query.cycleStart || query.weekStart)
+      : defaultPayrollCycleStartISO(todayVN);
+    const siteId = typeof query?.siteId === 'string' && query.siteId.trim() ? query.siteId.trim() : null;
+    return { cycleStart, siteId };
+  }
+
+  app.get('/api/web/export/payment-sheet/pdf', async (request, reply) => {
+    const session = requireWebAuth(request, reply);
+    if (!session) return;
+    const params = parsePaymentSheetQuery(request.query || {});
+    const buf = await generateCashPaymentSheetPDF(db, params);
+    const filename = `Bang_Ky_Nhan_${params.cycleStart}.pdf`;
+    reply.header('Content-Type', 'application/pdf');
+    reply.header('Content-Disposition', `attachment; filename="${filename}"`);
+    reply.header('Cache-Control', 'no-store, private');
+    return reply.send(buf);
+  });
+
+  app.get('/api/web/export/payment-sheet/xlsx', async (request, reply) => {
+    const session = requireWebAuth(request, reply);
+    if (!session) return;
+    const params = parsePaymentSheetQuery(request.query || {});
+    const buf = generateCashPaymentSheetXLSX(db, params);
+    const filename = `Bang_Ky_Nhan_${params.cycleStart}.xlsx`;
     reply.header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     reply.header('Content-Disposition', `attachment; filename="${filename}"`);
     reply.header('Cache-Control', 'no-store, private');

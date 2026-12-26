@@ -152,7 +152,8 @@ struct PayrollAndParserTests {
         #expect(res1.isValidForCompletePayroll)
         #expect(res1.tokens.count == 3)
         #expect(res1.totalCompletedMinutes == 315)
-        #expect(PayrollEngine.dailyWageVND(totalMinutes: res1.totalCompletedMinutes) == 135_000)
+        #expect(PayrollEngine.dailyWageVND(totalMinutes: res1.totalCompletedMinutes, rule: .v1Default) == 135_000)
+        #expect(PayrollEngine.dailyWageVND(totalMinutes: res1.totalCompletedMinutes, rule: .v2Default) == 132_000)
 
         let equivalentInputs = [
             "06:00-09:30, 10:00-11:00, 11:30-12:15",

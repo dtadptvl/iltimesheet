@@ -4,6 +4,7 @@ import type {
   Equipment,
   EquipmentAssignment,
   PaymentRecord,
+  SyncOperationGroup,
   SyncPushOperation,
   Worker,
   WorkSite
@@ -18,13 +19,14 @@ import {
   workerDisplayName
 } from './vietnamese.ts';
 import {
+  cycleEndISO,
   formatClockColon,
   maxAuthorizedEndMinuteForToday,
   nowMinuteOfDayVN,
   parseQuickSessionsText,
-  todayVN,
-  weekStartMondayISO
+  todayVN
 } from './time.ts';
+import { computeOldestDayFirstAllocations } from './payroll.ts';
 
 export class DomainValidationError extends Error {
   code: string;
@@ -1073,32 +1075,90 @@ export function buildQuickTextSaveOps(
 }
 
 export function buildRecordPaymentOps(input: {
+  dataset?: AppDataset;
   workerId: string;
   weekStart: string;
   amountVND: number;
   note: string;
+  siteId?: string | null;
+  expectedOutstandingVND?: number;
 }): SyncPushOperation[] {
   const amount = Math.round(Number(input.amountVND));
   if (!Number.isFinite(amount) || amount <= 0) {
     throw new DomainValidationError('Số tiền thanh toán phải lớn hơn 0.');
   }
+  const cycleStart = input.weekStart;
+  const cycleEnd = cycleEndISO(cycleStart);
+  let allocations: PaymentRecord['allocations'] = null;
+  if (input.dataset) {
+    const legacySite = canonicalLegacyDefaultSiteId(input.dataset);
+    const worker = input.dataset.workers.find((w) => w.id === input.workerId);
+    const computed = computeOldestDayFirstAllocations(
+      input.workerId,
+      cycleStart,
+      amount,
+      input.dataset.sessions,
+      input.dataset.payments,
+      input.dataset.payrollRules,
+      input.siteId ?? worker?.siteId ?? null,
+      legacySite
+    );
+    if (input.expectedOutstandingVND != null && input.expectedOutstandingVND !== computed.currentOutstandingVND) {
+      throw new DomainValidationError('Số tiền còn phải trả đã thay đổi. Vui lòng tải lại bảng lương trước khi xác nhận.');
+    }
+    if (computed.currentOutstandingVND <= 0) {
+      throw new DomainValidationError('Nhân công đã được thanh toán đủ cho kỳ lương này.');
+    }
+    if (amount > computed.currentOutstandingVND) {
+      throw new DomainValidationError(`Số tiền thanh toán vượt quá số dư còn nợ (${computed.currentOutstandingVND.toLocaleString('vi-VN')}đ).`);
+    }
+    allocations = computed.allocations.length > 0 ? computed.allocations : null;
+  }
+
   const nowIso = new Date().toISOString();
   const id = newUUID();
   const payment: PaymentRecord = {
     id,
     workerId: input.workerId,
-    weekStart: weekStartMondayISO(input.weekStart),
+    weekStart: cycleStart,
+    cycleEnd,
     amountVND: amount,
     paidAt: nowIso,
     note: input.note.trim(),
     idempotencyKey: `web-${id}`,
+    allocations,
+    ...(input.expectedOutstandingVND != null ? { expectedOutstandingVND: input.expectedOutstandingVND } : {}),
     isVoided: false,
     voidedAt: null,
     voidReason: null,
+    createdAt: nowIso,
     updatedAt: nowIso,
     revision: 1
   };
   return [{ operationId: newUUID(), entity: 'payment', entityId: id, baseRevision: 0, payload: { payment } }];
+}
+
+export function buildBulkPayGroups(input: {
+  dataset: AppDataset;
+  weekStart: string;
+  siteId: string | null;
+  entries: Array<{ workerId: string; workerName: string; expectedOutstandingVND: number }>;
+  note?: string;
+}): SyncOperationGroup[] {
+  const note = (input.note ?? 'Trả lương tiền mặt').trim();
+  return input.entries.map((entry) => ({
+    workerId: entry.workerId,
+    label: entry.workerName,
+    operations: buildRecordPaymentOps({
+      dataset: input.dataset,
+      workerId: entry.workerId,
+      weekStart: input.weekStart,
+      amountVND: entry.expectedOutstandingVND,
+      note,
+      siteId: input.siteId,
+      expectedOutstandingVND: entry.expectedOutstandingVND
+    })
+  }));
 }
 
 export function buildVoidPaymentOps(payment: PaymentRecord, reason: string): SyncPushOperation[] {

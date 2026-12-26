@@ -8,7 +8,7 @@ final class AppStore: ObservableObject {
     @Published var db: DatabaseSnapshot
     @Published var selectedDate: WorkDate = .today()
     @Published var selectedShift: WorkShift = ShiftEngine.suggestedShift()
-    @Published var selectedWeekStart: WorkDate = WorkDate.today().weekStartMonday()
+    @Published var selectedWeekStart: WorkDate = WorkDate.defaultPayrollCycleStart()
     @Published var defaultSiteId: UUID? = nil
 
     @Published var isOnline: Bool = true
@@ -928,7 +928,14 @@ final class AppStore: ObservableObject {
         }
     }
 
-    func recordPayment(workerId: UUID, weekStart: WorkDate, amountVND: Int, note: String, allowOverpayment: Bool = false) -> Bool {
+    func recordPayment(
+        workerId: UUID,
+        weekStart: WorkDate,
+        amountVND: Int,
+        note: String,
+        allowOverpayment: Bool = false,
+        expectedOutstandingVND: Int? = nil
+    ) -> Bool {
         do {
             _ = try AttendanceService.recordPayment(
                 in: &db,
@@ -936,7 +943,9 @@ final class AppStore: ObservableObject {
                 weekStart: weekStart,
                 amountVND: amountVND,
                 note: note,
-                allowOverpayment: allowOverpayment
+                allowOverpayment: allowOverpayment,
+                siteId: resolvedDefaultSiteId,
+                expectedOutstandingVND: expectedOutstandingVND
             )
             persist()
             scheduleAutoSync()
@@ -948,12 +957,19 @@ final class AppStore: ObservableObject {
         }
     }
 
-    func bulkPayOutstanding(workerIds: [UUID], weekStart: WorkDate, skipIncomplete: Bool) -> BulkOperationResult {
+    func bulkPayOutstanding(
+        workerIds: [UUID],
+        weekStart: WorkDate,
+        skipIncomplete: Bool,
+        expectedAmountsByWorker: [UUID: Int]? = nil
+    ) -> BulkOperationResult {
         let res = AttendanceService.bulkPayOutstanding(
             in: &db,
             workerIds: workerIds,
             weekStart: weekStart,
-            skipWorkersWithIncompleteAttendance: skipIncomplete
+            skipWorkersWithIncompleteAttendance: skipIncomplete,
+            siteId: resolvedDefaultSiteId,
+            expectedAmountsByWorker: expectedAmountsByWorker
         )
         persist()
         scheduleAutoSync()

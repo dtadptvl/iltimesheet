@@ -9,6 +9,8 @@ struct PayrollTabView: View {
     @State private var filter: PayrollFilter = .all
     @State private var selectedPayrollWorker: Worker? = nil
     @State private var showBulkPaySheet = false
+    @State private var showCycleDatePicker = false
+    @State private var shareItems: [Any]? = nil
 
     enum PayrollFilter: String, CaseIterable, Identifiable {
         case all = "Tất cả"
@@ -19,21 +21,37 @@ struct PayrollTabView: View {
         var id: String { rawValue }
     }
 
-    private var weekDays: [WorkDate] {
-        store.selectedWeekStart.weekDays()
+    private var defaultCycleStart: WorkDate {
+        WorkDate.defaultPayrollCycleStart()
     }
 
-    /// Scopes weekly payroll to the active operational Site using each session's recorded Site
-    /// while preserving full-day combined 8-hour thresholds and authoritative worker-level payments.
+    private var cycleDays: [WorkDate] {
+        store.selectedWeekStart.cycleDays()
+    }
+
+    private var cycleEnd: WorkDate {
+        store.selectedWeekStart.cycleEnd
+    }
+
+    private var suggestedPayday: WorkDate {
+        store.selectedWeekStart.suggestedPayday
+    }
+
+    private var isCustomCycle: Bool {
+        store.selectedWeekStart.isoWeekday != 7
+    }
+
+    /// Scopes 7-day cycle payroll to the active operational Site under Independent Site Payroll (D031)
+    /// and overlap-safe day-obligation payment accounting (D034).
     private var allWeekPayrolls: [WeeklyWorkerPayroll] {
-        let monday = store.selectedWeekStart.weekStartMonday()
+        let cycleStart = store.selectedWeekStart
         let activeSiteId = store.resolvedDefaultSiteId
         let legacySiteId = store.legacyDefaultSiteId
         return store.db.workers
             .map { worker in
                 PayrollEngine.weeklyPayroll(
                     worker: worker,
-                    weekStart: monday,
+                    weekStart: cycleStart,
                     sessions: store.db.sessions,
                     payments: store.db.payments,
                     equipment: store.db.equipment,
@@ -123,7 +141,7 @@ struct PayrollTabView: View {
                         DSEmptyState(
                             icon: "banknote",
                             title: "Không có bảng lương phù hợp",
-                            message: "Chưa có dữ liệu chấm công trong tuần \(weekDays[0].displayDDMM) – \(weekDays[6].displayDDMMYYYY)."
+                            message: "Chưa có dữ liệu chấm công trong kỳ \(cycleDays[0].displayDDMM) – \(cycleDays[6].displayDDMMYYYY)."
                         )
                     } else {
                         DSSectionHeader(title: "Bảng lương nhân công", trailingText: "\(filteredPayrolls.count) người")
@@ -144,17 +162,27 @@ struct PayrollTabView: View {
             .searchable(text: $searchText, prompt: "Tìm tên, năm sinh hoặc CCCD...")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    let thisMonday = WorkDate.today().weekStartMonday()
-                    if store.selectedWeekStart != thisMonday {
-                        Button("Tuần này") {
+                    if store.selectedWeekStart != defaultCycleStart {
+                        Button("Về kỳ mặc định") {
                             DSHaptics.selection()
-                            store.selectedWeekStart = thisMonday
+                            store.selectedWeekStart = defaultCycleStart
                         }
                         .font(.subheadline.weight(.semibold))
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     SyncToolbarButton(onOpenSettings: onOpenSettings)
+                }
+            }
+            .sheet(isPresented: $showCycleDatePicker) {
+                cycleDatePickerSheet
+            }
+            .sheet(isPresented: Binding(
+                get: { shareItems != nil },
+                set: { if !$0 { shareItems = nil } }
+            )) {
+                if let shareItems {
+                    ShareSheet(items: shareItems)
                 }
             }
             .sheet(item: $selectedPayrollWorker) { worker in
@@ -166,6 +194,82 @@ struct PayrollTabView: View {
                     .environmentObject(store)
             }
         }
+    }
+
+    private func exportCashPaymentSheetPDF() {
+        let sheet = CashPaymentSheetBuilder.build(
+            payrolls: allWeekPayrolls,
+            siteName: store.activeSiteName,
+            cycleStart: store.selectedWeekStart
+        )
+        let data = CashPaymentSheetPDFRenderer.render(sheet: sheet)
+        writeAndShare(data: data, filename: "Bang_Ky_Nhan_\(store.selectedWeekStart.isoString).pdf")
+    }
+
+    private func exportCashPaymentSheetXLSX() {
+        let sheet = CashPaymentSheetBuilder.build(
+            payrolls: allWeekPayrolls,
+            siteName: store.activeSiteName,
+            cycleStart: store.selectedWeekStart
+        )
+        let data = CashPaymentSheetXLSXExporter.export(sheet: sheet)
+        writeAndShare(data: data, filename: "Bang_Ky_Nhan_\(store.selectedWeekStart.isoString).xlsx")
+    }
+
+    private func writeAndShare(data: Data, filename: String) {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
+        do {
+            try data.write(to: url, options: [.atomic])
+            shareItems = [url]
+        } catch {
+            store.errorBanner = "Không thể xuất bảng ký nhận: \(error.localizedDescription)"
+        }
+    }
+
+    private var cycleDatePickerSheet: some View {
+        NavigationStack {
+            VStack(spacing: DSSpacing.md) {
+                DatePicker(
+                    "Ngày bắt đầu kỳ lương",
+                    selection: Binding(
+                        get: { store.selectedWeekStart.toStartOfDayDate() },
+                        set: { store.selectedWeekStart = WorkDate(date: $0) }
+                    ),
+                    displayedComponents: .date
+                )
+                .datePickerStyle(.graphical)
+                .environment(\.locale, Locale(identifier: "vi_VN"))
+
+                DSCard(padding: DSSpacing.md) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Kỳ 7 ngày: \(store.selectedWeekStart.displayDDMMYYYY) – \(cycleEnd.displayDDMMYYYY)")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(DSColor.inkPrimary)
+                        Text("Ngày chi tiền dự kiến: \(suggestedPayday.weekdayVietnamese), \(suggestedPayday.displayDDMMYYYY)")
+                            .font(.caption)
+                            .foregroundStyle(DSColor.inkSecondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                if store.selectedWeekStart != defaultCycleStart {
+                    Button("Về kỳ mặc định (\(defaultCycleStart.displayDDMM)–\(defaultCycleStart.cycleEnd.displayDDMM))") {
+                        DSHaptics.selection()
+                        store.selectedWeekStart = defaultCycleStart
+                    }
+                    .buttonStyle(DSActionButtonStyle(variant: .secondary))
+                }
+            }
+            .padding()
+            .navigationTitle("Chọn ngày bắt đầu kỳ 7 ngày")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Xong") { showCycleDatePicker = false }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 
     private var weekSummaryHeroCard: some View {
@@ -183,18 +287,32 @@ struct PayrollTabView: View {
                             .background(DSColor.primarySoft, in: Circle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Tuần trước")
+                    .accessibilityLabel("Kỳ trước")
 
                     Spacer()
 
-                    VStack(spacing: 2) {
-                        Text("Tuần \(weekDays[0].displayDDMM) – \(weekDays[6].displayDDMMYYYY)")
-                            .font(.headline)
-                            .foregroundStyle(DSColor.inkPrimary)
-                        Text("Thứ 2 đến Chủ nhật")
-                            .font(.caption)
-                            .foregroundStyle(DSColor.inkSecondary)
+                    Button {
+                        DSHaptics.selection()
+                        showCycleDatePicker = true
+                    } label: {
+                        VStack(spacing: 2) {
+                            HStack(spacing: 5) {
+                                Text("Kỳ \(cycleDays[0].displayDDMM) – \(cycleDays[6].displayDDMMYYYY)")
+                                    .font(.headline)
+                                    .foregroundStyle(DSColor.inkPrimary)
+                                Image(systemName: "calendar")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(DSColor.primaryText)
+                            }
+                            Text(isCustomCycle
+                                 ? "Kỳ tùy chọn 7 ngày · Chi dự kiến \(suggestedPayday.displayDDMM)"
+                                 : "CN–T7 · Ngày chi \(suggestedPayday.weekdayVietnamese) \(suggestedPayday.displayDDMM)")
+                                .font(.caption)
+                                .foregroundStyle(DSColor.inkSecondary)
+                        }
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Chọn ngày bắt đầu kỳ lương 7 ngày")
 
                     Spacer()
 
@@ -209,7 +327,7 @@ struct PayrollTabView: View {
                             .background(DSColor.primarySoft, in: Circle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Tuần sau")
+                    .accessibilityLabel("Kỳ sau")
                 }
 
                 // Headline Outstanding Balance
@@ -234,20 +352,50 @@ struct PayrollTabView: View {
                 .background(DSColor.surfaceMuted.opacity(0.75), in: RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous))
 
                 HStack(spacing: DSSpacing.sm) {
-                    DSMetricTile(title: "Tổng lương tuần", value: CurrencyFormatter.formatVND(totalWageVND, includeSymbol: false), subtitle: "VNĐ", tone: .completed)
+                    DSMetricTile(title: "Tổng lương kỳ", value: CurrencyFormatter.formatVND(totalWageVND, includeSymbol: false), subtitle: "VNĐ", tone: .completed)
                     DSMetricTile(title: "Đã thanh toán", value: CurrencyFormatter.formatVND(totalPaidVND, includeSymbol: false), subtitle: "VNĐ", tone: .active)
                 }
 
-                Button {
-                    showBulkPaySheet = true
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "checkmark.seal.fill")
-                        Text("Trả lương hàng loạt (\(unpaidWorkersCount) người)")
+                HStack(spacing: DSSpacing.sm) {
+                    Menu {
+                        Button {
+                            DSHaptics.selection()
+                            exportCashPaymentSheetPDF()
+                        } label: {
+                            Label("Xuất PDF (In A4 ngang)", systemImage: "doc.richtext")
+                        }
+                        Button {
+                            DSHaptics.selection()
+                            exportCashPaymentSheetXLSX()
+                        } label: {
+                            Label("Xuất Excel (.xlsx)", systemImage: "tablecells")
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "doc.text.fill")
+                            Text("Xuất bảng ký nhận")
+                                .lineLimit(1)
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(DSColor.primaryText)
+                        .frame(maxWidth: .infinity)
+                        .frame(minHeight: 44)
+                        .background(DSColor.primarySoft, in: RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous))
                     }
+                    .disabled(allWeekPayrolls.isEmpty)
+
+                    Button {
+                        showBulkPaySheet = true
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "checkmark.seal.fill")
+                            Text("Trả hàng loạt (\(unpaidWorkersCount))")
+                                .lineLimit(1)
+                        }
+                    }
+                    .buttonStyle(DSActionButtonStyle(variant: .primary))
+                    .disabled(unpaidWorkersCount == 0)
                 }
-                .buttonStyle(DSActionButtonStyle(variant: .primary))
-                .disabled(unpaidWorkersCount == 0)
             }
         }
     }
@@ -446,7 +594,7 @@ struct WorkerWeeklyPaymentSheet: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(worker.displayNameWithBirthYear)
                             .font(.headline)
-                        Text("Tuần \(p.weekStart.displayDDMM) – \(p.weekEnd.displayDDMMYYYY)")
+                        Text("Kỳ \(p.weekStart.displayDDMM) – \(p.weekEnd.displayDDMMYYYY)")
                             .font(.caption)
                             .foregroundStyle(DSColor.inkSecondary)
                     }
@@ -505,7 +653,13 @@ struct WorkerWeeklyPaymentSheet: View {
 
                     HStack(spacing: DSSpacing.sm) {
                         Button("Trả đủ \(CurrencyFormatter.formatVND(p.outstandingVND))") {
-                            if store.recordPayment(workerId: worker.id, weekStart: p.weekStart, amountVND: p.outstandingVND, note: note) {
+                            if store.recordPayment(
+                                workerId: worker.id,
+                                weekStart: p.weekStart,
+                                amountVND: p.outstandingVND,
+                                note: note,
+                                expectedOutstandingVND: p.outstandingVND
+                            ) {
                                 DSHaptics.success()
                                 note = ""
                                 amountText = ""
@@ -515,7 +669,13 @@ struct WorkerWeeklyPaymentSheet: View {
 
                         if let custom = Int(amountText.filter(\.isNumber)), custom > 0, custom != p.outstandingVND {
                             Button("Trả 1 phần") {
-                                if store.recordPayment(workerId: worker.id, weekStart: p.weekStart, amountVND: custom, note: note) {
+                                if store.recordPayment(
+                                    workerId: worker.id,
+                                    weekStart: p.weekStart,
+                                    amountVND: custom,
+                                    note: note,
+                                    expectedOutstandingVND: p.outstandingVND
+                                ) {
                                     DSHaptics.success()
                                     note = ""
                                     amountText = ""
@@ -556,7 +716,8 @@ struct WorkerWeeklyPaymentSheet: View {
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(DSColor.inkPrimary)
 
-                Text("Tổng: \(MinuteFormatter.formatDurationShortVietnamese(day.totalCompletedMinutes)) · Đơn giá \(CurrencyFormatter.formatVND(day.hourlyRateVND))/h (làm tròn lên 5.000đ)")
+                let appliedRule = PayrollEngine.rule(for: day.workDate, rules: store.db.payrollRules)
+                Text("Tổng: \(MinuteFormatter.formatDurationShortVietnamese(day.totalCompletedMinutes)) · Đơn giá \(CurrencyFormatter.formatVND(day.hourlyRateVND))/h (làm tròn lên \(CurrencyFormatter.formatVND(appliedRule.roundingStepVND)))")
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(DSColor.inkMuted)
                     .padding(.top, 2)
@@ -692,8 +853,18 @@ struct BulkPaySheet: View {
                         }
                     }
 
-                    Button("Xác nhận trả lương (\(selectedIds.count) người)") {
-                        _ = store.bulkPayOutstanding(workerIds: Array(selectedIds), weekStart: weekStart, skipIncomplete: skipIncomplete)
+                    Button("Xác nhận trả lương (\(selectedIds.count) người · \(CurrencyFormatter.formatVND(selectedTotalVND)))") {
+                        let expectedMap = Dictionary(
+                            uniqueKeysWithValues: eligible
+                                .filter { selectedIds.contains($0.worker.id) }
+                                .map { ($0.worker.id, $0.outstandingVND) }
+                        )
+                        _ = store.bulkPayOutstanding(
+                            workerIds: Array(selectedIds),
+                            weekStart: weekStart,
+                            skipIncomplete: skipIncomplete,
+                            expectedAmountsByWorker: expectedMap
+                        )
                         DSHaptics.success()
                         dismiss()
                     }

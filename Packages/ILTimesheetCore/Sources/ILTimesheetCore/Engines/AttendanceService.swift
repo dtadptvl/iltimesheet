@@ -3087,7 +3087,7 @@ public enum AttendanceService {
         )
     }
 
-    // MARK: - Payments
+    // MARK: - Payments (Flexible 7-Day Cycles & Overlap-Safe Day Allocations)
 
     @discardableResult
     public static func recordPayment(
@@ -3098,6 +3098,8 @@ public enum AttendanceService {
         note: String = "",
         idempotencyKey: String? = nil,
         allowOverpayment: Bool = false,
+        siteId: UUID? = nil,
+        expectedOutstandingVND: Int? = nil,
         now: Date = Date(),
         source: RecordSource = .iosApp
     ) throws -> PaymentRecord {
@@ -3107,7 +3109,10 @@ public enum AttendanceService {
         guard amountVND > 0 else {
             throw DomainError.invalidInput("Số tiền thanh toán phải lớn hơn 0 đ.")
         }
-        let monday = weekStart.weekStartMonday()
+        let cycleStart = weekStart
+        let cycleEnd = cycleStart.cycleEnd
+        let effectiveSiteId = siteId ?? worker.siteId
+        let legacyDefaultSiteId = canonicalLegacyDefaultSiteId(in: db.sites)
 
         if let key = idempotencyKey, let existing = db.payments.first(where: { $0.idempotencyKey == key && !$0.isVoided }) {
             return existing
@@ -3116,40 +3121,52 @@ public enum AttendanceService {
         if db.payments.contains(where: {
             !$0.isVoided &&
             $0.workerId == workerId &&
-            $0.weekStart == monday &&
+            $0.weekStart == cycleStart &&
             $0.amountVND == amountVND &&
             abs(now.timeIntervalSince($0.paidAt)) < 15
         }) {
             throw DomainError.duplicatePaymentBlocked("Đã ghi nhận khoản thanh toán giống hệt trong vài giây vừa qua. Vui lòng kiểm tra lịch sử trả lương.")
         }
 
-        let payroll = PayrollEngine.weeklyPayroll(
+        let (allocations, currentOutstanding) = PayrollEngine.computeOldestDayFirstAllocations(
             worker: worker,
-            weekStart: monday,
+            cycleStart: cycleStart,
+            amountVND: amountVND,
             sessions: db.sessions,
             payments: db.payments,
-            rules: db.payrollRules
+            rules: db.payrollRules,
+            siteId: effectiveSiteId,
+            legacyDefaultSiteId: legacyDefaultSiteId
         )
-        if !allowOverpayment && payroll.outstandingVND <= 0 {
-            throw DomainError.duplicatePaymentBlocked("\(worker.displayNameWithBirthYear) đã được thanh toán đủ cho tuần \(monday.displayDDMM).")
+
+        if let expected = expectedOutstandingVND, expected != currentOutstanding {
+            throw DomainError.invalidInput(
+                "Số tiền cần trả của \(worker.displayNameWithBirthYear) đã thay đổi (\(CurrencyFormatter.formatVND(max(0, currentOutstanding))) thay vì \(CurrencyFormatter.formatVND(expected))). Vui lòng kiểm tra lại trước khi xác nhận."
+            )
         }
-        if !allowOverpayment && amountVND > payroll.outstandingVND {
-            throw DomainError.invalidInput("Số tiền thanh toán (\(CurrencyFormatter.formatVND(amountVND))) vượt quá số tiền còn nợ (\(CurrencyFormatter.formatVND(payroll.outstandingVND))).")
+
+        if !allowOverpayment && currentOutstanding <= 0 {
+            throw DomainError.duplicatePaymentBlocked("\(worker.displayNameWithBirthYear) đã được thanh toán đủ cho kỳ \(cycleStart.displayDDMM)–\(cycleEnd.displayDDMM).")
+        }
+        if !allowOverpayment && amountVND > currentOutstanding {
+            throw DomainError.invalidInput("Số tiền thanh toán (\(CurrencyFormatter.formatVND(amountVND))) vượt quá số tiền còn nợ (\(CurrencyFormatter.formatVND(currentOutstanding))).")
         }
 
         let record = PaymentRecord(
             workerId: workerId,
-            weekStart: monday,
+            weekStart: cycleStart,
+            cycleEnd: cycleEnd,
             amountVND: amountVND,
             paidAt: now,
             note: note,
             idempotencyKey: idempotencyKey ?? UUID().uuidString,
+            allocations: allocations.isEmpty ? nil : allocations,
             createdAt: now,
             updatedAt: now,
             revision: 1
         )
         db.payments.append(record)
-        recordMutation(in: &db, entity: .payment, entityId: record.id, baseRevision: 0, now: now, workDate: monday, workerId: workerId)
+        recordMutation(in: &db, entity: .payment, entityId: record.id, baseRevision: 0, now: now, workDate: cycleStart, workerId: workerId)
         recordAudit(
             in: &db,
             entityType: "payment",
@@ -3157,7 +3174,7 @@ public enum AttendanceService {
             action: "pay",
             now: now,
             source: source,
-            summary: "Trả lương \(worker.displayNameWithBirthYear) tuần \(monday.displayDDMM): \(CurrencyFormatter.formatVND(amountVND))",
+            summary: "Trả lương \(worker.displayNameWithBirthYear) kỳ \(cycleStart.displayDDMM)–\(cycleEnd.displayDDMM): \(CurrencyFormatter.formatVND(amountVND))",
             before: Optional<PaymentRecord>.none,
             after: record
         )
@@ -3169,11 +3186,14 @@ public enum AttendanceService {
         workerIds: [UUID],
         weekStart: WorkDate,
         skipWorkersWithIncompleteAttendance: Bool = true,
+        siteId: UUID? = nil,
+        expectedAmountsByWorker: [UUID: Int]? = nil,
         note: String = "Trả lương hàng loạt",
         now: Date = Date(),
         source: RecordSource = .iosApp
     ) -> BulkOperationResult {
-        let monday = weekStart.weekStartMonday()
+        let cycleStart = weekStart
+        let legacyDefaultSiteId = canonicalLegacyDefaultSiteId(in: db.sites)
         var succeeded: [UUID] = []
         var failures: [(UUID, String)] = []
 
@@ -3182,15 +3202,22 @@ public enum AttendanceService {
                 failures.append((workerId, "Không tìm thấy nhân công."))
                 continue
             }
+            let effectiveSiteId = siteId ?? worker.siteId
             let payroll = PayrollEngine.weeklyPayroll(
                 worker: worker,
-                weekStart: monday,
+                weekStart: cycleStart,
                 sessions: db.sessions,
                 payments: db.payments,
-                rules: db.payrollRules
+                rules: db.payrollRules,
+                siteId: effectiveSiteId,
+                legacyDefaultSiteId: legacyDefaultSiteId
             )
             if skipWorkersWithIncompleteAttendance && payroll.hasIncompleteAttendance {
                 failures.append((workerId, "\(worker.displayNameWithBirthYear) có ngày chấm công chưa hoàn chỉnh."))
+                continue
+            }
+            if let expected = expectedAmountsByWorker?[workerId], expected != payroll.outstandingVND {
+                failures.append((workerId, "\(worker.displayNameWithBirthYear): số tiền còn trả đã đổi (\(CurrencyFormatter.formatVND(max(0, payroll.outstandingVND))) thay vì \(CurrencyFormatter.formatVND(expected)))."))
                 continue
             }
             guard payroll.outstandingVND > 0 else {
@@ -3201,9 +3228,11 @@ public enum AttendanceService {
                 _ = try recordPayment(
                     in: &db,
                     workerId: workerId,
-                    weekStart: monday,
+                    weekStart: cycleStart,
                     amountVND: payroll.outstandingVND,
                     note: note,
+                    siteId: effectiveSiteId,
+                    expectedOutstandingVND: expectedAmountsByWorker?[workerId],
                     now: now,
                     source: source
                 )

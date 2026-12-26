@@ -89,17 +89,26 @@ export interface EquipmentAssignment {
   revision: number;
 }
 
+export interface PaymentDayAllocation {
+  workDate: string; // YYYY-MM-DD
+  amountVND: number;
+}
+
 export interface PaymentRecord {
   id: string;
   workerId: string;
-  weekStart: string; // YYYY-MM-DD (Monday)
+  weekStart: string; // YYYY-MM-DD (exact 7-day cycle start — Sun-Sat default, custom, or preserved legacy Mon-Sun)
+  cycleEnd?: string | null; // YYYY-MM-DD (weekStart + 6 days)
   amountVND: number;
   paidAt: string;
   note: string;
   idempotencyKey: string;
+  allocations?: PaymentDayAllocation[] | null;
+  expectedOutstandingVND?: number; // Transient client guard validated & stripped by server
   isVoided: boolean;
   voidedAt?: string | null;
   voidReason?: string | null;
+  createdAt?: string;
   updatedAt: string;
   revision: number;
 }

@@ -122,7 +122,7 @@ test('Transactional push, idempotent retry, conflict detection, equipment handov
     })).json();
     const authHeaders = {
       authorization: `Bearer ${pair.token}`,
-      'x-il-capabilities': 'shift_schedules,independent_sites'
+      'x-il-capabilities': 'shift_schedules,independent_sites,flexible_payroll'
     };
 
     const now = new Date().toISOString();
@@ -286,7 +286,7 @@ test('Transactional push, idempotent retry, conflict detection, equipment handov
             baseRevision: 0,
             payload: {
               payment: {
-                id: pay1, workerId: wA, weekStart: '2026-12-21', amountVND: 90000, paidAt: now,
+                id: pay1, workerId: wA, weekStart: '2026-12-21', amountVND: 88000, paidAt: now,
                 note: 'Trả lương', idempotencyKey: 'pay-key-1', isVoided: false, createdAt: now, updatedAt: now, revision: 1
               }
             }
@@ -404,7 +404,7 @@ test('P1 Equipment Assignment Integrity (Tests A, B, C, D & SQLite FK enforcemen
     })).json();
     const authHeaders = {
       authorization: `Bearer ${pair.token}`,
-      'x-il-capabilities': 'shift_schedules,independent_sites'
+      'x-il-capabilities': 'shift_schedules,independent_sites,flexible_payroll'
     };
 
     const now = '2026-12-21T06:00:00.000Z';
@@ -699,7 +699,7 @@ test('Build 6 P1-2: correcting active session equipment updates assignment in-pl
     })).json();
     const authHeaders = {
       authorization: `Bearer ${pair.token}`,
-      'x-il-capabilities': 'shift_schedules,independent_sites'
+      'x-il-capabilities': 'shift_schedules,independent_sites,flexible_payroll'
     };
 
     const wA = crypto.randomUUID().toUpperCase();
@@ -788,7 +788,7 @@ test('Build 9 P1-1 & P1-3: shift_schedules persistence, overnight schedules, con
     })).json();
     const authHeaders = {
       authorization: `Bearer ${pair.token}`,
-      'x-il-capabilities': 'shift_schedules,independent_sites'
+      'x-il-capabilities': 'shift_schedules,independent_sites,flexible_payroll'
     };
 
     const now = '2026-12-24T09:00:00.000Z';
@@ -940,10 +940,10 @@ test('Build 9 P1-1 & P1-3: shift_schedules persistence, overnight schedules, con
     assert.equal(dupDateRes.results[0].serverRevision, 0);
     assert.equal(dupDateRes.results[0].conflictingServerRevision, 2);
 
-    // 5. Pull with independent_sites capability only (no shift_schedules): delta omits shiftSchedule!
+    // 5. Pull with independent_sites+flexible_payroll capability only (no shift_schedules): delta omits shiftSchedule!
     const build8Delta = (await app.inject({
       method: 'GET',
-      url: '/api/v1/sync/pull?since=1&capabilities=independent_sites',
+      url: '/api/v1/sync/pull?since=1&capabilities=independent_sites,flexible_payroll',
       headers: { authorization: authHeaders.authorization }
     })).json();
     assert.equal(build8Delta.fullSnapshot, false);
@@ -952,7 +952,7 @@ test('Build 9 P1-1 & P1-3: shift_schedules persistence, overnight schedules, con
     // 6. Full capability pull includes all shiftSchedule delta changes
     const build9Delta = (await app.inject({
       method: 'GET',
-      url: '/api/v1/sync/pull?since=1&capabilities=shift_schedules,independent_sites',
+      url: '/api/v1/sync/pull?since=1&capabilities=shift_schedules,independent_sites,flexible_payroll',
       headers: { authorization: authHeaders.authorization }
     })).json();
     assert.equal(build9Delta.fullSnapshot, false);
@@ -1007,7 +1007,7 @@ test('Build 10: Build 8->10 shiftSchedule backfill, stale previous-day transitio
     })).json();
     const authHeaders = {
       authorization: `Bearer ${pair.token}`,
-      'x-il-capabilities': 'shift_schedules,independent_sites'
+      'x-il-capabilities': 'shift_schedules,independent_sites,flexible_payroll'
     };
 
     const tDay1 = '2026-12-24T11:00:00.000Z';
@@ -1042,7 +1042,7 @@ test('Build 10: Build 8->10 shiftSchedule backfill, stale previous-day transitio
     // Pull without shift_schedules capability -> advances to latestSeqAfterSeed WITHOUT seeing sched24!
     const b8Pull = (await app.inject({
       method: 'GET',
-      url: '/api/v1/sync/pull?since=1&capabilities=independent_sites',
+      url: '/api/v1/sync/pull?since=1&capabilities=independent_sites,flexible_payroll',
       headers: { authorization: authHeaders.authorization }
     })).json();
     assert.equal(b8Pull.latestSeq, latestSeqAfterSeed);
@@ -1123,7 +1123,7 @@ test('Build 17: canonical equipment uniqueness across case/whitespace, leading z
   const pair = (await app.inject({ method: 'POST', url: '/api/v1/auth/pair', payload: { pairingCode, deviceName: 'iPhone B17' } })).json();
   const authHeaders = {
       authorization: `Bearer ${pair.token}`,
-      'x-il-capabilities': 'shift_schedules,independent_sites'
+      'x-il-capabilities': 'shift_schedules,independent_sites,flexible_payroll'
     };
   try {
     const t0 = '2026-12-25T02:00:00.000Z';
@@ -1338,7 +1338,7 @@ test('Build 18: Web auth, cookies, CSRF, per-IP + global rate limit, CCCD backwa
     })).json();
     const iosHeaders = {
       authorization: `Bearer ${pair.token}`,
-      'x-il-capabilities': 'shift_schedules,independent_sites'
+      'x-il-capabilities': 'shift_schedules,independent_sites,flexible_payroll'
     };
     const webPostHeaders = { cookie: cookiePair, 'x-csrf-token': csrfToken };
 
@@ -1869,7 +1869,7 @@ test('Build 21 (v2.5.0): Independent Sites, Site-local SQLite uniqueness, legacy
     })).json();
     const iosHeaders = {
       authorization: `Bearer ${paired.token}`,
-      'x-il-capabilities': 'shift_schedules,independent_sites'
+      'x-il-capabilities': 'shift_schedules,independent_sites,flexible_payroll'
     };
 
     const loginRes = await app.inject({
@@ -2027,7 +2027,7 @@ test('v2.5.1 Build 22: Legacy client 426 capability gate & server-side Site-owne
     };
     const modernHeaders = {
       authorization: `Bearer ${pair.token}`,
-      'x-il-capabilities': 'shift_schedules,independent_sites'
+      'x-il-capabilities': 'shift_schedules,independent_sites,flexible_payroll'
     };
 
     const t0 = '2026-12-26T00:00:00.000Z';
@@ -2159,6 +2159,193 @@ test('v2.5.1 Build 22: Legacy client 426 capability gate & server-side Site-owne
     // Confirm both Sites' IL04 equipment remain completely independent
     const il04Rows = app.db.prepare("SELECT id, site_id FROM equipment WHERE normalized_code = 'IL04'").all();
     assert.equal(il04Rows.length, 2);
+  } finally {
+    await app.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('v2.6.0 Build 24: 1,000 VND parity, flexible_payroll 426 gate, server overlap payment guard, stale-amount guard & PDF/XLSX cash payment sheets', async () => {
+  const dir = makeTempDir();
+  const dbPath = path.join(dir, 'build24.db');
+  const passcode = '246810';
+  const passcodeHash = hashWebPasscode(passcode);
+  const app = buildApp({ dbPath, logger: false, webPasscodeHash: passcodeHash });
+
+  try {
+    // 1. Verify v2DailyCases (1,000 VND rounding) parity against shared fixtures
+    const fixtures = JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, '../../shared/payroll_fixtures.json'), 'utf8'));
+    for (const c of fixtures.v2DailyCases) {
+      assert.equal(dailyWageVND(c.minutes, fixtures.v2Rule), c.expectedWageVND, `v2 ${c.label}`);
+      assert.equal(hourlyRateVND(c.minutes, fixtures.v2Rule), c.expectedRateVND, `v2 ${c.label}`);
+    }
+
+    // 2. Verify payroll_rules seeded with both V1 (5k) and V2 (1k effective 2026-12-20)
+    const seededRules = app.db.prepare('SELECT id, payload_json FROM payroll_rules').all().map((r) => JSON.parse(r.payload_json));
+    assert.ok(seededRules.some((r) => r.roundingStepVND === 5000));
+    assert.ok(seededRules.some((r) => r.roundingStepVND === 1000 && r.effectiveFrom === '2026-12-20'));
+
+    // 3. Pair iOS device & verify Build <=23 client (missing flexible_payroll) gets HTTP 426 without revoking token!
+    const code = generatePairingCode(app.db, { label: 'test-b24', ttlMinutes: 10 });
+    const pair = (await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/pair',
+      payload: { pairingCode: code.pairingCode, deviceName: 'iPhone B24 Test' }
+    })).json();
+
+    const b23Headers = {
+      authorization: `Bearer ${pair.token}`,
+      'x-il-capabilities': 'shift_schedules,independent_sites'
+    };
+    const b24Headers = {
+      authorization: `Bearer ${pair.token}`,
+      'x-il-capabilities': 'shift_schedules,independent_sites,flexible_payroll'
+    };
+
+    const blockedPull = await app.inject({ method: 'GET', url: '/api/v1/sync/pull?since=0', headers: b23Headers });
+    assert.equal(blockedPull.statusCode, 426);
+    assert.equal(blockedPull.json().error, 'upgrade_required');
+    const blockedPush = await app.inject({
+      method: 'POST', url: '/api/v1/sync/push', headers: b23Headers,
+      payload: { deviceId: pair.deviceId, operations: [] }
+    });
+    assert.equal(blockedPush.statusCode, 426);
+    assert.equal((await app.inject({ method: 'GET', url: '/api/v1/auth/me', headers: b23Headers })).statusCode, 200);
+
+    // 4. Seed Site, duplicate-name workers (birth year + CCCD), equipment, and attendance across 20/12–25/12 (all <= today 26/12/2026)
+    const t0 = '2026-12-20T00:00:00.000Z';
+    const siteId = crypto.randomUUID().toUpperCase();
+    const w1 = crypto.randomUUID().toUpperCase();
+    const w2 = crypto.randomUUID().toUpperCase();
+    const eq1 = crypto.randomUUID().toUpperCase();
+    const s20 = crypto.randomUUID().toUpperCase();
+    const s22 = crypto.randomUUID().toUpperCase();
+    const s24 = crypto.randomUUID().toUpperCase();
+    const s25 = crypto.randomUUID().toUpperCase();
+    const sW2 = crypto.randomUUID().toUpperCase();
+
+    const seedRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/sync/push',
+      headers: b24Headers,
+      payload: {
+        deviceId: pair.deviceId,
+        operations: [
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'workSite', entityId: siteId, baseRevision: 0, payload: { workSite: { id: siteId, name: 'Trịnh Xá', normalizedName: 'trinh xa', isActive: true, createdAt: t0, updatedAt: t0, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'worker', entityId: w1, baseRevision: 0, payload: { worker: { id: w1, fullName: 'Nguyễn Văn An', birthYear: 1985, cccd: null, siteId, notes: '', isActive: true, createdAt: t0, updatedAt: t0, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'worker', entityId: w2, baseRevision: 0, payload: { worker: { id: w2, fullName: 'Nguyễn Văn An', birthYear: null, cccd: '001092012345', siteId, notes: '', isActive: true, createdAt: t0, updatedAt: t0, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipment', entityId: eq1, baseRevision: 0, payload: { equipment: { id: eq1, code: 'IL77', normalizedCode: 'IL77', siteId, notes: '', isActive: true, createdAt: t0, updatedAt: t0, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: s20, baseRevision: 0, payload: { session: { id: s20, workerId: w1, workDate: '2026-12-20', startMinute: 450, endMinute: 690, state: 'completed', equipmentId: eq1, siteId, notes: '', source: 'ios_app', createdAt: t0, updatedAt: t0, revision: 1 } } }, // 4h = 100k
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: s22, baseRevision: 0, payload: { session: { id: s22, workerId: w1, workDate: '2026-12-22', startMinute: 450, endMinute: 720, state: 'completed', equipmentId: eq1, siteId, notes: '', source: 'ios_app', createdAt: t0, updatedAt: t0, revision: 1 } } }, // 4h30 = 113k
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: s24, baseRevision: 0, payload: { session: { id: s24, workerId: w1, workDate: '2026-12-24', startMinute: 450, endMinute: 935, state: 'completed', equipmentId: eq1, siteId, notes: '', source: 'ios_app', createdAt: t0, updatedAt: t0, revision: 1 } } }, // 8h05 = 243k
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: s25, baseRevision: 0, payload: { session: { id: s25, workerId: w1, workDate: '2026-12-25', startMinute: 450, endMinute: 690, state: 'completed', equipmentId: eq1, siteId, notes: '', source: 'ios_app', createdAt: t0, updatedAt: t0, revision: 1 } } }, // 4h = 100k
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: sW2, baseRevision: 0, payload: { session: { id: sW2, workerId: w2, workDate: '2026-12-22', startMinute: 450, endMinute: 695, state: 'completed', equipmentId: eq1, siteId, notes: '', source: 'ios_app', createdAt: t0, updatedAt: t0, revision: 1 } } }  // 4h05 = 103k
+        ]
+      }
+    });
+    assert.equal(seedRes.statusCode, 200);
+    assert.ok(seedRes.json().results.every((r) => r.status === 'applied'), JSON.stringify(seedRes.json().results));
+
+    // 5. Log in to Web session & verify cash payment sheet PDF + XLSX exports do NOT create any payments!
+    const loginRes = await app.inject({
+      method: 'POST', url: '/api/web/auth/login',
+      payload: { passcode }
+    });
+    assert.equal(loginRes.statusCode, 200);
+    const rawCookie = loginRes.headers['set-cookie'];
+    const cookiePair = (Array.isArray(rawCookie) ? rawCookie[0] : rawCookie).split(';')[0];
+    const csrfToken = loginRes.json().csrfToken;
+
+    const pdfRes = await app.inject({
+      method: 'GET',
+      url: `/api/web/export/payment-sheet/pdf?cycleStart=2026-12-18&siteId=${siteId}`,
+      headers: { cookie: cookiePair }
+    });
+    assert.equal(pdfRes.statusCode, 200);
+    assert.ok(pdfRes.headers['content-type'].includes('application/pdf'));
+    assert.equal(pdfRes.rawPayload.subarray(0, 5).toString('ascii'), '%PDF-');
+    assert.ok(pdfRes.rawPayload.length > 3000);
+
+    const xlsxRes = await app.inject({
+      method: 'GET',
+      url: `/api/web/export/payment-sheet/xlsx?cycleStart=2026-12-18&siteId=${siteId}`,
+      headers: { cookie: cookiePair }
+    });
+    assert.equal(xlsxRes.statusCode, 200);
+    assert.equal(xlsxRes.rawPayload[0], 0x50);
+    assert.equal(xlsxRes.rawPayload[1], 0x4b);
+    const xlsxTmpPath = path.join(dir, 'sheet.xlsx');
+    fs.writeFileSync(xlsxTmpPath, xlsxRes.rawPayload);
+    const { execFileSync } = await import('node:child_process');
+    const xlsxStr = execFileSync('unzip', ['-p', xlsxTmpPath], { encoding: 'utf8', maxBuffer: 5 * 1024 * 1024 });
+    assert.ok(xlsxStr.includes('BẢNG THANH TOÁN TIỀN CÔNG'));
+    assert.ok(xlsxStr.includes('paperSize="9"') && xlsxStr.includes('orientation="landscape"'));
+    assert.ok(xlsxStr.includes('_xlnm.Print_Titles'));
+    assert.ok(!xlsxStr.includes('001092012345'), 'Full CCCD must never appear in cash payment sheet');
+    assert.ok(!xlsxStr.includes('IL77'), 'Equipment code must never appear in cash payment sheet');
+    assert.equal(app.db.prepare('SELECT COUNT(*) AS c FROM payments').get().c, 0, 'Exporting must NEVER record a payment');
+
+    // 6. Server rejects stale expectedOutstandingVND (Cycle 1 = 18/12–24/12 has 100k+113k+243k = 456k; client claims 400k)
+    const payStaleId = crypto.randomUUID().toUpperCase();
+    const staleRes = (await app.inject({
+      method: 'POST', url: '/api/web/sync/push',
+      headers: { cookie: cookiePair, 'x-csrf-token': csrfToken },
+      payload: {
+        operations: [{
+          operationId: crypto.randomUUID().toUpperCase(), entity: 'payment', entityId: payStaleId, baseRevision: 0,
+          payload: { payment: { id: payStaleId, workerId: w1, weekStart: '2026-12-18', cycleEnd: '2026-12-24', amountVND: 400000, expectedOutstandingVND: 400000, paidAt: '2026-12-26T02:00:00.000Z', note: '', idempotencyKey: payStaleId, isVoided: false, allocations: [{ workDate: '2026-12-20', amountVND: 100000 }, { workDate: '2026-12-22', amountVND: 113000 }, { workDate: '2026-12-24', amountVND: 187000 }], updatedAt: '2026-12-26T02:00:00.000Z', revision: 1 } }
+        }]
+      }
+    })).json();
+    assert.equal(staleRes.results[0].status, 'conflict');
+    assert.equal(app.db.prepare('SELECT COUNT(*) AS c FROM payments').get().c, 0);
+
+    // 7. iOS pays full Cycle 1 (18/12–24/12 = 456,000 VND), then Web attempts overlapping Cycle 2 (20/12–26/12) for 556,000 -> SERVER REJECTS!
+    const pay1Id = crypto.randomUUID().toUpperCase();
+    const pay1Res = (await app.inject({
+      method: 'POST', url: '/api/v1/sync/push', headers: b24Headers,
+      payload: {
+        deviceId: pair.deviceId,
+        operations: [{
+          operationId: crypto.randomUUID().toUpperCase(), entity: 'payment', entityId: pay1Id, baseRevision: 0,
+          payload: { payment: { id: pay1Id, workerId: w1, weekStart: '2026-12-18', cycleEnd: '2026-12-24', amountVND: 456000, expectedOutstandingVND: 456000, paidAt: '2026-12-26T02:00:00.000Z', note: 'Tiền mặt', idempotencyKey: pay1Id, isVoided: false, allocations: [{ workDate: '2026-12-20', amountVND: 100000 }, { workDate: '2026-12-22', amountVND: 113000 }, { workDate: '2026-12-24', amountVND: 243000 }], updatedAt: '2026-12-26T02:00:00.000Z', revision: 1 } }
+        }]
+      }
+    })).json();
+    assert.equal(pay1Res.results[0].status, 'applied', JSON.stringify(pay1Res.results));
+
+    // Verify expectedOutstandingVND was stripped from stored payload_json
+    const storedPay1 = JSON.parse(app.db.prepare('SELECT payload_json FROM payments WHERE id = ?').get(pay1Id).payload_json);
+    assert.equal(storedPay1.expectedOutstandingVND, undefined);
+    assert.equal(storedPay1.allocations.length, 3);
+
+    // Concurrent Web client trying to pay 556,000 for overlapping Cycle 2 (20/12–26/12) is rejected because only 100,000 (Dec 25) remains!
+    const dupPayId = crypto.randomUUID().toUpperCase();
+    const dupRes = (await app.inject({
+      method: 'POST', url: '/api/web/sync/push',
+      headers: { cookie: cookiePair, 'x-csrf-token': csrfToken },
+      payload: {
+        operations: [{
+          operationId: crypto.randomUUID().toUpperCase(), entity: 'payment', entityId: dupPayId, baseRevision: 0,
+          payload: { payment: { id: dupPayId, workerId: w1, weekStart: '2026-12-20', cycleEnd: '2026-12-26', amountVND: 556000, paidAt: '2026-12-26T02:05:00.000Z', note: '', idempotencyKey: dupPayId, isVoided: false, allocations: [{ workDate: '2026-12-20', amountVND: 100000 }, { workDate: '2026-12-22', amountVND: 113000 }, { workDate: '2026-12-24', amountVND: 243000 }, { workDate: '2026-12-25', amountVND: 100000 }], updatedAt: '2026-12-26T02:05:00.000Z', revision: 1 } }
+        }]
+      }
+    })).json();
+    assert.equal(dupRes.results[0].status, 'conflict');
+
+    // Paying ONLY the remaining Dec 25 balance (100,000 VND) in Cycle 2 SUCCEEDS!
+    const pay2Id = crypto.randomUUID().toUpperCase();
+    const pay2Res = (await app.inject({
+      method: 'POST', url: '/api/web/sync/push',
+      headers: { cookie: cookiePair, 'x-csrf-token': csrfToken },
+      payload: {
+        operations: [{
+          operationId: crypto.randomUUID().toUpperCase(), entity: 'payment', entityId: pay2Id, baseRevision: 0,
+          payload: { payment: { id: pay2Id, workerId: w1, weekStart: '2026-12-20', cycleEnd: '2026-12-26', amountVND: 100000, expectedOutstandingVND: 100000, paidAt: '2026-12-26T02:06:00.000Z', note: 'Trả ngày 25', idempotencyKey: pay2Id, isVoided: false, allocations: [{ workDate: '2026-12-25', amountVND: 100000 }], updatedAt: '2026-12-26T02:06:00.000Z', revision: 1 } }
+        }]
+      }
+    })).json();
+    assert.equal(pay2Res.results[0].status, 'applied', JSON.stringify(pay2Res.results));
   } finally {
     await app.close();
     fs.rmSync(dir, { recursive: true, force: true });

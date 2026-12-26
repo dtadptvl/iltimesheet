@@ -1,5 +1,11 @@
 import zlib from 'node:zlib';
-import { dailyWageVND } from './payroll.mjs';
+import {
+  addDaysISO,
+  computePaidAttribution,
+  cycleDaysISO,
+  dailyWageVND,
+  ruleForDate
+} from './payroll.mjs';
 
 function maskCCCD(cccd) {
   if (!cccd || typeof cccd !== 'string') return '';
@@ -82,22 +88,6 @@ function parseISODate(iso) {
   return { y: Number(m[1]), mo: Number(m[2]), d: Number(m[3]) };
 }
 
-function addDaysISO(iso, delta) {
-  const p = parseISODate(iso);
-  if (!p) return iso;
-  const dt = new Date(Date.UTC(p.y, p.mo - 1, p.d + delta));
-  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
-}
-
-function weekStartMondayISO(iso) {
-  const p = parseISODate(iso);
-  if (!p) return iso;
-  const dt = new Date(Date.UTC(p.y, p.mo - 1, p.d));
-  const dow = dt.getUTCDay(); // 0=Sun..6=Sat
-  const offset = dow === 0 ? -6 : 1 - dow;
-  return addDaysISO(iso, offset);
-}
-
 function displayDDMM(iso) {
   const p = parseISODate(iso);
   return p ? `${String(p.d).padStart(2, '0')}/${String(p.mo).padStart(2, '0')}` : iso;
@@ -119,26 +109,6 @@ function shortWeekdayVN(iso) {
 function sessionDurationMinutes(s) {
   if (s.state !== 'completed' || s.startMinute == null || s.endMinute == null) return 0;
   return Math.max(0, Number(s.endMinute) - Number(s.startMinute));
-}
-
-function ruleForDate(isoDate, rules) {
-  const sorted = [...rules].sort((a, b) => String(a.effectiveFrom).localeCompare(String(b.effectiveFrom)));
-  let picked = {
-    thresholdMinutes: 480,
-    rateBelowThresholdVND: 25000,
-    rateAtOrAboveThresholdVND: 30000,
-    roundingStepVND: 5000
-  };
-  for (const r of sorted) {
-    if (String(r.effectiveFrom) <= isoDate) {
-      picked = {
-        ...picked,
-        ...r,
-        roundingStepVND: Number(r.roundingStepVND ?? r.roundingIncrementVND ?? 5000)
-      };
-    }
-  }
-  return picked;
 }
 
 function csvSafeCell(value) {
@@ -221,9 +191,11 @@ export function buildPeriodReportData(db, { startDate, endDate, siteId = null, w
     if (p.isVoided) return false;
     if (workerId && p.workerId !== workerId) return false;
     if (siteId && workerById.get(p.workerId)?.siteId !== siteId) return false;
-    const wStart = weekStartMondayISO(p.weekStart);
-    const wEnd = addDaysISO(wStart, 6);
-    return wStart <= endDate && wEnd >= startDate;
+    if (Array.isArray(p.allocations) && p.allocations.length > 0) {
+      return p.allocations.some((a) => a.workDate >= startDate && a.workDate <= endDate);
+    }
+    const pEnd = p.cycleEnd || addDaysISO(p.weekStart, 6);
+    return p.weekStart <= endDate && pEnd >= startDate;
   });
 
   const involvedWorkerIds = new Set(matchingSessions.map((s) => s.workerId));
@@ -246,7 +218,6 @@ export function buildPeriodReportData(db, { startDate, endDate, siteId = null, w
     let hasIncomplete = false;
     const eqSet = new Set();
     const siteSet = new Set();
-    const scopedWageByWeek = new Map();
 
     for (const [date, dayList] of byDate.entries()) {
       let dayMin = 0;
@@ -260,47 +231,18 @@ export function buildPeriodReportData(db, { startDate, endDate, siteId = null, w
       const dayWage = computeIndependentDayWage(dayList, date, data.payrollRules, legacyDefaultSiteId);
       totalMinutes += dayMin;
       totalWageVND += dayWage;
-      const wk = weekStartMondayISO(date);
-      scopedWageByWeek.set(wk, (scopedWageByWeek.get(wk) || 0) + dayWage);
     }
 
-    let totalPaidVND = 0;
-    const relevantWeeks = new Set([
-      ...scopedWageByWeek.keys(),
-      ...matchingPayments.filter((p) => p.workerId === w.id).map((p) => weekStartMondayISO(p.weekStart))
-    ]);
-    for (const wk of relevantWeeks) {
-      const wkEnd = addDaysISO(wk, 6);
-      const weekPaid = data.payments
-        .filter((p) => !p.isVoided && p.workerId === w.id && weekStartMondayISO(p.weekStart) === wk)
-        .reduce((acc, p) => acc + Number(p.amountVND || 0), 0);
-      if (weekPaid <= 0) continue;
-      if (wk >= startDate && wkEnd <= endDate) {
-        totalPaidVND += weekPaid;
-      } else {
-        const weekSessions = data.sessions.filter(
-          (s) =>
-            !s.deletedAt &&
-            s.workerId === w.id &&
-            s.workDate >= wk &&
-            s.workDate <= wkEnd &&
-            (!siteId || sessionMatchesSite(s, siteId, legacyDefaultSiteId))
-        );
-        const wkByDate = new Map();
-        for (const s of weekSessions) {
-          if (!wkByDate.has(s.workDate)) wkByDate.set(s.workDate, []);
-          wkByDate.get(s.workDate).push(s);
-        }
-        let fullWeekWage = 0;
-        for (const [d, list] of wkByDate.entries()) {
-          fullWeekWage += computeIndependentDayWage(list, d, data.payrollRules, legacyDefaultSiteId);
-        }
-        const scopeWage = scopedWageByWeek.get(wk) || 0;
-        if (fullWeekWage > 0 && scopeWage > 0) {
-          totalPaidVND += Math.round((weekPaid * scopeWage) / fullWeekWage);
-        }
-      }
-    }
+    const totalPaidVND = computePaidAttribution({
+      workerId: w.id,
+      startDate,
+      endDate,
+      sessions: data.sessions,
+      payments: data.payments,
+      payrollRules: data.payrollRules,
+      siteId,
+      legacyDefaultSiteId
+    }).totalPaidVND;
 
     return {
       worker: w,
@@ -333,16 +275,16 @@ export function buildPeriodReportData(db, { startDate, endDate, siteId = null, w
 }
 
 export function buildWeeklyReportData(db, { weekStart, siteId = null, includeFullCccd = false }) {
-  const monday = weekStartMondayISO(weekStart);
-  const days = Array.from({ length: 7 }, (_, i) => addDaysISO(monday, i));
-  const sunday = days[6];
+  const cycleStart = weekStart;
+  const days = cycleDaysISO(cycleStart);
+  const cycleEnd = days[6];
   const base = buildPeriodReportData(db, {
-    startDate: monday,
-    endDate: sunday,
+    startDate: cycleStart,
+    endDate: cycleEnd,
     siteId,
     includeFullCccd
   });
-  return { monday, sunday, days, ...base };
+  return { monday: cycleStart, sunday: cycleEnd, cycleStart, cycleEnd, days, ...base };
 }
 
 export function generateCSV(db, params) {
@@ -504,7 +446,7 @@ function crc32(buf) {
   return (c ^ 0xffffffff) >>> 0;
 }
 
-function buildZip(entries) {
+export function buildZip(entries) {
   const localParts = [];
   const centralParts = [];
   let offset = 0;

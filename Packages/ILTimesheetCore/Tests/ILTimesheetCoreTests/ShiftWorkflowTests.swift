@@ -73,19 +73,19 @@ struct ShiftWorkflowTests {
         _ = try AttendanceService.upsertStructuredSession(in: &db, workerId: w.id, workDate: d1, startMinute: 780, endMinute: 1020, shift: .afternoon, updateShift: true, equipmentId: eq.id)
         #expect(PayrollEngine.dailySummary(workerId: w.id, date: d1, sessions: db.sessions).dailyWageVND == 240_000)
 
-        // 2. Morning 3h50 + Afternoon 4h15 = 8h05 (485m) -> 245,000 VND
+        // 2. Morning 3h50 + Afternoon 4h15 = 8h05 (485m) -> 243,000 VND (v2.6.0 1,000đ rounding)
         let d2 = WorkDate(year: 2026, month: 12, day: 22)
         _ = try AttendanceService.upsertStructuredSession(in: &db, workerId: w.id, workDate: d2, startMinute: 460, endMinute: 690, shift: .morning, updateShift: true, equipmentId: eq.id)
         _ = try AttendanceService.upsertStructuredSession(in: &db, workerId: w.id, workDate: d2, startMinute: 765, endMinute: 1020, shift: .afternoon, updateShift: true, equipmentId: eq.id)
         let sum2 = PayrollEngine.dailySummary(workerId: w.id, date: d2, sessions: db.sessions)
-        #expect(sum2.totalCompletedMinutes == 485 && sum2.dailyWageVND == 245_000)
+        #expect(sum2.totalCompletedMinutes == 485 && sum2.dailyWageVND == 243_000)
 
-        // 3. Morning 3h30 + Afternoon 4h = 7h30 (450m) -> 190,000 VND
+        // 3. Morning 3h30 + Afternoon 4h = 7h30 (450m) -> 188,000 VND (v2.6.0 1,000đ rounding)
         let d3 = WorkDate(year: 2026, month: 12, day: 23)
         _ = try AttendanceService.upsertStructuredSession(in: &db, workerId: w.id, workDate: d3, startMinute: 450, endMinute: 660, shift: .morning, updateShift: true, equipmentId: eq.id)
         _ = try AttendanceService.upsertStructuredSession(in: &db, workerId: w.id, workDate: d3, startMinute: 780, endMinute: 1020, shift: .afternoon, updateShift: true, equipmentId: eq.id)
         let sum3 = PayrollEngine.dailySummary(workerId: w.id, date: d3, sessions: db.sessions)
-        #expect(sum3.totalCompletedMinutes == 450 && sum3.dailyWageVND == 190_000)
+        #expect(sum3.totalCompletedMinutes == 450 && sum3.dailyWageVND == 188_000)
 
         // 4. Three full 4h shifts = 12h (720m) -> 360,000 VND
         let d4 = WorkDate(year: 2026, month: 12, day: 24)
@@ -99,7 +99,7 @@ struct ShiftWorkflowTests {
         // Verify shift comparison reporting reconciles cleanly
         let report = ReportingEngine.generate(query: .week(containing: d1), db: db)
         #expect(report.isReconciled == true)
-        #expect(report.totalPayrollVND == 240_000 + 245_000 + 190_000 + 360_000)
+        #expect(report.totalPayrollVND == 240_000 + 243_000 + 188_000 + 360_000)
         #expect(report.shiftBreakdown.first { $0.shift == .morning }?.participatingCount == 4)
         #expect(report.shiftBreakdown.first { $0.shift == .afternoon }?.participatingCount == 4)
         #expect(report.shiftBreakdown.first { $0.shift == .evening }?.participatingCount == 1)
@@ -289,11 +289,11 @@ struct ShiftWorkflowTests {
         #expect(bulkRes.succeededWorkerIds == [w1.id])
         #expect(bulkRes.failures.count == 1 && bulkRes.failures[0].workerId == w2.id)
 
-        // w1 completed at 14:50 (110m -> 50,000 VND) and eq1 immediately available!
+        // w1 completed at 14:50 (110m -> 46,000 VND under v2.6.0 1,000đ rounding) and eq1 immediately available!
         #expect(db.sessions.first { $0.id == s1.id }?.state == .completed)
         #expect(db.sessions.first { $0.id == s1.id }?.durationMinutes == 110)
         #expect(AttendanceService.isEquipmentAvailable(eq1.id, in: db))
-        #expect(PayrollEngine.dailySummary(workerId: w1.id, date: day, sessions: db.sessions).dailyWageVND == 50_000)
+        #expect(PayrollEngine.dailySummary(workerId: w1.id, date: day, sessions: db.sessions).dailyWageVND == 46_000)
 
         // w2 STILL active & holding eq2!
         #expect(db.sessions.first { $0.id == s2.id }?.state == .active)
@@ -381,11 +381,11 @@ struct ShiftWorkflowTests {
         #expect(ShiftEngine.shiftOverview(shift: .evening, date: dec25, sessions: db.sessions, schedules: db.shiftSchedules).participatingWorkerCount == 0)
         #expect(ShiftEngine.shiftOverview(shift: .morning, date: dec25, sessions: db.sessions, schedules: db.shiftSchedules).participatingWorkerCount == 0)
 
-        // Calendar-day payroll allocates 210m (Dec 24 -> 90,000 VND) and 30m (Dec 25 -> 15,000 VND)
+        // Calendar-day payroll allocates 210m (Dec 24 -> 88,000 VND) and 30m (Dec 25 -> 13,000 VND) under v2.6.0 1,000đ rounding
         let pay24 = PayrollEngine.dailySummary(workerId: w1.id, date: dec24, sessions: db.sessions)
         let pay25 = PayrollEngine.dailySummary(workerId: w1.id, date: dec25, sessions: db.sessions)
-        #expect(pay24.totalCompletedMinutes == 210 && pay24.dailyWageVND == 90_000)
-        #expect(pay25.totalCompletedMinutes == 30 && pay25.dailyWageVND == 15_000)
+        #expect(pay24.totalCompletedMinutes == 210 && pay24.dailyWageVND == 88_000)
+        #expect(pay25.totalCompletedMinutes == 30 && pay25.dailyWageVND == 13_000)
 
         // 4. Multi-session + internal break + early arrival + late departure across midnight on Dec 26 (21:00-01:00 (+1))
         //    20:45-23:00 (135m) + 23:30-01:15 (105m -> 30m + 75m) => total 240m, arrival +15, departure +15, break 30, net 0!
@@ -573,9 +573,9 @@ struct ShiftWorkflowTests {
         #expect(eveRow24.participatingCount == 1)
         #expect(eveRow24.totalCompletedMinutes == 240)
         #expect(eveRow24.totalNetAdjustmentMinutes == 0)
-        #expect(repDec24.totalMinutes == 210 && repDec24.totalPayrollVND == 90_000)
+        #expect(repDec24.totalMinutes == 210 && repDec24.totalPayrollVND == 88_000)
         #expect(eveRow25.participatingCount == 0 && eveRow25.totalCompletedMinutes == 0)
-        #expect(repDec25.totalMinutes == 30 && repDec25.totalPayrollVND == 15_000)
+        #expect(repDec25.totalMinutes == 30 && repDec25.totalPayrollVND == 13_000)
 
         // Sec 8a: Explicit active equipment transfer (Worker A holds IL43 -> transfer to Worker B without closing Worker A!)
         let todayB = try AttendanceService.transferActiveEquipment(
@@ -718,7 +718,7 @@ struct ShiftWorkflowTests {
         #expect(AttendanceService.isEquipmentAvailable(eq43.id, in: restarted))
         #expect(restarted.equipmentAssignments.first { $0.sessionId == sB.id }?.returnedAt != nil)
         let payB = PayrollEngine.dailySummary(workerId: wB.id, date: day, sessions: restarted.sessions)
-        #expect(payB.totalCompletedMinutes == 210 && payB.dailyWageVND == 90_000)
+        #expect(payB.totalCompletedMinutes == 210 && payB.dailyWageVND == 88_000)
 
         // 6. Verify NO blanket exemption: a genuinely NEW unapproved historical conflict inserted after check-in
         // MUST STILL trigger equipmentTimeConflict at checkout until explicitly confirmed!

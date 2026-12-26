@@ -447,7 +447,7 @@ public struct SyncRunOutcome: Sendable, Equatable {
 // MARK: - Self-Hosted API Client
 
 public final class SelfHostedAPIClient: Sendable {
-    public static let supportedCapabilities = "shift_schedules,independent_sites"
+    public static let supportedCapabilities = "shift_schedules,independent_sites,flexible_payroll"
 
     public let baseURL: URL
     private let transport: HTTPTransport
@@ -991,9 +991,7 @@ public final class SelfHostedSyncEngine: Sendable {
         liveDB.syncMetadata.lastSyncedAt = now
         liveDB.syncMetadata.lastError = nil
 
-        if liveDB.payrollRules.isEmpty {
-            liveDB.payrollRules = [.v1Default]
-        }
+        liveDB.payrollRules = PayrollRule.ensuringCurrentDefaults(in: liveDB.payrollRules)
 
         _ = reconcileCanonicalEquipment(in: &liveDB, now: now)
 

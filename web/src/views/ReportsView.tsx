@@ -4,13 +4,13 @@ import type { AppDataset } from '../core/types';
 import { compareEquipmentCodes, compareSites, compareWorkers, workerDisplayName } from '../core/vietnamese';
 import {
   addDaysISO,
+  defaultPayrollCycleStartISO,
   displayDDMM,
   formatDurationShortVietnamese,
   formatVND,
-  todayVN,
-  weekStartMondayISO
+  todayVN
 } from '../core/time';
-import { computeIndependentDayWage, sessionCompletedMinutes } from '../core/payroll';
+import { computeIndependentDayWage, computePaidAttribution, sessionCompletedMinutes } from '../core/payroll';
 import { canonicalLegacyDefaultSiteId, sessionMatchesSite } from '../core/operations';
 
 interface ReportsViewProps {
@@ -20,9 +20,9 @@ interface ReportsViewProps {
 
 export const ReportsView: React.FC<ReportsViewProps> = ({ dataset, selectedSiteId }) => {
   const today = todayVN();
-  const thisMonday = weekStartMondayISO(today);
-  const [startDate, setStartDate] = useState(thisMonday);
-  const [endDate, setEndDate] = useState(addDaysISO(thisMonday, 6) > today ? today : addDaysISO(thisMonday, 6));
+  const defaultCycleStart = defaultPayrollCycleStartISO(today);
+  const [startDate, setStartDate] = useState(defaultCycleStart);
+  const [endDate, setEndDate] = useState(addDaysISO(defaultCycleStart, 6) > today ? today : addDaysISO(defaultCycleStart, 6));
   const [siteId, setSiteId] = useState<string>(selectedSiteId || '');
   const [workerId, setWorkerId] = useState('');
   const [includeFullCccd, setIncludeFullCccd] = useState(false);
@@ -53,9 +53,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ dataset, selectedSiteI
       if (p.isVoided) return false;
       if (workerId && p.workerId !== workerId) return false;
       if (siteId && workerById.get(p.workerId)?.siteId !== siteId) return false;
-      const wStart = weekStartMondayISO(p.weekStart);
-      const wEnd = addDaysISO(wStart, 6);
-      return wStart <= endDate && wEnd >= startDate;
+      if (Array.isArray(p.allocations) && p.allocations.length > 0) {
+        return p.allocations.some((a) => a.workDate >= startDate && a.workDate <= endDate);
+      }
+      const pEnd = p.cycleEnd || addDaysISO(p.weekStart, 6);
+      return p.weekStart <= endDate && pEnd >= startDate;
     });
 
     const involvedIds = new Set(matchingSessions.map((s) => s.workerId));
@@ -78,7 +80,6 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ dataset, selectedSiteI
       let totalWage = 0;
       const eqSet = new Set<string>();
       const siteSet = new Set<string>();
-      const scopedWageByWeek = new Map<string, number>();
 
       for (const [d, dayList] of byDate.entries()) {
         daysCount++;
@@ -87,8 +88,6 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ dataset, selectedSiteI
 
         totalMinutes += dayMin;
         totalWage += dayWage;
-        const wk = weekStartMondayISO(d);
-        scopedWageByWeek.set(wk, (scopedWageByWeek.get(wk) || 0) + dayWage);
 
         const bucket = dailyAgg.get(d) || { workers: new Set<string>(), minutes: 0, wage: 0 };
         bucket.workers.add(w.id);
@@ -102,44 +101,16 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ dataset, selectedSiteI
         }
       }
 
-      let paid = 0;
-      const relevantWeeks = new Set([
-        ...scopedWageByWeek.keys(),
-        ...matchingPayments.filter((p) => p.workerId === w.id).map((p) => weekStartMondayISO(p.weekStart))
-      ]);
-      for (const wk of relevantWeeks) {
-        const wkEnd = addDaysISO(wk, 6);
-        const weekPaid = dataset.payments
-          .filter((p) => !p.isVoided && p.workerId === w.id && weekStartMondayISO(p.weekStart) === wk)
-          .reduce((a, p) => a + p.amountVND, 0);
-        if (weekPaid <= 0) continue;
-        if (wk >= startDate && wkEnd <= endDate) {
-          paid += weekPaid;
-        } else {
-          const weekAll = dataset.sessions.filter(
-            (s) =>
-              !s.deletedAt &&
-              s.workerId === w.id &&
-              s.workDate >= wk &&
-              s.workDate <= wkEnd &&
-              (!siteId || sessionMatchesSite(s, siteId, legacyDefaultSiteId))
-          );
-          const wkByDate = new Map<string, typeof weekAll>();
-          for (const s of weekAll) {
-            const list = wkByDate.get(s.workDate) || [];
-            list.push(s);
-            wkByDate.set(s.workDate, list);
-          }
-          let fullWeekWage = 0;
-          for (const [d, list] of wkByDate.entries()) {
-            fullWeekWage += computeIndependentDayWage(list, d, dataset.payrollRules, legacyDefaultSiteId);
-          }
-          const scopeWage = scopedWageByWeek.get(wk) || 0;
-          if (fullWeekWage > 0 && scopeWage > 0) {
-            paid += Math.round((weekPaid * scopeWage) / fullWeekWage);
-          }
-        }
-      }
+      const paid = computePaidAttribution(
+        w.id,
+        startDate,
+        endDate,
+        dataset.sessions,
+        dataset.payments,
+        dataset.payrollRules,
+        siteId || null,
+        legacyDefaultSiteId
+      ).totalPaidVND;
 
       return {
         worker: w,
@@ -202,23 +173,23 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ dataset, selectedSiteI
           <button
             type="button"
             onClick={() => {
-              setStartDate(thisMonday);
-              setEndDate(addDaysISO(thisMonday, 6));
+              setStartDate(defaultCycleStart);
+              setEndDate(addDaysISO(defaultCycleStart, 6));
             }}
             className="min-h-8 px-2.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-semibold cursor-pointer"
           >
-            Tuần này
+            Kỳ mặc định
           </button>
           <button
             type="button"
             onClick={() => {
-              const prevMon = addDaysISO(thisMonday, -7);
-              setStartDate(prevMon);
-              setEndDate(addDaysISO(prevMon, 6));
+              const prevStart = addDaysISO(defaultCycleStart, -7);
+              setStartDate(prevStart);
+              setEndDate(addDaysISO(prevStart, 6));
             }}
             className="min-h-8 px-2.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-semibold cursor-pointer"
           >
-            Tuần trước
+            Kỳ trước
           </button>
           <button
             type="button"

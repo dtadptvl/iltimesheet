@@ -167,16 +167,18 @@ struct WorkersTabView: View {
         if store.db.sessions.contains(where: { !$0.isDeleted && $0.workerId == worker.id && $0.state == .active }) {
             warnings.append("Nhân công đang có phiên làm việc mở (sẽ chuyển sang Chưa chốt giờ và trả khóa máy, không tự bịa giờ ra).")
         }
-        let weekStart = WorkDate.today().weekStartMonday()
+        let cycleStart = WorkDate.defaultPayrollCycleStart()
         let payroll = PayrollEngine.weeklyPayroll(
             worker: worker,
-            weekStart: weekStart,
+            weekStart: cycleStart,
             sessions: store.db.sessions,
             payments: store.db.payments,
-            rules: store.db.payrollRules
+            rules: store.db.payrollRules,
+            siteId: worker.siteId ?? store.resolvedDefaultSiteId,
+            legacyDefaultSiteId: store.legacyDefaultSiteId
         )
         if payroll.outstandingVND > 0 {
-            warnings.append("Còn số dư lương tuần này: \(CurrencyFormatter.formatVND(payroll.outstandingVND)).")
+            warnings.append("Còn số dư lương kỳ này: \(CurrencyFormatter.formatVND(payroll.outstandingVND)).")
         }
         warnings.append("Toàn bộ lịch sử chấm công, trả lương và báo cáo cũ vẫn được giữ nguyên.")
         return warnings.joined(separator: "\n")

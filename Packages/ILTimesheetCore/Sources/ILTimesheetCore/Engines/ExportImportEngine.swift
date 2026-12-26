@@ -92,10 +92,10 @@ public enum BackupManager {
 // MARK: - CSV & Native XLSX Export
 
 public enum ReportExporter {
-    /// Exports a weekly payroll table to UTF-8 CSV (with BOM for Excel Vietnamese support).
+    /// Exports a 7-day cycle payroll table to UTF-8 CSV (with BOM for Excel Vietnamese support).
     public static func exportWeeklyCSV(payrolls: [WeeklyWorkerPayroll], weekStart: WorkDate) -> Data {
-        let monday = weekStart.weekStartMonday()
-        let days = monday.weekDays()
+        let cycleStart = weekStart
+        let days = cycleStart.cycleDays()
         var lines: [String] = []
 
         var header = ["Họ và tên", "Năm sinh / CCCD", "Mã máy", "Site"]
@@ -180,12 +180,12 @@ public enum ReportExporter {
 
     /// Exports a genuine multi-sheet OOXML `.xlsx` workbook (zero third-party dependencies).
     public static func exportWeeklyXLSX(payrolls: [WeeklyWorkerPayroll], weekStart: WorkDate) -> Data {
-        let monday = weekStart.weekStartMonday()
-        let days = monday.weekDays()
-        let sunday = days[6]
+        let cycleStart = weekStart
+        let days = cycleStart.cycleDays()
+        let cycleEnd = days[6]
 
         var rows: [[XLSXCellValue]] = []
-        rows.append([.string("BÁO CÁO CHẤM CÔNG & LƯƠNG TUẦN (\(monday.displayDDMMYYYY) – \(sunday.displayDDMMYYYY))")])
+        rows.append([.string("BÁO CÁO CHẤM CÔNG & LƯƠNG KỲ (\(cycleStart.displayDDMMYYYY) – \(cycleEnd.displayDDMMYYYY))")])
 
         let totalMin = payrolls.reduce(0) { $0 + $1.totalMinutes }
         let totalWage = payrolls.reduce(0) { $0 + $1.totalWageVND }

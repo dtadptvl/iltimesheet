@@ -37,6 +37,42 @@ export function weekDaysISO(mondayIso: string): string[] {
   return Array.from({ length: 7 }, (_, i) => addDaysISO(m, i));
 }
 
+/** Returns the Sunday starting the regular Sunday–Saturday payroll cycle containing `iso`. */
+export function payrollCycleStartSundayISO(iso: string): string {
+  const [y, m, d] = iso.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  const dow = dt.getUTCDay(); // 0=Sun..6=Sat
+  return addDaysISO(iso, -dow);
+}
+
+/**
+ * Default 7-day payroll cycle start in Asia/Ho_Chi_Minh:
+ * - On Sunday: opens the completed cycle that ended yesterday (Saturday), i.e., `today - 7 days`,
+ *   ready for immediate Sunday cash payment processing.
+ * - On Monday–Saturday: opens the current Sunday–Saturday cycle.
+ */
+export function defaultPayrollCycleStartISO(todayIso: string = todayVN()): string {
+  const [y, m, d] = todayIso.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (dt.getUTCDay() === 0) {
+    return addDaysISO(todayIso, -7);
+  }
+  return payrollCycleStartSundayISO(todayIso);
+}
+
+/** Exact 7 consecutive calendar days starting at `cycleStartIso` (no Monday normalization). */
+export function cycleDaysISO(cycleStartIso: string): string[] {
+  return Array.from({ length: 7 }, (_, i) => addDaysISO(cycleStartIso, i));
+}
+
+export function cycleEndISO(cycleStartIso: string): string {
+  return addDaysISO(cycleStartIso, 6);
+}
+
+export function suggestedPaydayISO(cycleStartIso: string): string {
+  return addDaysISO(cycleStartIso, 7);
+}
+
 export function displayDDMM(iso: string): string {
   const [, m, d] = iso.split('-');
   return `${d}/${m}`;

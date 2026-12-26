@@ -49,9 +49,7 @@ public final class LocalDatabaseStore: Sendable {
     private func decodeAndMigrate(_ data: Data) throws -> DatabaseSnapshot {
         let decoder = SelfHostedJSONCodec.makeDecoder()
         var snapshot = try decoder.decode(DatabaseSnapshot.self, from: data)
-        if snapshot.payrollRules.isEmpty {
-            snapshot.payrollRules = [.v1Default]
-        }
+        snapshot.payrollRules = PayrollRule.ensuringCurrentDefaults(in: snapshot.payrollRules)
         if snapshot.schemaVersion < DatabaseSnapshot.currentSchemaVersion {
             if snapshot.schemaVersion < 4 && !snapshot.shiftSchedules.isEmpty {
                 SelfHostedSyncEngine.enqueueUnsyncedLocalShiftSchedules(in: &snapshot)

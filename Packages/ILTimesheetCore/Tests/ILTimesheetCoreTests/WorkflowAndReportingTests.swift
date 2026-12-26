@@ -56,11 +56,11 @@ struct WorkflowAndReportingTests {
         _ = try AttendanceService.endRealTimeSession(in: &db, sessionId: sb1.id, now: makeVNDate(2026, 12, 21, 12, 0))
         #expect(AttendanceService.equipmentAvailability(in: db).occupied.isEmpty)
 
-        // Verify exact totals & payroll for Worker A: 315 minutes -> 135,000 VND
+        // Verify exact totals & payroll for Worker A: 315 minutes -> 132,000 VND (v2.6.0 1,000 VND rounding effective 2026-12-20)
         let monday = WorkDate(year: 2026, month: 12, day: 21)
         let summary = PayrollEngine.dailySummary(workerId: workerA.id, date: monday, sessions: db.sessions)
         #expect(summary.totalCompletedMinutes == 315)
-        #expect(summary.dailyWageVND == 135_000)
+        #expect(summary.dailyWageVND == 132_000)
         #expect(summary.sessions.count == 3)
 
         // Reports & weekly payroll preserve ALL THREE actual equipment codes without phantom creation!
@@ -69,7 +69,7 @@ struct WorkflowAndReportingTests {
 
         let report = ReportingEngine.generate(query: .week(containing: monday, workerId: workerA.id), db: db)
         #expect(report.totalMinutes == 315)
-        #expect(report.totalPayrollVND == 135_000)
+        #expect(report.totalPayrollVND == 132_000)
         #expect(report.workerRows.first?.equipmentCodes == ["IL-001", "IL-008", "IL-015"])
         #expect(db.equipment.count == 3) // Zero phantom equipment codes!
     }
@@ -169,10 +169,10 @@ struct WorkflowAndReportingTests {
         #expect(unchangedS2.startMinute == 600 && unchangedS2.endMinute == 660 && unchangedS2.equipmentId == eq015.id && unchangedS2.siteId == site2.id && unchangedS2.revision == s2.revision)
         #expect(unchangedS3.startMinute == 690 && unchangedS3.endMinute == 735 && unchangedS3.equipmentId == eq008.id && unchangedS3.siteId == site1.id && unchangedS3.revision == s3.revision)
 
-        // Total duration = 215 + 60 + 45 = 320 min; daily wage remains 135,000 VND!
+        // Total duration = 215 + 60 + 45 = 320 min; daily wage = 134,000 VND (v2.6.0 1,000 VND rounding)!
         let summary = PayrollEngine.dailySummary(workerId: workerA.id, date: monday, sessions: db.sessions)
         #expect(summary.totalCompletedMinutes == 320)
-        #expect(summary.dailyWageVND == 135_000)
+        #expect(summary.dailyWageVND == 134_000)
 
         // Equipment assignment history for s1 reflects updated 09:35 end time!
         let s1Assign = db.equipmentAssignments.first { $0.sessionId == s1.id && $0.deletedAt == nil }
@@ -183,12 +183,12 @@ struct WorkflowAndReportingTests {
         let avail = AttendanceService.equipmentAvailability(in: db)
         #expect(avail.occupied.count == 1 && avail.occupied[0].session.id == activeB.id && avail.occupied[0].equipment.id == eq001.id)
 
-        // Export & local restart preserve all 3 equipment codes and 320 min / 135,000 VND
+        // Export & local restart preserve all 3 equipment codes and 320 min / 134,000 VND
         let weekly = PayrollEngine.weeklyPayroll(worker: workerA, weekStart: monday, sessions: db.sessions, payments: db.payments, equipment: db.equipment, sites: db.sites)
         #expect(weekly.equipmentCodesUsed == ["IL-001", "IL-008", "IL-015"])
         let csv = String(data: ReportExporter.exportWeeklyCSV(payrolls: [weekly], weekStart: monday), encoding: .utf8) ?? ""
         #expect(csv.contains("IL-001, IL-008, IL-015"))
-        #expect(csv.contains("135000"))
+        #expect(csv.contains("134000"))
 
         let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("il_hist_\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: tmpDir) }
@@ -403,7 +403,7 @@ struct WorkflowAndReportingTests {
         let csvData = ReportExporter.exportWeeklyCSV(payrolls: payrolls, weekStart: monday)
         let csvStr = String(data: csvData, encoding: .utf8) ?? ""
         #expect(csvStr.contains("Lý Thị Mai"))
-        #expect(csvStr.contains("135000"))
+        #expect(csvStr.contains("132000"))
 
         let xlsxData = ReportExporter.exportWeeklyXLSX(payrolls: payrolls, weekStart: monday)
         #expect(xlsxData.count > 300)
@@ -464,7 +464,7 @@ struct WorkflowAndReportingTests {
     @Test("Scale workload: 300 workers x 7 days x 2 sessions")
     func scaleWorkload300Workers() throws {
         var db = DatabaseSnapshot()
-        let monday = WorkDate(year: 2026, month: 12, day: 21)
+        let sunday = WorkDate(year: 2026, month: 12, day: 20)
         let site1 = try AttendanceService.findOrCreateSite(in: &db, name: "Xưởng 1")
         let site2 = try AttendanceService.findOrCreateSite(in: &db, name: "Xưởng 2")
 
@@ -473,7 +473,7 @@ struct WorkflowAndReportingTests {
             let w = Worker(fullName: "Nhân Công Mẫu \(i)", birthYear: 1965 + (i % 35))
             db.workers.append(w)
             for d in 0..<7 {
-                let day = monday.addingDays(d)
+                let day = sunday.addingDays(d)
                 db.sessions.append(AttendanceSession(
                     workerId: w.id, workDate: day, startMinute: 420, endMinute: 690, state: .completed, siteId: site1.id
                 ))
@@ -486,14 +486,14 @@ struct WorkflowAndReportingTests {
         let searchMatches = VietnameseSearch.searchWorkers(query: "nhan cong mau 29", in: db.workers)
         #expect(!searchMatches.isEmpty)
 
-        let report = ReportingEngine.generate(query: .week(containing: monday), db: db)
+        let report = ReportingEngine.generate(query: .week(containing: sunday), db: db)
         let elapsed = Date().timeIntervalSince(startTime)
 
         #expect(report.uniqueWorkerCount == 300)
         #expect(report.attendanceDayCount == 2100)
         #expect(report.totalMinutes == 300 * 7 * 510)
-        // 4.5h at site1 (115,000 VND) + 4h at site2 (100,000 VND) = 215,000 VND per day independently
-        #expect(report.totalPayrollVND == 300 * 7 * 215_000)
+        // 4.5h at site1 (113,000 VND under 1,000đ rounding) + 4h at site2 (100,000 VND) = 213,000 VND per day independently
+        #expect(report.totalPayrollVND == 300 * 7 * 213_000)
         #expect(report.isReconciled)
         #expect(elapsed < 5.0)
     }
@@ -973,7 +973,7 @@ struct WorkflowAndReportingTests {
         #expect(editedA[1].revision == sB.revision)
         let summaryAfterE = PayrollEngine.dailySummary(workerId: worker.id, date: dayA, sessions: db.sessions)
         #expect(summaryAfterE.totalCompletedMinutes == 405)
-        #expect(summaryAfterE.dailyWageVND == 170_000)
+        #expect(summaryAfterE.dailyWageVND == 169_000)
 
         // === F. Ambiguous edits MUST reject cleanly without mutating sessions, assignments, or pending mutations ===
         db.pendingMutations.removeAll()

@@ -1,6 +1,7 @@
 import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
+import { V1_PAYROLL_RULE, V2_PAYROLL_RULE } from './payroll.mjs';
 
 export const SCHEMA_VERSION = 3;
 
@@ -380,6 +381,25 @@ function migrate(db) {
     CREATE INDEX IF NOT EXISTS idx_equipment_site_id
       ON equipment(site_id);
   `);
+
+  // Seed versioned default payroll rules (v1: 5,000 VND < 2026-12-20; v2: 1,000 VND >= 2026-12-20)
+  // without altering or overriding any custom operator-defined rules.
+  const existingRulesCount = db.prepare('SELECT COUNT(*) AS c FROM payroll_rules').get().c;
+  const hasV2OrNewer = db.prepare("SELECT id FROM payroll_rules WHERE effective_from >= '2026-12-20' LIMIT 1").get();
+  if (existingRulesCount === 0) {
+    const insRule = db.prepare(
+      'INSERT OR IGNORE INTO payroll_rules (id, effective_from, revision, updated_at, payload_json) VALUES (?, ?, ?, ?, ?)'
+    );
+    insRule.run(V1_PAYROLL_RULE.id, V1_PAYROLL_RULE.effectiveFrom, V1_PAYROLL_RULE.revision, V1_PAYROLL_RULE.updatedAt, JSON.stringify(V1_PAYROLL_RULE));
+    insRule.run(V2_PAYROLL_RULE.id, V2_PAYROLL_RULE.effectiveFrom, V2_PAYROLL_RULE.revision, V2_PAYROLL_RULE.updatedAt, JSON.stringify(V2_PAYROLL_RULE));
+  } else if (!hasV2OrNewer) {
+    const onlyV1 = existingRulesCount === 1 && Boolean(db.prepare('SELECT id FROM payroll_rules WHERE id = ?').get(V1_PAYROLL_RULE.id));
+    if (onlyV1) {
+      db.prepare(
+        'INSERT OR IGNORE INTO payroll_rules (id, effective_from, revision, updated_at, payload_json) VALUES (?, ?, ?, ?, ?)'
+      ).run(V2_PAYROLL_RULE.id, V2_PAYROLL_RULE.effectiveFrom, V2_PAYROLL_RULE.revision, V2_PAYROLL_RULE.updatedAt, JSON.stringify(V2_PAYROLL_RULE));
+    }
+  }
 
   db.prepare(`INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)`).run(String(SCHEMA_VERSION));
 }

@@ -1,4 +1,5 @@
 import { getLatestSeq, normalizeEquipmentCode, normalizeWorkerCCCD, isValidWorkerCCCD } from './db.mjs';
+import { addDaysISO, computeOldestDayFirstAllocations } from './payroll.mjs';
 
 const SUPPORTED_RECORD_SOURCES = new Set(['ios_app', 'server', 'xlsx_import', 'google_sheets']);
 
@@ -1073,27 +1074,152 @@ export function applyPushOperations(
       }
     }
 
-    if (entity === 'payment' && record.idempotencyKey) {
-      const dupPayment = db.prepare(`
-        SELECT id, revision, payload_json
-        FROM payments
-        WHERE idempotency_key = ? AND id != ?
-      `).get(record.idempotencyKey, entityId);
-      if (dupPayment) {
-        return {
-          operationId,
-          entity,
-          entityId,
-          status: 'conflict',
-          conflictKind: 'business_rule_cross_record',
-          conflictingEntityId: dupPayment.id,
-          serverRevision: currentRev,
-          conflictingServerRevision: Number(dupPayment.revision),
-          seq: null,
-          reason: 'Khoản thanh toán trùng khóa chống lặp đã được ghi nhận trên máy chủ',
-          serverPayload: wrapPayload('payment', JSON.parse(dupPayment.payload_json))
-        };
+    if (entity === 'payment') {
+      const existingPayload = existing ? JSON.parse(existing.payload_json) : null;
+      const rejectPayment = (reason, kind = existing ? 'same_record_revision' : 'rejected_local_creation', conflictingRow = null) => ({
+        operationId,
+        entity,
+        entityId,
+        status: 'conflict',
+        conflictKind: kind,
+        conflictingEntityId: conflictingRow ? conflictingRow.id : (existing ? entityId : null),
+        serverRevision: currentRev,
+        conflictingServerRevision: conflictingRow ? Number(conflictingRow.revision) : (existing ? currentRev : null),
+        seq: null,
+        reason,
+        serverPayload: conflictingRow
+          ? wrapPayload('payment', JSON.parse(conflictingRow.payload_json))
+          : (existingPayload ? wrapPayload('payment', existingPayload) : null)
+      });
+
+      const cycleStart = parseStrictWorkDate(record.weekStart);
+      if (!cycleStart) {
+        return rejectPayment('Ngày bắt đầu kỳ lương không hợp lệ');
       }
+      const rawCycleEnd = record.cycleEnd != null ? parseStrictWorkDate(record.cycleEnd) : addDaysISO(cycleStart, 6);
+      if (!rawCycleEnd || rawCycleEnd !== addDaysISO(cycleStart, 6)) {
+        return rejectPayment('Kỳ lương phải gồm đúng 7 ngày liên tiếp');
+      }
+      const amountVND = typeof record.amountVND === 'number' && Number.isInteger(record.amountVND) ? record.amountVND : NaN;
+      if (!Number.isInteger(amountVND) || amountVND <= 0) {
+        return rejectPayment('Số tiền thanh toán phải là số nguyên dương');
+      }
+
+      if (record.idempotencyKey) {
+        const dupPayment = db.prepare(`
+          SELECT id, revision, payload_json
+          FROM payments
+          WHERE idempotency_key = ? AND id != ?
+        `).get(record.idempotencyKey, entityId);
+        if (dupPayment) {
+          return rejectPayment(
+            'Khoản thanh toán trùng khóa chống lặp đã được ghi nhận trên máy chủ',
+            'business_rule_cross_record',
+            dupPayment
+          );
+        }
+      }
+
+      // Validate explicit per-day allocations if provided
+      let validatedAllocations = null;
+      if (record.allocations != null) {
+        if (!Array.isArray(record.allocations)) {
+          return rejectPayment('Phân bổ ngày thanh toán không hợp lệ');
+        }
+        let allocSum = 0;
+        const parsedAllocs = [];
+        for (const a of record.allocations) {
+          const wd = parseStrictWorkDate(a?.workDate);
+          const amt = typeof a?.amountVND === 'number' && Number.isInteger(a.amountVND) ? a.amountVND : NaN;
+          if (!wd || !Number.isInteger(amt) || amt <= 0) {
+            return rejectPayment('Chi tiết phân bổ ngày thanh toán không hợp lệ');
+          }
+          allocSum += amt;
+          parsedAllocs.push({ workDate: wd, amountVND: amt });
+        }
+        if (allocSum > amountVND) {
+          return rejectPayment('Tổng phân bổ theo ngày vượt quá số tiền thanh toán');
+        }
+        validatedAllocations = parsedAllocs.length > 0 ? parsedAllocs : null;
+      }
+
+      // For brand-new active payments, enforce overlap-safe authoritative outstanding balance on server
+      // so concurrent iOS + Web submissions or stale exports can NEVER double-pay the same days!
+      if (!existing && !record.isVoided) {
+        const workerRow = db.prepare('SELECT id, site_id, payload_json FROM workers WHERE id = ?').get(record.workerId);
+        if (!workerRow) {
+          return rejectPayment('Nhân công không tồn tại trên máy chủ');
+        }
+        const workerSessions = db
+          .prepare('SELECT payload_json FROM attendance_sessions WHERE worker_id = ? AND deleted_at IS NULL')
+          .all(record.workerId)
+          .map((r) => JSON.parse(r.payload_json));
+        const workerPayments = db
+          .prepare('SELECT payload_json FROM payments WHERE worker_id = ?')
+          .all(record.workerId)
+          .map((r) => JSON.parse(r.payload_json));
+        const rules = db.prepare('SELECT payload_json FROM payroll_rules').all().map((r) => JSON.parse(r.payload_json));
+        const sites = db.prepare('SELECT payload_json FROM work_sites WHERE deleted_at IS NULL').all().map((r) => JSON.parse(r.payload_json));
+        const legacyDefaultSite = sites.find((s) => String(s.normalizedName || '').toLowerCase() === 'trinh xa')?.id ?? null;
+
+        const computed = computeOldestDayFirstAllocations({
+          workerId: record.workerId,
+          cycleStart,
+          amountVND,
+          sessions: workerSessions,
+          payments: workerPayments,
+          payrollRules: rules,
+          siteId: workerRow.site_id || null,
+          legacyDefaultSiteId: legacyDefaultSite
+        });
+
+        const latestActivePaymentRow = db
+          .prepare('SELECT id, revision, payload_json FROM payments WHERE worker_id = ? AND is_voided = 0 ORDER BY updated_at DESC LIMIT 1')
+          .get(record.workerId);
+
+        if (record.expectedOutstandingVND != null) {
+          const expected = Number(record.expectedOutstandingVND);
+          if (!Number.isInteger(expected) || expected !== computed.currentOutstandingVND) {
+            return rejectPayment(
+              `Số tiền cần trả trên máy chủ đã thay đổi (${computed.currentOutstandingVND.toLocaleString('vi-VN')}đ thay vì ${expected.toLocaleString('vi-VN')}đ). Vui lòng tải lại trước khi xác nhận.`,
+              'business_rule_cross_record',
+              latestActivePaymentRow || null
+            );
+          }
+        }
+
+        const allowOverpayment = record.allowOverpayment === true;
+        if (!allowOverpayment && computed.totalWageVND > 0) {
+          if (computed.currentOutstandingVND <= 0) {
+            return rejectPayment(
+              `Nhân công đã được thanh toán đủ cho kỳ ${cycleStart}–${rawCycleEnd} trên máy chủ`,
+              'business_rule_cross_record',
+              latestActivePaymentRow || null
+            );
+          }
+          if (amountVND > computed.currentOutstandingVND) {
+            return rejectPayment(
+              `Số tiền thanh toán (${amountVND.toLocaleString('vi-VN')}đ) vượt quá số dư còn nợ trên máy chủ (${computed.currentOutstandingVND.toLocaleString('vi-VN')}đ)`,
+              'business_rule_cross_record',
+              latestActivePaymentRow || null
+            );
+          }
+        }
+
+        if (!validatedAllocations && computed.allocations.length > 0) {
+          validatedAllocations = computed.allocations;
+        }
+      }
+
+      // Strip transient client-only guard fields before storing so wire JSON stays strictly Swift-compatible
+      const { expectedOutstandingVND: _exp, allowOverpayment: _allow, ...cleanPayment } = record;
+      effectiveRecord = {
+        ...cleanPayment,
+        weekStart: cycleStart,
+        cycleEnd: rawCycleEnd,
+        amountVND,
+        allocations: validatedAllocations
+      };
     }
 
     // 4. Atomic commit: upsert entity + append change_log + record applied_operations

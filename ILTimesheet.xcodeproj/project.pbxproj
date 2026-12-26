@@ -11,6 +11,7 @@
 		9BB6DAC356B06852F9493C39 /* SelfHostedAuthManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F8ABD0548526B45345FB436 /* SelfHostedAuthManager.swift */; };
 		A20DFA75DB08E5CBE9CC2ED6 /* AppStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 42FC92CA7F4AB254589ED696 /* AppStore.swift */; };
 		CC786878B72E2C1FE08BD7CB /* DesignSystem.swift in Sources */ = {isa = PBXBuildFile; fileRef = A39D3097EBC524D3587D9DEC /* DesignSystem.swift */; };
+		CF7A105A6B7D3AA34BFE9F75 /* CashPaymentSheetPDFRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B9676B17DE28D2F651F203E /* CashPaymentSheetPDFRenderer.swift */; };
 		2C4982D3CD1AC6EB51863BA0 /* MainTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A95DF216044A9144A6C6C9AD /* MainTabView.swift */; };
 		227908C0866F2EECDDB9F809 /* AttendanceTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B6F1406AD699D05874F918D /* AttendanceTabView.swift */; };
 		D84D729BAE7A195B718EA3D9 /* AttendanceSheets.swift in Sources */ = {isa = PBXBuildFile; fileRef = C704EFA0256ECC12F52CC469 /* AttendanceSheets.swift */; };
@@ -28,6 +29,7 @@
 		5F8ABD0548526B45345FB436 /* SelfHostedAuthManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SelfHostedAuthManager.swift"; path = "App/ILTimesheet/Auth/SelfHostedAuthManager.swift"; sourceTree = SOURCE_ROOT; };
 		42FC92CA7F4AB254589ED696 /* AppStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AppStore.swift"; path = "App/ILTimesheet/State/AppStore.swift"; sourceTree = SOURCE_ROOT; };
 		A39D3097EBC524D3587D9DEC /* DesignSystem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "DesignSystem.swift"; path = "App/ILTimesheet/DesignSystem/DesignSystem.swift"; sourceTree = SOURCE_ROOT; };
+		8B9676B17DE28D2F651F203E /* CashPaymentSheetPDFRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "CashPaymentSheetPDFRenderer.swift"; path = "App/ILTimesheet/Services/CashPaymentSheetPDFRenderer.swift"; sourceTree = SOURCE_ROOT; };
 		A95DF216044A9144A6C6C9AD /* MainTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "MainTabView.swift"; path = "App/ILTimesheet/Views/MainTabView.swift"; sourceTree = SOURCE_ROOT; };
 		7B6F1406AD699D05874F918D /* AttendanceTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AttendanceTabView.swift"; path = "App/ILTimesheet/Views/AttendanceTabView.swift"; sourceTree = SOURCE_ROOT; };
 		C704EFA0256ECC12F52CC469 /* AttendanceSheets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "AttendanceSheets.swift"; path = "App/ILTimesheet/Views/AttendanceSheets.swift"; sourceTree = SOURCE_ROOT; };
@@ -91,6 +93,7 @@
 				5F8ABD0548526B45345FB436,
 				42FC92CA7F4AB254589ED696,
 				A39D3097EBC524D3587D9DEC,
+				8B9676B17DE28D2F651F203E,
 				A95DF216044A9144A6C6C9AD,
 				7B6F1406AD699D05874F918D,
 				C704EFA0256ECC12F52CC469,
@@ -236,6 +239,7 @@
 				9BB6DAC356B06852F9493C39 /* SelfHostedAuthManager.swift in Sources */,
 				A20DFA75DB08E5CBE9CC2ED6 /* AppStore.swift in Sources */,
 				CC786878B72E2C1FE08BD7CB /* DesignSystem.swift in Sources */,
+				CF7A105A6B7D3AA34BFE9F75 /* CashPaymentSheetPDFRenderer.swift in Sources */,
 				2C4982D3CD1AC6EB51863BA0 /* MainTabView.swift in Sources */,
 				227908C0866F2EECDDB9F809 /* AttendanceTabView.swift in Sources */,
 				D84D729BAE7A195B718EA3D9 /* AttendanceSheets.swift in Sources */,

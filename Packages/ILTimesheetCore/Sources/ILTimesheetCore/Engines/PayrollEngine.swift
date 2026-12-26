@@ -38,12 +38,13 @@ public struct WeeklyWorkerPayroll: Identifiable, Sendable, Equatable {
     public let worker: Worker
     public let weekStart: WorkDate
     public let weekEnd: WorkDate
-    public let dailySummaries: [DailyAttendanceSummary] // 7 days Mon...Sun
+    public let dailySummaries: [DailyAttendanceSummary] // 7 consecutive days starting at weekStart
     public let totalMinutes: Int
     public let attendanceDayCount: Int
     public let totalWageVND: Int
-    public let payments: [PaymentRecord] // active (non-voided) payments
+    public let payments: [PaymentRecord] // active (non-voided) payments touching this cycle
     public let voidedPayments: [PaymentRecord]
+    public let paidByDay: [WorkDate: Int] // explicit per-day allocated paid amounts in this cycle
     public let totalPaidVND: Int
     public let outstandingVND: Int // totalWageVND - totalPaidVND (negative = overpaid adjustment)
     public let status: WeeklyPaymentStatus
@@ -59,12 +60,26 @@ public struct WeeklyWorkerPayroll: Identifiable, Sendable, Equatable {
     public let scopedAttendanceDayCount: Int
     public let scopedWageVND: Int
     public let isMultiSiteWeek: Bool
+
+    /// Suggested payday (`weekStart + 7 days`, e.g., Sunday following a Sunday–Saturday cycle).
+    public var payday: WorkDate {
+        weekStart.suggestedPayday
+    }
+}
+
+public struct PeriodPaidAttribution: Sendable, Equatable {
+    public let paidByDay: [WorkDate: Int]
+    public let legacyPaidVND: Int
+    public let totalPaidVND: Int
+    public let activePayments: [PaymentRecord]
+    public let voidedPayments: [PaymentRecord]
 }
 
 public enum PayrollEngine {
     /// Selects the active PayrollRule effective on `date`.
     public static func rule(for date: WorkDate, rules: [PayrollRule]) -> PayrollRule {
-        let applicable = rules
+        let effectiveRules = PayrollRule.ensuringCurrentDefaults(in: rules)
+        let applicable = effectiveRules
             .filter { $0.effectiveFrom <= date }
             .sorted { lhs, rhs in
                 if lhs.effectiveFrom != rhs.effectiveFrom {
@@ -72,15 +87,15 @@ public enum PayrollEngine {
                 }
                 return lhs.updatedAt > rhs.updatedAt
             }
-        return applicable.first ?? .v1Default
+        return applicable.first ?? .v2Default
     }
 
-    /// Exact integer-minute daily wage calculation with mandatory upward rounding to `roundingStepVND`.
+    /// Exact integer-minute daily wage calculation with mandatory upward rounding to `roundingStepVND`
+    /// (5,000 VND for historical rules < 2026-12-20; 1,000 VND from 2026-12-20 onward).
     /// - 0 minutes -> 0 VND
     /// - < 480 minutes (8h) -> 25,000 VND/h
     /// - >= 480 minutes (8h) -> 30,000 VND/h for the ENTIRE day
-    /// - Always round upward to nearest multiple of 5,000 VND.
-    public static func dailyWageVND(totalMinutes: Int, rule: PayrollRule = .v1Default) -> Int {
+    public static func dailyWageVND(totalMinutes: Int, rule: PayrollRule = .v2Default) -> Int {
         guard totalMinutes > 0 else { return 0 }
         let hourlyRate = totalMinutes >= rule.thresholdMinutes
             ? rule.rateAtOrAboveThresholdVND
@@ -94,7 +109,7 @@ public enum PayrollEngine {
         return Int(roundedSteps * Int64(step))
     }
 
-    public static func hourlyRateVND(totalMinutes: Int, rule: PayrollRule = .v1Default) -> Int {
+    public static func hourlyRateVND(totalMinutes: Int, rule: PayrollRule = .v2Default) -> Int {
         guard totalMinutes > 0 else { return rule.rateBelowThresholdVND }
         return totalMinutes >= rule.thresholdMinutes
             ? rule.rateAtOrAboveThresholdVND
@@ -204,15 +219,15 @@ public enum PayrollEngine {
         )
     }
 
-    /// Computes an INDEPENDENT Site-scoped daily summary: applies the 8-hour threshold and 5,000 VND
-    /// upward rounding strictly to sessions belonging to `siteId` on `date` (never combining hours across Sites).
+    /// Computes an INDEPENDENT Site-scoped daily summary: applies the 8-hour threshold and active
+    /// rounding rule strictly to sessions belonging to `siteId` on `date` (never combining hours across Sites).
     public static func dailySiteSummary(
         workerId: UUID,
         date: WorkDate,
         siteId: UUID,
         legacyDefaultSiteId: UUID? = nil,
         allSessions: [AttendanceSession],
-        rules: [PayrollRule] = [.v1Default]
+        rules: [PayrollRule] = PayrollRule.defaultRules
     ) -> DailyAttendanceSummary {
         let siteSessions = allSessions.filter {
             !$0.isDeleted && $0.workerId == workerId && $0.workDate == date &&
@@ -226,11 +241,187 @@ public enum PayrollEngine {
         )
     }
 
-    /// Calculates weekly payroll (Mon–Sun) for a single worker under Independent Site Payroll (`D031`).
-    /// - When `siteId` is provided, attendance, 8-hour thresholds, wages, payments, and outstanding balances
-    ///   are evaluated strictly and independently for that Site.
-    /// - When `siteId` is nil (unscoped), if any day contains sessions across multiple Sites, each Site's
-    ///   daily wage is computed independently first and then summed without recomputing an 8-hour threshold across Sites.
+    /// Computes exact independent-Site daily wage for a worker across a date range `[startDate, endDate]`.
+    private static func independentDailyWageMap(
+        workerId: UUID,
+        startDate: WorkDate,
+        endDate: WorkDate,
+        sessions: [AttendanceSession],
+        rules: [PayrollRule],
+        siteId: UUID?,
+        legacyDefaultSiteId: UUID?
+    ) -> [WorkDate: Int] {
+        let relevant = sessions.filter {
+            !$0.isDeleted && $0.workerId == workerId && $0.workDate >= startDate && $0.workDate <= endDate &&
+            (siteId == nil || AttendanceService.sessionMatchesSite($0, siteId: siteId!, legacyDefaultSiteId: legacyDefaultSiteId))
+        }
+        let byDate = Dictionary(grouping: relevant, by: \.workDate)
+        var map: [WorkDate: Int] = [:]
+        for (day, daySessions) in byDate {
+            if let siteId {
+                map[day] = dailySiteSummary(
+                    workerId: workerId, date: day, siteId: siteId,
+                    legacyDefaultSiteId: legacyDefaultSiteId, allSessions: daySessions, rules: rules
+                ).dailyWageVND
+            } else {
+                let buckets = Dictionary(grouping: daySessions) { $0.siteId ?? legacyDefaultSiteId }
+                map[day] = buckets.values.reduce(0) { acc, list in
+                    acc + dailySummary(workerId: workerId, date: day, sessions: list, rules: rules).dailyWageVND
+                }
+            }
+        }
+        return map
+    }
+
+    /// Overlap-safe payment attribution for a worker over any period `[startDate, endDate]`:
+    /// - Payments with explicit `allocations` contribute exact per-day amounts for every `alloc.workDate` in `[startDate, endDate]`,
+    ///   guaranteeing overlapping custom cycles NEVER make the same attendance day payable twice.
+    /// - Legacy pre-v2.6.0 payments without `allocations` preserve their exact stored period `[weekStart, cycleEnd]`
+    ///   without inventing fake allocations: full amount when enclosed in `[startDate, endDate]`, or proportional
+    ///   attribution on partial overlap.
+    public static func paidAttribution(
+        workerId: UUID,
+        startDate: WorkDate,
+        endDate: WorkDate,
+        sessions: [AttendanceSession],
+        payments: [PaymentRecord],
+        rules: [PayrollRule] = PayrollRule.defaultRules,
+        siteId: UUID? = nil,
+        legacyDefaultSiteId: UUID? = nil
+    ) -> PeriodPaidAttribution {
+        let workerPayments = payments
+            .filter { $0.workerId == workerId }
+            .sorted { $0.paidAt < $1.paidAt }
+
+        var paidByDay: [WorkDate: Int] = [:]
+        var allocatedPaidTotal = 0
+        var legacyPaidTotal = 0
+        var matchingActive: [PaymentRecord] = []
+        var matchingVoided: [PaymentRecord] = []
+
+        for p in workerPayments {
+            let pStart = p.weekStart
+            let pEnd = p.effectiveCycleEnd
+            let periodOverlaps = pStart <= endDate && pEnd >= startDate
+
+            if let allocs = p.allocations, !allocs.isEmpty {
+                let inRangeAllocs = allocs.filter { $0.workDate >= startDate && $0.workDate <= endDate }
+                let touches = !inRangeAllocs.isEmpty || periodOverlaps
+                guard touches else { continue }
+                if p.isVoided {
+                    matchingVoided.append(p)
+                } else {
+                    matchingActive.append(p)
+                    for a in inRangeAllocs {
+                        paidByDay[a.workDate, default: 0] += a.amountVND
+                        allocatedPaidTotal += a.amountVND
+                    }
+                }
+            } else {
+                guard periodOverlaps else { continue }
+                if p.isVoided {
+                    matchingVoided.append(p)
+                } else {
+                    matchingActive.append(p)
+                    if pStart >= startDate && pEnd <= endDate {
+                        legacyPaidTotal += p.amountVND
+                    } else {
+                        let wageMap = independentDailyWageMap(
+                            workerId: workerId,
+                            startDate: pStart,
+                            endDate: pEnd,
+                            sessions: sessions,
+                            rules: rules,
+                            siteId: siteId,
+                            legacyDefaultSiteId: legacyDefaultSiteId
+                        )
+                        let fullPeriodWage = wageMap.values.reduce(0, +)
+                        let overlapStart = max(pStart, startDate)
+                        let overlapEnd = min(pEnd, endDate)
+                        let overlapWage = wageMap
+                            .filter { $0.key >= overlapStart && $0.key <= overlapEnd }
+                            .values.reduce(0, +)
+                        if fullPeriodWage > 0 && overlapWage > 0 {
+                            let attributed = Int((Int64(p.amountVND) * Int64(overlapWage) + Int64(fullPeriodWage) / 2) / Int64(fullPeriodWage))
+                            legacyPaidTotal += attributed
+                        }
+                    }
+                }
+            }
+        }
+
+        return PeriodPaidAttribution(
+            paidByDay: paidByDay,
+            legacyPaidVND: legacyPaidTotal,
+            totalPaidVND: allocatedPaidTotal + legacyPaidTotal,
+            activePayments: matchingActive,
+            voidedPayments: matchingVoided
+        )
+    }
+
+    /// Deterministic oldest-outstanding-day-first allocation for a new payment in `[cycleStart, cycleStart + 6]`.
+    public static func computeOldestDayFirstAllocations(
+        worker: Worker,
+        cycleStart: WorkDate,
+        amountVND: Int,
+        sessions: [AttendanceSession],
+        payments: [PaymentRecord],
+        rules: [PayrollRule] = PayrollRule.defaultRules,
+        siteId: UUID? = nil,
+        legacyDefaultSiteId: UUID? = nil
+    ) -> (allocations: [PaymentDayAllocation], currentOutstandingVND: Int) {
+        let days = cycleStart.cycleDays()
+        let cycleEnd = days[6]
+        let wageMap = independentDailyWageMap(
+            workerId: worker.id,
+            startDate: cycleStart,
+            endDate: cycleEnd,
+            sessions: sessions,
+            rules: rules,
+            siteId: siteId,
+            legacyDefaultSiteId: legacyDefaultSiteId
+        )
+        let attr = paidAttribution(
+            workerId: worker.id,
+            startDate: cycleStart,
+            endDate: cycleEnd,
+            sessions: sessions,
+            payments: payments,
+            rules: rules,
+            siteId: siteId,
+            legacyDefaultSiteId: legacyDefaultSiteId
+        )
+
+        let totalWage = days.reduce(0) { $0 + (wageMap[$1] ?? 0) }
+        let outstanding = totalWage - attr.totalPaidVND
+
+        // Compute remaining unpaid obligation per day, consuming any legacy unallocated payment oldest-day-first in memory
+        var legacyToConsume = attr.legacyPaidVND
+        var remainingByDay: [(WorkDate, Int)] = []
+        for day in days {
+            let wage = wageMap[day] ?? 0
+            var rem = max(0, wage - (attr.paidByDay[day] ?? 0))
+            if legacyToConsume > 0 && rem > 0 {
+                let used = min(rem, legacyToConsume)
+                rem -= used
+                legacyToConsume -= used
+            }
+            remainingByDay.append((day, rem))
+        }
+
+        var left = max(0, amountVND)
+        var result: [PaymentDayAllocation] = []
+        for (day, rem) in remainingByDay where left > 0 && rem > 0 {
+            let alloc = min(left, rem)
+            result.append(PaymentDayAllocation(workDate: day, amountVND: alloc))
+            left -= alloc
+        }
+        return (result, outstanding)
+    }
+
+    /// Calculates 7-day payroll for a single worker starting on exact `weekStart` (NO Monday normalization —
+    /// supports Sunday–Saturday default cycles and any custom 7-day cycle) under Independent Site Payroll (`D031`)
+    /// and overlap-safe day-obligation payment accounting (`D034`).
     public static func weeklyPayroll(
         worker: Worker,
         weekStart: WorkDate,
@@ -238,16 +429,16 @@ public enum PayrollEngine {
         payments: [PaymentRecord],
         equipment: [Equipment] = [],
         sites: [WorkSite] = [],
-        rules: [PayrollRule] = [.v1Default],
+        rules: [PayrollRule] = PayrollRule.defaultRules,
         siteId: UUID? = nil,
         legacyDefaultSiteId: UUID? = nil
     ) -> WeeklyWorkerPayroll {
-        let monday = weekStart.weekStartMonday()
-        let days = monday.weekDays()
-        let sunday = days[6]
+        let cycleStart = weekStart
+        let days = cycleStart.cycleDays()
+        let cycleEnd = days[6]
 
         let workerWeekSessions = sessions.filter {
-            !$0.isDeleted && $0.workerId == worker.id && $0.workDate >= monday && $0.workDate <= sunday
+            !$0.isDeleted && $0.workerId == worker.id && $0.workDate >= cycleStart && $0.workDate <= cycleEnd
         }
 
         let scopedSessions: [AttendanceSession]
@@ -300,13 +491,20 @@ public enum PayrollEngine {
         let totalWageVND = displaySummaries.reduce(0) { $0 + $1.dailyWageVND }
         let attendanceDayCount = displaySummaries.filter { !$0.sessions.isEmpty }.count
 
-        let weekPaymentsAll = payments
-            .filter { $0.workerId == worker.id && $0.weekStart == monday }
-            .sorted { $0.paidAt < $1.paidAt }
+        let attribution = paidAttribution(
+            workerId: worker.id,
+            startDate: cycleStart,
+            endDate: cycleEnd,
+            sessions: sessions,
+            payments: payments,
+            rules: rules,
+            siteId: siteId,
+            legacyDefaultSiteId: legacyDefaultSiteId
+        )
 
-        let activePayments = weekPaymentsAll.filter { !$0.isVoided }
-        let voidedPayments = weekPaymentsAll.filter { $0.isVoided }
-        let totalPaidVND = activePayments.reduce(0) { $0 + $1.amountVND }
+        let activePayments = attribution.activePayments
+        let voidedPayments = attribution.voidedPayments
+        let totalPaidVND = attribution.totalPaidVND
         let outstandingVND = totalWageVND - totalPaidVND
 
         let status: WeeklyPaymentStatus
@@ -345,14 +543,15 @@ public enum PayrollEngine {
 
         return WeeklyWorkerPayroll(
             worker: worker,
-            weekStart: monday,
-            weekEnd: sunday,
+            weekStart: cycleStart,
+            weekEnd: cycleEnd,
             dailySummaries: displaySummaries,
             totalMinutes: totalMinutes,
             attendanceDayCount: attendanceDayCount,
             totalWageVND: totalWageVND,
             payments: activePayments,
             voidedPayments: voidedPayments,
+            paidByDay: attribution.paidByDay,
             totalPaidVND: totalPaidVND,
             outstandingVND: outstandingVND,
             status: status,

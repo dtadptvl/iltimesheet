@@ -126,15 +126,47 @@ public struct WorkDate: Hashable, Comparable, Codable, Sendable, CustomStringCon
         }
     }
 
-    /// Returns the Monday starting the payroll week containing this date.
+    /// Returns the Monday starting the ISO week containing this date (retained for legacy historical compatibility).
     public func weekStartMonday() -> WorkDate {
         addingDays(-(isoWeekday - 1))
     }
 
-    /// Returns Monday through Sunday of the payroll week containing this date.
+    /// Returns Monday through Sunday of the ISO week containing this date.
     public func weekDays() -> [WorkDate] {
         let monday = weekStartMonday()
         return (0..<7).map { monday.addingDays($0) }
+    }
+
+    /// Returns the Sunday starting the regular Sunday–Saturday payroll cycle containing this date.
+    /// (Gregorian Sun = isoWeekday 7 -> offset 0; Mon = 1 -> -1; ...; Sat = 6 -> -6.)
+    public func payrollCycleStartSunday() -> WorkDate {
+        isoWeekday == 7 ? self : addingDays(-isoWeekday)
+    }
+
+    /// Default payroll cycle start date in Asia/Ho_Chi_Minh:
+    /// - On Sunday: defaults to the completed cycle that ended the previous day (Saturday), i.e., `today - 7 days`,
+    ///   so the operator can immediately process Sunday payday cash payments.
+    /// - On Monday–Saturday: defaults to the current Sunday–Saturday cycle.
+    public static func defaultPayrollCycleStart(for today: WorkDate = .today()) -> WorkDate {
+        if today.isoWeekday == 7 {
+            return today.addingDays(-7)
+        }
+        return today.payrollCycleStartSunday()
+    }
+
+    /// Exact 7 consecutive calendar days starting on `self` (no Monday normalization — supports Sunday–Saturday and any custom start date).
+    public func cycleDays() -> [WorkDate] {
+        (0..<7).map { addingDays($0) }
+    }
+
+    /// Inclusive end date of the 7-day cycle starting on `self` (`self + 6 days`).
+    public var cycleEnd: WorkDate {
+        addingDays(6)
+    }
+
+    /// Suggested cash payday for the 7-day cycle starting on `self` (`self + 7 days`, e.g., Sunday following a Sun–Sat cycle).
+    public var suggestedPayday: WorkDate {
+        addingDays(7)
     }
 
     public static func monthRange(year: Int, month: Int) -> (start: WorkDate, end: WorkDate) {

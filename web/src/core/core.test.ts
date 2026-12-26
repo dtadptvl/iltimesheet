@@ -2,12 +2,26 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { dailySiteSummaryForWorker, dailyWageVND, hourlyRateVND, sessionCompletedMinutes, weeklyPayrollForWorker } from './payroll.ts';
 import {
+  dailySiteSummaryForWorker,
+  dailyWageVND,
+  hourlyRateVND,
+  sessionCompletedMinutes,
+  weeklyPayrollForWorker,
+  computeOldestDayFirstAllocations,
+  V1_PAYROLL_RULE,
+  V2_PAYROLL_RULE,
+  ruleForDate
+} from './payroll.ts';
+import {
+  cycleDaysISO,
+  cycleEndISO,
+  defaultPayrollCycleStartISO,
   formatClockVietnamese,
   formatDurationShortVietnamese,
   formatLiveElapsed,
   liveElapsedMinutes,
+  suggestedPaydayISO,
   suggestedRoundedEndMinute,
   suggestedRoundedStartMinute,
   parseQuickSessionsText
@@ -34,6 +48,10 @@ test('Web TypeScript payroll matches shared backend/iOS payroll_fixtures.json', 
   for (const c of fixtures.dailyCases) {
     assert.equal(dailyWageVND(c.minutes, fixtures.rule), c.expectedWageVND, c.label);
     assert.equal(hourlyRateVND(c.minutes, fixtures.rule), c.expectedRateVND, c.label);
+  }
+  for (const c of fixtures.v2DailyCases) {
+    assert.equal(dailyWageVND(c.minutes, fixtures.v2Rule), c.expectedWageVND, `v2 ${c.label}`);
+    assert.equal(hourlyRateVND(c.minutes, fixtures.v2Rule), c.expectedRateVND, `v2 ${c.label}`);
   }
 });
 
@@ -230,4 +248,51 @@ test('Build 21 (v2.5.0): Web Independent Sites, Site-local uniqueness, independe
   assert.equal(sessionCompletedMinutes(ds.sessions[0]), 240);
   assert.equal(formatLiveElapsed(sessionCompletedMinutes(ds.sessions[0])), '4h');
   assert.equal(liveElapsedMinutes(720, '2026-12-26', now1005), 0);
+});
+
+test('v2.6.0 Build 24: Sunday–Saturday default cycle, custom 7-day cycle, 1,000 VND rounding & overlap-safe day allocations', () => {
+  // Sunday 27/12/2026 defaults to yesterday-ended cycle 20/12–26/12/2026
+  assert.equal(defaultPayrollCycleStartISO('2026-12-27'), '2026-12-20');
+  assert.equal(cycleEndISO('2026-12-20'), '2026-12-26');
+  assert.equal(suggestedPaydayISO('2026-12-20'), '2026-12-27');
+
+  // Monday 28/12/2026 defaults to current Sunday cycle 27/12/2026–02/01/2027 (crosses year-end!)
+  assert.equal(defaultPayrollCycleStartISO('2026-12-28'), '2026-12-27');
+  assert.equal(cycleEndISO('2026-12-27'), '2027-01-02');
+  assert.equal(suggestedPaydayISO('2026-12-27'), '2027-01-03');
+  assert.equal(cycleDaysISO('2026-12-23').length, 7);
+
+  // Rule boundary: 2026-12-19 -> 5,000đ, 2026-12-20 -> 1,000đ
+  assert.equal(ruleForDate('2026-12-19', [V1_PAYROLL_RULE, V2_PAYROLL_RULE]).roundingStepVND, 5000);
+  assert.equal(ruleForDate('2026-12-20', [V1_PAYROLL_RULE, V2_PAYROLL_RULE]).roundingStepVND, 1000);
+
+  // Overlapping cycles: 20/12–26/12 vs 23/12–29/12
+  const w: Worker = {
+    id: 'W1', fullName: 'Nguyễn Văn An', birthYear: 1990, cccd: null, siteId: 'S1',
+    notes: '', isActive: true, createdAt: '2026-12-20T00:00:00Z', updatedAt: '2026-12-20T00:00:00Z', revision: 1
+  };
+  const sessions = [
+    { id: 'S1', workerId: 'W1', workDate: '2026-12-21', startMinute: 450, endMinute: 690, state: 'completed' as const, equipmentId: 'E1', siteId: 'S1', notes: '', source: 'server' as const, createdAt: '', updatedAt: '', revision: 1 }, // 4h = 100k
+    { id: 'S2', workerId: 'W1', workDate: '2026-12-24', startMinute: 450, endMinute: 720, state: 'completed' as const, equipmentId: 'E1', siteId: 'S1', notes: '', source: 'server' as const, createdAt: '', updatedAt: '', revision: 1 }, // 4h30 = 113k
+    { id: 'S3', workerId: 'W1', workDate: '2026-12-26', startMinute: 450, endMinute: 935, state: 'completed' as const, equipmentId: 'E1', siteId: 'S1', notes: '', source: 'server' as const, createdAt: '', updatedAt: '', revision: 1 }, // 8h05 = 243k
+    { id: 'S4', workerId: 'W1', workDate: '2026-12-28', startMinute: 450, endMinute: 690, state: 'completed' as const, equipmentId: 'E1', siteId: 'S1', notes: '', source: 'server' as const, createdAt: '', updatedAt: '', revision: 1 }  // 4h = 100k
+  ];
+  const { allocations: alloc1 } = computeOldestDayFirstAllocations(
+    'W1', '2026-12-20', 456000,
+    sessions, [], [V1_PAYROLL_RULE, V2_PAYROLL_RULE], 'S1', 'S1'
+  );
+  assert.deepEqual(alloc1, [
+    { workDate: '2026-12-21', amountVND: 100000 },
+    { workDate: '2026-12-24', amountVND: 113000 },
+    { workDate: '2026-12-26', amountVND: 243000 }
+  ]);
+  const payments = [{
+    id: 'P1', workerId: 'W1', weekStart: '2026-12-20', cycleEnd: '2026-12-26', amountVND: 456000,
+    paidAt: '2026-12-27T02:00:00Z', note: '', idempotencyKey: 'P1', isVoided: false,
+    allocations: alloc1, updatedAt: '2026-12-27T02:00:00Z', revision: 1
+  }];
+  const overlapPayroll = weeklyPayrollForWorker(w, '2026-12-23', sessions, payments, [V1_PAYROLL_RULE, V2_PAYROLL_RULE], 'S1', 'S1');
+  assert.equal(overlapPayroll.totalWageVND, 456000);
+  assert.equal(overlapPayroll.totalPaidVND, 356000);
+  assert.equal(overlapPayroll.outstandingVND, 100000);
 });

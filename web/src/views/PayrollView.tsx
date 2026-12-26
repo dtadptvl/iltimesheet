@@ -1,32 +1,56 @@
 import React, { useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight, CreditCard, Search, XCircle } from 'lucide-react';
-import type { AppDataset, SyncPushOperation } from '../core/types';
+import {
+  Calendar,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  CreditCard,
+  FileSpreadsheet,
+  FileText,
+  RotateCcw,
+  Search,
+  Users,
+  XCircle
+} from 'lucide-react';
+import type { AppDataset, SyncOperationGroup, SyncPushOperation } from '../core/types';
 import { compareWorkers, matchesSearch, workerDisplayName, workerSearchableText } from '../core/vietnamese';
 import {
   addDaysISO,
+  cycleEndISO,
+  defaultPayrollCycleStartISO,
   displayDDMM,
   displayDDMMYYYY,
   formatDurationShortVietnamese,
   formatVND,
   shortWeekdayVietnamese,
+  suggestedPaydayISO,
   todayVN,
-  weekStartMondayISO
+  weekdayVietnamese
 } from '../core/time';
 import { weeklyPayrollForWorker, type WeeklyWorkerPayroll } from '../core/payroll';
-import { buildRecordPaymentOps, buildVoidPaymentOps, canonicalLegacyDefaultSiteId } from '../core/operations';
+import {
+  buildBulkPayGroups,
+  buildRecordPaymentOps,
+  buildVoidPaymentOps,
+  canonicalLegacyDefaultSiteId
+} from '../core/operations';
 import { Modal } from '../components/Modal';
 
 interface PayrollViewProps {
   dataset: AppDataset;
   selectedSiteId: string | null;
-  onCommit: (ops: SyncPushOperation[], toastMessage?: string) => Promise<boolean>;
+  onCommit: (
+    ops: SyncPushOperation[],
+    toastMessage?: string,
+    options?: { groups?: SyncOperationGroup[] }
+  ) => Promise<boolean>;
 }
 
 type PayFilter = 'all' | 'unpaid' | 'partial' | 'paid';
 
 export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteId, onCommit }) => {
-  const thisMonday = weekStartMondayISO(todayVN());
-  const [weekStart, setWeekStart] = useState(thisMonday);
+  const defaultCycleStart = useMemo(() => defaultPayrollCycleStartISO(todayVN()), []);
+  const [cycleStart, setCycleStart] = useState(defaultCycleStart);
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<PayFilter>('all');
 
@@ -36,7 +60,19 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
   const [payError, setPayError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  const weekEnd = addDaysISO(weekStart, 6);
+  const [showBulkPay, setShowBulkPay] = useState(false);
+  const [bulkSelected, setBulkSelected] = useState<Set<string>>(new Set());
+  const [bulkSkipIncomplete, setBulkSkipIncomplete] = useState(true);
+  const [bulkNote, setBulkNote] = useState('Trả lương tiền mặt');
+  const [bulkError, setBulkError] = useState<string | null>(null);
+
+  const cycleEnd = cycleEndISO(cycleStart);
+  const payday = suggestedPaydayISO(cycleStart);
+  const isCustomCycle = useMemo(() => {
+    const [y, m, d] = cycleStart.split('-').map(Number);
+    return new Date(Date.UTC(y, m - 1, d)).getUTCDay() !== 0;
+  }, [cycleStart]);
+
   const legacyDefaultSiteId = useMemo(() => canonicalLegacyDefaultSiteId(dataset), [dataset]);
 
   const allPayrolls = useMemo(() => {
@@ -44,7 +80,7 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
       .map((w) =>
         weeklyPayrollForWorker(
           w,
-          weekStart,
+          cycleStart,
           dataset.sessions,
           dataset.payments,
           dataset.payrollRules,
@@ -61,7 +97,7 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
         if (a.outstandingVND !== b.outstandingVND) return b.outstandingVND - a.outstandingVND;
         return compareWorkers(a.worker, b.worker);
       });
-  }, [dataset, weekStart, selectedSiteId, legacyDefaultSiteId]);
+  }, [dataset, cycleStart, selectedSiteId, legacyDefaultSiteId]);
 
   const filtered = useMemo(() => {
     return allPayrolls.filter((p) => {
@@ -70,6 +106,8 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
       return p.status === filter;
     });
   }, [allPayrolls, search, filter]);
+
+  const unpaidPayrolls = useMemo(() => allPayrolls.filter((p) => p.outstandingVND > 0), [allPayrolls]);
 
   const totals = useMemo(() => {
     return allPayrolls.reduce(
@@ -83,11 +121,25 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
     );
   }, [allPayrolls]);
 
+  const paymentSheetUrl = (format: 'pdf' | 'xlsx') => {
+    const params = new URLSearchParams({ cycleStart });
+    if (selectedSiteId) params.set('siteId', selectedSiteId);
+    return `/api/web/export/payment-sheet/${format}?${params.toString()}`;
+  };
+
   const openPayModal = (p: WeeklyWorkerPayroll) => {
     setPayTarget(p);
     setPayAmount(p.outstandingVND > 0 ? String(p.outstandingVND) : '');
     setPayNote('');
     setPayError(null);
+  };
+
+  const openBulkPayModal = () => {
+    setBulkSelected(new Set(unpaidPayrolls.filter((p) => !p.hasIncompleteOrActive).map((p) => p.worker.id)));
+    setBulkSkipIncomplete(true);
+    setBulkNote('Trả lương tiền mặt');
+    setBulkError(null);
+    setShowBulkPay(true);
   };
 
   const handleRecordPayment = async () => {
@@ -97,10 +149,13 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
     const amount = Number(digits);
     try {
       const ops = buildRecordPaymentOps({
+        dataset,
         workerId: payTarget.worker.id,
-        weekStart,
+        weekStart: cycleStart,
         amountVND: amount,
-        note: payNote
+        note: payNote,
+        siteId: selectedSiteId,
+        expectedOutstandingVND: payTarget.outstandingVND
       });
       setSaving(true);
       const ok = await onCommit(ops, `Đã ghi nhận thanh toán ${formatVND(amount)}`);
@@ -111,6 +166,50 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
       }
     } catch (e) {
       setPayError(e instanceof Error ? e.message : 'Không thể ghi nhận thanh toán.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const bulkEligibleSelected = useMemo(
+    () =>
+      unpaidPayrolls.filter(
+        (p) => bulkSelected.has(p.worker.id) && (!bulkSkipIncomplete || !p.hasIncompleteOrActive)
+      ),
+    [unpaidPayrolls, bulkSelected, bulkSkipIncomplete]
+  );
+
+  const bulkTotalVND = useMemo(
+    () => bulkEligibleSelected.reduce((acc, p) => acc + p.outstandingVND, 0),
+    [bulkEligibleSelected]
+  );
+
+  const handleConfirmBulkPay = async () => {
+    if (bulkEligibleSelected.length === 0) return;
+    setBulkError(null);
+    try {
+      const groups = buildBulkPayGroups({
+        dataset,
+        weekStart: cycleStart,
+        siteId: selectedSiteId,
+        entries: bulkEligibleSelected.map((p) => ({
+          workerId: p.worker.id,
+          workerName: workerDisplayName(p.worker),
+          expectedOutstandingVND: p.outstandingVND
+        })),
+        note: bulkNote
+      });
+      setSaving(true);
+      const ok = await onCommit(
+        [],
+        `Đã xác nhận trả lương cho ${bulkEligibleSelected.length} nhân công (${formatVND(bulkTotalVND)})`,
+        { groups }
+      );
+      if (ok) {
+        setShowBulkPay(false);
+      }
+    } catch (e) {
+      setBulkError(e instanceof Error ? e.message : 'Không thể xác nhận trả lương hàng loạt.');
     } finally {
       setSaving(false);
     }
@@ -131,51 +230,106 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
 
   return (
     <div className="space-y-4 pb-20 md:pb-6">
-      {/* Week selector */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white dark:bg-slate-900 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800">
-        <div className="flex items-center gap-2 flex-wrap">
-          <div className="inline-flex items-center rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 p-0.5">
+      {/* Flexible 7-Day Cycle Selector + Export Cash Payment Sheet + Bulk Pay */}
+      <div className="bg-white dark:bg-slate-900 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-3">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex items-center gap-2 flex-wrap">
+            <div className="inline-flex items-center rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 p-0.5">
+              <button
+                type="button"
+                onClick={() => setCycleStart(addDaysISO(cycleStart, -7))}
+                aria-label="Kỳ 7 ngày trước"
+                className="min-h-10 min-w-10 inline-flex items-center justify-center rounded-lg hover:bg-white dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <span className="px-3 text-sm font-semibold tabular-nums">
+                {displayDDMM(cycleStart)} – {displayDDMMYYYY(cycleEnd)}
+              </span>
+              <button
+                type="button"
+                onClick={() => setCycleStart(addDaysISO(cycleStart, 7))}
+                aria-label="Kỳ 7 ngày sau"
+                className="min-h-10 min-w-10 inline-flex items-center justify-center rounded-lg hover:bg-white dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+
+            <label className="inline-flex items-center gap-1.5 px-2.5 min-h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs font-medium text-slate-600 dark:text-slate-300">
+              <Calendar className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+              <span>Bắt đầu:</span>
+              <input
+                type="date"
+                value={cycleStart}
+                onChange={(e) => e.target.value && setCycleStart(e.target.value)}
+                aria-label="Chọn ngày bắt đầu kỳ lương 7 ngày"
+                className="bg-transparent font-semibold text-slate-900 dark:text-slate-100 outline-none cursor-pointer"
+              />
+            </label>
+
+            {cycleStart !== defaultCycleStart && (
+              <button
+                type="button"
+                onClick={() => setCycleStart(defaultCycleStart)}
+                className="min-h-10 px-3 rounded-xl bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/60 dark:hover:bg-blue-900/60 text-blue-700 dark:text-blue-300 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Về kỳ mặc định
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap">
+            <a
+              href={paymentSheetUrl('pdf')}
+              className={`min-h-10 px-3 rounded-xl border border-blue-200 dark:border-blue-900 bg-blue-50/80 hover:bg-blue-100 dark:bg-blue-950/50 dark:hover:bg-blue-900/60 text-blue-700 dark:text-blue-300 text-xs font-semibold inline-flex items-center gap-1.5 ${
+                allPayrolls.length === 0 ? 'pointer-events-none opacity-50' : ''
+              }`}
+            >
+              <FileText className="w-3.5 h-3.5" />
+              Xuất bảng ký nhận (PDF)
+            </a>
+            <a
+              href={paymentSheetUrl('xlsx')}
+              className={`min-h-10 px-3 rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/80 hover:bg-emerald-100 dark:bg-emerald-950/50 dark:hover:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 text-xs font-semibold inline-flex items-center gap-1.5 ${
+                allPayrolls.length === 0 ? 'pointer-events-none opacity-50' : ''
+              }`}
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              Xuất Excel (.xlsx)
+            </a>
             <button
               type="button"
-              onClick={() => setWeekStart(addDaysISO(weekStart, -7))}
-              aria-label="Tuần trước"
-              className="min-h-10 min-w-10 inline-flex items-center justify-center rounded-lg hover:bg-white dark:hover:bg-slate-800 cursor-pointer"
+              disabled={unpaidPayrolls.length === 0}
+              onClick={openBulkPayModal}
+              className="min-h-10 px-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
             >
-              <ChevronLeft className="w-4 h-4" />
-            </button>
-            <span className="px-3 text-sm font-semibold tabular-nums">
-              {displayDDMM(weekStart)} – {displayDDMMYYYY(weekEnd)}
-            </span>
-            <button
-              type="button"
-              onClick={() => setWeekStart(addDaysISO(weekStart, 7))}
-              aria-label="Tuần sau"
-              className="min-h-10 min-w-10 inline-flex items-center justify-center rounded-lg hover:bg-white dark:hover:bg-slate-800 cursor-pointer"
-            >
-              <ChevronRight className="w-4 h-4" />
+              <Users className="w-3.5 h-3.5" />
+              Trả hàng loạt ({unpaidPayrolls.length})
             </button>
           </div>
-          {weekStart !== thisMonday && (
-            <button
-              type="button"
-              onClick={() => setWeekStart(thisMonday)}
-              className="min-h-10 px-3 rounded-xl bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 text-xs font-semibold cursor-pointer"
-            >
-              Tuần này
-            </button>
-          )}
         </div>
-        <p className="text-xs text-slate-500">Chu kỳ tuần: Thứ 2 – Chủ nhật (Asia/Ho_Chi_Minh)</p>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 border-t border-slate-100 dark:border-slate-800 pt-2">
+          <span>
+            {isCustomCycle ? 'Kỳ tùy chọn 7 ngày' : 'Chu kỳ mặc định: Chủ nhật – Thứ 7'} · Ngày chi dự kiến:{' '}
+            <strong className="text-slate-700 dark:text-slate-300">
+              {weekdayVietnamese(payday)}, {displayDDMMYYYY(payday)}
+            </strong>
+          </span>
+          <span>Xuất bảng ký nhận không tự động ghi nhận đã trả lương.</span>
+        </div>
       </div>
 
       {/* Summary KPIs */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
         <div className="bg-white dark:bg-slate-900 p-3 rounded-xl border border-slate-200 dark:border-slate-800">
-          <p className="text-[11px] font-medium text-slate-500">Tổng giờ tuần</p>
+          <p className="text-[11px] font-medium text-slate-500">Tổng giờ kỳ</p>
           <p className="text-lg font-bold tabular-nums">{formatDurationShortVietnamese(totals.minutes)}</p>
         </div>
         <div className="bg-white dark:bg-slate-900 p-3 rounded-xl border border-slate-200 dark:border-slate-800">
-          <p className="text-[11px] font-medium text-slate-500">Tổng lương tuần</p>
+          <p className="text-[11px] font-medium text-slate-500">Tổng lương kỳ</p>
           <p className="text-lg font-bold tabular-nums text-blue-600 dark:text-blue-400">{formatVND(totals.wage)}</p>
         </div>
         <div className="bg-white dark:bg-slate-900 p-3 rounded-xl border border-slate-200 dark:border-slate-800">
@@ -227,7 +381,7 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
 
       {filtered.length === 0 ? (
         <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-8 text-center text-sm text-slate-500">
-          Không có bảng lương nào trong tuần này.
+          Không có bảng lương nào trong kỳ {displayDDMM(cycleStart)} – {displayDDMMYYYY(cycleEnd)}.
         </div>
       ) : (
         <>
@@ -240,9 +394,9 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
                     <th className="py-2.5 px-4">Nhân công</th>
                     <th className="py-2.5 px-2 text-center">Ngày công</th>
                     <th className="py-2.5 px-3 text-right">Tổng giờ</th>
-                    <th className="py-2.5 px-3 text-right">Lương tuần</th>
+                    <th className="py-2.5 px-3 text-right">Lương kỳ</th>
                     <th className="py-2.5 px-3 text-right">Đã trả</th>
-                    <th className="py-2.5 px-3 text-right">Còn lại</th>
+                    <th className="py-2.5 px-3 text-right">Thực nhận</th>
                     <th className="py-2.5 px-3">Trạng thái</th>
                     <th className="py-2.5 px-4 text-right">Thanh toán</th>
                   </tr>
@@ -307,7 +461,7 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
 
                 <div className="grid grid-cols-3 gap-2 text-xs tabular-nums pt-1">
                   <div>
-                    <p className="text-slate-500">Lương tuần</p>
+                    <p className="text-slate-500">Lương kỳ</p>
                     <p className="font-bold text-blue-600 dark:text-blue-400">{formatVND(p.totalWageVND)}</p>
                   </div>
                   <div>
@@ -315,7 +469,7 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
                     <p className="font-bold text-emerald-600 dark:text-emerald-400">{formatVND(p.totalPaidVND)}</p>
                   </div>
                   <div>
-                    <p className="text-slate-500">Còn lại</p>
+                    <p className="text-slate-500">Thực nhận</p>
                     <p className="font-bold text-amber-600 dark:text-amber-400">{formatVND(p.outstandingVND)}</p>
                   </div>
                 </div>
@@ -333,17 +487,16 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
         </>
       )}
 
-      {/* Payment & Weekly Breakdown Modal */}
+      {/* Single Worker Payment & Cycle Breakdown Modal */}
       <Modal
         open={Boolean(payTarget)}
-        title="Bảng lương & Thanh toán tuần"
-        subtitle={payTarget ? `${workerDisplayName(payTarget.worker)} · ${displayDDMM(weekStart)}–${displayDDMMYYYY(weekEnd)}` : ''}
+        title="Bảng lương & Thanh toán kỳ"
+        subtitle={payTarget ? `${workerDisplayName(payTarget.worker)} · ${displayDDMM(cycleStart)}–${displayDDMMYYYY(cycleEnd)}` : ''}
         onClose={() => setPayTarget(null)}
         maxWidthClass="max-w-lg"
       >
         {payTarget && (
           <div className="space-y-4">
-            {/* Daily breakdown */}
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800 text-xs">
               {payTarget.dailySummaries.map((d) => (
                 <div key={d.workDate} className="px-3 py-2 flex items-center justify-between gap-2 tabular-nums">
@@ -360,50 +513,52 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
               ))}
             </div>
 
-            {/* Record payment form */}
-            <div className="p-3 rounded-xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900 space-y-2.5">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-semibold text-blue-900 dark:text-blue-200">Ghi nhận thanh toán</span>
-                <span className="tabular-nums text-blue-700 dark:text-blue-300">
-                  Còn lại: <strong>{formatVND(payTarget.outstandingVND)}</strong>
-                </span>
+            {payTarget.outstandingVND > 0 && (
+              <div className="p-3 rounded-xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900 space-y-2.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-blue-900 dark:text-blue-200">Ghi nhận thanh toán</span>
+                  <span className="tabular-nums text-blue-700 dark:text-blue-300">
+                    Thực nhận: <strong>{formatVND(payTarget.outstandingVND)}</strong>
+                  </span>
+                </div>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  placeholder="Số tiền (VD: 500000)"
+                  value={payAmount}
+                  onChange={(e) => setPayAmount(e.target.value)}
+                  className="w-full min-h-10 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm tabular-nums font-semibold"
+                />
+                <input
+                  type="text"
+                  placeholder="Ghi chú (tiền mặt / chuyển khoản...)"
+                  value={payNote}
+                  onChange={(e) => setPayNote(e.target.value)}
+                  className="w-full min-h-10 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                />
+                {payError && <p className="text-xs text-red-600">{payError}</p>}
+                <button
+                  type="button"
+                  disabled={saving || !payAmount.trim()}
+                  onClick={handleRecordPayment}
+                  className="w-full min-h-10 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                >
+                  {saving ? 'Đang lưu...' : 'Xác nhận trả lương'}
+                </button>
               </div>
-              <input
-                type="text"
-                inputMode="numeric"
-                placeholder="Số tiền (VD: 500000)"
-                value={payAmount}
-                onChange={(e) => setPayAmount(e.target.value)}
-                className="w-full min-h-10 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm tabular-nums font-semibold"
-              />
-              <input
-                type="text"
-                placeholder="Ghi chú (tiền mặt / chuyển khoản...)"
-                value={payNote}
-                onChange={(e) => setPayNote(e.target.value)}
-                className="w-full min-h-10 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
-              />
-              {payError && <p className="text-xs text-red-600">{payError}</p>}
-              <button
-                type="button"
-                disabled={saving || !payAmount.trim()}
-                onClick={handleRecordPayment}
-                className="w-full min-h-10 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
-              >
-                {saving ? 'Đang lưu...' : 'Xác nhận trả lương'}
-              </button>
-            </div>
+            )}
 
-            {/* Payment history with Void support */}
             {payTarget.payments.length > 0 && (
               <div className="space-y-1.5">
-                <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500">Lịch sử thanh toán</h4>
+                <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500">Lịch sử thanh toán liên quan</h4>
                 <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800">
                   {payTarget.payments.map((pm) => (
                     <div key={pm.id} className="p-2.5 flex items-center justify-between gap-2 text-xs">
                       <div className={pm.isVoided ? 'line-through text-slate-400' : ''}>
                         <p className="font-bold tabular-nums">{formatVND(pm.amountVND)}</p>
-                        <p className="text-slate-500">{pm.note || 'Thanh toán lương'}</p>
+                        <p className="text-slate-500">
+                          {pm.note || 'Thanh toán lương'} · Kỳ {displayDDMM(pm.weekStart)}–{displayDDMM(pm.cycleEnd || addDaysISO(pm.weekStart, 6))}
+                        </p>
                       </div>
                       {!pm.isVoided ? (
                         <button
@@ -428,6 +583,112 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
             )}
           </div>
         )}
+      </Modal>
+
+      {/* Bulk Cash Payment Confirmation Modal */}
+      <Modal
+        open={showBulkPay}
+        title="Xác nhận trả lương hàng loạt"
+        subtitle={`Kỳ ${displayDDMM(cycleStart)} – ${displayDDMMYYYY(cycleEnd)}`}
+        onClose={() => setShowBulkPay(false)}
+        maxWidthClass="max-w-lg"
+      >
+        <div className="space-y-3">
+          <label className="flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={bulkSkipIncomplete}
+              onChange={(e) => setBulkSkipIncomplete(e.target.checked)}
+              className="rounded"
+            />
+            Bỏ qua nhân công còn ca đang mở / thiếu mốc giờ
+          </label>
+
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-semibold text-slate-600 dark:text-slate-400">
+              Đã chọn {bulkEligibleSelected.length}/{unpaidPayrolls.length} người
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                if (bulkSelected.size === unpaidPayrolls.length) setBulkSelected(new Set());
+                else setBulkSelected(new Set(unpaidPayrolls.map((p) => p.worker.id)));
+              }}
+              className="text-blue-600 dark:text-blue-400 font-semibold cursor-pointer"
+            >
+              {bulkSelected.size === unpaidPayrolls.length ? 'Bỏ chọn hết' : 'Chọn tất cả'}
+            </button>
+          </div>
+
+          <div className="max-h-64 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800">
+            {unpaidPayrolls.map((p) => {
+              const checked = bulkSelected.has(p.worker.id);
+              const skipped = bulkSkipIncomplete && p.hasIncompleteOrActive;
+              return (
+                <label
+                  key={p.worker.id}
+                  className={`flex items-center justify-between gap-2 px-3 py-2 text-xs cursor-pointer ${
+                    skipped ? 'opacity-50' : ''
+                  }`}
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      disabled={skipped}
+                      onChange={() => {
+                        const next = new Set(bulkSelected);
+                        if (next.has(p.worker.id)) next.delete(p.worker.id);
+                        else next.add(p.worker.id);
+                        setBulkSelected(next);
+                      }}
+                    />
+                    <div className="min-w-0">
+                      <p className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                        {workerDisplayName(p.worker)}
+                      </p>
+                      {p.hasIncompleteOrActive && (
+                        <p className="text-[11px] text-amber-600">Đang có ca mở hoặc thiếu giờ</p>
+                      )}
+                    </div>
+                  </div>
+                  <span className="font-bold tabular-nums text-amber-600 dark:text-amber-400 shrink-0">
+                    {formatVND(p.outstandingVND)}
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+
+          <input
+            type="text"
+            value={bulkNote}
+            onChange={(e) => setBulkNote(e.target.value)}
+            placeholder="Ghi chú thanh toán (VD: Trả lương tiền mặt)"
+            className="w-full min-h-10 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+          />
+
+          <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 flex items-center justify-between text-xs">
+            <span className="font-medium text-slate-600 dark:text-slate-300">Tổng tiền mặt sẽ xác nhận</span>
+            <span className="text-base font-bold tabular-nums text-blue-600 dark:text-blue-400">
+              {formatVND(bulkTotalVND)}
+            </span>
+          </div>
+
+          {bulkError && <p className="text-xs text-red-600">{bulkError}</p>}
+
+          <button
+            type="button"
+            disabled={saving || bulkEligibleSelected.length === 0 || bulkTotalVND <= 0}
+            onClick={handleConfirmBulkPay}
+            className="w-full min-h-10 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <CheckCircle2 className="w-4 h-4" />
+            {saving
+              ? 'Đang xác nhận...'
+              : `Xác nhận trả lương (${bulkEligibleSelected.length} người · ${formatVND(bulkTotalVND)})`}
+          </button>
+        </div>
       </Modal>
     </div>
   );

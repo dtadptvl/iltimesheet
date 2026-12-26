@@ -40,8 +40,8 @@ public struct ReportQuery: Sendable, Equatable {
     }
 
     public static func week(containing date: WorkDate, workerId: UUID? = nil, siteId: UUID? = nil) -> ReportQuery {
-        let monday = date.weekStartMonday()
-        return ReportQuery(periodKind: .week, startDate: monday, endDate: monday.addingDays(6), workerId: workerId, siteId: siteId)
+        let cycleStart = date.payrollCycleStartSunday()
+        return ReportQuery(periodKind: .week, startDate: cycleStart, endDate: cycleStart.addingDays(6), workerId: workerId, siteId: siteId)
     }
 
     public static func month(year: Int, month: Int, workerId: UUID? = nil, siteId: UUID? = nil) -> ReportQuery {
@@ -222,24 +222,20 @@ public enum ReportingEngine {
             }
         }
 
-        // Compute paid amounts per worker for weeks intersecting [startDate, endDate].
-        // Note: Payments are weekly (keyed by weekStart Monday). For a week fully inside the report range,
-        // include 100% of active payments for that week. For partial weeks at month/quarter/custom boundaries
-        // (or site-filtered reports), attribute the week's paid amount proportionally to the payroll earned
-        // within the queried scope so paid + outstanding always reconciles!
+        // Compute overlap-safe paid amounts per worker for [startDate, endDate] via day-level allocations
+        // (or preserved legacy period attribution for pre-v2.6.0 payments without allocations).
         var workerPaidMap: [UUID: Int] = [:]
-        let relevantWeeks = Set(
-            WorkDate.dates(from: query.startDate, to: query.endDate).map { $0.weekStartMonday() }
-        )
-
         let workerIdsWithActivity = Set(contributions.map(\.workerId))
         let workerIdsWithPayments = Set(
             db.payments.filter { p in
-                guard !p.isVoided && relevantWeeks.contains(p.weekStart) else { return false }
-                if let filterSite = query.siteId {
-                    return workersById[p.workerId]?.siteId == filterSite
+                guard !p.isVoided else { return false }
+                if let filterSite = query.siteId, workersById[p.workerId]?.siteId != filterSite {
+                    return false
                 }
-                return true
+                if let allocs = p.allocations, !allocs.isEmpty {
+                    return allocs.contains { $0.workDate >= query.startDate && $0.workDate <= query.endDate }
+                }
+                return p.weekStart <= query.endDate && p.effectiveCycleEnd >= query.startDate
             }.map(\.workerId)
         )
         var allWorkerIds = workerIdsWithActivity.union(workerIdsWithPayments)
@@ -247,46 +243,19 @@ public enum ReportingEngine {
             allWorkerIds = allWorkerIds.intersection([filterWorker])
         }
 
-        // Pre-calculate each worker's contributions grouped by weekStart
-        let contribByWorkerWeek = Dictionary(grouping: contributions) { c in
-            "\(c.workerId.uuidString)|\(c.workDate.weekStartMonday().isoString)"
-        }
-
         for workerId in allWorkerIds {
-            guard let worker = workersById[workerId] else { continue }
-            var totalAttributedPaid = 0
-
-            for weekStart in relevantWeeks {
-                let weekEnd = weekStart.addingDays(6)
-                let weekPayments = db.payments.filter {
-                    !$0.isVoided && $0.workerId == workerId && $0.weekStart == weekStart
-                }
-                let weekPaid = weekPayments.reduce(0) { $0 + $1.amountVND }
-                guard weekPaid > 0 else { continue }
-
-                let weekFullyInside = weekStart >= query.startDate && weekEnd <= query.endDate
-                if weekFullyInside {
-                    totalAttributedPaid += weekPaid
-                } else {
-                    // Proportionally attribute weekly payment to the portion of that week's payroll inside the query
-                    let fullWeekPayroll = PayrollEngine.weeklyPayroll(
-                        worker: worker,
-                        weekStart: weekStart,
-                        sessions: db.sessions,
-                        payments: [],
-                        rules: db.payrollRules,
-                        siteId: query.siteId,
-                        legacyDefaultSiteId: legacyDefaultSiteId
-                    ).totalWageVND
-                    let scopeWeekPayroll = (contribByWorkerWeek["\(workerId.uuidString)|\(weekStart.isoString)"] ?? [])
-                        .reduce(0) { $0 + $1.payrollVND }
-                    if fullWeekPayroll > 0 && scopeWeekPayroll > 0 {
-                        let attributed = Int((Int64(weekPaid) * Int64(scopeWeekPayroll) + Int64(fullWeekPayroll) / 2) / Int64(fullWeekPayroll))
-                        totalAttributedPaid += attributed
-                    }
-                }
-            }
-            workerPaidMap[workerId] = totalAttributedPaid
+            guard workersById[workerId] != nil else { continue }
+            let attr = PayrollEngine.paidAttribution(
+                workerId: workerId,
+                startDate: query.startDate,
+                endDate: query.endDate,
+                sessions: db.sessions,
+                payments: db.payments,
+                rules: db.payrollRules,
+                siteId: query.siteId,
+                legacyDefaultSiteId: legacyDefaultSiteId
+            )
+            workerPaidMap[workerId] = attr.totalPaidVND
         }
 
         // Build worker rows
@@ -505,12 +474,12 @@ public enum ReportingEngine {
             var buckets: [(key: String, label: String, start: WorkDate, end: WorkDate)] = []
             var seen = Set<WorkDate>()
             for d in allDates {
-                let mon = d.weekStartMonday()
-                if !seen.contains(mon) {
-                    seen.insert(mon)
-                    let bStart = max(mon, query.startDate)
-                    let bEnd = min(mon.addingDays(6), query.endDate)
-                    buckets.append((mon.isoString, "\(bStart.displayDDMM)–\(bEnd.displayDDMM)", bStart, bEnd))
+                let sun = d.payrollCycleStartSunday()
+                if !seen.contains(sun) {
+                    seen.insert(sun)
+                    let bStart = max(sun, query.startDate)
+                    let bEnd = min(sun.addingDays(6), query.endDate)
+                    buckets.append((sun.isoString, "\(bStart.displayDDMM)–\(bEnd.displayDDMM)", bStart, bEnd))
                 }
             }
             return buckets.map { b in

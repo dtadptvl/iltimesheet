@@ -649,14 +649,31 @@ public struct AttendanceSession: Identifiable, Codable, Sendable, Equatable {
     }
 }
 
+public struct PaymentDayAllocation: Codable, Sendable, Equatable {
+    public let workDate: WorkDate
+    public let amountVND: Int
+
+    public init(workDate: WorkDate, amountVND: Int) {
+        self.workDate = workDate
+        self.amountVND = amountVND
+    }
+}
+
 public struct PaymentRecord: Identifiable, Codable, Sendable, Equatable {
     public let id: UUID
     public var workerId: UUID
+    /// Exact cycle start date (`YYYY-MM-DD`). Preserves historical Monday–Sunday payments verbatim
+    /// AND supports Sunday–Saturday or arbitrary custom 7-day cycles without normalizing to Monday.
     public var weekStart: WorkDate
+    /// Optional explicit inclusive cycle end date (defaults to `weekStart + 6 days`).
+    public var cycleEnd: WorkDate?
     public var amountVND: Int
     public var paidAt: Date
     public var note: String
     public var idempotencyKey: String
+    /// Deterministic oldest-outstanding-day-first allocation preventing duplicate payment across overlapping cycles.
+    /// `nil` on legacy historical payments created before v2.6.0 (preserved without inventing allocations).
+    public var allocations: [PaymentDayAllocation]?
     public var isVoided: Bool
     public var voidedAt: Date?
     public var voidReason: String?
@@ -664,14 +681,20 @@ public struct PaymentRecord: Identifiable, Codable, Sendable, Equatable {
     public var updatedAt: Date
     public var revision: Int
 
+    public var effectiveCycleEnd: WorkDate {
+        cycleEnd ?? weekStart.addingDays(6)
+    }
+
     public init(
         id: UUID = UUID(),
         workerId: UUID,
         weekStart: WorkDate,
+        cycleEnd: WorkDate? = nil,
         amountVND: Int,
         paidAt: Date = Date(),
         note: String = "",
         idempotencyKey: String = UUID().uuidString,
+        allocations: [PaymentDayAllocation]? = nil,
         isVoided: Bool = false,
         voidedAt: Date? = nil,
         voidReason: String? = nil,
@@ -681,11 +704,13 @@ public struct PaymentRecord: Identifiable, Codable, Sendable, Equatable {
     ) {
         self.id = id
         self.workerId = workerId
-        self.weekStart = weekStart.weekStartMonday()
+        self.weekStart = weekStart
+        self.cycleEnd = cycleEnd
         self.amountVND = amountVND
         self.paidAt = paidAt
         self.note = note
         self.idempotencyKey = idempotencyKey
+        self.allocations = allocations
         self.isVoided = isVoided
         self.voidedAt = voidedAt
         self.voidReason = voidReason
@@ -712,7 +737,7 @@ public struct PayrollRule: Identifiable, Codable, Sendable, Equatable {
         thresholdMinutes: Int = 480,
         rateBelowThresholdVND: Int = 25_000,
         rateAtOrAboveThresholdVND: Int = 30_000,
-        roundingStepVND: Int = 5_000,
+        roundingStepVND: Int = 1_000,
         createdAt: Date = Date(),
         updatedAt: Date = Date(),
         revision: Int = 1
@@ -728,6 +753,7 @@ public struct PayrollRule: Identifiable, Codable, Sendable, Equatable {
         self.revision = revision
     }
 
+    /// Historical rule (< 2026-12-20): 25,000 / 30,000 VND/h, rounded upward to nearest 5,000 VND.
     public static let v1Default = PayrollRule(
         id: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!,
         effectiveFrom: WorkDate(year: 2020, month: 1, day: 1),
@@ -739,6 +765,31 @@ public struct PayrollRule: Identifiable, Codable, Sendable, Equatable {
         updatedAt: Date(timeIntervalSince1970: 1_700_000_000),
         revision: 1
     )
+
+    /// Active v2.6.0 rule (effective 2026-12-20 onward): 25,000 / 30,000 VND/h, rounded upward to nearest 1,000 VND.
+    public static let v2Default = PayrollRule(
+        id: UUID(uuidString: "00000000-0000-0000-0000-000000000002")!,
+        effectiveFrom: WorkDate(year: 2026, month: 12, day: 20),
+        thresholdMinutes: 480,
+        rateBelowThresholdVND: 25_000,
+        rateAtOrAboveThresholdVND: 30_000,
+        roundingStepVND: 1_000,
+        createdAt: Date(timeIntervalSince1970: 1_797_724_800),
+        updatedAt: Date(timeIntervalSince1970: 1_797_724_800),
+        revision: 1
+    )
+
+    public static let defaultRules: [PayrollRule] = [.v1Default, .v2Default]
+
+    /// Ensures the v2.6.0 1,000 VND rule (effective 2026-12-20) is available whenever a snapshot
+    /// has only the legacy v1Default rule or an empty rules list, without overriding explicit custom rules.
+    public static func ensuringCurrentDefaults(in rules: [PayrollRule]) -> [PayrollRule] {
+        if rules.isEmpty { return defaultRules }
+        if rules.count == 1 && rules[0].id == v1Default.id {
+            return [rules[0], v2Default]
+        }
+        return rules
+    }
 }
 
 public struct AuditEvent: Identifiable, Codable, Sendable, Equatable {
@@ -1035,7 +1086,7 @@ public struct DatabaseSnapshot: Codable, Sendable, Equatable {
         sites: [WorkSite] = [],
         sessions: [AttendanceSession] = [],
         payments: [PaymentRecord] = [],
-        payrollRules: [PayrollRule] = [.v1Default],
+        payrollRules: [PayrollRule] = PayrollRule.defaultRules,
         shiftSchedules: [ShiftScheduleConfig] = [],
         auditLog: [AuditEvent] = [],
         pendingMutations: [PendingMutation] = [],
@@ -1049,7 +1100,7 @@ public struct DatabaseSnapshot: Codable, Sendable, Equatable {
         self.sites = sites
         self.sessions = sessions
         self.payments = payments
-        self.payrollRules = payrollRules.isEmpty ? [.v1Default] : payrollRules
+        self.payrollRules = PayrollRule.ensuringCurrentDefaults(in: payrollRules)
         self.shiftSchedules = shiftSchedules
         self.auditLog = auditLog
         self.pendingMutations = pendingMutations
@@ -1071,7 +1122,7 @@ public struct DatabaseSnapshot: Codable, Sendable, Equatable {
         self.sessions = try c.decodeIfPresent([AttendanceSession].self, forKey: .sessions) ?? []
         self.payments = try c.decodeIfPresent([PaymentRecord].self, forKey: .payments) ?? []
         let rules = try c.decodeIfPresent([PayrollRule].self, forKey: .payrollRules) ?? []
-        self.payrollRules = rules.isEmpty ? [.v1Default] : rules
+        self.payrollRules = PayrollRule.ensuringCurrentDefaults(in: rules)
         self.shiftSchedules = try c.decodeIfPresent([ShiftScheduleConfig].self, forKey: .shiftSchedules) ?? []
         self.auditLog = try c.decodeIfPresent([AuditEvent].self, forKey: .auditLog) ?? []
         self.pendingMutations = try c.decodeIfPresent([PendingMutation].self, forKey: .pendingMutations) ?? []
