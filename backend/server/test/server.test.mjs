@@ -286,8 +286,8 @@ test('Transactional push, idempotent retry, conflict detection, equipment handov
             baseRevision: 0,
             payload: {
               payment: {
-                id: pay1, workerId: wA, weekStart: '2026-12-21', amountVND: 88000, paidAt: now,
-                note: 'Trả lương', idempotencyKey: 'pay-key-1', isVoided: false, createdAt: now, updatedAt: now, revision: 1
+                id: pay1, workerId: wA, weekStart: '2026-12-21', cycleEnd: '2026-12-27', amountVND: 88000, expectedOutstandingVND: 88000, paidAt: now,
+                note: 'Trả lương', idempotencyKey: 'pay-key-1', allocations: [{ workDate: '2026-12-21', amountVND: 88000 }], isVoided: false, createdAt: now, updatedAt: now, revision: 1
               }
             }
           }
@@ -1989,7 +1989,7 @@ test('Build 21 (v2.5.0): Independent Sites, Site-local SQLite uniqueness, legacy
           { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: a1, baseRevision: 0, payload: { equipmentAssignment: { id: a1, equipmentId: eqA, workerId: wA, workDate: '2026-12-25', sessionId: s1, assignedAt: t0, returnedAt: tOut, siteId: siteA, notes: '', updatedAt: tOut, revision: 1 } } },
           { operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: s2, baseRevision: 0, payload: { session: { id: s2, workerId: wB, workDate: '2026-12-25', startMinute: 780, endMinute: 1020, state: 'completed', equipmentId: eqB, siteId: siteB, notes: '', source: 'server', createdAt: tOut, updatedAt: tOut, revision: 1 } } },
           { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: a2, baseRevision: 0, payload: { equipmentAssignment: { id: a2, equipmentId: eqB, workerId: wB, workDate: '2026-12-25', sessionId: s2, assignedAt: tOut, returnedAt: tOut, siteId: siteB, notes: '', updatedAt: tOut, revision: 1 } } },
-          { operationId: crypto.randomUUID().toUpperCase(), entity: 'payment', entityId: p1, baseRevision: 0, payload: { payment: { id: p1, workerId: wA, weekStart: '2026-12-21', amountVND: 60000, paidAt: tOut, note: 'Ứng Site A', idempotencyKey: p1, isVoided: false, updatedAt: tOut, revision: 1 } } }
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'payment', entityId: p1, baseRevision: 0, payload: { payment: { id: p1, workerId: wA, weekStart: '2026-12-21', cycleEnd: '2026-12-27', amountVND: 60000, expectedOutstandingVND: 100000, paidAt: tOut, note: 'Ứng Site A', idempotencyKey: p1, allocations: [{ workDate: '2026-12-25', amountVND: 60000 }], isVoided: false, updatedAt: tOut, revision: 1 } } }
         ]
       }
     })).json();
@@ -2346,6 +2346,230 @@ test('v2.6.0 Build 24: 1,000 VND parity, flexible_payroll 426 gate, server overl
       }
     })).json();
     assert.equal(pay2Res.results[0].status, 'applied', JSON.stringify(pay2Res.results));
+  } finally {
+    await app.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('v2.6.1 Build 25: Authoritative daily payment allocations (exact 50k+100k reproduction), immutability, zero-wage guard & concurrent iOS/Web safety', async () => {
+  const dir = makeTempDir();
+  const dbPath = path.join(dir, 'build25.db');
+  const passcode = '252525';
+  const app = buildApp({ dbPath, logger: false, webPasscodeHash: hashWebPasscode(passcode) });
+
+  try {
+    const code = generatePairingCode(app.db, { label: 'test-b25', ttlMinutes: 10 });
+    const pair = (await app.inject({
+      method: 'POST', url: '/api/v1/auth/pair',
+      payload: { pairingCode: code.pairingCode, deviceName: 'iPhone B25 Test' }
+    })).json();
+    const iosHeaders = {
+      authorization: `Bearer ${pair.token}`,
+      'x-il-capabilities': 'shift_schedules,independent_sites,flexible_payroll'
+    };
+
+    const loginRes = await app.inject({ method: 'POST', url: '/api/web/auth/login', payload: { passcode } });
+    const rawCookie = loginRes.headers['set-cookie'];
+    const cookiePair = (Array.isArray(rawCookie) ? rawCookie[0] : rawCookie).split(';')[0];
+    const webHeaders = { cookie: cookiePair, 'x-csrf-token': loginRes.json().csrfToken };
+
+    const t0 = '2026-12-20T00:00:00.000Z';
+    const siteId = crypto.randomUUID().toUpperCase();
+    const eqId = crypto.randomUUID().toUpperCase();
+    const wA = crypto.randomUUID().toUpperCase();
+    const wZero = crypto.randomUUID().toUpperCase();
+    const s23 = crypto.randomUUID().toUpperCase();
+    const s24 = crypto.randomUUID().toUpperCase();
+
+    // Seed exact reproduction scenario:
+    // Worker A earns 100,000 VND on Dec 23 (4h) and 100,000 VND on Dec 24 (4h).
+    // Worker Zero has 0 earned sessions in the cycle.
+    const seedRes = (await app.inject({
+      method: 'POST', url: '/api/v1/sync/push', headers: iosHeaders,
+      payload: {
+        deviceId: pair.deviceId,
+        operations: [
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'workSite', entityId: siteId, baseRevision: 0, payload: { workSite: { id: siteId, name: 'Trịnh Xá', normalizedName: 'trinh xa', isActive: true, createdAt: t0, updatedAt: t0, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipment', entityId: eqId, baseRevision: 0, payload: { equipment: { id: eqId, code: 'IL05', normalizedCode: 'IL05', siteId, notes: '', isActive: true, createdAt: t0, updatedAt: t0, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'worker', entityId: wA, baseRevision: 0, payload: { worker: { id: wA, fullName: 'Nguyễn Văn An', birthYear: 1988, cccd: null, siteId, notes: '', isActive: true, createdAt: t0, updatedAt: t0, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'worker', entityId: wZero, baseRevision: 0, payload: { worker: { id: wZero, fullName: 'Lê Thị Nghỉ', birthYear: 1990, cccd: null, siteId, notes: '', isActive: true, createdAt: t0, updatedAt: t0, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: s23, baseRevision: 0, payload: { session: { id: s23, workerId: wA, workDate: '2026-12-23', startMinute: 450, endMinute: 690, state: 'completed', equipmentId: eqId, siteId, notes: '', source: 'ios_app', createdAt: t0, updatedAt: t0, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: s24, baseRevision: 0, payload: { session: { id: s24, workerId: wA, workDate: '2026-12-24', startMinute: 450, endMinute: 690, state: 'completed', equipmentId: eqId, siteId, notes: '', source: 'ios_app', createdAt: t0, updatedAt: t0, revision: 1 } } }
+        ]
+      }
+    })).json();
+    assert.ok(seedRes.results.every((r) => r.status === 'applied'));
+
+    // 1. Web records 50,000 VND partial payment allocated to Dec 23 (remaining: Dec 23 = 50k, Dec 24 = 100k, total = 150k)
+    const webPayId = crypto.randomUUID().toUpperCase();
+    const webPayOpId = crypto.randomUUID().toUpperCase();
+    const webPayPayload = {
+      operations: [{
+        operationId: webPayOpId, entity: 'payment', entityId: webPayId, baseRevision: 0,
+        payload: { payment: { id: webPayId, workerId: wA, weekStart: '2026-12-20', cycleEnd: '2026-12-26', amountVND: 50000, expectedOutstandingVND: 200000, paidAt: '2026-12-26T03:00:00.000Z', note: 'Ứng 50k', idempotencyKey: webPayId, isVoided: false, allocations: [{ workDate: '2026-12-23', amountVND: 50000 }], updatedAt: '2026-12-26T03:00:00.000Z', revision: 1 } }
+      }]
+    };
+    const webPayRes = (await app.inject({ method: 'POST', url: '/api/web/sync/push', headers: webHeaders, payload: webPayPayload })).json();
+    assert.equal(webPayRes.results[0].status, 'applied');
+
+    // Repeated same-operationId retry remains idempotent
+    const webPayRetry = (await app.inject({ method: 'POST', url: '/api/web/sync/push', headers: webHeaders, payload: webPayPayload })).json();
+    assert.equal(webPayRetry.results[0].status, 'duplicate');
+
+    // 2. EXACT P1-1 REPRODUCTION:
+    //    Outdated iOS submits 100,000 VND allocated ENTIRELY to Dec 23 — even if expectedOutstandingVND were forged to 150,000!
+    //    Server MUST REJECT because Dec 23 only has 50,000 VND remaining (never corrupting Dec 23 to 150k paid / Dec 24 to 0k paid)!
+    const staleAllocId = crypto.randomUUID().toUpperCase();
+    const staleAllocRes = (await app.inject({
+      method: 'POST', url: '/api/v1/sync/push', headers: iosHeaders,
+      payload: {
+        deviceId: pair.deviceId,
+        operations: [{
+          operationId: crypto.randomUUID().toUpperCase(), entity: 'payment', entityId: staleAllocId, baseRevision: 0,
+          payload: { payment: { id: staleAllocId, workerId: wA, weekStart: '2026-12-20', cycleEnd: '2026-12-26', amountVND: 100000, expectedOutstandingVND: 150000, paidAt: '2026-12-26T03:01:00.000Z', note: 'Stale Dec 23', idempotencyKey: staleAllocId, isVoided: false, allocations: [{ workDate: '2026-12-23', amountVND: 100000 }], updatedAt: '2026-12-26T03:01:00.000Z', revision: 1 } }
+        }]
+      }
+    })).json();
+    assert.equal(staleAllocRes.results[0].status, 'conflict');
+    assert.equal(staleAllocRes.results[0].conflictKind, 'business_rule_cross_record');
+    assert.ok(staleAllocRes.results[0].reason.includes('2026-12-23'));
+    assert.equal(app.db.prepare('SELECT COUNT(*) AS c FROM payments').get().c, 1);
+
+    // 3. Reject invalid allocation structures: out-of-period, duplicate dates, incomplete sum, missing allocations, missing expectedOutstandingVND, zero-wage bypass & allowOverpayment bypass!
+    const badCases = [
+      // Out-of-period date
+      { workerId: wA, amountVND: 50000, expectedOutstandingVND: 150000, allocations: [{ workDate: '2026-12-19', amountVND: 50000 }] },
+      // Duplicate date
+      { workerId: wA, amountVND: 50000, expectedOutstandingVND: 150000, allocations: [{ workDate: '2026-12-23', amountVND: 25000 }, { workDate: '2026-12-23', amountVND: 25000 }] },
+      // Incomplete allocation sum (sum < amountVND)
+      { workerId: wA, amountVND: 100000, expectedOutstandingVND: 150000, allocations: [{ workDate: '2026-12-23', amountVND: 50000 }] },
+      // Out-of-order allocation (skipping unpaid Dec 23 to allocate only Dec 24)
+      { workerId: wA, amountVND: 100000, expectedOutstandingVND: 150000, allocations: [{ workDate: '2026-12-24', amountVND: 100000 }] },
+      // Missing allocations
+      { workerId: wA, amountVND: 50000, expectedOutstandingVND: 150000, allocations: null },
+      // Missing expectedOutstandingVND (legacy Build <=24 bypass attempt!)
+      { workerId: wA, amountVND: 50000, expectedOutstandingVND: undefined, allocations: [{ workDate: '2026-12-23', amountVND: 50000 }] },
+      // Zero-wage worker bypass attempt (previously bypassed when totalWageVND === 0!)
+      { workerId: wZero, amountVND: 50000, expectedOutstandingVND: 0, allocations: [{ workDate: '2026-12-23', amountVND: 50000 }] },
+      // allowOverpayment bypass attempt
+      { workerId: wA, amountVND: 200000, expectedOutstandingVND: 150000, allowOverpayment: true, allocations: [{ workDate: '2026-12-23', amountVND: 50000 }, { workDate: '2026-12-24', amountVND: 150000 }] }
+    ];
+    for (const c of badCases) {
+      const pid = crypto.randomUUID().toUpperCase();
+      const paymentObj = {
+        id: pid, workerId: c.workerId, weekStart: '2026-12-20', cycleEnd: '2026-12-26',
+        amountVND: c.amountVND, paidAt: '2026-12-26T03:02:00.000Z', note: 'Bad case',
+        idempotencyKey: pid, isVoided: false, updatedAt: '2026-12-26T03:02:00.000Z', revision: 1
+      };
+      if (c.expectedOutstandingVND !== undefined) paymentObj.expectedOutstandingVND = c.expectedOutstandingVND;
+      if (c.allocations !== undefined) paymentObj.allocations = c.allocations;
+      if (c.allowOverpayment !== undefined) paymentObj.allowOverpayment = c.allowOverpayment;
+      const r = (await app.inject({
+        method: 'POST', url: '/api/v1/sync/push', headers: iosHeaders,
+        payload: { deviceId: pair.deviceId, operations: [{ operationId: crypto.randomUUID().toUpperCase(), entity: 'payment', entityId: pid, baseRevision: 0, payload: { payment: paymentObj } }] }
+      })).json();
+      assert.equal(r.results[0].status, 'conflict', `Expected conflict for bad case: ${JSON.stringify(c)}`);
+    }
+    assert.equal(app.db.prepare('SELECT COUNT(*) AS c FROM payments').get().c, 1);
+
+    // 4. Protect existing payment immutability: reject changing workerId, weekStart, amountVND, or allocations!
+    for (const tamper of [
+      { workerId: wZero },
+      { weekStart: '2026-12-21', cycleEnd: '2026-12-27' },
+      { amountVND: 40000 },
+      { allocations: [{ workDate: '2026-12-24', amountVND: 50000 }] }
+    ]) {
+      const r = (await app.inject({
+        method: 'POST', url: '/api/v1/sync/push', headers: iosHeaders,
+        payload: {
+          deviceId: pair.deviceId,
+          operations: [{
+            operationId: crypto.randomUUID().toUpperCase(), entity: 'payment', entityId: webPayId, baseRevision: 1,
+            payload: { payment: { id: webPayId, workerId: wA, weekStart: '2026-12-20', cycleEnd: '2026-12-26', amountVND: 50000, paidAt: '2026-12-26T03:00:00.000Z', note: 'Tamper', idempotencyKey: webPayId, isVoided: false, allocations: [{ workDate: '2026-12-23', amountVND: 50000 }], updatedAt: '2026-12-26T03:03:00.000Z', revision: 2, ...tamper } }
+          }]
+        }
+      })).json();
+      assert.equal(r.results[0].status, 'conflict', `Expected immutability conflict for tamper ${JSON.stringify(tamper)}`);
+    }
+
+    // 5. Legitimate remaining payment (150,000 = 50k Dec 23 + 100k Dec 24, expectedOutstandingVND: 150000) SUCCEEDS,
+    //    and a concurrent Web submission for the same remaining balance is REJECTED!
+    const legitPayId = crypto.randomUUID().toUpperCase();
+    const concurrentWebPayId = crypto.randomUUID().toUpperCase();
+    const [iosLegitRes, webConcurrentRes] = await Promise.all([
+      app.inject({
+        method: 'POST', url: '/api/v1/sync/push', headers: iosHeaders,
+        payload: {
+          deviceId: pair.deviceId,
+          operations: [{
+            operationId: crypto.randomUUID().toUpperCase(), entity: 'payment', entityId: legitPayId, baseRevision: 0,
+            payload: { payment: { id: legitPayId, workerId: wA, weekStart: '2026-12-20', cycleEnd: '2026-12-26', amountVND: 150000, expectedOutstandingVND: 150000, paidAt: '2026-12-26T03:04:00.000Z', note: 'Trả nốt', idempotencyKey: legitPayId, isVoided: false, allocations: [{ workDate: '2026-12-23', amountVND: 50000 }, { workDate: '2026-12-24', amountVND: 100000 }], updatedAt: '2026-12-26T03:04:00.000Z', revision: 1 } }
+          }]
+        }
+      }),
+      app.inject({
+        method: 'POST', url: '/api/web/sync/push', headers: webHeaders,
+        payload: {
+          operations: [{
+            operationId: crypto.randomUUID().toUpperCase(), entity: 'payment', entityId: concurrentWebPayId, baseRevision: 0,
+            payload: { payment: { id: concurrentWebPayId, workerId: wA, weekStart: '2026-12-20', cycleEnd: '2026-12-26', amountVND: 150000, expectedOutstandingVND: 150000, paidAt: '2026-12-26T03:04:00.000Z', note: 'Web song song', idempotencyKey: concurrentWebPayId, isVoided: false, allocations: [{ workDate: '2026-12-23', amountVND: 50000 }, { workDate: '2026-12-24', amountVND: 100000 }], updatedAt: '2026-12-26T03:04:00.000Z', revision: 1 } }
+          }]
+        }
+      })
+    ]);
+    const statuses = [iosLegitRes.json().results[0].status, webConcurrentRes.json().results[0].status].sort();
+    assert.deepEqual(statuses, ['applied', 'conflict'], 'Exactly one concurrent submission must apply and the other must conflict');
+    assert.equal(app.db.prepare('SELECT COUNT(*) AS c FROM payments WHERE is_voided = 0').get().c, 2);
+
+    // 6. Overlapping custom cycle (23/12–29/12) now has 0 remaining — attempting to pay anything is rejected!
+    const overlapPayId = crypto.randomUUID().toUpperCase();
+    const overlapRes = (await app.inject({
+      method: 'POST', url: '/api/web/sync/push', headers: webHeaders,
+      payload: {
+        operations: [{
+          operationId: crypto.randomUUID().toUpperCase(), entity: 'payment', entityId: overlapPayId, baseRevision: 0,
+          payload: { payment: { id: overlapPayId, workerId: wA, weekStart: '2026-12-23', cycleEnd: '2026-12-29', amountVND: 50000, expectedOutstandingVND: 0, paidAt: '2026-12-26T03:05:00.000Z', note: 'Chồng kỳ', idempotencyKey: overlapPayId, isVoided: false, allocations: [{ workDate: '2026-12-23', amountVND: 50000 }], updatedAt: '2026-12-26T03:05:00.000Z', revision: 1 } }
+        }]
+      }
+    })).json();
+    assert.equal(overlapRes.results[0].status, 'conflict');
+
+    // 7. Legitimate void of the first 50k payment succeeds, preserves its allocations, and cannot be un-voided!
+    const voidRes = (await app.inject({
+      method: 'POST', url: '/api/web/sync/push', headers: webHeaders,
+      payload: {
+        operations: [{
+          operationId: crypto.randomUUID().toUpperCase(), entity: 'payment', entityId: webPayId, baseRevision: 1,
+          payload: { payment: { id: webPayId, workerId: wA, weekStart: '2026-12-20', cycleEnd: '2026-12-26', amountVND: 50000, paidAt: '2026-12-26T03:00:00.000Z', note: 'Ứng 50k', idempotencyKey: webPayId, isVoided: true, voidedAt: '2026-12-26T03:06:00.000Z', voidReason: 'Nhập nhầm', allocations: [{ workDate: '2026-12-23', amountVND: 50000 }], updatedAt: '2026-12-26T03:06:00.000Z', revision: 2 } }
+        }]
+      }
+    })).json();
+    assert.equal(voidRes.results[0].status, 'applied');
+
+    const unvoidRes = (await app.inject({
+      method: 'POST', url: '/api/web/sync/push', headers: webHeaders,
+      payload: {
+        operations: [{
+          operationId: crypto.randomUUID().toUpperCase(), entity: 'payment', entityId: webPayId, baseRevision: 2,
+          payload: { payment: { id: webPayId, workerId: wA, weekStart: '2026-12-20', cycleEnd: '2026-12-26', amountVND: 50000, paidAt: '2026-12-26T03:00:00.000Z', note: 'Ứng 50k', idempotencyKey: webPayId, isVoided: false, voidedAt: null, voidReason: null, allocations: [{ workDate: '2026-12-23', amountVND: 50000 }], updatedAt: '2026-12-26T03:07:00.000Z', revision: 3 } }
+        }]
+      }
+    })).json();
+    assert.equal(unvoidRes.results[0].status, 'conflict');
+
+    // Now the restored 50,000 VND on Dec 23 CAN be legitimately paid in overlapping cycle 23/12–29/12!
+    const repayId = crypto.randomUUID().toUpperCase();
+    const repayRes = (await app.inject({
+      method: 'POST', url: '/api/web/sync/push', headers: webHeaders,
+      payload: {
+        operations: [{
+          operationId: crypto.randomUUID().toUpperCase(), entity: 'payment', entityId: repayId, baseRevision: 0,
+          payload: { payment: { id: repayId, workerId: wA, weekStart: '2026-12-23', cycleEnd: '2026-12-29', amountVND: 50000, expectedOutstandingVND: 50000, paidAt: '2026-12-26T03:08:00.000Z', note: 'Trả lại 50k', idempotencyKey: repayId, isVoided: false, allocations: [{ workDate: '2026-12-23', amountVND: 50000 }], updatedAt: '2026-12-26T03:08:00.000Z', revision: 1 } }
+        }]
+      }
+    })).json();
+    assert.equal(repayRes.results[0].status, 'applied', JSON.stringify(repayRes.results));
   } finally {
     await app.close();
     fs.rmSync(dir, { recursive: true, force: true });

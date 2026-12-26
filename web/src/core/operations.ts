@@ -1090,6 +1090,7 @@ export function buildRecordPaymentOps(input: {
   const cycleStart = input.weekStart;
   const cycleEnd = cycleEndISO(cycleStart);
   let allocations: PaymentRecord['allocations'] = null;
+  let confirmedExpectedOutstanding = input.expectedOutstandingVND;
   if (input.dataset) {
     const legacySite = canonicalLegacyDefaultSiteId(input.dataset);
     const worker = input.dataset.workers.find((w) => w.id === input.workerId);
@@ -1104,7 +1105,9 @@ export function buildRecordPaymentOps(input: {
       legacySite
     );
     if (input.expectedOutstandingVND != null && input.expectedOutstandingVND !== computed.currentOutstandingVND) {
-      throw new DomainValidationError('Số tiền còn phải trả đã thay đổi. Vui lòng tải lại bảng lương trước khi xác nhận.');
+      throw new DomainValidationError(
+        `Số tiền còn phải trả đã thay đổi (${computed.currentOutstandingVND.toLocaleString('vi-VN')}đ thay vì ${input.expectedOutstandingVND.toLocaleString('vi-VN')}đ). Vui lòng tải lại bảng lương trước khi xác nhận.`
+      );
     }
     if (computed.currentOutstandingVND <= 0) {
       throw new DomainValidationError('Nhân công đã được thanh toán đủ cho kỳ lương này.');
@@ -1112,7 +1115,14 @@ export function buildRecordPaymentOps(input: {
     if (amount > computed.currentOutstandingVND) {
       throw new DomainValidationError(`Số tiền thanh toán vượt quá số dư còn nợ (${computed.currentOutstandingVND.toLocaleString('vi-VN')}đ).`);
     }
-    allocations = computed.allocations.length > 0 ? computed.allocations : null;
+    const allocSum = computed.allocations.reduce((s, a) => s + a.amountVND, 0);
+    if (computed.allocations.length === 0 || allocSum !== amount) {
+      throw new DomainValidationError('Không thể phân bổ chính xác số tiền thanh toán theo từng ngày còn nợ.');
+    }
+    allocations = computed.allocations;
+    if (confirmedExpectedOutstanding == null) {
+      confirmedExpectedOutstanding = computed.currentOutstandingVND;
+    }
   }
 
   const nowIso = new Date().toISOString();
@@ -1127,7 +1137,7 @@ export function buildRecordPaymentOps(input: {
     note: input.note.trim(),
     idempotencyKey: `web-${id}`,
     allocations,
-    ...(input.expectedOutstandingVND != null ? { expectedOutstandingVND: input.expectedOutstandingVND } : {}),
+    ...(confirmedExpectedOutstanding != null ? { expectedOutstandingVND: confirmedExpectedOutstanding } : {}),
     isVoided: false,
     voidedAt: null,
     voidReason: null,

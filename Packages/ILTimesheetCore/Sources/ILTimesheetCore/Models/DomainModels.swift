@@ -850,6 +850,10 @@ public struct PendingMutation: Identifiable, Codable, Sendable, Equatable {
     public var localUpdatedAt: Date
     public var workDate: WorkDate?
     public var workerId: UUID?
+    /// Transient outbox confirmation guard for newly created `.payment` records:
+    /// captures the exact outstanding balance confirmed by the operator so offline/restarted
+    /// synchronization submits it intact to the server without polluting `PaymentRecord` history.
+    public var expectedOutstandingVND: Int?
 
     public init(
         id: UUID = UUID(),
@@ -859,7 +863,8 @@ public struct PendingMutation: Identifiable, Codable, Sendable, Equatable {
         baseRevision: Int,
         localUpdatedAt: Date = Date(),
         workDate: WorkDate? = nil,
-        workerId: UUID? = nil
+        workerId: UUID? = nil,
+        expectedOutstandingVND: Int? = nil
     ) {
         self.id = id
         self.operationId = operationId
@@ -869,10 +874,11 @@ public struct PendingMutation: Identifiable, Codable, Sendable, Equatable {
         self.localUpdatedAt = localUpdatedAt
         self.workDate = workDate
         self.workerId = workerId
+        self.expectedOutstandingVND = expectedOutstandingVND
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, operationId, entity, entityId, baseRevision, localUpdatedAt, workDate, workerId
+        case id, operationId, entity, entityId, baseRevision, localUpdatedAt, workDate, workerId, expectedOutstandingVND
     }
 
     public init(from decoder: Decoder) throws {
@@ -886,6 +892,7 @@ public struct PendingMutation: Identifiable, Codable, Sendable, Equatable {
         self.localUpdatedAt = try c.decode(Date.self, forKey: .localUpdatedAt)
         self.workDate = try c.decodeIfPresent(WorkDate.self, forKey: .workDate)
         self.workerId = try c.decodeIfPresent(UUID.self, forKey: .workerId)
+        self.expectedOutstandingVND = try c.decodeIfPresent(Int.self, forKey: .expectedOutstandingVND)
     }
 }
 

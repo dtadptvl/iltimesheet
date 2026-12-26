@@ -156,6 +156,66 @@ public struct HealthStatusResponse: Codable, Sendable, Equatable {
     public let version: String?
 }
 
+/// Wire-only wrapper for pushing a newly created `PaymentRecord` together with its transient
+/// operator-confirmed `expectedOutstandingVND` guard without polluting permanent `PaymentRecord` history.
+private struct WirePaymentPushRecord: Codable, Sendable, Equatable {
+    let id: UUID
+    let workerId: UUID
+    let weekStart: WorkDate
+    let cycleEnd: WorkDate?
+    let amountVND: Int
+    let paidAt: Date
+    let note: String
+    let idempotencyKey: String
+    let allocations: [PaymentDayAllocation]?
+    let isVoided: Bool
+    let voidedAt: Date?
+    let voidReason: String?
+    let createdAt: Date
+    let updatedAt: Date
+    let revision: Int
+    let expectedOutstandingVND: Int?
+
+    init(payment: PaymentRecord, expectedOutstandingVND: Int?) {
+        self.id = payment.id
+        self.workerId = payment.workerId
+        self.weekStart = payment.weekStart
+        self.cycleEnd = payment.cycleEnd
+        self.amountVND = payment.amountVND
+        self.paidAt = payment.paidAt
+        self.note = payment.note
+        self.idempotencyKey = payment.idempotencyKey
+        self.allocations = payment.allocations
+        self.isVoided = payment.isVoided
+        self.voidedAt = payment.voidedAt
+        self.voidReason = payment.voidReason
+        self.createdAt = payment.createdAt
+        self.updatedAt = payment.updatedAt
+        self.revision = payment.revision
+        self.expectedOutstandingVND = expectedOutstandingVND
+    }
+
+    var asPaymentRecord: PaymentRecord {
+        PaymentRecord(
+            id: id,
+            workerId: workerId,
+            weekStart: weekStart,
+            cycleEnd: cycleEnd,
+            amountVND: amountVND,
+            paidAt: paidAt,
+            note: note,
+            idempotencyKey: idempotencyKey,
+            allocations: allocations,
+            isVoided: isVoided,
+            voidedAt: voidedAt,
+            voidReason: voidReason,
+            createdAt: createdAt,
+            updatedAt: updatedAt,
+            revision: revision
+        )
+    }
+}
+
 public struct WireEntityPayload: Codable, Sendable, Equatable {
     public var worker: Worker?
     public var equipment: Equipment?
@@ -163,6 +223,8 @@ public struct WireEntityPayload: Codable, Sendable, Equatable {
     public var workSite: WorkSite?
     public var session: AttendanceSession?
     public var payment: PaymentRecord?
+    /// Transient confirmation guard attached strictly during outbound sync push of new payments.
+    public var paymentExpectedOutstandingVND: Int?
     public var payrollRule: PayrollRule?
     public var shiftSchedule: ShiftScheduleConfig?
 
@@ -173,6 +235,7 @@ public struct WireEntityPayload: Codable, Sendable, Equatable {
         workSite: WorkSite? = nil,
         session: AttendanceSession? = nil,
         payment: PaymentRecord? = nil,
+        paymentExpectedOutstandingVND: Int? = nil,
         payrollRule: PayrollRule? = nil,
         shiftSchedule: ShiftScheduleConfig? = nil
     ) {
@@ -182,8 +245,49 @@ public struct WireEntityPayload: Codable, Sendable, Equatable {
         self.workSite = workSite
         self.session = session
         self.payment = payment
+        self.paymentExpectedOutstandingVND = paymentExpectedOutstandingVND
         self.payrollRule = payrollRule
         self.shiftSchedule = shiftSchedule
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case worker, equipment, equipmentAssignment, workSite, session, payment, payrollRule, shiftSchedule
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.worker = try c.decodeIfPresent(Worker.self, forKey: .worker)
+        self.equipment = try c.decodeIfPresent(Equipment.self, forKey: .equipment)
+        self.equipmentAssignment = try c.decodeIfPresent(EquipmentAssignment.self, forKey: .equipmentAssignment)
+        self.workSite = try c.decodeIfPresent(WorkSite.self, forKey: .workSite)
+        self.session = try c.decodeIfPresent(AttendanceSession.self, forKey: .session)
+        if let wirePayment = try c.decodeIfPresent(WirePaymentPushRecord.self, forKey: .payment) {
+            self.payment = wirePayment.asPaymentRecord
+            self.paymentExpectedOutstandingVND = wirePayment.expectedOutstandingVND
+        } else {
+            self.payment = nil
+            self.paymentExpectedOutstandingVND = nil
+        }
+        self.payrollRule = try c.decodeIfPresent(PayrollRule.self, forKey: .payrollRule)
+        self.shiftSchedule = try c.decodeIfPresent(ShiftScheduleConfig.self, forKey: .shiftSchedule)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(worker, forKey: .worker)
+        try c.encodeIfPresent(equipment, forKey: .equipment)
+        try c.encodeIfPresent(equipmentAssignment, forKey: .equipmentAssignment)
+        try c.encodeIfPresent(workSite, forKey: .workSite)
+        try c.encodeIfPresent(session, forKey: .session)
+        if let payment {
+            if let expected = paymentExpectedOutstandingVND {
+                try c.encode(WirePaymentPushRecord(payment: payment, expectedOutstandingVND: expected), forKey: .payment)
+            } else {
+                try c.encode(payment, forKey: .payment)
+            }
+        }
+        try c.encodeIfPresent(payrollRule, forKey: .payrollRule)
+        try c.encodeIfPresent(shiftSchedule, forKey: .shiftSchedule)
     }
 
     public func entityId(for entity: SyncMutationEntity) -> UUID? {
@@ -661,8 +765,11 @@ public final class SelfHostedSyncEngine: Sendable {
                 skipped += 1
                 continue
             }
-            guard let payload = extractPayload(entity: m.entity, entityId: m.entityId, from: db) else {
+            guard var payload = extractPayload(entity: m.entity, entityId: m.entityId, from: db) else {
                 continue
+            }
+            if m.entity == .payment && m.baseRevision == 0 {
+                payload.paymentExpectedOutstandingVND = m.expectedOutstandingVND
             }
             ops.append(SyncPushOperation(
                 operationId: m.operationId,
@@ -1375,10 +1482,10 @@ public final class SelfHostedSyncEngine: Sendable {
 
     private static func entityOrder(_ entity: SyncMutationEntity) -> Int {
         switch entity {
+        case .workSite: return 0
         case .worker: return 1
         case .equipment: return 2
-        case .workSite: return 3
-        case .payrollRule: return 4
+        case .payrollRule: return 3
         case .shiftSchedule: return 4
         case .session: return 5
         case .equipmentAssignment: return 6
@@ -1584,7 +1691,17 @@ public final class SelfHostedSyncEngine: Sendable {
             return "?"
         case .payment:
             if let p = payload.payment {
-                return "Tuần \(p.weekStart.displayDDMM): \(CurrencyFormatter.formatVND(p.amountVND))\(p.isVoided ? " (đã hủy)" : "")"
+                let workerLabel = db.workers.first(where: { $0.id == p.workerId })?.displayNameWithBirthYear ?? ""
+                let prefix = workerLabel.isEmpty ? "" : "\(workerLabel) · "
+                let range = "\(p.weekStart.displayDDMM)–\(p.effectiveCycleEnd.displayDDMM)"
+                var desc = "\(prefix)Kỳ \(range): \(CurrencyFormatter.formatVND(p.amountVND))\(p.isVoided ? " (đã hủy)" : "")"
+                if let expected = payload.paymentExpectedOutstandingVND {
+                    desc += " · Số dư lúc xác nhận: \(CurrencyFormatter.formatVND(expected))"
+                }
+                if !p.note.isEmpty {
+                    desc += " · \(p.note)"
+                }
+                return desc
             }
             return "?"
         case .payrollRule:

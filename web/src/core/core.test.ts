@@ -34,9 +34,11 @@ import {
   workerDisplayName
 } from './vietnamese.ts';
 import {
+  buildBulkPayGroups,
   buildCreateWorkerOps,
   buildFindOrCreateEquipmentOps,
   buildQuickTextSaveOps,
+  buildRecordPaymentOps,
   buildRecordSessionOps,
   DomainValidationError
 } from './operations.ts';
@@ -295,4 +297,63 @@ test('v2.6.0 Build 24: Sunday–Saturday default cycle, custom 7-day cycle, 1,00
   assert.equal(overlapPayroll.totalWageVND, 456000);
   assert.equal(overlapPayroll.totalPaidVND, 356000);
   assert.equal(overlapPayroll.outstandingVND, 100000);
+});
+
+test('v2.6.1 Build 25: Web payment confirmation guards, stale balance rejection, bulk per-worker expectedOutstandingVND & conservative legacy overlap', () => {
+  const ds: AppDataset = {
+    sites: [{ id: 'S1', name: 'Trịnh Xá', normalizedName: 'trinh xa', isActive: true, createdAt: '', updatedAt: '', revision: 1 }],
+    workers: [
+      { id: 'W1', fullName: 'Nguyễn Văn An', birthYear: 1988, cccd: null, siteId: 'S1', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 },
+      { id: 'W2', fullName: 'Trần Thị Bình', birthYear: 1990, cccd: null, siteId: 'S1', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 }
+    ],
+    equipment: [],
+    equipmentAssignments: [],
+    sessions: [
+      { id: 'SE1', workerId: 'W1', workDate: '2026-12-23', startMinute: 450, endMinute: 690, state: 'completed', equipmentId: null, siteId: 'S1', notes: '', source: 'server', createdAt: '', updatedAt: '', revision: 1 }, // 100k
+      { id: 'SE2', workerId: 'W1', workDate: '2026-12-24', startMinute: 450, endMinute: 690, state: 'completed', equipmentId: null, siteId: 'S1', notes: '', source: 'server', createdAt: '', updatedAt: '', revision: 1 }, // 100k
+      { id: 'SE3', workerId: 'W2', workDate: '2026-12-24', startMinute: 450, endMinute: 720, state: 'completed', equipmentId: null, siteId: 'S1', notes: '', source: 'server', createdAt: '', updatedAt: '', revision: 1 }  // 113k
+    ],
+    payments: [],
+    payrollRules: [V1_PAYROLL_RULE, V2_PAYROLL_RULE],
+    latestSeq: 1
+  };
+
+  // Single payment always attaches expectedOutstandingVND & exact oldest-day-first allocations
+  const ops1 = buildRecordPaymentOps({
+    dataset: ds, workerId: 'W1', weekStart: '2026-12-20', amountVND: 50000, note: 'Ứng', siteId: 'S1', expectedOutstandingVND: 200000
+  });
+  const p1 = (ops1[0].payload as { payment: { expectedOutstandingVND?: number; allocations?: Array<{ workDate: string; amountVND: number }> } }).payment;
+  assert.equal(p1.expectedOutstandingVND, 200000);
+  assert.deepEqual(p1.allocations, [{ workDate: '2026-12-23', amountVND: 50000 }]);
+
+  // Stale expectedOutstandingVND throws immediately before sync
+  assert.throws(
+    () => buildRecordPaymentOps({
+      dataset: ds, workerId: 'W1', weekStart: '2026-12-20', amountVND: 100000, note: '', siteId: 'S1', expectedOutstandingVND: 150000
+    }),
+    DomainValidationError
+  );
+
+  // Bulk pay groups preserve per-worker expectedOutstandingVND & allocations
+  const groups = buildBulkPayGroups({
+    dataset: ds, weekStart: '2026-12-20', siteId: 'S1',
+    entries: [
+      { workerId: 'W1', workerName: 'Nguyễn Văn An', expectedOutstandingVND: 200000 },
+      { workerId: 'W2', workerName: 'Trần Thị Bình', expectedOutstandingVND: 113000 }
+    ]
+  });
+  assert.equal(groups.length, 2);
+  const gp2 = (groups[1].operations[0].payload as { payment: { expectedOutstandingVND?: number; allocations?: Array<{ workDate: string; amountVND: number }> } }).payment;
+  assert.equal(gp2.expectedOutstandingVND, 113000);
+  assert.deepEqual(gp2.allocations, [{ workDate: '2026-12-24', amountVND: 113000 }]);
+
+  // Conservative legacy unallocated payment across partial overlap prevents duplicate payment (150k legacy on 200k period overlapping 100k day -> attributes full 100k conservatively!)
+  ds.payments.push({
+    id: 'LEG-1', workerId: 'W1', weekStart: '2026-12-20', cycleEnd: '2026-12-26', amountVND: 150000,
+    paidAt: '2026-12-26T00:00:00Z', note: 'Legacy', idempotencyKey: 'LEG-1', isVoided: false, allocations: null, updatedAt: '', revision: 1
+  });
+  const overlapLegacy = weeklyPayrollForWorker(ds.workers[0], '2026-12-24', ds.sessions, ds.payments, ds.payrollRules, 'S1', 'S1');
+  assert.equal(overlapLegacy.totalWageVND, 100000);
+  assert.equal(overlapLegacy.totalPaidVND, 100000);
+  assert.equal(overlapLegacy.outstandingVND, 0);
 });

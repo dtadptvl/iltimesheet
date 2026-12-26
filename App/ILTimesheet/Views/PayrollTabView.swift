@@ -528,6 +528,12 @@ struct WorkerWeeklyPaymentSheet: View {
     @State private var note = ""
     @State private var voidTarget: PaymentRecord? = nil
     @State private var voidReason = ""
+    @State private var presentedOutstandingVND: Int? = nil
+
+    private var hasBalanceChangedSincePresented: Bool {
+        guard let presented = presentedOutstandingVND else { return false }
+        return presented != payroll.outstandingVND
+    }
 
     private var payroll: WeeklyWorkerPayroll {
         PayrollEngine.weeklyPayroll(
@@ -562,6 +568,7 @@ struct WorkerWeeklyPaymentSheet: View {
                 ToolbarItem(placement: .confirmationAction) { Button("Xong") { dismiss() } }
             }
             .onAppear {
+                presentedOutstandingVND = payroll.outstandingVND
                 if payroll.outstandingVND > 0 {
                     amountText = "\(payroll.outstandingVND)"
                 }
@@ -634,54 +641,77 @@ struct WorkerWeeklyPaymentSheet: View {
     @ViewBuilder
     private var recordPaymentCard: some View {
         let p = payroll
-        if p.outstandingVND > 0 {
+        let expectedOutstanding = presentedOutstandingVND ?? p.outstandingVND
+        if p.outstandingVND > 0 || hasBalanceChangedSincePresented {
             DSCard {
                 VStack(alignment: .leading, spacing: DSSpacing.md) {
                     Text("Ghi nhận thanh toán")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(DSColor.inkPrimary)
 
-                    TextField("Số tiền trả (VNĐ)", text: $amountText)
-                        .keyboardType(.numberPad)
-                        .font(.headline.monospacedDigit())
-                        .padding(12)
-                        .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 10))
-
-                    TextField("Ghi chú (VD: Tiền mặt, Chuyển khoản)", text: $note)
-                        .padding(11)
-                        .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 10))
-
-                    HStack(spacing: DSSpacing.sm) {
-                        Button("Trả đủ \(CurrencyFormatter.formatVND(p.outstandingVND))") {
-                            if store.recordPayment(
-                                workerId: worker.id,
-                                weekStart: p.weekStart,
-                                amountVND: p.outstandingVND,
-                                note: note,
-                                expectedOutstandingVND: p.outstandingVND
-                            ) {
-                                DSHaptics.success()
-                                note = ""
-                                amountText = ""
+                    if hasBalanceChangedSincePresented, let presented = presentedOutstandingVND {
+                        VStack(alignment: .leading, spacing: DSSpacing.xs) {
+                            DSBanner(
+                                icon: "exclamationmark.triangle.fill",
+                                title: "Số tiền cần trả vừa thay đổi",
+                                message: "Trước đó: \(CurrencyFormatter.formatVND(max(0, presented))) → Hiện tại: \(CurrencyFormatter.formatVND(max(0, p.outstandingVND))). Vui lòng kiểm tra lại trước khi xác nhận.",
+                                tone: .warning
+                            )
+                            Button("Cập nhật số tiền mới (\(CurrencyFormatter.formatVND(max(0, p.outstandingVND))))") {
+                                presentedOutstandingVND = p.outstandingVND
+                                amountText = p.outstandingVND > 0 ? "\(p.outstandingVND)" : ""
                             }
+                            .buttonStyle(DSActionButtonStyle(variant: .secondary))
                         }
-                        .buttonStyle(DSActionButtonStyle(variant: .primary))
+                    }
 
-                        if let custom = Int(amountText.filter(\.isNumber)), custom > 0, custom != p.outstandingVND {
-                            Button("Trả 1 phần") {
+                    if p.outstandingVND > 0 {
+                        TextField("Số tiền trả (VNĐ)", text: $amountText)
+                            .keyboardType(.numberPad)
+                            .font(.headline.monospacedDigit())
+                            .padding(12)
+                            .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 10))
+
+                        TextField("Ghi chú (VD: Tiền mặt, Chuyển khoản)", text: $note)
+                            .padding(11)
+                            .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 10))
+
+                        HStack(spacing: DSSpacing.sm) {
+                            Button("Trả đủ \(CurrencyFormatter.formatVND(expectedOutstanding))") {
                                 if store.recordPayment(
                                     workerId: worker.id,
                                     weekStart: p.weekStart,
-                                    amountVND: custom,
+                                    amountVND: expectedOutstanding,
                                     note: note,
-                                    expectedOutstandingVND: p.outstandingVND
+                                    expectedOutstandingVND: expectedOutstanding
                                 ) {
                                     DSHaptics.success()
                                     note = ""
-                                    amountText = ""
+                                    presentedOutstandingVND = payroll.outstandingVND
+                                    amountText = payroll.outstandingVND > 0 ? "\(payroll.outstandingVND)" : ""
                                 }
                             }
-                            .buttonStyle(DSActionButtonStyle(variant: .secondary))
+                            .buttonStyle(DSActionButtonStyle(variant: .primary))
+                            .disabled(hasBalanceChangedSincePresented)
+
+                            if let custom = Int(amountText.filter(\.isNumber)), custom > 0, custom != expectedOutstanding {
+                                Button("Trả 1 phần") {
+                                    if store.recordPayment(
+                                        workerId: worker.id,
+                                        weekStart: p.weekStart,
+                                        amountVND: custom,
+                                        note: note,
+                                        expectedOutstandingVND: expectedOutstanding
+                                    ) {
+                                        DSHaptics.success()
+                                        note = ""
+                                        presentedOutstandingVND = payroll.outstandingVND
+                                        amountText = payroll.outstandingVND > 0 ? "\(payroll.outstandingVND)" : ""
+                                    }
+                                }
+                                .buttonStyle(DSActionButtonStyle(variant: .secondary))
+                                .disabled(hasBalanceChangedSincePresented)
+                            }
                         }
                     }
                 }
@@ -780,20 +810,103 @@ struct BulkPaySheet: View {
 
     @State private var selectedIds: Set<UUID> = []
     @State private var skipIncomplete = true
+    @State private var presentedAmounts: [UUID: Int] = [:]
+    @State private var lastResult: BulkOperationResult? = nil
+
+    private var livePayrollsByWorker: [UUID: WeeklyWorkerPayroll] {
+        var map: [UUID: WeeklyWorkerPayroll] = [:]
+        for p in payrolls {
+            map[p.worker.id] = PayrollEngine.weeklyPayroll(
+                worker: p.worker,
+                weekStart: weekStart,
+                sessions: store.db.sessions,
+                payments: store.db.payments,
+                equipment: store.db.equipment,
+                sites: store.db.sites,
+                rules: store.db.payrollRules,
+                siteId: store.resolvedDefaultSiteId,
+                legacyDefaultSiteId: store.legacyDefaultSiteId
+            )
+        }
+        return map
+    }
 
     private var eligible: [WeeklyWorkerPayroll] {
-        payrolls.filter { $0.outstandingVND > 0 }
+        payrolls.filter { (presentedAmounts[$0.worker.id] ?? $0.outstandingVND) > 0 }
+    }
+
+    private var changedSelectedWorkers: [(worker: Worker, oldAmount: Int, newAmount: Int)] {
+        eligible.compactMap { p in
+            guard selectedIds.contains(p.worker.id),
+                  (!skipIncomplete || !p.hasIncompleteAttendance),
+                  let presented = presentedAmounts[p.worker.id] else { return nil }
+            let live = livePayrollsByWorker[p.worker.id]?.outstandingVND ?? p.outstandingVND
+            if live != presented {
+                return (p.worker, presented, live)
+            }
+            return nil
+        }
     }
 
     private var selectedTotalVND: Int {
         eligible.filter { selectedIds.contains($0.worker.id) && (!skipIncomplete || !$0.hasIncompleteAttendance) }
-            .reduce(0) { $0 + $1.outstandingVND }
+            .reduce(0) { $0 + (presentedAmounts[$1.worker.id] ?? $1.outstandingVND) }
     }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: DSSpacing.md) {
+                    if let res = lastResult, !res.failures.isEmpty {
+                        DSCard(padding: DSSpacing.md, borderColor: DSColor.warning.opacity(0.6)) {
+                            VStack(alignment: .leading, spacing: DSSpacing.xs) {
+                                Text("Kết quả trả hàng loạt")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(DSColor.inkPrimary)
+                                if !res.succeededWorkerIds.isEmpty {
+                                    Text("Thành công: \(res.succeededWorkerIds.count) nhân công")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(DSColor.success)
+                                }
+                                Text("Cần kiểm tra lại (\(res.failures.count)):")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(DSColor.destructive)
+                                ForEach(Array(res.failures.enumerated()), id: \.offset) { _, f in
+                                    Text("• \(f.message)")
+                                        .font(.caption)
+                                        .foregroundStyle(DSColor.inkSecondary)
+                                }
+                            }
+                        }
+                    }
+
+                    if !changedSelectedWorkers.isEmpty {
+                        DSCard(padding: DSSpacing.md, borderColor: DSColor.warning.opacity(0.6)) {
+                            VStack(alignment: .leading, spacing: DSSpacing.xs) {
+                                Text("Số tiền cần trả vừa thay đổi (\(changedSelectedWorkers.count) người)")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(DSColor.warning)
+                                ForEach(changedSelectedWorkers, id: \.worker.id) { item in
+                                    Text("• \(item.worker.displayNameWithBirthYear): \(CurrencyFormatter.formatVND(item.oldAmount)) → \(CurrencyFormatter.formatVND(max(0, item.newAmount)))")
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(DSColor.inkPrimary)
+                                }
+                                Button("Cập nhật bảng số dư mới") {
+                                    var updated: [UUID: Int] = [:]
+                                    for p in payrolls {
+                                        let live = livePayrollsByWorker[p.worker.id]?.outstandingVND ?? p.outstandingVND
+                                        updated[p.worker.id] = live
+                                        if live <= 0 { selectedIds.remove(p.worker.id) }
+                                    }
+                                    presentedAmounts = updated
+                                    lastResult = nil
+                                }
+                                .buttonStyle(DSActionButtonStyle(variant: .secondary))
+                                .padding(.top, 4)
+                            }
+                        }
+                    }
+
                     DSCard(padding: DSSpacing.md) {
                         VStack(alignment: .leading, spacing: DSSpacing.sm) {
                             Toggle("Bỏ qua nhân công còn thiếu mốc giờ", isOn: $skipIncomplete)
@@ -823,6 +936,7 @@ struct BulkPaySheet: View {
 
                     ForEach(eligible) { p in
                         let isSelected = selectedIds.contains(p.worker.id)
+                        let shownAmount = presentedAmounts[p.worker.id] ?? p.outstandingVND
                         DSCard(padding: DSSpacing.md, borderColor: isSelected ? DSColor.primary.opacity(0.4) : DSColor.border) {
                             Button {
                                 DSHaptics.selection()
@@ -844,7 +958,7 @@ struct BulkPaySheet: View {
                                         }
                                     }
                                     Spacer()
-                                    Text(CurrencyFormatter.formatVND(p.outstandingVND))
+                                    Text(CurrencyFormatter.formatVND(shownAmount))
                                         .font(.subheadline.bold().monospacedDigit())
                                         .foregroundStyle(DSColor.warning)
                                 }
@@ -854,22 +968,33 @@ struct BulkPaySheet: View {
                     }
 
                     Button("Xác nhận trả lương (\(selectedIds.count) người · \(CurrencyFormatter.formatVND(selectedTotalVND)))") {
+                        let targetIds = eligible
+                            .filter { selectedIds.contains($0.worker.id) && (!skipIncomplete || !$0.hasIncompleteAttendance) }
+                            .map(\.worker.id)
                         let expectedMap = Dictionary(
-                            uniqueKeysWithValues: eligible
-                                .filter { selectedIds.contains($0.worker.id) }
-                                .map { ($0.worker.id, $0.outstandingVND) }
+                            uniqueKeysWithValues: targetIds.map { id in
+                                (id, presentedAmounts[id] ?? eligible.first(where: { $0.worker.id == id })?.outstandingVND ?? 0)
+                            }
                         )
-                        _ = store.bulkPayOutstanding(
-                            workerIds: Array(selectedIds),
+                        let res = store.bulkPayOutstanding(
+                            workerIds: targetIds,
                             weekStart: weekStart,
                             skipIncomplete: skipIncomplete,
                             expectedAmountsByWorker: expectedMap
                         )
-                        DSHaptics.success()
-                        dismiss()
+                        if res.failures.isEmpty {
+                            DSHaptics.success()
+                            dismiss()
+                        } else {
+                            lastResult = res
+                            for paidId in res.succeededWorkerIds {
+                                selectedIds.remove(paidId)
+                                presentedAmounts[paidId] = 0
+                            }
+                        }
                     }
                     .buttonStyle(DSActionButtonStyle(variant: .primary))
-                    .disabled(selectedIds.isEmpty || selectedTotalVND <= 0)
+                    .disabled(selectedIds.isEmpty || selectedTotalVND <= 0 || !changedSelectedWorkers.isEmpty)
                 }
                 .padding(DSSpacing.lg)
             }
@@ -877,10 +1002,11 @@ struct BulkPaySheet: View {
             .navigationTitle("Trả lương hàng loạt")
             .navigationBarTitleDisplayMode(.inline)
             .onAppear {
-                selectedIds = Set(eligible.filter { !$0.hasIncompleteAttendance }.map(\.worker.id))
+                presentedAmounts = Dictionary(uniqueKeysWithValues: payrolls.map { ($0.worker.id, $0.outstandingVND) })
+                selectedIds = Set(payrolls.filter { $0.outstandingVND > 0 && !$0.hasIncompleteAttendance }.map(\.worker.id))
             }
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Hủy") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button(lastResult == nil ? "Hủy" : "Đóng") { dismiss() } }
             }
         }
     }

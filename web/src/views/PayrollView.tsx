@@ -54,7 +54,8 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<PayFilter>('all');
 
-  const [payTarget, setPayTarget] = useState<WeeklyWorkerPayroll | null>(null);
+  const [payTargetWorkerId, setPayTargetWorkerId] = useState<string | null>(null);
+  const [payPresentedOutstanding, setPayPresentedOutstanding] = useState<number | null>(null);
   const [payAmount, setPayAmount] = useState('');
   const [payNote, setPayNote] = useState('');
   const [payError, setPayError] = useState<string | null>(null);
@@ -62,6 +63,7 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
 
   const [showBulkPay, setShowBulkPay] = useState(false);
   const [bulkSelected, setBulkSelected] = useState<Set<string>>(new Set());
+  const [bulkPresentedAmounts, setBulkPresentedAmounts] = useState<Record<string, number>>({});
   const [bulkSkipIncomplete, setBulkSkipIncomplete] = useState(true);
   const [bulkNote, setBulkNote] = useState('Trả lương tiền mặt');
   const [bulkError, setBulkError] = useState<string | null>(null);
@@ -127,14 +129,27 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
     return `/api/web/export/payment-sheet/${format}?${params.toString()}`;
   };
 
+  const payTarget = useMemo(
+    () => (payTargetWorkerId ? allPayrolls.find((p) => p.worker.id === payTargetWorkerId) ?? null : null),
+    [allPayrolls, payTargetWorkerId]
+  );
+
+  const payBalanceChanged = Boolean(
+    payTarget && payPresentedOutstanding != null && payTarget.outstandingVND !== payPresentedOutstanding
+  );
+
   const openPayModal = (p: WeeklyWorkerPayroll) => {
-    setPayTarget(p);
+    setPayTargetWorkerId(p.worker.id);
+    setPayPresentedOutstanding(p.outstandingVND);
     setPayAmount(p.outstandingVND > 0 ? String(p.outstandingVND) : '');
     setPayNote('');
     setPayError(null);
   };
 
   const openBulkPayModal = () => {
+    const snap: Record<string, number> = {};
+    for (const p of unpaidPayrolls) snap[p.worker.id] = p.outstandingVND;
+    setBulkPresentedAmounts(snap);
     setBulkSelected(new Set(unpaidPayrolls.filter((p) => !p.hasIncompleteOrActive).map((p) => p.worker.id)));
     setBulkSkipIncomplete(true);
     setBulkNote('Trả lương tiền mặt');
@@ -147,6 +162,7 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
     setPayError(null);
     const digits = payAmount.replace(/[^\d]/g, '');
     const amount = Number(digits);
+    const expectedOutstanding = payPresentedOutstanding ?? payTarget.outstandingVND;
     try {
       const ops = buildRecordPaymentOps({
         dataset,
@@ -155,14 +171,15 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
         amountVND: amount,
         note: payNote,
         siteId: selectedSiteId,
-        expectedOutstandingVND: payTarget.outstandingVND
+        expectedOutstandingVND: expectedOutstanding
       });
       setSaving(true);
       const ok = await onCommit(ops, `Đã ghi nhận thanh toán ${formatVND(amount)}`);
       if (ok) {
         setPayAmount('');
         setPayNote('');
-        setPayTarget(null);
+        setPayTargetWorkerId(null);
+        setPayPresentedOutstanding(null);
       }
     } catch (e) {
       setPayError(e instanceof Error ? e.message : 'Không thể ghi nhận thanh toán.');
@@ -179,13 +196,37 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
     [unpaidPayrolls, bulkSelected, bulkSkipIncomplete]
   );
 
+  const bulkChangedWorkers = useMemo(() => {
+    const out: Array<{ workerId: string; name: string; oldAmount: number; newAmount: number }> = [];
+    for (const workerId of bulkSelected) {
+      const oldAmount = bulkPresentedAmounts[workerId];
+      if (oldAmount == null) continue;
+      const live = allPayrolls.find((p) => p.worker.id === workerId);
+      if (live && bulkSkipIncomplete && live.hasIncompleteOrActive) continue;
+      const newAmount = live ? live.outstandingVND : 0;
+      if (newAmount !== oldAmount) {
+        out.push({
+          workerId,
+          name: live ? workerDisplayName(live.worker) : workerId,
+          oldAmount,
+          newAmount
+        });
+      }
+    }
+    return out;
+  }, [bulkSelected, bulkPresentedAmounts, allPayrolls, bulkSkipIncomplete]);
+
   const bulkTotalVND = useMemo(
-    () => bulkEligibleSelected.reduce((acc, p) => acc + p.outstandingVND, 0),
-    [bulkEligibleSelected]
+    () =>
+      bulkEligibleSelected.reduce(
+        (acc, p) => acc + (bulkPresentedAmounts[p.worker.id] ?? p.outstandingVND),
+        0
+      ),
+    [bulkEligibleSelected, bulkPresentedAmounts]
   );
 
   const handleConfirmBulkPay = async () => {
-    if (bulkEligibleSelected.length === 0) return;
+    if (bulkEligibleSelected.length === 0 || bulkChangedWorkers.length > 0) return;
     setBulkError(null);
     try {
       const groups = buildBulkPayGroups({
@@ -195,7 +236,7 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
         entries: bulkEligibleSelected.map((p) => ({
           workerId: p.worker.id,
           workerName: workerDisplayName(p.worker),
-          expectedOutstandingVND: p.outstandingVND
+          expectedOutstandingVND: bulkPresentedAmounts[p.worker.id] ?? p.outstandingVND
         })),
         note: bulkNote
       });
@@ -207,6 +248,8 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
       );
       if (ok) {
         setShowBulkPay(false);
+      } else {
+        setBulkError('Một số nhân công không thể ghi nhận do số dư trên máy chủ vừa thay đổi. Xem chi tiết thông báo phía trên và kiểm tra lại.');
       }
     } catch (e) {
       setBulkError(e instanceof Error ? e.message : 'Không thể xác nhận trả lương hàng loạt.');
@@ -492,7 +535,10 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
         open={Boolean(payTarget)}
         title="Bảng lương & Thanh toán kỳ"
         subtitle={payTarget ? `${workerDisplayName(payTarget.worker)} · ${displayDDMM(cycleStart)}–${displayDDMMYYYY(cycleEnd)}` : ''}
-        onClose={() => setPayTarget(null)}
+        onClose={() => {
+          setPayTargetWorkerId(null);
+          setPayPresentedOutstanding(null);
+        }}
         maxWidthClass="max-w-lg"
       >
         {payTarget && (
@@ -513,38 +559,60 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
               ))}
             </div>
 
-            {payTarget.outstandingVND > 0 && (
+            {(payTarget.outstandingVND > 0 || payBalanceChanged) && (
               <div className="p-3 rounded-xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900 space-y-2.5">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-blue-900 dark:text-blue-200">Ghi nhận thanh toán</span>
-                  <span className="tabular-nums text-blue-700 dark:text-blue-300">
-                    Thực nhận: <strong>{formatVND(payTarget.outstandingVND)}</strong>
-                  </span>
-                </div>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  placeholder="Số tiền (VD: 500000)"
-                  value={payAmount}
-                  onChange={(e) => setPayAmount(e.target.value)}
-                  className="w-full min-h-10 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm tabular-nums font-semibold"
-                />
-                <input
-                  type="text"
-                  placeholder="Ghi chú (tiền mặt / chuyển khoản...)"
-                  value={payNote}
-                  onChange={(e) => setPayNote(e.target.value)}
-                  className="w-full min-h-10 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
-                />
-                {payError && <p className="text-xs text-red-600">{payError}</p>}
-                <button
-                  type="button"
-                  disabled={saving || !payAmount.trim()}
-                  onClick={handleRecordPayment}
-                  className="w-full min-h-10 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
-                >
-                  {saving ? 'Đang lưu...' : 'Xác nhận trả lương'}
-                </button>
+                {payBalanceChanged && payPresentedOutstanding != null && (
+                  <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-200 space-y-1.5">
+                    <p className="font-semibold">
+                      Số tiền cần trả vừa thay đổi: {formatVND(Math.max(0, payPresentedOutstanding))} → {formatVND(Math.max(0, payTarget.outstandingVND))}. Vui lòng kiểm tra lại trước khi xác nhận.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPayPresentedOutstanding(payTarget.outstandingVND);
+                        setPayAmount(payTarget.outstandingVND > 0 ? String(payTarget.outstandingVND) : '');
+                        setPayError(null);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold cursor-pointer"
+                    >
+                      Cập nhật số tiền mới
+                    </button>
+                  </div>
+                )}
+                {payTarget.outstandingVND > 0 && (
+                  <>
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold text-blue-900 dark:text-blue-200">Ghi nhận thanh toán</span>
+                      <span className="tabular-nums text-blue-700 dark:text-blue-300">
+                        Thực nhận: <strong>{formatVND(payPresentedOutstanding ?? payTarget.outstandingVND)}</strong>
+                      </span>
+                    </div>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      placeholder="Số tiền (VD: 500000)"
+                      value={payAmount}
+                      onChange={(e) => setPayAmount(e.target.value)}
+                      className="w-full min-h-10 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm tabular-nums font-semibold"
+                    />
+                    <input
+                      type="text"
+                      placeholder="Ghi chú (tiền mặt / chuyển khoản...)"
+                      value={payNote}
+                      onChange={(e) => setPayNote(e.target.value)}
+                      className="w-full min-h-10 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                    />
+                    {payError && <p className="text-xs text-red-600">{payError}</p>}
+                    <button
+                      type="button"
+                      disabled={saving || !payAmount.trim() || payBalanceChanged}
+                      onClick={handleRecordPayment}
+                      className="w-full min-h-10 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                    >
+                      {saving ? 'Đang lưu...' : 'Xác nhận trả lương'}
+                    </button>
+                  </>
+                )}
               </div>
             )}
 
@@ -566,7 +634,10 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
                           onClick={async () => {
                             if (!window.confirm(`Hủy khoản thanh toán ${formatVND(pm.amountVND)}?`)) return;
                             const ok = await onCommit(buildVoidPaymentOps(pm, 'Điều chỉnh trên web'), 'Đã hủy khoản thanh toán');
-                            if (ok) setPayTarget(null);
+                            if (ok) {
+                              setPayTargetWorkerId(null);
+                              setPayPresentedOutstanding(null);
+                            }
                           }}
                           className="text-red-600 hover:underline inline-flex items-center gap-1 cursor-pointer"
                         >
@@ -675,11 +746,39 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
             </span>
           </div>
 
+          {bulkChangedWorkers.length > 0 && (
+            <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-200 space-y-1.5">
+              <p className="font-semibold">
+                Số tiền cần trả vừa thay đổi ({bulkChangedWorkers.length} người). Vui lòng xem lại trước khi xác nhận:
+              </p>
+              <ul className="space-y-0.5 tabular-nums">
+                {bulkChangedWorkers.map((w) => (
+                  <li key={w.workerId}>
+                    • {w.name}: {formatVND(w.oldAmount)} → {formatVND(Math.max(0, w.newAmount))}
+                  </li>
+                ))}
+              </ul>
+              <button
+                type="button"
+                onClick={() => {
+                  const snap: Record<string, number> = {};
+                  for (const p of unpaidPayrolls) snap[p.worker.id] = p.outstandingVND;
+                  setBulkPresentedAmounts(snap);
+                  setBulkSelected((prev) => new Set([...prev].filter((id) => (snap[id] ?? 0) > 0)));
+                  setBulkError(null);
+                }}
+                className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold cursor-pointer"
+              >
+                Cập nhật bảng số dư mới
+              </button>
+            </div>
+          )}
+
           {bulkError && <p className="text-xs text-red-600">{bulkError}</p>}
 
           <button
             type="button"
-            disabled={saving || bulkEligibleSelected.length === 0 || bulkTotalVND <= 0}
+            disabled={saving || bulkEligibleSelected.length === 0 || bulkTotalVND <= 0 || bulkChangedWorkers.length > 0}
             onClick={handleConfirmBulkPay}
             className="w-full min-h-10 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
           >

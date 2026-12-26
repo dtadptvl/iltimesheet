@@ -234,10 +234,9 @@ export function computePaidAttribution({
             if (d >= overlapStart && d <= overlapEnd) overlapWage += w;
           }
           if (fullPeriodWage > 0 && overlapWage > 0) {
-            const attributed = Number(
-              (BigInt(Math.round(pAmt)) * BigInt(overlapWage) + BigInt(Math.floor(fullPeriodWage / 2))) /
-                BigInt(fullPeriodWage)
-            );
+            // Conservative attribution for ambiguous legacy unallocated payments across partial overlaps:
+            // prevents duplicate payment without inventing fake day allocations on historical records.
+            const attributed = Math.min(Math.round(pAmt), overlapWage);
             legacyPaidTotal += attributed;
           }
         }
@@ -313,5 +312,17 @@ export function computeOldestDayFirstAllocations({
     left -= alloc;
   }
 
-  return { allocations, currentOutstandingVND, totalWageVND: totalWage, totalPaidVND: attr.totalPaidVND };
+  const remainingByDayMap = {};
+  for (const entry of remainingByDay) {
+    remainingByDayMap[entry.workDate] = entry.remaining;
+  }
+
+  return {
+    allocations,
+    remainingByDay: remainingByDayMap,
+    cycleEnd,
+    currentOutstandingVND,
+    totalWageVND: totalWage,
+    totalPaidVND: attr.totalPaidVND
+  };
 }

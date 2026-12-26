@@ -3145,13 +3145,19 @@ public enum AttendanceService {
             )
         }
 
-        if !allowOverpayment && currentOutstanding <= 0 {
+        if currentOutstanding <= 0 {
             throw DomainError.duplicatePaymentBlocked("\(worker.displayNameWithBirthYear) đã được thanh toán đủ cho kỳ \(cycleStart.displayDDMM)–\(cycleEnd.displayDDMM).")
         }
-        if !allowOverpayment && amountVND > currentOutstanding {
+        if amountVND > currentOutstanding {
             throw DomainError.invalidInput("Số tiền thanh toán (\(CurrencyFormatter.formatVND(amountVND))) vượt quá số tiền còn nợ (\(CurrencyFormatter.formatVND(currentOutstanding))).")
         }
+        _ = allowOverpayment
+        let allocSum = allocations.reduce(0) { $0 + $1.amountVND }
+        guard !allocations.isEmpty && allocSum == amountVND else {
+            throw DomainError.invalidInput("Không thể phân bổ chính xác số tiền thanh toán theo từng ngày còn nợ. Vui lòng kiểm tra lại bảng lương.")
+        }
 
+        let confirmedExpectedOutstanding = expectedOutstandingVND ?? currentOutstanding
         let record = PaymentRecord(
             workerId: workerId,
             weekStart: cycleStart,
@@ -3160,13 +3166,22 @@ public enum AttendanceService {
             paidAt: now,
             note: note,
             idempotencyKey: idempotencyKey ?? UUID().uuidString,
-            allocations: allocations.isEmpty ? nil : allocations,
+            allocations: allocations,
             createdAt: now,
             updatedAt: now,
             revision: 1
         )
         db.payments.append(record)
-        recordMutation(in: &db, entity: .payment, entityId: record.id, baseRevision: 0, now: now, workDate: cycleStart, workerId: workerId)
+        recordMutation(
+            in: &db,
+            entity: .payment,
+            entityId: record.id,
+            baseRevision: 0,
+            now: now,
+            workDate: cycleStart,
+            workerId: workerId,
+            expectedOutstandingVND: confirmedExpectedOutstanding
+        )
         recordAudit(
             in: &db,
             entityType: "payment",
@@ -3232,7 +3247,7 @@ public enum AttendanceService {
                     amountVND: payroll.outstandingVND,
                     note: note,
                     siteId: effectiveSiteId,
-                    expectedOutstandingVND: expectedAmountsByWorker?[workerId],
+                    expectedOutstandingVND: expectedAmountsByWorker?[workerId] ?? payroll.outstandingVND,
                     now: now,
                     source: source
                 )
@@ -3570,13 +3585,17 @@ public enum AttendanceService {
         baseRevision: Int,
         now: Date,
         workDate: WorkDate? = nil,
-        workerId: UUID? = nil
+        workerId: UUID? = nil,
+        expectedOutstandingVND: Int? = nil
     ) {
         if let existingIdx = db.pendingMutations.firstIndex(where: { $0.entity == entity && $0.entityId == entityId }) {
             db.pendingMutations[existingIdx].operationId = UUID()
             db.pendingMutations[existingIdx].localUpdatedAt = now
             if let workDate { db.pendingMutations[existingIdx].workDate = workDate }
             if let workerId { db.pendingMutations[existingIdx].workerId = workerId }
+            if let expectedOutstandingVND, db.pendingMutations[existingIdx].expectedOutstandingVND == nil {
+                db.pendingMutations[existingIdx].expectedOutstandingVND = expectedOutstandingVND
+            }
         } else {
             db.pendingMutations.append(PendingMutation(
                 operationId: UUID(),
@@ -3585,7 +3604,8 @@ public enum AttendanceService {
                 baseRevision: baseRevision,
                 localUpdatedAt: now,
                 workDate: workDate,
-                workerId: workerId
+                workerId: workerId,
+                expectedOutstandingVND: expectedOutstandingVND
             ))
         }
     }

@@ -342,7 +342,9 @@ public enum PayrollEngine {
                             .filter { $0.key >= overlapStart && $0.key <= overlapEnd }
                             .values.reduce(0, +)
                         if fullPeriodWage > 0 && overlapWage > 0 {
-                            let attributed = Int((Int64(p.amountVND) * Int64(overlapWage) + Int64(fullPeriodWage) / 2) / Int64(fullPeriodWage))
+                            // Conservative attribution for ambiguous legacy unallocated payments across partial overlaps:
+                            // prevents duplicate payment without inventing fake day allocations on historical records.
+                            let attributed = min(p.amountVND, overlapWage)
                             legacyPaidTotal += attributed
                         }
                     }

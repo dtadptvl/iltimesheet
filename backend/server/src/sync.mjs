@@ -1092,6 +1092,23 @@ export function applyPushOperations(
           : (existingPayload ? wrapPayload('payment', existingPayload) : null)
       });
 
+      const canonicalizeAllocations = (list) => {
+        if (!Array.isArray(list)) return null;
+        return list
+          .map((a) => ({ workDate: String(a?.workDate || ''), amountVND: Number(a?.amountVND) }))
+          .sort((a, b) => a.workDate.localeCompare(b.workDate));
+      };
+      const allocationsEqual = (a, b) => {
+        const ca = canonicalizeAllocations(a);
+        const cb = canonicalizeAllocations(b);
+        if (ca == null && cb == null) return true;
+        if (ca == null || cb == null || ca.length !== cb.length) return false;
+        for (let i = 0; i < ca.length; i++) {
+          if (ca[i].workDate !== cb[i].workDate || ca[i].amountVND !== cb[i].amountVND) return false;
+        }
+        return true;
+      };
+
       const cycleStart = parseStrictWorkDate(record.weekStart);
       if (!cycleStart) {
         return rejectPayment('Ngày bắt đầu kỳ lương không hợp lệ');
@@ -1120,36 +1137,43 @@ export function applyPushOperations(
         }
       }
 
-      // Validate explicit per-day allocations if provided
       let validatedAllocations = null;
-      if (record.allocations != null) {
-        if (!Array.isArray(record.allocations)) {
-          return rejectPayment('Phân bổ ngày thanh toán không hợp lệ');
-        }
-        let allocSum = 0;
-        const parsedAllocs = [];
-        for (const a of record.allocations) {
-          const wd = parseStrictWorkDate(a?.workDate);
-          const amt = typeof a?.amountVND === 'number' && Number.isInteger(a.amountVND) ? a.amountVND : NaN;
-          if (!wd || !Number.isInteger(amt) || amt <= 0) {
-            return rejectPayment('Chi tiết phân bổ ngày thanh toán không hợp lệ');
-          }
-          allocSum += amt;
-          parsedAllocs.push({ workDate: wd, amountVND: amt });
-        }
-        if (allocSum > amountVND) {
-          return rejectPayment('Tổng phân bổ theo ngày vượt quá số tiền thanh toán');
-        }
-        validatedAllocations = parsedAllocs.length > 0 ? parsedAllocs : null;
-      }
 
-      // For brand-new active payments, enforce overlap-safe authoritative outstanding balance on server
-      // so concurrent iOS + Web submissions or stale exports can NEVER double-pay the same days!
-      if (!existing && !record.isVoided) {
+      if (existing && existingPayload) {
+        // Protect immutable accounting fields on existing payments while preserving legitimate void / note workflows.
+        const existingCycleEnd = existingPayload.cycleEnd || addDaysISO(existingPayload.weekStart, 6);
+        if (record.workerId !== existingPayload.workerId) {
+          return rejectPayment('Không được thay đổi nhân công của khoản thanh toán đã ghi nhận', 'same_record_revision');
+        }
+        if (cycleStart !== existingPayload.weekStart || rawCycleEnd !== existingCycleEnd) {
+          return rejectPayment('Không được thay đổi kỳ lương của khoản thanh toán đã ghi nhận', 'same_record_revision');
+        }
+        if (amountVND !== Number(existingPayload.amountVND)) {
+          return rejectPayment('Không được thay đổi số tiền của khoản thanh toán đã ghi nhận (hãy hủy khoản và ghi nhận lại)', 'same_record_revision');
+        }
+        if (existingPayload.idempotencyKey && record.idempotencyKey && record.idempotencyKey !== existingPayload.idempotencyKey) {
+          return rejectPayment('Không được thay đổi khóa chống lặp của khoản thanh toán đã ghi nhận', 'same_record_revision');
+        }
+        if (existingPayload.isVoided && !record.isVoided) {
+          return rejectPayment('Không thể khôi phục khoản thanh toán đã hủy', 'same_record_revision');
+        }
+        if (record.allocations != null && !allocationsEqual(record.allocations, existingPayload.allocations ?? null)) {
+          return rejectPayment('Không được thay đổi phân bổ theo ngày của khoản thanh toán đã ghi nhận', 'same_record_revision');
+        }
+        validatedAllocations = Array.isArray(existingPayload.allocations) && existingPayload.allocations.length > 0
+          ? existingPayload.allocations
+          : null;
+      } else {
+        // Brand-new payment creation must be active (never created already voided)
+        if (record.isVoided) {
+          return rejectPayment('Không thể tạo mới khoản thanh toán ở trạng thái đã hủy', 'rejected_local_creation');
+        }
+
         const workerRow = db.prepare('SELECT id, site_id, payload_json FROM workers WHERE id = ?').get(record.workerId);
         if (!workerRow) {
-          return rejectPayment('Nhân công không tồn tại trên máy chủ');
+          return rejectPayment('Nhân công không tồn tại trên máy chủ', 'rejected_local_creation');
         }
+
         const workerSessions = db
           .prepare('SELECT payload_json FROM attendance_sessions WHERE worker_id = ? AND deleted_at IS NULL')
           .all(record.workerId)
@@ -1177,38 +1201,97 @@ export function applyPushOperations(
           .prepare('SELECT id, revision, payload_json FROM payments WHERE worker_id = ? AND is_voided = 0 ORDER BY updated_at DESC LIMIT 1')
           .get(record.workerId);
 
-        if (record.expectedOutstandingVND != null) {
-          const expected = Number(record.expectedOutstandingVND);
-          if (!Number.isInteger(expected) || expected !== computed.currentOutstandingVND) {
-            return rejectPayment(
-              `Số tiền cần trả trên máy chủ đã thay đổi (${computed.currentOutstandingVND.toLocaleString('vi-VN')}đ thay vì ${expected.toLocaleString('vi-VN')}đ). Vui lòng tải lại trước khi xác nhận.`,
-              'business_rule_cross_record',
-              latestActivePaymentRow || null
-            );
-          }
+        // Enforce mandatory expectedOutstandingVND confirmation guard (smallest safe contract blocking stale/older payment bypasses without blocking unrelated attendance)
+        if (record.expectedOutstandingVND == null) {
+          return rejectPayment(
+            'Thiếu thông tin xác nhận số dư kỳ lương. Vui lòng cập nhật IL Timesheet (v2.6.1+) và kiểm tra lại số tiền trước khi trả lương.',
+            'rejected_local_creation',
+            latestActivePaymentRow || null
+          );
+        }
+        const expected = typeof record.expectedOutstandingVND === 'number' && Number.isInteger(record.expectedOutstandingVND)
+          ? record.expectedOutstandingVND
+          : NaN;
+        if (!Number.isInteger(expected) || expected < 0) {
+          return rejectPayment('Giá trị xác nhận số dư kỳ lương không hợp lệ', 'rejected_local_creation');
+        }
+        if (expected !== computed.currentOutstandingVND) {
+          return rejectPayment(
+            `Số tiền còn phải trả trên máy chủ đã thay đổi (${computed.currentOutstandingVND.toLocaleString('vi-VN')}đ thay vì ${expected.toLocaleString('vi-VN')}đ). Vui lòng tải lại bảng lương và đối soát trước khi xác nhận.`,
+            'business_rule_cross_record',
+            latestActivePaymentRow || null
+          );
         }
 
-        const allowOverpayment = record.allowOverpayment === true;
-        if (!allowOverpayment && computed.totalWageVND > 0) {
-          if (computed.currentOutstandingVND <= 0) {
-            return rejectPayment(
-              `Nhân công đã được thanh toán đủ cho kỳ ${cycleStart}–${rawCycleEnd} trên máy chủ`,
-              'business_rule_cross_record',
-              latestActivePaymentRow || null
-            );
-          }
-          if (amountVND > computed.currentOutstandingVND) {
-            return rejectPayment(
-              `Số tiền thanh toán (${amountVND.toLocaleString('vi-VN')}đ) vượt quá số dư còn nợ trên máy chủ (${computed.currentOutstandingVND.toLocaleString('vi-VN')}đ)`,
-              'business_rule_cross_record',
-              latestActivePaymentRow || null
-            );
-          }
+        // Unconditional server outstanding validation (NEVER bypassed when totalWageVND === 0 or via allowOverpayment!)
+        if (computed.totalWageVND <= 0 || computed.currentOutstandingVND <= 0) {
+          return rejectPayment(
+            `Nhân công không có số dư cần thanh toán cho kỳ ${cycleStart}–${rawCycleEnd} trên máy chủ`,
+            'business_rule_cross_record',
+            latestActivePaymentRow || null
+          );
+        }
+        if (amountVND > computed.currentOutstandingVND) {
+          return rejectPayment(
+            `Số tiền thanh toán (${amountVND.toLocaleString('vi-VN')}đ) vượt quá số dư còn nợ trên máy chủ (${computed.currentOutstandingVND.toLocaleString('vi-VN')}đ)`,
+            'business_rule_cross_record',
+            latestActivePaymentRow || null
+          );
         }
 
-        if (!validatedAllocations && computed.allocations.length > 0) {
-          validatedAllocations = computed.allocations;
+        // Authoritative daily allocation validation:
+        // Must be a non-empty array strictly within [cycleStart, rawCycleEnd], no duplicate dates,
+        // positive integer amounts summing exactly to amountVND, never exceeding each day's unpaid obligation,
+        // and strictly matching deterministic oldest-outstanding-day-first allocation (never silently reinterpreting stale allocations!).
+        if (!Array.isArray(record.allocations) || record.allocations.length === 0) {
+          return rejectPayment(
+            'Thiếu phân bổ thanh toán theo từng ngày cho kỳ lương',
+            'rejected_local_creation',
+            latestActivePaymentRow || null
+          );
         }
+        const seenDates = new Set();
+        let allocSum = 0;
+        const parsedAllocs = [];
+        for (const a of record.allocations) {
+          const wd = parseStrictWorkDate(a?.workDate);
+          const amt = typeof a?.amountVND === 'number' && Number.isInteger(a.amountVND) ? a.amountVND : NaN;
+          if (!wd || !Number.isInteger(amt) || amt <= 0) {
+            return rejectPayment('Chi tiết phân bổ ngày thanh toán không hợp lệ', 'rejected_local_creation');
+          }
+          if (wd < cycleStart || wd > rawCycleEnd) {
+            return rejectPayment(`Ngày phân bổ ${wd} nằm ngoài kỳ lương ${cycleStart}–${rawCycleEnd}`, 'rejected_local_creation');
+          }
+          if (seenDates.has(wd)) {
+            return rejectPayment(`Ngày phân bổ ${wd} bị trùng lặp trong cùng khoản thanh toán`, 'rejected_local_creation');
+          }
+          seenDates.add(wd);
+          const dayRemaining = Number(computed.remainingByDay[wd] || 0);
+          if (amt > dayRemaining) {
+            return rejectPayment(
+              `Số tiền phân bổ ngày ${wd} (${amt.toLocaleString('vi-VN')}đ) vượt quá số dư còn nợ của ngày đó trên máy chủ (${dayRemaining.toLocaleString('vi-VN')}đ). Vui lòng tải lại bảng lương để tránh trả trùng.`,
+              'business_rule_cross_record',
+              latestActivePaymentRow || null
+            );
+          }
+          allocSum += amt;
+          parsedAllocs.push({ workDate: wd, amountVND: amt });
+        }
+        if (allocSum !== amountVND) {
+          return rejectPayment(
+            `Tổng phân bổ theo ngày (${allocSum.toLocaleString('vi-VN')}đ) phải bằng đúng số tiền thanh toán (${amountVND.toLocaleString('vi-VN')}đ)`,
+            'rejected_local_creation'
+          );
+        }
+        if (!allocationsEqual(parsedAllocs, computed.allocations)) {
+          return rejectPayment(
+            'Phân bổ thanh toán theo ngày không khớp thứ tự ưu tiên ngày cũ nhất còn nợ trên máy chủ. Vui lòng tải lại bảng lương trước khi xác nhận.',
+            'business_rule_cross_record',
+            latestActivePaymentRow || null
+          );
+        }
+
+        validatedAllocations = computed.allocations;
       }
 
       // Strip transient client-only guard fields before storing so wire JSON stays strictly Swift-compatible

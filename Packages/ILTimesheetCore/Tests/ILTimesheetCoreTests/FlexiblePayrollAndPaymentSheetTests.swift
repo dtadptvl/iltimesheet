@@ -221,4 +221,194 @@ struct FlexiblePayrollAndPaymentSheetTests {
         #expect(!rawText.contains("001092012345")) // Full CCCD NEVER leaked!
         #expect(!rawText.contains("IL88")) // Equipment code NEVER on cash payment sheet!
     }
+
+    @Test("v2.6.1 Build 25: Actual Swift single & bulk payment expectedOutstandingVND persists across restart, serializes on wire JSON, and surfaces stale-balance conflicts")
+    func swiftPaymentConfirmationGuardPersistenceWirePayloadAndStaleConflict() throws {
+        var db = DatabaseSnapshot()
+        let site = AttendanceService.ensureDefaultSite(in: &db, preferredName: "Trịnh Xá", now: makeVNDate(2026, 12, 20, 7, 0))
+        let w1 = try AttendanceService.createWorker(in: &db, fullName: "Nguyễn Văn An", birthYear: 1986, siteId: site.id).worker
+        let w2 = try AttendanceService.createWorker(in: &db, fullName: "Trần Thị Bình", birthYear: 1990, siteId: site.id).worker
+        let eq = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL12", siteId: site.id)
+        let d23 = WorkDate(year: 2026, month: 12, day: 23)
+        let d24 = WorkDate(year: 2026, month: 12, day: 24)
+        let cycleStart = WorkDate(year: 2026, month: 12, day: 20)
+        let nowPay = makeVNDate(2026, 12, 26, 10, 0)
+
+        // w1: Dec 23 4h (100k) + Dec 24 4h (100k) = 200k; w2: Dec 23 4h30p (113k)
+        _ = try AttendanceService.upsertStructuredSession(in: &db, workerId: w1.id, workDate: d23, startMinute: 450, endMinute: 690, equipmentId: eq.id, siteId: site.id, now: nowPay)
+        _ = try AttendanceService.upsertStructuredSession(in: &db, workerId: w1.id, workDate: d24, startMinute: 450, endMinute: 690, equipmentId: eq.id, siteId: site.id, now: nowPay)
+        _ = try AttendanceService.upsertStructuredSession(in: &db, workerId: w2.id, workDate: d23, startMinute: 450, endMinute: 720, equipmentId: eq.id, siteId: site.id, now: nowPay)
+        db.pendingMutations.removeAll()
+
+        // 1. Single partial payment for w1 (100k out of 200k) while offline
+        let singlePay = try AttendanceService.recordPayment(
+            in: &db, workerId: w1.id, weekStart: cycleStart, amountVND: 100_000,
+            note: "Tiền mặt lần 1", siteId: site.id, expectedOutstandingVND: 200_000, now: nowPay
+        )
+        // Confirm transient expectedOutstandingVND lives on PendingMutation (durable outbox), NOT permanent PaymentRecord!
+        let mut1 = try #require(db.pendingMutations.first(where: { $0.entity == .payment && $0.entityId == singlePay.id }))
+        #expect(mut1.expectedOutstandingVND == 200_000)
+
+        // 2. Bulk pay w2 (113k) while offline
+        let bulkRes = AttendanceService.bulkPayOutstanding(
+            in: &db, workerIds: [w2.id], weekStart: cycleStart,
+            siteId: site.id, expectedAmountsByWorker: [w2.id: 113_000], note: "Trả hàng loạt", now: nowPay
+        )
+        #expect(bulkRes.succeededWorkerIds == [w2.id])
+        let bulkPay = try #require(db.payments.first(where: { $0.workerId == w2.id }))
+        let mut2 = try #require(db.pendingMutations.first(where: { $0.entity == .payment && $0.entityId == bulkPay.id }))
+        #expect(mut2.expectedOutstandingVND == 113_000)
+
+        // 3. Simulate app close & restart via LocalDatabaseStore persistence!
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("il-b25-guard-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let store = LocalDatabaseStore(directoryURL: tmpDir)
+        try store.save(db)
+        var restarted = try store.load()
+
+        // Even if an extra local attendance session is added before sync, the ORIGINAL expectedOutstandingVND MUST NOT be recomputed or overwritten!
+        _ = try AttendanceService.upsertStructuredSession(in: &restarted, workerId: w1.id, workDate: WorkDate(year: 2026, month: 12, day: 25), startMinute: 450, endMinute: 690, equipmentId: eq.id, siteId: site.id, now: nowPay)
+        let batch = SelfHostedSyncEngine.prepareSyncBatch(from: restarted, deviceId: "iphone-b25-test")
+        let paymentOps = batch.operations.filter { $0.entity == .payment }
+        #expect(paymentOps.count == 2)
+
+        // Inspect ACTUAL Swift-encoded SyncPushRequest JSON wire bytes!
+        let pushData = try SelfHostedJSONCodec.makeEncoder().encode(SyncPushRequest(deviceId: batch.deviceId, operations: paymentOps))
+        let pushObj = try #require(try JSONSerialization.jsonObject(with: pushData) as? [String: Any])
+        let rawOps = try #require(pushObj["operations"] as? [[String: Any]])
+        let rawOp1 = try #require(rawOps.first(where: { ($0["entityId"] as? String)?.uppercased() == singlePay.id.uuidString.uppercased() }))
+        let rawPay1 = try #require((rawOp1["payload"] as? [String: Any])?["payment"] as? [String: Any])
+        #expect(rawPay1["expectedOutstandingVND"] as? Int == 200_000)
+        #expect((rawPay1["allocations"] as? [[String: Any]])?.count == 1)
+
+        let rawOp2 = try #require(rawOps.first(where: { ($0["entityId"] as? String)?.uppercased() == bulkPay.id.uuidString.uppercased() }))
+        let rawPay2 = try #require((rawOp2["payload"] as? [String: Any])?["payment"] as? [String: Any])
+        #expect(rawPay2["expectedOutstandingVND"] as? Int == 113_000)
+
+        // 4. Simulate server response: w1's stale payment is REJECTED (Web already paid 50k on Dec 23), while w2's bulk payment SUCCEEDS!
+        let op1 = try #require(paymentOps.first(where: { $0.entityId == singlePay.id }))
+        let op2 = try #require(paymentOps.first(where: { $0.entityId == bulkPay.id }))
+        let pushResp = SyncPushResponse(
+            results: [
+                SyncPushOperationResult(
+                    operationId: op1.operationId,
+                    entity: .payment,
+                    entityId: singlePay.id,
+                    status: .conflict,
+                    conflictKind: .businessRuleCrossRecord,
+                    conflictingEntityId: nil,
+                    serverRevision: 0,
+                    conflictingServerRevision: nil,
+                    seq: nil,
+                    reason: "Số tiền còn phải trả trên máy chủ đã thay đổi (150.000đ thay vì 200.000đ). Vui lòng tải lại bảng lương và đối soát trước khi xác nhận.",
+                    serverPayload: nil
+                ),
+                SyncPushOperationResult(
+                    operationId: op2.operationId,
+                    entity: .payment,
+                    entityId: bulkPay.id,
+                    status: .applied,
+                    conflictKind: nil,
+                    conflictingEntityId: nil,
+                    serverRevision: 1,
+                    conflictingServerRevision: nil,
+                    seq: 10,
+                    reason: nil,
+                    serverPayload: nil
+                )
+            ],
+            latestSeq: 10,
+            serverTime: nowPay
+        )
+        let pullResp = SyncPullResponse(
+            fullSnapshot: false,
+            snapshot: nil,
+            changes: [],
+            shiftSchedules: nil,
+            siteOwnershipBackfill: nil,
+            latestSeq: 10,
+            serverTime: nowPay
+        )
+        let outcome = SelfHostedSyncEngine.mergeSyncResults(into: &restarted, batch: batch, pushResponse: pushResp, pullResponse: pullResp, now: nowPay)
+
+        #expect(outcome.pushedApplied == 1)
+        #expect(outcome.conflictsDetected == 1)
+        // Successful bulk payment w2 cleared outbox & preserved allocations
+        #expect(!restarted.pendingMutations.contains(where: { $0.entity == .payment && $0.entityId == bulkPay.id }))
+        #expect(restarted.payments.first(where: { $0.id == bulkPay.id })?.allocations == [PaymentDayAllocation(workDate: d23, amountVND: 113_000)])
+        // Rejected stale payment w1 is NEVER marked synced — visible conflict preserves operator's original amount & expected balance!
+        let conflict = try #require(restarted.conflicts.first(where: { $0.entity == .payment && $0.entityId == singlePay.id }))
+        #expect(conflict.title.contains("150.000"))
+        #expect(conflict.localDescription.contains("100.000"))
+        #expect(conflict.localDescription.contains("200.000"))
+        #expect(conflict.localPayloadJSON.contains("\"expectedOutstandingVND\":200000"))
+        #expect(restarted.payments.contains(where: { $0.id == singlePay.id }))
+
+        // Resolving via discardLocal removes the invalid local payment while preserving recovery JSON in auditLog
+        try SelfHostedSyncEngine.resolveConflict(in: &restarted, conflictId: conflict.id, choice: .discardLocal, now: nowPay)
+        #expect(!restarted.payments.contains(where: { $0.id == singlePay.id }))
+        #expect(restarted.auditLog.contains(where: { $0.entityId == singlePay.id.uuidString && ($0.beforeJSON?.contains("expectedOutstandingVND") ?? false) }))
+    }
+
+    @Test("v2.6.1 Build 25 Live E2E (when IL_LIVE_PAYMENT_TEST_URL is set): real Swift SyncEngine <-> real Fastify+SQLite server payment guards & stale conflict")
+    func liveSwiftToRealFastifyPaymentIntegrityE2E() async throws {
+        guard let urlStr = ProcessInfo.processInfo.environment["IL_LIVE_PAYMENT_TEST_URL"],
+              let token = ProcessInfo.processInfo.environment["IL_LIVE_PAYMENT_TOKEN"],
+              let baseURL = URL(string: urlStr) else {
+            return
+        }
+        struct StaticTokenProvider: BearerTokenProvider {
+            let token: String
+            func currentBearerToken() async throws -> String { token }
+        }
+        let api = SelfHostedAPIClient(baseURL: baseURL, tokenProvider: StaticTokenProvider(token: token))
+        let engine = SelfHostedSyncEngine(api: api)
+
+        // Device A seeds Site, Equipment, Worker A (Dec 23 100k + Dec 24 100k = 200k) and Worker B (Dec 23 113k)
+        var dbA = DatabaseSnapshot()
+        let now = makeVNDate(2026, 12, 26, 10, 0)
+        let site = AttendanceService.ensureDefaultSite(in: &dbA, preferredName: "Trịnh Xá", now: now)
+        let eq = try AttendanceService.findOrCreateEquipment(in: &dbA, code: "IL25", siteId: site.id, now: now)
+        let wA = try AttendanceService.createWorker(in: &dbA, fullName: "Nguyễn Văn An", birthYear: 1988, siteId: site.id, now: now).worker
+        let wB = try AttendanceService.createWorker(in: &dbA, fullName: "Trần Thị Bình", birthYear: 1991, siteId: site.id, now: now).worker
+        let d23 = WorkDate(year: 2026, month: 12, day: 23)
+        let d24 = WorkDate(year: 2026, month: 12, day: 24)
+        let cycleStart = WorkDate(year: 2026, month: 12, day: 20)
+        _ = try AttendanceService.upsertStructuredSession(in: &dbA, workerId: wA.id, workDate: d23, startMinute: 450, endMinute: 690, equipmentId: eq.id, siteId: site.id, now: now)
+        _ = try AttendanceService.upsertStructuredSession(in: &dbA, workerId: wA.id, workDate: d24, startMinute: 450, endMinute: 690, equipmentId: eq.id, siteId: site.id, now: now)
+        _ = try AttendanceService.upsertStructuredSession(in: &dbA, workerId: wB.id, workDate: d23, startMinute: 450, endMinute: 720, equipmentId: eq.id, siteId: site.id, now: now)
+
+        let seedOutcome = try await engine.synchronize(db: &dbA, deviceId: "iphone-live-a", now: now)
+        #expect(seedOutcome.conflictsDetected == 0, "Seed conflicts: \(dbA.conflicts.map { "\($0.entity.rawValue): \($0.title)" })")
+
+        // Device B pulls full state (so both devices start with Worker A = 200k unpaid)
+        var dbB = DatabaseSnapshot()
+        _ = try await engine.synchronize(db: &dbB, deviceId: "iphone-live-b", now: now)
+        #expect(dbB.workers.count == 2)
+
+        // Device A records & syncs legitimate 50k partial payment (Dec 23) + bulk pays wB (113k)
+        let payA = try AttendanceService.recordPayment(in: &dbA, workerId: wA.id, weekStart: cycleStart, amountVND: 50_000, note: "Trả trước 50k", siteId: site.id, expectedOutstandingVND: 200_000, now: now)
+        let bulkB = AttendanceService.bulkPayOutstanding(in: &dbA, workerIds: [wB.id], weekStart: cycleStart, siteId: site.id, expectedAmountsByWorker: [wB.id: 113_000], note: "Trả hàng loạt", now: now)
+        #expect(bulkB.succeededWorkerIds == [wB.id])
+        let syncA = try await engine.synchronize(db: &dbA, deviceId: "iphone-live-a", now: now)
+        #expect(syncA.pushedApplied == 2 && syncA.conflictsDetected == 0)
+
+        // Outdated offline Device B (still thinking wA owes 200k!) records 100k allocated to Dec 23, restarts from disk, and syncs!
+        let stalePayB = try AttendanceService.recordPayment(in: &dbB, workerId: wA.id, weekStart: cycleStart, amountVND: 100_000, note: "Offline 100k", siteId: site.id, expectedOutstandingVND: 200_000, now: now)
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("il-b25-live-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let storeB = LocalDatabaseStore(directoryURL: tmpDir)
+        try storeB.save(dbB)
+        var restartedB = try storeB.load()
+
+        let syncB = try await engine.synchronize(db: &restartedB, deviceId: "iphone-live-b", now: now)
+        #expect(syncB.pushedApplied == 0)
+        #expect(syncB.conflictsDetected == 1)
+        let conflict = try #require(restartedB.conflicts.first(where: { $0.entity == .payment && $0.entityId == stalePayB.id }))
+        #expect(conflict.title.contains("150.000") || conflict.title.contains("2026-12-23"))
+        #expect(conflict.localDescription.contains("100.000"))
+        #expect(conflict.localDescription.contains("200.000"))
+        // Server still holds ONLY payA + wB bulk payment (ZERO duplicate/corrupted Dec 23 payment!)
+        #expect(restartedB.payments.contains(where: { $0.id == payA.id }))
+    }
 }
