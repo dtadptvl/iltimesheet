@@ -67,9 +67,10 @@ struct ReportsTabView: View {
                         .padding(.top, 14)
                 }
                 .padding(.horizontal, 16)
-                .padding(.top, 4)
-                .padding(.bottom, 28)
+                .padding(.top, 0)
+                .padding(.bottom, 24)
             }
+            .dsTopStatusBarShield()
             .background(DSColor.canvas.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
             .onAppear {

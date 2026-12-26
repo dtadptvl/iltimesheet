@@ -236,7 +236,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   const incompletePct = counts.total > 0 ? (counts.incompleteOnly / counts.total) * 100 : 0;
 
   return (
-    <div className="space-y-3.5 pb-40 md:pb-8">
+    <div className="space-y-3.5 pb-28 md:pb-8">
       {/* 1. Apple-Health Hero Daily Summary Card (Exact Native Prototype Hierarchy) */}
       <section className="il-hero-card px-4 py-3.5 sm:px-5 sm:py-4 space-y-3">
         {/* Top Row: Date Scrubber + Desktop Action Pills */}
@@ -691,7 +691,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
             </section>
           )}
 
-          {/* 3C. Completed Workers — Things 3 Calm Grouped Container */}
+          {/* 3C. Completed Workers — Things 3 Calm Grouped Container (v2.8.2 3-Area Hierarchy) */}
           {groupedVisible.completedRows.length > 0 && (
             <section className="space-y-2">
               <div className="flex items-baseline justify-between px-1">
@@ -711,10 +711,11 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                     <div
                       key={`${selectedDate}-${worker.id}`}
                       onClick={() => setDetailWorker(worker)}
-                      className="px-4 py-3 hover:bg-[var(--color-surface-subtle)] il-transition cursor-pointer space-y-1.5"
+                      className="px-4 py-3 hover:bg-[var(--color-surface-subtle)] il-transition cursor-pointer flex items-center gap-3"
                     >
-                      <div className="flex items-baseline justify-between gap-3">
-                        <div className="min-w-0 flex items-baseline gap-1.5 flex-wrap">
+                      {/* 1. Left: Worker name, compact identity & session details */}
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex items-baseline gap-1.5 flex-wrap leading-snug">
                           <span className="text-[0.9375rem] font-semibold text-[var(--color-ink-primary)]">
                             {worker.fullName}
                           </span>
@@ -725,12 +726,6 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                           )}
                         </div>
 
-                        <span className="il-font-rounded text-[0.9375rem] font-bold text-[var(--color-primary-text)] shrink-0">
-                          {formatVND(summary.dailyWageVND)}
-                        </span>
-                      </div>
-
-                      <div className="flex items-center justify-between gap-2">
                         <div className="space-y-0.5 text-[0.8125rem] tabular-nums">
                           {summary.sessions.map((s) => (
                             <div key={s.id} className="flex items-baseline gap-1.5 flex-wrap">
@@ -748,33 +743,38 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                             </div>
                           ))}
                         </div>
+                      </div>
 
-                        <div className="flex items-center gap-2 shrink-0">
-                          {!worker.deletedAt && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setQuickAddWorker(worker);
-                              }}
-                              aria-label={`Thêm phiên mới cho ${worker.fullName}`}
-                              title="Thêm phiên mới"
-                              className="w-7 h-7 rounded-full il-btn-soft-primary inline-flex items-center justify-center hover:opacity-85 il-transition cursor-pointer"
-                            >
-                              <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
-                            </button>
+                      {/* 2. Right: Official daily wage paired with total duration & 8h indicator */}
+                      <div className="shrink-0 text-right space-y-0.5">
+                        <div className="il-font-rounded text-[0.9375rem] font-bold text-[var(--color-primary-text)] leading-tight">
+                          {formatVND(summary.dailyWageVND)}
+                        </div>
+                        <div className="inline-flex items-center justify-end gap-1 il-font-rounded text-[0.8125rem] font-semibold text-[var(--color-ink-secondary)]">
+                          <span>{formatLiveElapsed(summary.totalCompletedMinutes)}</span>
+                          {reachedEight && (
+                            <Zap className="w-3 h-3 text-[var(--color-warning)] fill-[var(--color-warning)] shrink-0" aria-label="Đã đạt 8 giờ" />
                           )}
-
-                          <span className="inline-flex items-center gap-1 il-font-rounded text-[0.8125rem] font-semibold text-[var(--color-ink-secondary)]">
-                            <span>{formatLiveElapsed(summary.totalCompletedMinutes)}</span>
-                            {reachedEight && (
-                              <Zap className="w-3 h-3 text-[var(--color-warning)] fill-[var(--color-warning)] shrink-0" aria-label="Đã đạt 8 giờ" />
-                            )}
-                          </span>
-
-                          <ChevronRight className="w-4 h-4 text-[var(--color-ink-muted)]" aria-hidden="true" />
                         </div>
                       </div>
+
+                      {/* 3. Far right: Independent quick-add session button */}
+                      {!worker.deletedAt && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setQuickAddWorker(worker);
+                          }}
+                          aria-label={`Thêm phiên mới cho ${worker.fullName}`}
+                          title="Thêm phiên mới"
+                          className="shrink-0 -mr-1.5 w-10 h-10 inline-flex items-center justify-center rounded-full group cursor-pointer"
+                        >
+                          <span className="w-7 h-7 rounded-full il-btn-soft-primary inline-flex items-center justify-center group-hover:opacity-85 il-transition">
+                            <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
+                          </span>
+                        </button>
+                      )}
                     </div>
                   );
                 })}
@@ -784,20 +784,20 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
         </div>
       )}
 
-      {/* 4. Floating Translucent Glass Action Dock on Mobile (Smooth Canvas Gradient Fade Underneath) */}
-      <div className="md:hidden fixed inset-x-0 bottom-[62px] z-30 pointer-events-none">
+      {/* 4. Compact Independent Floating Attendance Controls on Mobile (Option A — No Outer Glass Capsule) */}
+      <div className="md:hidden fixed inset-x-0 bottom-[60px] z-30 pointer-events-none">
         <div
-          className="h-24 flex items-end justify-center px-4 pb-2.5"
+          className="h-16 flex items-end justify-center px-4 pb-2"
           style={{
-            background: 'linear-gradient(to bottom, transparent 0%, var(--color-canvas) 82%)'
+            background: 'linear-gradient(to bottom, transparent 0%, var(--color-canvas) 84%)'
           }}
         >
-          <div className="pointer-events-auto w-full rounded-full p-1.5 bg-[var(--color-surface)]/85 backdrop-blur-xl border border-[var(--color-border-strong)] shadow-lg grid grid-cols-2 gap-2">
+          <div className="pointer-events-auto w-full max-w-[312px] grid grid-cols-2 gap-2.5">
             <button
               type="button"
               onClick={() => setShowCheckIn(true)}
               aria-label="Vào ca"
-              className="h-11 px-4 rounded-full il-btn-primary text-[0.9375rem] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              className="h-11 px-3.5 rounded-full il-btn-primary text-[0.9375rem] font-semibold inline-flex items-center justify-center gap-1.5 shadow-md cursor-pointer"
             >
               <Plus className="w-4 h-4 stroke-[2.5] shrink-0" />
               <span className="truncate">Vào ca</span>
@@ -807,13 +807,13 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
               disabled={counts.active === 0}
               onClick={() => setShowBulkOut(true)}
               aria-label="Ra ca"
-              className={`h-11 px-4 rounded-full disabled:opacity-45 text-[0.9375rem] font-semibold inline-flex items-center justify-center gap-1.5 tabular-nums cursor-pointer ${
+              className={`h-11 px-3.5 rounded-full disabled:opacity-55 text-[0.9375rem] font-semibold inline-flex items-center justify-center gap-1.5 tabular-nums shadow-md border cursor-pointer ${
                 counts.active > 0
-                  ? 'il-btn-destructive-soft'
-                  : 'il-surface-muted text-[var(--color-ink-muted)]'
+                  ? 'il-btn-destructive-soft border-[var(--color-destructive-border)]'
+                  : 'bg-[var(--color-surface)] border-[var(--color-border)] text-[var(--color-ink-muted)]'
               }`}
             >
-              <Square className="w-3.5 h-3.5 fill-current shrink-0" />
+              <Square className="w-3 h-3 fill-current shrink-0" />
               <span className="truncate">Ra ca ({counts.active})</span>
             </button>
           </div>

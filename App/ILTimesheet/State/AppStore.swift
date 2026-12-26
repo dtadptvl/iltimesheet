@@ -47,6 +47,9 @@ final class AppStore: ObservableObject {
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--perf-scale-200") {
             loaded = Self.makePerfScale200Snapshot()
+        } else if ProcessInfo.processInfo.arguments.contains("--v282-demo") {
+            let zeroActive = ProcessInfo.processInfo.arguments.contains("--zero-active")
+            loaded = Self.makeV282LayoutDemoSnapshot(zeroActive: zeroActive)
         } else if ProcessInfo.processInfo.arguments.contains("--mixed-state-demo") {
             loaded = Self.makeMixedStateSevenWorkersSnapshot()
         } else if ProcessInfo.processInfo.arguments.contains("--synthetic-demo") && loaded.workers.isEmpty {
@@ -1591,6 +1594,94 @@ final class AppStore: ObservableObject {
         // 6: Completed + Incomplete
         addCompleted(ws[6], eqs[10], start: cStart, end: cEnd)
         addIncomplete(ws[6], eqs[11], start: incStart)
+
+        demo.pendingMutations.removeAll()
+        return demo
+    }
+
+    /// Rich synthetic v2.8.2 verification dataset showcasing:
+    /// - Completed rows with 1, 2, and 3 sessions (including >=8h lightning indicator)
+    /// - Long Vietnamese names, birth years, masked CCCD, and birthYear+CCCD combos
+    /// - Active & resting workers with recent equipment
+    /// - Both occupied and available equipment (or 0 occupied when `zeroActive: true`)
+    private static func makeV282LayoutDemoSnapshot(zeroActive: Bool) -> DatabaseSnapshot {
+        var demo = DatabaseSnapshot()
+        let nowReal = Date()
+        let today = WorkDate.today()
+        let nowMin = MinuteFormatter.minuteOfDay(from: nowReal)
+        let siteId = demo.sites.first?.id ?? UUID()
+
+        let eqCodes = ["IL04", "IL09", "IL11", "IL14", "IL20", "IL43", "IL50", "IL75", "IL82", "IL104", "IL116", "IL128", "IL138", "IL148", "IL176"]
+        var eqs: [Equipment] = []
+        for code in eqCodes {
+            let e = Equipment(code: code, siteId: siteId, createdAt: nowReal, updatedAt: nowReal)
+            eqs.append(e)
+            demo.equipment.append(e)
+        }
+
+        struct Spec {
+            let name: String
+            let birthYear: Int?
+            let cccd: String?
+        }
+        let specs: [Spec] = [
+            Spec(name: "Nguyễn Văn Cử", birthYear: 1957, cccd: nil),
+            Spec(name: "Nguyễn Thị Thanh Hương Quỳnh", birthYear: 1985, cccd: "034185004821"),
+            Spec(name: "Trần Văn Bình", birthYear: nil, cccd: "001092007319"),
+            Spec(name: "Nguyễn Văn Chất", birthYear: 1958, cccd: nil),
+            Spec(name: "Huỳnh Thị Nga", birthYear: 1992, cccd: nil),
+            Spec(name: "Lê Thị Mai", birthYear: 1948, cccd: nil),
+            Spec(name: "Dương Thị Luyện", birthYear: 1968, cccd: nil),
+            Spec(name: "Phạm Văn Chiến", birthYear: 1976, cccd: nil),
+            Spec(name: "Hoàng Thị Sánh", birthYear: 1961, cccd: nil),
+            Spec(name: "Vũ Thị Thuần", birthYear: 1957, cccd: nil)
+        ]
+        var ws: [Worker] = []
+        for sp in specs {
+            let w = Worker(fullName: sp.name, birthYear: sp.birthYear, cccd: sp.cccd, siteId: siteId, createdAt: nowReal, updatedAt: nowReal)
+            ws.append(w)
+            demo.workers.append(w)
+        }
+
+        let activeStart = max(30, ((nowMin - 45) / 15) * 15)
+        let yesterday = today.addingDays(-1)
+
+        func addComp(_ w: Worker, _ day: WorkDate, _ eq: Equipment, _ s: Int, _ e: Int) {
+            demo.sessions.append(AttendanceSession(workerId: w.id, workDate: day, startMinute: s, endMinute: e, state: .completed, shift: .morning, equipmentId: eq.id, siteId: siteId, createdAt: nowReal, updatedAt: nowReal))
+        }
+        func addAct(_ w: Worker, _ eq: Equipment, _ s: Int) {
+            let sess = AttendanceSession(workerId: w.id, workDate: today, startMinute: s, endMinute: nil, state: .active, shift: .afternoon, equipmentId: eq.id, siteId: siteId, createdAt: nowReal, updatedAt: nowReal)
+            demo.sessions.append(sess)
+            demo.equipmentAssignments.append(EquipmentAssignment(equipmentId: eq.id, workerId: w.id, workDate: today, sessionId: sess.id, assignedAt: nowReal, returnedAt: nil, siteId: siteId, updatedAt: nowReal))
+        }
+
+        // Completed multi-session rows on today (1, 2, 3 sessions including >=8h lightning)
+        // 0: 3 sessions, 9h15p >= 8h (lightning!)
+        addComp(ws[0], today, eqs[2], 420, 660)    // 7h-11h (4h) IL11
+        addComp(ws[0], today, eqs[11], 825, 1020)  // 13h45-17h (3h15p) IL128
+        addComp(ws[0], today, eqs[6], 1200, 1320)  // 20h-22h (2h) IL50
+        // 1: Long Vietnamese name + birthYear + masked CCCD, 2 sessions (8h30p >= 8h lightning!)
+        addComp(ws[1], today, eqs[0], 450, 690)    // 7h30-11h30 (4h) IL04
+        addComp(ws[1], today, eqs[5], 780, 1050)   // 13h-17h30 (4h30p) IL43
+        // 2: Masked CCCD only, 1 session (4h)
+        addComp(ws[2], today, eqs[1], 450, 690)    // 7h30-11h30 (4h) IL09
+        // 3: 2 sessions (7h30p) + recent IL82
+        addComp(ws[3], today, eqs[8], 450, 690)    // 7h30-11h30 IL82
+        addComp(ws[3], today, eqs[8], 780, 990)    // 13h-16h30 IL82
+        // 4-7: additional completed rows to allow full top->mid->bottom scroll testing
+        addComp(ws[4], today, eqs[3], 450, 690)
+        addComp(ws[5], today, eqs[4], 450, 690)
+        addComp(ws[6], today, eqs[7], 450, 690)
+        addComp(ws[7], today, eqs[9], 450, 690)
+        addComp(ws[7], today, eqs[10], 780, 1020)  // 8h lightning
+
+        if !zeroActive {
+            addAct(ws[8], eqs[12], activeStart)
+            addAct(ws[9], eqs[13], activeStart)
+        } else {
+            addComp(ws[8], yesterday, eqs[12], 450, 690)
+            addComp(ws[9], yesterday, eqs[13], 450, 690)
+        }
 
         demo.pendingMutations.removeAll()
         return demo

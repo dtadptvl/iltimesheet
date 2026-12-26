@@ -6,7 +6,16 @@ struct WorkersTabView: View {
     @Environment(\.colorScheme) private var colorScheme
     let onOpenSettings: () -> Void
 
-    @State private var section: DirectorySection = .workers
+    @State private var section: DirectorySection = Self.initialSectionFromLaunchArgs()
+
+    private static func initialSectionFromLaunchArgs() -> DirectorySection {
+        #if DEBUG
+        let args = ProcessInfo.processInfo.arguments
+        if args.contains("--section-equipment") { return .equipment }
+        if args.contains("--section-sites") { return .sites }
+        #endif
+        return .workers
+    }
     @State private var searchText = ""
     @State private var showAddWorker = false
     @State private var showAddEquipment = false
@@ -175,9 +184,10 @@ struct WorkersTabView: View {
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.top, 4)
-            .padding(.bottom, 28)
+            .padding(.top, 0)
+            .padding(.bottom, 24)
         }
+        .dsTopStatusBarShield()
     }
 
     private func workerDeleteWarningMessage(for worker: Worker) -> String {
@@ -371,74 +381,73 @@ struct WorkersTabView: View {
                 ForEach(Array(restingWorkers.enumerated()), id: \.element.id) { idx, worker in
                     let recentEqCode = recentEqByWorker[worker.id]
                     DSGroupedLazyRow(position: .forIndex(idx, count: restingCount)) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack(alignment: .center, spacing: 8) {
-                                NavigationLink {
-                                    WorkerDetailView(workerId: worker.id)
-                                        .environmentObject(store)
-                                } label: {
-                                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                        Text(worker.displayNameWithBirthYear)
-                                            .font(.system(size: 15, weight: .semibold))
-                                            .foregroundStyle(worker.isActive ? DSColor.inkPrimary : DSColor.inkSecondary)
-                                            .fixedSize(horizontal: false, vertical: true)
-                                        if !worker.isActive {
-                                            Text("Ngừng")
-                                                .font(.system(size: 11.5, weight: .semibold))
-                                                .foregroundStyle(DSColor.inkMuted)
-                                        }
+                        HStack(alignment: .center, spacing: 8) {
+                            NavigationLink {
+                                WorkerDetailView(workerId: worker.id)
+                                    .environmentObject(store)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    workerRowTitle(worker)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                        .multilineTextAlignment(.leading)
+
+                                    if let recentEqCode {
+                                        Label("Gần đây: \(recentEqCode)", systemImage: "camera")
+                                            .font(.system(size: 12, weight: .medium, design: .rounded).monospacedDigit())
+                                            .foregroundStyle(DSColor.inkMuted)
                                     }
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .frame(minHeight: 36, alignment: .leading)
-                                    .contentShape(Rectangle())
                                 }
-                                .buttonStyle(.plain)
+                                .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
 
-                                HStack(spacing: 6) {
-                                    if worker.isActive {
-                                        Button("Vào ca") {
-                                            DSHaptics.impactLight()
-                                            quickCheckInWorker = worker
-                                        }
-                                        .font(.system(size: 12.5, weight: .semibold))
-                                        .foregroundStyle(DSColor.primaryText)
-                                        .padding(.horizontal, 11)
-                                        .frame(minHeight: 32)
-                                        .background(DSColor.primarySoft, in: Capsule())
-                                        .buttonStyle(.plain)
-                                    }
-
-                                    Menu {
-                                        Button {
-                                            workerPendingEdit = worker
-                                        } label: {
-                                            Label("Sửa thông tin", systemImage: "pencil")
-                                        }
-                                        Divider()
-                                        Button(role: .destructive) {
-                                            workerPendingDelete = worker
-                                        } label: {
-                                            Label("Xóa nhân công", systemImage: "trash")
-                                        }
+                            HStack(spacing: 2) {
+                                if worker.isActive {
+                                    Button {
+                                        DSHaptics.impactLight()
+                                        quickCheckInWorker = worker
                                     } label: {
-                                        Image(systemName: "ellipsis")
-                                            .font(.system(size: 13, weight: .semibold))
-                                            .foregroundStyle(DSColor.inkSecondary)
-                                            .frame(width: 32, height: 32)
-                                            .background(DSColor.surfaceMuted, in: Circle())
+                                        HStack(spacing: 3.5) {
+                                            Image(systemName: "plus")
+                                                .font(.system(size: 11, weight: .bold))
+                                            Text("Vào ca")
+                                                .font(.system(size: 13.5, weight: .semibold))
+                                        }
+                                        .foregroundStyle(DSColor.primaryText)
+                                        .padding(.horizontal, 8)
+                                        .frame(minHeight: 44)
+                                        .contentShape(Rectangle())
                                     }
-                                    .accessibilityLabel("Thao tác khác cho \(worker.fullName)")
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("Vào ca cho \(worker.fullName)")
                                 }
-                            }
 
-                            if let recentEqCode {
-                                Label("Gần đây: \(recentEqCode)", systemImage: "camera")
-                                    .font(.system(size: 12, weight: .medium, design: .rounded).monospacedDigit())
-                                    .foregroundStyle(DSColor.inkMuted)
+                                Menu {
+                                    Button {
+                                        workerPendingEdit = worker
+                                    } label: {
+                                        Label("Sửa thông tin", systemImage: "pencil")
+                                    }
+                                    Divider()
+                                    Button(role: .destructive) {
+                                        workerPendingDelete = worker
+                                    } label: {
+                                        Label("Xóa nhân công", systemImage: "trash")
+                                    }
+                                } label: {
+                                    Image(systemName: "ellipsis")
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundStyle(DSColor.inkMuted)
+                                        .frame(width: 34, height: 44)
+                                        .contentShape(Rectangle())
+                                }
+                                .accessibilityLabel("Thao tác khác cho \(worker.fullName)")
                             }
+                            .padding(.trailing, -6)
                         }
                         .padding(.horizontal, 15)
-                        .padding(.vertical, 10)
+                        .padding(.vertical, 7)
                     }
                     #if DEBUG
                     .onAppear { if UIPerfProbe.isBenchmarkEnabled { UIPerfProbe.shared.workerRowViewsAppeared += 1 } }
@@ -456,6 +465,8 @@ struct WorkersTabView: View {
 
         if !unassignedWorkers.isEmpty, let currentSiteId = activeSiteId {
             DSSectionHeader(title: "Chưa gán Site", trailingText: "\(unassignedWorkers.count)")
+                .padding(.top, 16)
+                .padding(.bottom, 8)
             ForEach(unassignedWorkers) { worker in
                 DSCard(padding: DSSpacing.md) {
                     HStack {
@@ -469,11 +480,14 @@ struct WorkersTabView: View {
                         .buttonStyle(DSActionButtonStyle(variant: .compactSecondary))
                     }
                 }
+                .padding(.bottom, 8)
             }
         }
 
         if showInactiveWorkers && !deletedWorkers.isEmpty {
             DSSectionHeader(title: "Nhân công đã xóa (giữ lịch sử)", trailingText: "\(deletedWorkers.count)")
+                .padding(.top, 16)
+                .padding(.bottom, 8)
             ForEach(deletedWorkers) { worker in
                 DSCard(padding: DSSpacing.md) {
                     HStack {
@@ -492,8 +506,32 @@ struct WorkersTabView: View {
                         .buttonStyle(DSActionButtonStyle(variant: .compactSecondary))
                     }
                 }
+                .padding(.bottom, 8)
             }
         }
+    }
+
+    private func workerRowTitle(_ worker: Worker) -> Text {
+        var result = Text(worker.fullName)
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundStyle(worker.isActive ? DSColor.inkPrimary : DSColor.inkSecondary)
+        let idParts: [String] = [
+            worker.birthYear.map(String.init),
+            worker.maskedCCCD
+        ].compactMap { $0 }
+        if !idParts.isEmpty {
+            result = result
+                + Text(" · \(idParts.joined(separator: " · "))")
+                    .font(.system(size: 12.5, weight: .medium).monospacedDigit())
+                    .foregroundStyle(DSColor.inkMuted)
+        }
+        if !worker.isActive {
+            result = result
+                + Text(" · Ngừng")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(DSColor.inkMuted)
+        }
+        return result
     }
 
     // MARK: - Equipment Directory
@@ -507,86 +545,139 @@ struct WorkersTabView: View {
         }
         let filteredAvailable = VietnameseSearch.searchEquipment(query: searchText, in: eqStatus.available)
 
-        DSCard(padding: DSSpacing.md) {
+        DSCard(padding: 13) {
             DSLedgerMetricStrip(items: [
                 DSLedgerMetric(id: "avail", label: "Sẵn sàng", value: "\(eqStatus.available.count)", tone: .active),
                 DSLedgerMetric(id: "busy", label: "Đang sử dụng", value: "\(eqStatus.occupied.count)", tone: eqStatus.occupied.isEmpty ? .neutral : .completed)
             ])
         }
+        .padding(.bottom, 16)
 
-        DSSectionHeader(title: "Đang sử dụng trong ca", trailingText: "\(filteredOccupied.count)")
-        if filteredOccupied.isEmpty {
-            DSCard(padding: DSSpacing.md) {
-                Text("Không có máy nào đang bận.")
-                    .font(.subheadline)
-                    .foregroundStyle(DSColor.inkSecondary)
-            }
-        } else {
+        if !filteredOccupied.isEmpty {
+            DSSectionHeader(title: "Đang sử dụng trong ca", trailingText: "\(filteredOccupied.count)")
+                .padding(.bottom, 8)
+
             ForEach(filteredOccupied, id: \.equipment.id) { item in
-                DSCard(padding: DSSpacing.md, borderColor: DSColor.primary.opacity(0.3)) {
-                    HStack(spacing: DSSpacing.md) {
+                HStack(spacing: 0) {
+                    Capsule()
+                        .fill(DSColor.primary)
+                        .frame(width: 3.5)
+                        .padding(.vertical, 10)
+                        .padding(.leading, 10)
+
+                    HStack(alignment: .center, spacing: 10) {
                         VStack(alignment: .leading, spacing: 3) {
-                            Label(item.equipment.code, systemImage: "camera.fill")
-                                .font(.headline.monospacedDigit())
-                                .foregroundStyle(DSColor.inkPrimary)
-                            Text("\(item.holder.displayNameWithBirthYear) · Vào: \(MinuteFormatter.formatClockVietnamese(item.session.startMinute ?? 0))")
-                                .font(.caption)
+                            HStack(spacing: 6) {
+                                Image(systemName: "camera.fill")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(DSColor.primaryText)
+                                Text(item.equipment.code)
+                                    .font(.system(size: 15, weight: .bold, design: .rounded).monospacedDigit())
+                                    .foregroundStyle(DSColor.inkPrimary)
+                            }
+                            Text("\(item.holder.displayNameWithBirthYear) · Từ \(MinuteFormatter.formatClockVietnamese(item.session.startMinute ?? 0))")
+                                .font(.system(size: 12.5, weight: .medium).monospacedDigit())
                                 .foregroundStyle(DSColor.inkSecondary)
+                                .lineLimit(1)
                         }
-                        Spacer()
+                        Spacer(minLength: 4)
                         DSIconButton(
                             systemName: "stop.fill",
                             accessibilityLabelText: "Trả máy \(item.equipment.code) và ra ca",
-                            tone: .stopDestructive
+                            tone: .stopDestructive,
+                            size: 32
                         ) {
                             checkoutTarget = (item.holder, item.session)
                         }
+                        .padding(.vertical, -5)
                     }
+                    .padding(.leading, 11)
+                    .padding(.trailing, 12)
+                    .padding(.vertical, 10)
                 }
+                .background(DSColor.surface, in: RoundedRectangle(cornerRadius: DSRadius.md, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: DSRadius.md, style: .continuous)
+                        .strokeBorder(DSColor.primary.opacity(0.24), lineWidth: 0.75)
+                )
+                .shadow(color: colorScheme == .dark ? .clear : Color.black.opacity(0.03), radius: 6, x: 0, y: 2)
+                .padding(.bottom, 8)
             }
+
+            Color.clear.frame(height: 8)
         }
 
         DSSectionHeader(title: "Sẵn sàng giao máy", trailingText: "\(filteredAvailable.count)")
+            .padding(.bottom, 8)
+
         if filteredAvailable.isEmpty {
             DSEmptyState(
                 icon: "camera",
-                title: "Chưa có mã máy sẵn sàng",
-                message: "Thêm mã máy mới để sẵn sàng giao khi chấm công vào ca.",
-                actionTitle: "Thêm mã máy"
+                title: searchText.isEmpty ? "Chưa có mã máy sẵn sàng" : "Không tìm thấy mã máy",
+                message: searchText.isEmpty
+                    ? "Thêm mã máy mới để sẵn sàng giao khi chấm công vào ca."
+                    : "Không có mã máy sẵn sàng khớp \"\(searchText)\" trong Site \(store.activeSiteName).",
+                actionTitle: searchText.isEmpty ? "Thêm mã máy" : nil
             ) {
                 showAddEquipment = true
             }
+            .padding(.bottom, 12)
         } else {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 145), spacing: 10)], spacing: 10) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 8)], spacing: 8) {
                 ForEach(filteredAvailable) { eq in
-                    DSCard(padding: 12) {
-                        HStack(alignment: .center, spacing: 6) {
-                            VStack(alignment: .leading, spacing: 5) {
-                                Label(eq.code, systemImage: "camera.fill")
-                                    .font(.subheadline.weight(.bold).monospacedDigit())
-                                    .foregroundStyle(DSColor.inkPrimary)
-                                    .lineLimit(1)
-                                DSStatusPill(text: "Sẵn sàng", icon: "checkmark", tone: .active)
-                            }
-                            Spacer(minLength: 2)
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(DSColor.success)
+                            .frame(width: 6, height: 6)
+                            .accessibilityHidden(true)
+
+                        Text(eq.code)
+                            .font(.system(size: 14, weight: .bold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(DSColor.inkPrimary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.82)
+
+                        Spacer(minLength: 2)
+
+                        Menu {
                             Button(role: .destructive) {
                                 equipmentPendingDelete = eq
                             } label: {
-                                Image(systemName: "trash")
-                                    .font(.footnote)
-                                    .foregroundStyle(DSColor.destructive)
-                                    .frame(width: 34, height: 34)
+                                Label("Xóa mã máy", systemImage: "trash")
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Xóa mã máy \(eq.code)")
+                        } label: {
+                            Image(systemName: "ellipsis")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(DSColor.inkMuted)
+                                .frame(width: 28, height: 36)
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("Thao tác cho mã máy \(eq.code)")
+                    }
+                    .padding(.leading, 11)
+                    .padding(.trailing, 4)
+                    .frame(minHeight: 44)
+                    .background(DSColor.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(DSColor.border, lineWidth: 0.75)
+                    )
+                    .contextMenu {
+                        Button(role: .destructive) {
+                            equipmentPendingDelete = eq
+                        } label: {
+                            Label("Xóa mã máy \(eq.code)", systemImage: "trash")
                         }
                     }
                 }
             }
+            .padding(.bottom, 4)
         }
 
         if !unassignedEquipment.isEmpty, let currentSiteId = activeSiteId {
             DSSectionHeader(title: "Mã máy chưa gán Site", trailingText: "\(unassignedEquipment.count)")
+                .padding(.top, 16)
+                .padding(.bottom, 8)
             ForEach(unassignedEquipment) { eq in
                 DSCard(padding: DSSpacing.md) {
                     HStack {
@@ -599,11 +690,12 @@ struct WorkersTabView: View {
                         .buttonStyle(DSActionButtonStyle(variant: .compactSecondary))
                     }
                 }
+                .padding(.bottom, 8)
             }
         }
 
         if !deletedEquipment.isEmpty {
-            DSCard(padding: DSSpacing.md) {
+            DSCard(padding: 13) {
                 DisclosureGroup("Mã máy đã xóa (\(deletedEquipment.count))", isExpanded: $showDeletedEquipment) {
                     VStack(spacing: DSSpacing.sm) {
                         ForEach(deletedEquipment) { eq in
@@ -624,6 +716,7 @@ struct WorkersTabView: View {
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(DSColor.inkSecondary)
             }
+            .padding(.top, 14)
         }
     }
 

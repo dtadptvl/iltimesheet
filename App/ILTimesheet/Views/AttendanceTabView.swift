@@ -533,18 +533,49 @@ struct AttendanceTabView: View {
                                 }
                             }
                         }
+                        // Bottom anchor for scroll-to-end verification
+                        Color.clear
+                            .frame(height: 0)
+                            .id("attendance-bottom-anchor")
                     }
                     .padding(.horizontal, 16)
-                    .padding(.top, 4)
-                    .padding(.bottom, 22)
+                    .padding(.top, 0)
+                    .padding(.bottom, 12)
                     .animation(nil, value: snapshot.listIdentity)
                 }
+                .dsTopStatusBarShield()
                 .background(DSColor.canvas.ignoresSafeArea())
                 .onChange(of: snapshot.listIdentity) { _, _ in
                     scrollProxy.scrollTo("attendance-top-anchor", anchor: .top)
                 }
                 #if DEBUG
                 .task {
+                    let args = ProcessInfo.processInfo.arguments
+                    if args.contains("--scroll-mid") {
+                        try? await Task.sleep(for: .milliseconds(600))
+                        let rows = snapshot.completedRows
+                        for stepIdx in [min(rows.count - 1, 20), min(rows.count - 1, 71)] where rows.indices.contains(stepIdx) {
+                            withAnimation(.linear(duration: 0.15)) {
+                                scrollProxy.scrollTo(rows[stepIdx].id, anchor: .top)
+                            }
+                            try? await Task.sleep(for: .milliseconds(280))
+                        }
+                        return
+                    }
+                    if args.contains("--scroll-bottom") {
+                        try? await Task.sleep(for: .milliseconds(600))
+                        let rows = snapshot.completedRows
+                        for stepIdx in [min(rows.count - 1, 40), min(rows.count - 1, 100), rows.count - 1] where rows.indices.contains(stepIdx) {
+                            withAnimation(.linear(duration: 0.15)) {
+                                scrollProxy.scrollTo(rows[stepIdx].id, anchor: .bottom)
+                            }
+                            try? await Task.sleep(for: .milliseconds(250))
+                        }
+                        withAnimation(.linear(duration: 0.15)) {
+                            scrollProxy.scrollTo("attendance-bottom-anchor", anchor: .bottom)
+                        }
+                        return
+                    }
                     guard UIPerfProbe.isBenchmarkEnabled else { return }
                     let probe = UIPerfProbe.shared
                     let label = ProcessInfo.processInfo.arguments.contains("--bench-after") ? "build37_lazy" : "build36_eager"
@@ -1336,42 +1367,36 @@ private struct CompletedWorkerAttendanceRow: View {
         summary.totalCompletedMinutes >= 480
     }
 
+    private var identityComposedTitle: Text {
+        let nameText = Text(worker.fullName)
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundStyle(DSColor.inkPrimary)
+        if let idText = worker.compactIdentityText {
+            return nameText
+                + Text("  \(idText)")
+                    .font(.system(size: 12.5, weight: .medium).monospacedDigit())
+                    .foregroundStyle(DSColor.inkMuted)
+        }
+        return nameText
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            // Top line: Name + compact identity | right-aligned SF Rounded official wage
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(worker.fullName)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(DSColor.inkPrimary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if let idText = worker.compactIdentityText {
-                        Text(idText)
-                            .font(.system(size: 12.5, weight: .medium).monospacedDigit())
-                            .foregroundStyle(DSColor.inkMuted)
-                            .lineLimit(1)
-                    }
-                }
+        HStack(alignment: .center, spacing: 10) {
+            // 1. Left: Worker name, compact identity & stacked session details
+            VStack(alignment: .leading, spacing: 4.5) {
+                identityComposedTitle
+                    .fixedSize(horizontal: false, vertical: true)
+                    .multilineTextAlignment(.leading)
 
-                Spacer(minLength: 6)
-
-                Text(CurrencyFormatter.formatVND(summary.dailyWageVND))
-                    .font(.system(size: 14.5, weight: .bold, design: .rounded).monospacedDigit())
-                    .foregroundStyle(DSColor.primaryText)
-                    .lineLimit(1)
-            }
-
-            // Bottom line: session list left | subtle quick + / total duration / lightning / chevron right
-            HStack(alignment: .center, spacing: 8) {
                 VStack(alignment: .leading, spacing: 2.5) {
                     ForEach(orderedSessions) { session in
-                        HStack(spacing: 5) {
+                        HStack(spacing: 4.5) {
                             if let st = session.startMinute, let en = session.endMinute {
                                 Text("\(MinuteFormatter.formatClockVietnamese(st))–\(MinuteFormatter.formatClockVietnamese(en))")
                                     .font(.system(size: 13, weight: .regular).monospacedDigit())
                                     .foregroundStyle(DSColor.inkSecondary)
                                 Text("•")
-                                    .font(.system(size: 10.5))
+                                    .font(.system(size: 10))
                                     .foregroundStyle(DSColor.inkMuted)
                                 Text(MinuteFormatter.formatLiveElapsed(max(0, en - st)))
                                     .font(.system(size: 13, weight: .semibold, design: .rounded).monospacedDigit())
@@ -1394,32 +1419,25 @@ private struct CompletedWorkerAttendanceRow: View {
                                     .foregroundStyle(DSColor.warning)
                             }
                         }
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.9)
                     }
                 }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
-                Spacer(minLength: 6)
+            // 2. Right: Official daily wage paired directly with total working duration & 8h lightning indicator
+            VStack(alignment: .trailing, spacing: 3) {
+                Text(CurrencyFormatter.formatVND(summary.dailyWageVND))
+                    .font(.system(size: 14.5, weight: .bold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(DSColor.primaryText)
+                    .lineLimit(1)
 
-                HStack(spacing: 5) {
-                    if !worker.isDeleted {
-                        Button {
-                            DSHaptics.impactLight()
-                            onAddReturnSession()
-                        } label: {
-                            Image(systemName: "plus")
-                                .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(DSColor.primaryText)
-                                .frame(width: 24, height: 24)
-                                .background(DSColor.primarySoft, in: Circle())
-                                .frame(minWidth: 34, minHeight: 34)
-                                .contentShape(Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Thêm phiên mới cho \(worker.fullName)")
-                    }
-
+                HStack(spacing: 3) {
                     Text(MinuteFormatter.formatLiveElapsed(summary.totalCompletedMinutes))
-                        .font(.system(size: 13, weight: .semibold, design: .rounded).monospacedDigit())
+                        .font(.system(size: 12.5, weight: .semibold, design: .rounded).monospacedDigit())
                         .foregroundStyle(DSColor.inkSecondary)
+                        .lineLimit(1)
 
                     if reachedEightHours {
                         Image(systemName: "bolt.fill")
@@ -1427,16 +1445,32 @@ private struct CompletedWorkerAttendanceRow: View {
                             .foregroundStyle(DSColor.warning)
                             .accessibilityLabel("Đã đạt 8 giờ")
                     }
-
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(DSColor.inkMuted)
-                        .padding(.leading, 1)
                 }
             }
+            .fixedSize(horizontal: true, vertical: false)
+
+            // 3. Far right: Independent quick-add session button (separated cleanly from informational metrics)
+            if !worker.isDeleted {
+                Button {
+                    DSHaptics.impactLight()
+                    onAddReturnSession()
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(DSColor.primaryText)
+                        .frame(width: 28, height: 28)
+                        .background(DSColor.primarySoft, in: Circle())
+                        .frame(minWidth: 38, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.trailing, -6)
+                .accessibilityLabel("Thêm phiên mới cho \(worker.fullName)")
+            }
         }
-        .padding(.horizontal, 15)
-        .padding(.vertical, 11)
+        .padding(.leading, 15)
+        .padding(.trailing, 15)
+        .padding(.vertical, 10)
         .contentShape(Rectangle())
         .onTapGesture(perform: onEdit)
     }

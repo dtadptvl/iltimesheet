@@ -1140,25 +1140,24 @@ test('v2.8.1: 7-state mixed attendance partitioning & transitions preserve activ
 
   // v2.8.1 Web checkout guard: checking out an active+incomplete worker MUST NOT falsely collide with the incomplete session
   const checkoutDataset: AppDataset = {
-    serverRevision: 1,
+    latestSeq: 1,
     workers: [w5],
     equipment: [
-      { id: 'E6', code: 'IL06', siteId, notes: '', isActive: true, createdAt: '2026-12-27T00:00:00Z', updatedAt: '2026-12-27T00:00:00Z', revision: 1 },
-      { id: 'E7', code: 'IL07', siteId, notes: '', isActive: true, createdAt: '2026-12-27T00:00:00Z', updatedAt: '2026-12-27T00:00:00Z', revision: 1 }
+      { id: 'E6', code: 'IL06', normalizedCode: 'IL06', siteId, notes: '', isActive: true, createdAt: '2026-12-27T00:00:00Z', updatedAt: '2026-12-27T00:00:00Z', revision: 1 },
+      { id: 'E7', code: 'IL07', normalizedCode: 'IL07', siteId, notes: '', isActive: true, createdAt: '2026-12-27T00:00:00Z', updatedAt: '2026-12-27T00:00:00Z', revision: 1 }
     ],
     equipmentAssignments: [
-      { id: 'A7', equipmentId: 'E7', workerId: 'W5', workDate, sessionId: 'S5B', siteId, assignedAt: '2026-12-27T06:00:00Z', returnedAt: null, note: '', createdAt: '2026-12-27T06:00:00Z', updatedAt: '2026-12-27T06:00:00Z', revision: 1 }
+      { id: 'A7', equipmentId: 'E7', workerId: 'W5', workDate, sessionId: 'S5B', siteId, assignedAt: '2026-12-27T06:00:00Z', returnedAt: null, notes: '', updatedAt: '2026-12-27T06:00:00Z', revision: 1 }
     ],
-    workSites: [
-      { id: siteId, name: 'Trịnh Xá', isDefault: true, isActive: true, createdAt: '2026-12-27T00:00:00Z', updatedAt: '2026-12-27T00:00:00Z', revision: 1 }
+    sites: [
+      { id: siteId, name: 'Trịnh Xá', normalizedName: 'trinh xa', isActive: true, createdAt: '2026-12-27T00:00:00Z', updatedAt: '2026-12-27T00:00:00Z', revision: 1 }
     ],
     sessions: [
       makeSession('S5A', 'W5', 450, null, 'incomplete', 'E6'),
       makeSession('S5B', 'W5', 780, null, 'active', 'E7')
     ],
     payments: [],
-    payrollRules: [V1_PAYROLL_RULE, V2_PAYROLL_RULE],
-    shiftSchedules: []
+    payrollRules: [V1_PAYROLL_RULE, V2_PAYROLL_RULE]
   };
   const checkoutOps = buildCheckoutSessionOps(checkoutDataset, checkoutDataset.sessions[1], 900, new Date('2026-12-27T08:05:00Z')); // 15:05 VN
   assert.equal(checkoutOps.length, 2);

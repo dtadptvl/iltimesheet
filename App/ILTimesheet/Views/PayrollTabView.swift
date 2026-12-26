@@ -174,9 +174,10 @@ struct PayrollTabView: View {
                     }
                 }
                 .padding(.horizontal, 16)
-                .padding(.top, 4)
-                .padding(.bottom, 28)
+                .padding(.top, 0)
+                .padding(.bottom, 24)
             }
+            .dsTopStatusBarShield()
             .background(DSColor.canvas.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
             .onChange(of: store.defaultSiteId) { _, _ in

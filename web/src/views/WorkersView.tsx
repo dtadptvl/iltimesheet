@@ -97,6 +97,7 @@ export const WorkersView: React.FC<WorkersViewProps> = ({
   const [viewingWorker, setViewingWorker] = useState<Worker | null>(null);
   const [revealCCCD, setRevealCCCD] = useState(false);
   const [openWorkerMenuId, setOpenWorkerMenuId] = useState<string | null>(null);
+  const [openEquipmentMenuId, setOpenEquipmentMenuId] = useState<string | null>(null);
   const [quickCheckInWorker, setQuickCheckInWorker] = useState<Worker | null>(null);
   const [checkoutTarget, setCheckoutTarget] = useState<{ worker: Worker; session: AppDataset['sessions'][number] } | null>(null);
   const [editTodayWorker, setEditTodayWorker] = useState<Worker | null>(null);
@@ -583,141 +584,181 @@ export const WorkersView: React.FC<WorkersViewProps> = ({
             </table>
           </div>
 
-          {/* Compact 2-Line Mobile Worker Cards (Section 4) */}
-          <div className="md:hidden space-y-2">
-            {visibleWorkers.map((w) => {
-              const activeSession = activeSessionByWorkerId.get(w.id);
-              const activeEqCode = activeSession?.equipmentId ? eqCodeById.get(activeSession.equipmentId) : null;
-              const recentEqCode = recentEqCodeByWorkerId.get(w.id) || null;
-              const menuOpen = openWorkerMenuId === w.id;
-
-              if (w.deletedAt) {
-                return (
-                  <div key={w.id} className="il-card p-3 flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="text-sm font-semibold text-[var(--color-ink-secondary)] break-words">{workerDisplayName(w)}</p>
-                      <p className="text-xs text-[var(--color-ink-muted)]">Đã ẩn khỏi chấm công mới</p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => onCommit(buildRestoreWorkerOps(w), `Đã khôi phục ${w.fullName}`)}
-                      className="min-h-10 px-3 rounded-[10px] il-btn-soft-primary text-xs font-semibold shrink-0 cursor-pointer"
-                    >
-                      Khôi phục
-                    </button>
-                  </div>
-                );
-              }
-
-              if (activeSession) {
-                return (
-                  <div key={w.id} className="il-card p-3 flex items-center justify-between gap-2.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setViewingWorker(w);
-                        setRevealCCCD(false);
-                      }}
-                      className="text-left min-w-0 flex-1 space-y-1 cursor-pointer"
-                    >
-                      <div className="flex items-center gap-1.5">
-                        <span className="w-2 h-2 rounded-full bg-[var(--color-active)] shrink-0" />
-                        <p className="text-sm font-bold text-[var(--color-ink-primary)] break-words">{workerDisplayName(w)}</p>
-                      </div>
-                      <div className="flex items-center gap-2 pl-3.5 text-xs text-[var(--color-ink-secondary)] tabular-nums">
-                        {activeEqCode ? (
-                          <span className="inline-flex items-center gap-1 font-semibold">
-                            <Camera className="w-3 h-3" /> {activeEqCode}
-                          </span>
-                        ) : (
-                          <span className="text-[var(--color-warning)] font-semibold">Thiếu máy</span>
-                        )}
-                        <span className="text-[var(--color-ink-muted)]">·</span>
-                        <span>Từ {formatClockColon(activeSession.startMinute ?? 0)}</span>
-                      </div>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setCheckoutTarget({ worker: w, session: activeSession })}
-                      aria-label={`Ra ca cho ${w.fullName}`}
-                      className="min-h-11 min-w-11 rounded-[10px] il-btn-destructive-soft inline-flex items-center justify-center shrink-0 cursor-pointer"
-                    >
-                      <Square className="w-3.5 h-3.5 fill-current" />
-                    </button>
-                  </div>
-                );
-              }
+          {/* Compact Mobile Worker Directory (v2.8.2: Coherent Left Block + Vertically Centered Lightweight Actions) */}
+          <div className="md:hidden space-y-2.5">
+            {(() => {
+              const activeMobile = visibleWorkers.filter((w) => !w.deletedAt && activeSessionByWorkerId.has(w.id));
+              const restingMobile = visibleWorkers.filter((w) => !w.deletedAt && !activeSessionByWorkerId.has(w.id));
+              const deletedMobile = visibleWorkers.filter((w) => Boolean(w.deletedAt));
 
               return (
-                <div key={w.id} className="il-card px-3 py-2.5 space-y-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setViewingWorker(w);
-                        setRevealCCCD(false);
-                      }}
-                      className="text-left min-w-0 flex-1 py-1 cursor-pointer"
-                    >
-                      <p className="text-sm font-bold text-[var(--color-ink-primary)] break-words">
-                        {workerDisplayName(w)}
+                <>
+                  {activeMobile.length > 0 && (
+                    <div className="space-y-2">
+                      <p className="text-[0.8125rem] font-semibold text-[var(--color-ink-secondary)] px-1">
+                        Đang làm · {activeMobile.length}
                       </p>
-                    </button>
-                    <div className="flex items-center gap-1.5 shrink-0 relative">
-                      {w.isActive && (
-                        <button
-                          type="button"
-                          onClick={() => setQuickCheckInWorker(w)}
-                          className="min-h-10 px-3 rounded-lg il-btn-soft-primary text-xs font-semibold cursor-pointer"
-                        >
-                          Vào ca
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => setOpenWorkerMenuId(menuOpen ? null : w.id)}
-                        aria-label={`Thao tác khác cho ${w.fullName}`}
-                        className="min-h-10 min-w-10 rounded-lg il-surface-muted text-[var(--color-ink-secondary)] inline-flex items-center justify-center cursor-pointer"
-                      >
-                        <MoreHorizontal className="w-4 h-4" />
-                      </button>
-                      {menuOpen && (
-                        <div className="absolute right-0 top-11 w-44 rounded-xl il-surface-elevated shadow-xl p-1.5 z-30 space-y-1">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setOpenWorkerMenuId(null);
-                              openWorkerModal(w);
-                            }}
-                            className="w-full min-h-9 px-2.5 rounded-lg hover:bg-[var(--color-surface-muted)] text-left text-xs font-semibold text-[var(--color-ink-primary)] inline-flex items-center gap-2 cursor-pointer"
-                          >
-                            <Pencil className="w-3.5 h-3.5" /> Sửa thông tin
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setOpenWorkerMenuId(null);
-                              if (window.confirm(`Xóa nhân công ${workerDisplayName(w)}? Lịch sử công và lương vẫn được giữ nguyên.`)) {
-                                onCommit(buildSoftDeleteWorkerOps(dataset, w), `Đã xóa ${w.fullName}`);
-                              }
-                            }}
-                            className="w-full min-h-9 px-2.5 rounded-lg hover:bg-[var(--color-destructive-bg)] text-left text-xs font-semibold text-[var(--color-destructive)] inline-flex items-center gap-2 cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" /> Xóa nhân công
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                  {recentEqCode && (
-                    <div className="flex items-center gap-1.5 text-xs text-[var(--color-ink-secondary)] tabular-nums">
-                      <Camera className="w-3.5 h-3.5 shrink-0" />
-                      <span>Gần đây: {recentEqCode}</span>
+                      {activeMobile.map((w) => {
+                        const activeSession = activeSessionByWorkerId.get(w.id)!;
+                        const activeEqCode = activeSession.equipmentId ? eqCodeById.get(activeSession.equipmentId) : null;
+                        return (
+                          <div key={w.id} className="il-card p-3 flex items-center justify-between gap-2.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setViewingWorker(w);
+                                setRevealCCCD(false);
+                              }}
+                              className="text-left min-w-0 flex-1 space-y-1 cursor-pointer"
+                            >
+                              <div className="flex items-center gap-1.5">
+                                <span className="w-2 h-2 rounded-full bg-[var(--color-active)] shrink-0" />
+                                <p className="text-sm font-bold text-[var(--color-ink-primary)] break-words">{workerDisplayName(w)}</p>
+                              </div>
+                              <div className="flex items-center gap-2 pl-3.5 text-xs text-[var(--color-ink-secondary)] tabular-nums">
+                                {activeEqCode ? (
+                                  <span className="inline-flex items-center gap-1 font-semibold">
+                                    <Camera className="w-3 h-3" /> {activeEqCode}
+                                  </span>
+                                ) : (
+                                  <span className="text-[var(--color-warning)] font-semibold">Thiếu máy</span>
+                                )}
+                                <span className="text-[var(--color-ink-muted)]">·</span>
+                                <span>Từ {formatClockColon(activeSession.startMinute ?? 0)}</span>
+                              </div>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setCheckoutTarget({ worker: w, session: activeSession })}
+                              aria-label={`Ra ca cho ${w.fullName}`}
+                              className="min-h-11 min-w-11 rounded-full il-btn-destructive-soft inline-flex items-center justify-center shrink-0 cursor-pointer"
+                            >
+                              <Square className="w-3.5 h-3.5 fill-current" />
+                            </button>
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
-                </div>
+
+                  {restingMobile.length > 0 && (
+                    <div className="space-y-2">
+                      {activeMobile.length > 0 && (
+                        <p className="text-[0.8125rem] font-semibold text-[var(--color-ink-secondary)] px-1 pt-1">
+                          Chưa vào ca · {restingMobile.length}
+                        </p>
+                      )}
+                      <div className="il-grouped-card divide-y divide-[var(--color-hairline)]">
+                        {restingMobile.map((w) => {
+                          const recentEqCode = recentEqCodeByWorkerId.get(w.id) || null;
+                          const menuOpen = openWorkerMenuId === w.id;
+                          return (
+                            <div key={w.id} className="px-3.5 py-2.5 flex items-center justify-between gap-2">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setViewingWorker(w);
+                                  setRevealCCCD(false);
+                                }}
+                                className="text-left min-w-0 flex-1 space-y-0.5 py-0.5 cursor-pointer"
+                              >
+                                <p className="text-[0.9375rem] font-semibold text-[var(--color-ink-primary)] break-words leading-snug">
+                                  {w.fullName}
+                                  {workerDisplayIdentifier(w) && (
+                                    <span className="ml-1.5 text-[0.8125rem] font-medium tabular-nums text-[var(--color-ink-muted)]">
+                                      · {workerDisplayIdentifier(w)}
+                                    </span>
+                                  )}
+                                  {!w.isActive && (
+                                    <span className="ml-1.5 text-[0.75rem] font-semibold text-[var(--color-ink-muted)]">
+                                      · Ngừng
+                                    </span>
+                                  )}
+                                </p>
+                                {recentEqCode && (
+                                  <div className="flex items-center gap-1 text-xs text-[var(--color-ink-muted)] tabular-nums">
+                                    <Camera className="w-3 h-3 shrink-0" />
+                                    <span>Gần đây: {recentEqCode}</span>
+                                  </div>
+                                )}
+                              </button>
+
+                              <div className="flex items-center gap-0.5 shrink-0 relative -mr-1.5">
+                                {w.isActive && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setQuickCheckInWorker(w)}
+                                    aria-label={`Vào ca cho ${w.fullName}`}
+                                    className="min-h-10 px-2.5 rounded-lg text-[var(--color-primary-text)] hover:bg-[var(--color-primary-soft)] text-[0.8125rem] font-semibold inline-flex items-center gap-1 cursor-pointer il-transition"
+                                  >
+                                    <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
+                                    <span>Vào ca</span>
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => setOpenWorkerMenuId(menuOpen ? null : w.id)}
+                                  aria-label={`Thao tác khác cho ${w.fullName}`}
+                                  className="min-h-10 min-w-9 rounded-lg text-[var(--color-ink-muted)] hover:text-[var(--color-ink-primary)] hover:bg-[var(--color-surface-muted)] inline-flex items-center justify-center cursor-pointer il-transition"
+                                >
+                                  <MoreHorizontal className="w-4 h-4" />
+                                </button>
+                                {menuOpen && (
+                                  <div className="absolute right-0 top-11 w-44 rounded-xl il-surface-elevated border border-[var(--color-border)] shadow-xl p-1.5 z-30 space-y-1">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setOpenWorkerMenuId(null);
+                                        openWorkerModal(w);
+                                      }}
+                                      className="w-full min-h-9 px-2.5 rounded-lg hover:bg-[var(--color-surface-muted)] text-left text-xs font-semibold text-[var(--color-ink-primary)] inline-flex items-center gap-2 cursor-pointer"
+                                    >
+                                      <Pencil className="w-3.5 h-3.5" /> Sửa thông tin
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setOpenWorkerMenuId(null);
+                                        if (window.confirm(`Xóa nhân công ${workerDisplayName(w)}? Lịch sử công và lương vẫn được giữ nguyên.`)) {
+                                          onCommit(buildSoftDeleteWorkerOps(dataset, w), `Đã xóa ${w.fullName}`);
+                                        }
+                                      }}
+                                      className="w-full min-h-9 px-2.5 rounded-lg hover:bg-[var(--color-destructive-bg)] text-left text-xs font-semibold text-[var(--color-destructive)] inline-flex items-center gap-2 cursor-pointer"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" /> Xóa nhân công
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {deletedMobile.length > 0 && (
+                    <div className="space-y-2">
+                      {deletedMobile.map((w) => (
+                        <div key={w.id} className="il-card p-3 flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="text-sm font-semibold text-[var(--color-ink-secondary)] break-words">{workerDisplayName(w)}</p>
+                            <p className="text-xs text-[var(--color-ink-muted)]">Đã ẩn khỏi chấm công mới</p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => onCommit(buildRestoreWorkerOps(w), `Đã khôi phục ${w.fullName}`)}
+                            className="min-h-10 px-3 rounded-[10px] il-btn-soft-primary text-xs font-semibold shrink-0 cursor-pointer"
+                          >
+                            Khôi phục
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
               );
-            })}
+            })()}
           </div>
 
           {unassignedWorkers.length > 0 && selectedSiteId && (
@@ -746,103 +787,212 @@ export const WorkersView: React.FC<WorkersViewProps> = ({
         </>
       )}
 
-      {/* EQUIPMENT LIST */}
-      {subTab === 'equipment' && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-          {visibleEquipment.map((eq) => {
+      {/* EQUIPMENT LIST (v2.8.2: Summary Strip, Occupied Only When Present, Dense Available Grid + Contextual Menu) */}
+      {subTab === 'equipment' && (() => {
+        if (showDeleted) {
+          return (
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
+              {visibleEquipment.map((eq) => (
+                <div
+                  key={eq.id}
+                  className="il-card px-3 py-2.5 flex items-center justify-between gap-2"
+                >
+                  <div className="min-w-0 flex items-center gap-1.5">
+                    <Camera className="w-3.5 h-3.5 text-[var(--color-ink-muted)] shrink-0" />
+                    <span className="font-semibold text-sm text-[var(--color-ink-secondary)] tabular-nums truncate">{eq.code}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setInlineError(null);
+                      try {
+                        await onCommit(buildRestoreEquipmentOps(dataset, eq), `Đã khôi phục mã máy ${eq.code}`);
+                      } catch (e) {
+                        setInlineError(e instanceof Error ? e.message : 'Không thể khôi phục.');
+                      }
+                    }}
+                    className="min-h-9 px-2.5 rounded-lg il-btn-soft-primary text-xs font-semibold shrink-0 cursor-pointer"
+                  >
+                    Khôi phục
+                  </button>
+                </div>
+              ))}
+              {visibleEquipment.length === 0 && (
+                <div className="col-span-full il-card p-6 text-center text-sm text-[var(--color-ink-secondary)]">
+                  Không có mã máy đã xóa.
+                </div>
+              )}
+            </div>
+          );
+        }
+
+        const occupiedItems = visibleEquipment
+          .map((eq) => {
             const holderSession = activeSessionForEquipment(dataset, eq.id);
             const holder = holderSession ? dataset.workers.find((w) => w.id === holderSession.workerId) : null;
-            return (
-              <div
-                key={eq.id}
-                className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 flex items-center justify-between gap-2"
-              >
-                <div className="min-w-0 space-y-1">
-                  <div className="flex items-center gap-1.5">
-                    <Camera className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
-                    <span className="font-bold text-sm text-slate-900 dark:text-slate-100">{eq.code}</span>
-                  </div>
-                  {eq.deletedAt ? (
-                    <span className="inline-block text-[11px] font-semibold px-2 py-0.5 rounded-full bg-red-100 text-red-700">
-                      Đã xóa
-                    </span>
-                  ) : holder ? (
-                    <span className="inline-block text-[11px] font-semibold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
-                      Đang giữ · {holder.fullName}
-                    </span>
-                  ) : (
-                    <span className="inline-block text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
-                      Sẵn sàng
-                    </span>
-                  )}
-                </div>
-                <div>
-                  {eq.deletedAt ? (
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        setInlineError(null);
-                        try {
-                          await onCommit(buildRestoreEquipmentOps(dataset, eq), `Đã khôi phục mã máy ${eq.code}`);
-                        } catch (e) {
-                          setInlineError(e instanceof Error ? e.message : 'Không thể khôi phục.');
-                        }
-                      }}
-                      className="min-h-10 px-3 rounded-xl bg-blue-50 text-blue-700 text-xs font-semibold cursor-pointer"
-                    >
-                      Khôi phục
-                    </button>
-                  ) : (
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        disabled={Boolean(holder)}
-                        onClick={async () => {
-                          setInlineError(null);
-                          if (!window.confirm(`Xóa mã máy ${eq.code}? Lịch sử sử dụng vẫn được giữ nguyên.`)) return;
-                          try {
-                            await onCommit(buildSoftDeleteEquipmentOps(dataset, eq), `Đã xóa mã máy ${eq.code}`);
-                          } catch (e) {
-                            setInlineError(e instanceof Error ? e.message : 'Không thể xóa mã máy.');
-                          }
-                        }}
-                        aria-label={`Xóa mã máy ${eq.code}`}
-                        className="min-h-10 min-w-10 rounded-xl text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-30 inline-flex items-center justify-center cursor-pointer"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  )}
-                </div>
+            return holderSession && holder ? { eq, holderSession, holder } : null;
+          })
+          .filter((x): x is NonNullable<typeof x> => x !== null);
+        const occupiedIds = new Set(occupiedItems.map((x) => x.eq.id));
+        const availableItems = visibleEquipment.filter((eq) => !occupiedIds.has(eq.id));
+
+        return (
+          <div className="space-y-4">
+            {/* Compact 2-Metric Summary Strip */}
+            <div className="il-card px-4 py-3 grid grid-cols-2 divide-x divide-[var(--color-border)]">
+              <div className="pr-4">
+                <p className="text-xs font-medium text-[var(--color-ink-muted)]">Sẵn sàng</p>
+                <p className="il-font-rounded text-base font-bold text-[var(--color-active)] tabular-nums">
+                  {availableItems.length}
+                </p>
               </div>
-            );
-          })}
-          {unassignedEquipment.length > 0 && selectedSiteId && (
-            <div className="sm:col-span-2 lg:col-span-3 bg-amber-50/70 dark:bg-amber-950/20 rounded-2xl border border-amber-200 dark:border-amber-900 p-3.5 space-y-2">
-              <p className="text-xs font-semibold text-amber-900 dark:text-amber-200">
-                Mã máy chưa gán Site ({unassignedEquipment.length})
-              </p>
-              <div className="flex flex-wrap gap-2">
-                {unassignedEquipment.map((eq) => (
-                  <button
-                    key={eq.id}
-                    type="button"
-                    onClick={() =>
-                      onCommit(buildAssignUnassignedEquipmentSiteOps(dataset, eq, selectedSiteId), `Đã gán máy ${eq.code} vào ${currentSiteName}`)
-                    }
-                    className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-amber-300 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Camera className="w-3.5 h-3.5 text-blue-600" />
-                    <span>{eq.code}</span>
-                    <span className="text-blue-600">→ {currentSiteName}</span>
-                  </button>
-                ))}
+              <div className="pl-4">
+                <p className="text-xs font-medium text-[var(--color-ink-muted)]">Đang sử dụng</p>
+                <p className={`il-font-rounded text-base font-bold tabular-nums ${occupiedItems.length > 0 ? 'text-[var(--color-primary-text)]' : 'text-[var(--color-ink-primary)]'}`}>
+                  {occupiedItems.length}
+                </p>
               </div>
             </div>
-          )}
-        </div>
-      )}
 
+            {/* Occupied Section — Rendered ONLY When Occupied Equipment Exists */}
+            {occupiedItems.length > 0 && (
+              <section className="space-y-2">
+                <div className="flex items-baseline justify-between px-1">
+                  <h3 className="text-[0.8125rem] font-semibold text-[var(--color-ink-secondary)]">
+                    Đang sử dụng trong ca
+                  </h3>
+                  <span className="text-xs font-semibold tabular-nums text-[var(--color-ink-muted)]">
+                    {occupiedItems.length}
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                  {occupiedItems.map(({ eq, holderSession, holder }) => (
+                    <div
+                      key={eq.id}
+                      className="il-card p-3 flex items-center justify-between gap-2.5 border-[var(--color-primary)]/30"
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex items-center gap-1.5">
+                          <Camera className="w-3.5 h-3.5 text-[var(--color-primary-text)] shrink-0" />
+                          <span className="il-font-rounded font-bold text-[0.9375rem] text-[var(--color-ink-primary)] tabular-nums">
+                            {eq.code}
+                          </span>
+                        </div>
+                        <p className="text-xs text-[var(--color-ink-secondary)] truncate tabular-nums">
+                          {workerDisplayName(holder)} · Từ {formatClockColon(holderSession.startMinute ?? 0)}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setCheckoutTarget({ worker: holder, session: holderSession })}
+                        aria-label={`Trả máy ${eq.code} và ra ca`}
+                        title="Trả máy & ra ca"
+                        className="w-9 h-9 rounded-full il-btn-destructive-soft inline-flex items-center justify-center shrink-0 cursor-pointer"
+                      >
+                        <Square className="w-3 h-3 fill-current" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
+
+            {/* Available Equipment — High-Density Grid, No Repetitive Badges, Contextual Menu for Delete */}
+            <section className="space-y-2">
+              <div className="flex items-baseline justify-between px-1">
+                <h3 className="text-[0.8125rem] font-semibold text-[var(--color-ink-secondary)]">
+                  Sẵn sàng giao máy
+                </h3>
+                <span className="text-xs font-semibold tabular-nums text-[var(--color-ink-muted)]">
+                  {availableItems.length}
+                </span>
+              </div>
+
+              {availableItems.length === 0 ? (
+                <div className="il-card p-6 text-center text-sm text-[var(--color-ink-secondary)]">
+                  Chưa có mã máy sẵn sàng phù hợp.
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
+                  {availableItems.map((eq) => {
+                    const eqMenuOpen = openEquipmentMenuId === eq.id;
+                    return (
+                      <div
+                        key={eq.id}
+                        className="il-card pl-3 pr-1.5 min-h-[44px] flex items-center justify-between gap-1 relative"
+                      >
+                        <div className="min-w-0 flex items-center gap-2">
+                          <span className="w-1.5 h-1.5 rounded-full bg-[var(--color-active)] shrink-0" aria-hidden="true" />
+                          <span className="il-font-rounded font-bold text-sm text-[var(--color-ink-primary)] tabular-nums truncate">
+                            {eq.code}
+                          </span>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => setOpenEquipmentMenuId(eqMenuOpen ? null : eq.id)}
+                          aria-label={`Thao tác cho mã máy ${eq.code}`}
+                          className="w-8 h-9 rounded-lg text-[var(--color-ink-muted)] hover:text-[var(--color-ink-primary)] hover:bg-[var(--color-surface-muted)] inline-flex items-center justify-center shrink-0 cursor-pointer il-transition"
+                        >
+                          <MoreHorizontal className="w-4 h-4" />
+                        </button>
+
+                        {eqMenuOpen && (
+                          <div className="absolute right-1.5 top-11 w-40 rounded-xl il-surface-elevated border border-[var(--color-border)] shadow-xl p-1.5 z-30">
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                setOpenEquipmentMenuId(null);
+                                setInlineError(null);
+                                if (!window.confirm(`Xóa mã máy ${eq.code}? Lịch sử sử dụng vẫn được giữ nguyên.`)) return;
+                                try {
+                                  await onCommit(buildSoftDeleteEquipmentOps(dataset, eq), `Đã xóa mã máy ${eq.code}`);
+                                } catch (e) {
+                                  setInlineError(e instanceof Error ? e.message : 'Không thể xóa mã máy.');
+                                }
+                              }}
+                              className="w-full min-h-9 px-2.5 rounded-lg hover:bg-[var(--color-destructive-bg)] text-left text-xs font-semibold text-[var(--color-destructive)] inline-flex items-center gap-2 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" /> Xóa mã máy
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+
+            {unassignedEquipment.length > 0 && selectedSiteId && (
+              <div className="il-card p-3.5 space-y-2 border-[var(--color-warning)]/30">
+                <p className="text-xs font-semibold text-[var(--color-warning)]">
+                  Mã máy chưa gán Site ({unassignedEquipment.length})
+                </p>
+                <div className="space-y-1.5">
+                  {unassignedEquipment.map((eq) => (
+                    <div key={eq.id} className="flex items-center justify-between gap-2 text-sm">
+                      <span className="font-semibold tabular-nums">{eq.code}</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onCommit(
+                            buildAssignUnassignedEquipmentSiteOps(dataset, eq, selectedSiteId),
+                            `Đã gán ${eq.code} vào ${currentSiteName}`
+                          )
+                        }
+                        className="px-2.5 py-1 rounded-lg il-btn-soft-primary text-xs font-semibold cursor-pointer"
+                      >
+                        Gán vào {currentSiteName}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })()}
       {/* FULL SITE MANAGEMENT (Section 7: Create, Rename, Select, Archive, Restore, Delete Empty, Counts & Archived History) */}
       {subTab === 'sites' && (
         <div className="space-y-4">

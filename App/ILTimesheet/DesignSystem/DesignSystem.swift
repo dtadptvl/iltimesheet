@@ -1672,9 +1672,40 @@ struct DSActiveSiteBar: View {
     }
 }
 
-/// Floating `.ultraThinMaterial` glass capsule action dock (`+ Vào ca` & `Ra ca (N)`),
-/// layered above a smooth canvas fade gradient so scrolling cards dissolve softly underneath
-/// without ever obscuring the final worker card or actions.
+/// Protective top safe-area shield for borderless scroll-first screens (`.toolbar(.hidden, for: .navigationBar)`).
+/// Guarantees 100% opaque `DSColor.canvas` behind the system status bar, clock, and Dynamic Island across
+/// iOS 17–27 (including iOS 27 Liquid Glass), plus a soft 10pt feather dissolve right below the safe area
+/// so scrolling content never visibly collides with system status indicators in Light or Dark Mode.
+struct DSTopStatusBarShield: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .safeAreaInset(edge: .top, spacing: 0) {
+                VStack(spacing: 0) {
+                    DSColor.canvas
+                        .frame(height: 1)
+                        .background(DSColor.canvas.ignoresSafeArea(edges: .top))
+                    LinearGradient(
+                        colors: [DSColor.canvas, DSColor.canvas.opacity(0)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(height: 10)
+                }
+                .allowsHitTesting(false)
+            }
+    }
+}
+
+extension View {
+    func dsTopStatusBarShield() -> some View {
+        modifier(DSTopStatusBarShield())
+    }
+}
+
+/// Compact independent floating attendance controls (`+ Vào ca` & `■ Ra ca (N)` — Option A).
+/// Removes the oversized enclosing glass capsule so it pairs cleanly above the native floating tab bar
+/// on iOS 26/27 with minimal vertical footprint while preserving comfortable 44pt touch targets,
+/// centered equal-width balance, clear disabled state, and full scroll access to the final row.
 struct DSDockedAttendanceActionBar: View {
     @Environment(\.colorScheme) private var colorScheme
     let bulkCheckOutCount: Int
@@ -1684,11 +1715,11 @@ struct DSDockedAttendanceActionBar: View {
     var body: some View {
         ZStack(alignment: .bottom) {
             LinearGradient(
-                colors: [DSColor.canvas.opacity(0), DSColor.canvas.opacity(0.92), DSColor.canvas],
+                colors: [DSColor.canvas.opacity(0), DSColor.canvas.opacity(0.88), DSColor.canvas],
                 startPoint: .top,
                 endPoint: .bottom
             )
-            .frame(height: 76)
+            .frame(height: 52)
             .allowsHitTesting(false)
 
             HStack(spacing: 10) {
@@ -1698,16 +1729,22 @@ struct DSDockedAttendanceActionBar: View {
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "plus")
-                            .font(.system(size: 14, weight: .bold))
+                            .font(.system(size: 13.5, weight: .bold))
                         Text("Vào ca")
-                            .font(.system(size: 15, weight: .semibold))
+                            .font(.system(size: 14.5, weight: .semibold))
                             .lineLimit(1)
                             .minimumScaleFactor(0.85)
                     }
                     .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity)
-                    .frame(minHeight: 46)
+                    .frame(maxWidth: 148)
+                    .frame(height: 44)
                     .background(DSColor.primary, in: Capsule())
+                    .shadow(
+                        color: DSColor.primary.opacity(colorScheme == .dark ? 0.34 : 0.24),
+                        radius: 10,
+                        x: 0,
+                        y: 3
+                    )
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Vào ca")
@@ -1718,39 +1755,40 @@ struct DSDockedAttendanceActionBar: View {
                     onCheckOut()
                 } label: {
                     HStack(spacing: 6) {
-                        Image(systemName: "stop.circle.fill")
-                            .font(.system(size: 15, weight: .semibold))
+                        Image(systemName: "stop.fill")
+                            .font(.system(size: 10.5, weight: .bold))
                         Text("Ra ca (\(bulkCheckOutCount))")
-                            .font(.system(size: 15, weight: .semibold).monospacedDigit())
+                            .font(.system(size: 14.5, weight: .semibold).monospacedDigit())
                             .lineLimit(1)
                             .minimumScaleFactor(0.85)
                     }
                     .foregroundStyle(bulkCheckOutCount > 0 ? DSColor.destructive : DSColor.inkMuted)
-                    .frame(maxWidth: .infinity)
-                    .frame(minHeight: 46)
+                    .frame(maxWidth: 148)
+                    .frame(height: 44)
                     .background(
-                        bulkCheckOutCount > 0 ? DSColor.destructiveBg : DSColor.surfaceMuted,
-                        in: Capsule()
+                        Capsule().fill(bulkCheckOutCount > 0 ? DSColor.destructiveBg : DSColor.surfaceMuted)
+                    )
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(
+                                bulkCheckOutCount > 0 ? DSColor.destructiveBorder : DSColor.border,
+                                lineWidth: 0.75
+                            )
                     )
                 }
                 .buttonStyle(.plain)
                 .disabled(bulkCheckOutCount == 0)
+                .background(DSColor.surface, in: Capsule())
+                .shadow(
+                    color: Color.black.opacity(colorScheme == .dark ? 0.32 : 0.08),
+                    radius: 10,
+                    x: 0,
+                    y: 3
+                )
                 .accessibilityLabel("Ra ca (\(bulkCheckOutCount) người đang làm)")
             }
-            .padding(7)
-            .background(.ultraThinMaterial, in: Capsule())
-            .overlay(
-                Capsule()
-                    .strokeBorder(DSColor.border, lineWidth: 0.75)
-            )
-            .shadow(
-                color: Color.black.opacity(colorScheme == .dark ? 0.45 : 0.10),
-                radius: 16,
-                x: 0,
-                y: 5
-            )
             .padding(.horizontal, 16)
-            .padding(.bottom, 10)
+            .padding(.bottom, 6)
         }
     }
 }
