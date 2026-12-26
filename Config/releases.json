@@ -289,6 +289,15 @@
       "gitCommit": "e95c65da55334ae8058cd71bf625a9a9333c6b97",
       "ipaSha256": "fb1d5f3a2db01348bf309fa1c79d09d5fdc17e9c8777efa85db941d2154b6e75",
       "notes": "v2.7.3 Build 32: Dedicated Năm sinh / CCCD payment-sheet column across all 4 exporters and authoritative Web grouped partial-success handling"
+    },
+    {
+      "marketingVersion": "2.7.4",
+      "buildNumber": 33,
+      "releaseType": "patch",
+      "date": "2026-12-26",
+      "gitCommit": "70ca01b1d67b60034020f35d018573efcbe6bc62",
+      "ipaSha256": "132598cca45dc19fd3bc3e8b15ac7aa3380e4ecac7af39cc6b3a53e56e65047a",
+      "notes": "Telegram message_id=115, size=2735649B. Gemini-led Architectural Ledger UI/UX overhaul, 35.6x faster local save, 56.6x faster Payroll, exact-minute 22:54 picker fix, Vừa thêm pinning, two 30-min checkout windows & effective-date rounding labels."
     }
   ]
 }
