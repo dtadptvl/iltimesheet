@@ -80,6 +80,7 @@ public final class SyncCoordinator {
     private let onStateChange: @MainActor (SyncLifecycleState) -> Void
     private let makeEngine: @MainActor () throws -> (engine: SelfHostedSyncEngine, deviceId: String)
     private let isEligibleToSync: @MainActor () -> (isOnline: Bool, isPaired: Bool, isAppActive: Bool)
+    private let onBeforePrepare: (@MainActor (Date) -> Void)?
 
     private var isSyncing: Bool = false
     private var followUpRequested: Bool = false
@@ -94,7 +95,8 @@ public final class SyncCoordinator {
         onUnauthorized: @escaping @MainActor (String) -> Void,
         onStateChange: @escaping @MainActor (SyncLifecycleState) -> Void,
         makeEngine: @escaping @MainActor () throws -> (engine: SelfHostedSyncEngine, deviceId: String),
-        isEligibleToSync: @escaping @MainActor () -> (isOnline: Bool, isPaired: Bool, isAppActive: Bool)
+        isEligibleToSync: @escaping @MainActor () -> (isOnline: Bool, isPaired: Bool, isAppActive: Bool),
+        onBeforePrepare: (@MainActor (Date) -> Void)? = nil
     ) {
         self.policy = policy
         self.readSnapshot = readSnapshot
@@ -104,6 +106,7 @@ public final class SyncCoordinator {
         self.onStateChange = onStateChange
         self.makeEngine = makeEngine
         self.isEligibleToSync = isEligibleToSync
+        self.onBeforePrepare = onBeforePrepare
     }
 
     public func cancelAll() {
@@ -205,13 +208,15 @@ public final class SyncCoordinator {
         scheduledTask = nil
     }
 
-    /// Call when app becomes active: immediately resumes any pending valid mutations or pulls server updates.
+    /// Call when app becomes active: safely revalidates any expired future-start-only conflicts,
+    /// then immediately resumes any pending valid mutations or pulls server updates.
     public func handleAppBecameActive() {
         let elig = isEligibleToSync()
         guard elig.isOnline && elig.isPaired else {
             refreshDerivedState()
             return
         }
+        onBeforePrepare?(Date())
         let snap = readSnapshot()
         let syncable = SelfHostedSyncEngine.syncablePendingCount(in: snap)
         if syncable > 0 || snap.conflicts.isEmpty {
@@ -256,6 +261,7 @@ public final class SyncCoordinator {
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
             do {
+                self.onBeforePrepare?(Date())
                 let (engine, deviceId) = try self.makeEngine()
                 let snapshotBefore = self.readSnapshot()
                 let batch = SelfHostedSyncEngine.prepareSyncBatch(from: snapshotBefore, deviceId: deviceId)

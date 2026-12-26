@@ -103,6 +103,12 @@ final class AppStore: ObservableObject {
             isEligibleToSync: { [weak self] in
                 guard let self else { return (false, false, false) }
                 return (self.isOnline, self.auth.isPaired, self.isAppActive)
+            },
+            onBeforePrepare: { [weak self] now in
+                guard let self else { return }
+                if SelfHostedSyncEngine.revalidateExpiredFutureStartConflicts(in: &self.db, now: now) > 0 {
+                    self.persist()
+                }
             }
         )
 
@@ -338,16 +344,16 @@ final class AppStore: ObservableObject {
         }
     }
 
-    /// Returns the configured default Site (or canonical "Trịnh Xá", else first active operational Site),
+    /// Returns the configured default Site (or active legacy default Site, else first active operational Site),
     /// without mutating the database. Never selects an archived or deleted Site as the active operational workspace.
     var resolvedDefaultSiteId: UUID? {
         if let configured = defaultSiteId,
            db.sites.contains(where: { $0.id == configured && !$0.isDeleted && $0.isActive }) {
             return configured
         }
-        let foldedDefault = VietnameseSearch.fold("Trịnh Xá")
-        if let trinhXa = db.sites.first(where: { !$0.isDeleted && $0.isActive && $0.normalizedName == foldedDefault }) {
-            return trinhXa.id
+        if let legacyId = AttendanceService.canonicalLegacyDefaultSiteId(in: db.sites),
+           db.sites.contains(where: { $0.id == legacyId && !$0.isDeleted && $0.isActive }) {
+            return legacyId
         }
         return VietnameseSearch.searchSites(query: "", in: db.sites).first?.id
     }
@@ -399,9 +405,9 @@ final class AppStore: ObservableObject {
            snapshot.sites.contains(where: { $0.id == savedId && !$0.isDeleted && $0.isActive }) {
             return savedId
         }
-        let foldedDefault = VietnameseSearch.fold("Trịnh Xá")
-        if let trinhXa = snapshot.sites.first(where: { !$0.isDeleted && $0.isActive && $0.normalizedName == foldedDefault }) {
-            return trinhXa.id
+        if let legacyId = AttendanceService.canonicalLegacyDefaultSiteId(in: snapshot.sites),
+           snapshot.sites.contains(where: { $0.id == legacyId && !$0.isDeleted && $0.isActive }) {
+            return legacyId
         }
         return VietnameseSearch.searchSites(query: "", in: snapshot.sites).first?.id
     }

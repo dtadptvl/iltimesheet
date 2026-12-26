@@ -54,9 +54,18 @@ export function isEquipmentAvailable(dataset: AppDataset, equipmentId: string): 
   return !activeSessionForEquipment(dataset, equipmentId);
 }
 
+/**
+ * Resolves the canonical legacy Site (originally "Trịnh Xá") using its immutable `isLegacyDefault`
+ * marker so legacy historical sessions (`siteId == null`) remain permanently owned by the original
+ * Site across rename, archive, restore, synchronization, reinstall, and former-name reuse.
+ * Historical identity is strictly separate from operational workspace selection (`findDefaultSiteId`).
+ */
 export function canonicalLegacyDefaultSiteId(dataset: Pick<AppDataset, 'sites'>): string | null {
+  const liveSites = dataset.sites.filter((s) => !s.deletedAt);
+  const anchored = liveSites.find((s) => s.isLegacyDefault === true);
+  if (anchored) return anchored.id;
   const folded = foldVietnamese('Trịnh Xá');
-  const match = dataset.sites.find((s) => !s.deletedAt && foldVietnamese(s.name || s.normalizedName) === folded);
+  const match = liveSites.find((s) => foldVietnamese(s.name || s.normalizedName) === folded);
   return match ? match.id : null;
 }
 
@@ -70,11 +79,21 @@ export function sessionMatchesSite(
   return Boolean(legacyDefaultSiteId) && siteId === legacyDefaultSiteId;
 }
 
-export function findDefaultSiteId(dataset: AppDataset): string | null {
-  const legacy = canonicalLegacyDefaultSiteId(dataset);
-  if (legacy) return legacy;
-  const firstActive = dataset.sites.find((s) => !s.deletedAt && s.isActive);
-  return firstActive ? firstActive.id : null;
+/**
+ * Selects the default OPERATIONAL workspace Site: ALWAYS exists, is active (`isActive === true`),
+ * and is not deleted (`!deletedAt`). Never returns an archived or deleted Site even if it is
+ * the canonical legacy historical Site.
+ */
+export function findDefaultSiteId(dataset: Pick<AppDataset, 'sites'>): string | null {
+  const activeSites = dataset.sites.filter((s) => !s.deletedAt && s.isActive);
+  if (activeSites.length === 0) return null;
+  const legacyId = canonicalLegacyDefaultSiteId(dataset);
+  if (legacyId) {
+    const activeLegacy = activeSites.find((s) => s.id === legacyId);
+    if (activeLegacy) return activeLegacy.id;
+  }
+  const sorted = [...activeSites].sort((a, b) => a.name.localeCompare(b.name, 'vi'));
+  return sorted[0]?.id ?? null;
 }
 
 export function buildCreateWorkerOps(
@@ -458,8 +477,10 @@ export interface SiteUsageStats {
 }
 
 export function assertOperationalSite(dataset: AppDataset, siteId: string | null | undefined): void {
-  if (!siteId || dataset.sites.length === 0) return;
-  const site = dataset.sites.find((s) => s.id === siteId && !s.deletedAt);
+  if (dataset.sites.length === 0) return;
+  const effectiveId = siteId || canonicalLegacyDefaultSiteId(dataset);
+  if (!effectiveId) return;
+  const site = dataset.sites.find((s) => s.id === effectiveId && !s.deletedAt);
   if (!site) {
     throw new DomainValidationError('Site đã chọn không tồn tại hoặc đã bị xóa.');
   }
@@ -579,10 +600,12 @@ export function buildRenameSiteOps(
     return { site, ops: [] };
   }
   const nowIso = new Date().toISOString();
+  const isLegacy = site.isLegacyDefault === true || canonicalLegacyDefaultSiteId(dataset) === site.id;
   const updated: WorkSite = {
     ...site,
     name,
     normalizedName,
+    ...(isLegacy ? { isLegacyDefault: true } : {}),
     updatedAt: nowIso,
     revision: site.revision + 1
   };
@@ -605,9 +628,11 @@ export function buildArchiveSiteOps(dataset: AppDataset, site: WorkSite): SyncPu
     throw new DomainValidationError('Cần giữ ít nhất một Site đang hoạt động. Hãy tạo hoặc khôi phục Site khác trước.');
   }
   const nowIso = new Date().toISOString();
+  const isLegacy = site.isLegacyDefault === true || canonicalLegacyDefaultSiteId(dataset) === site.id;
   const updated: WorkSite = {
     ...site,
     isActive: false,
+    ...(isLegacy ? { isLegacyDefault: true } : {}),
     updatedAt: nowIso,
     revision: site.revision + 1
   };
@@ -620,9 +645,12 @@ export function buildRestoreSiteOps(dataset: AppDataset, site: WorkSite): SyncPu
   const dup = dataset.sites.find((s) => !s.deletedAt && s.id !== site.id && s.normalizedName === site.normalizedName);
   if (dup) throw new DomainValidationError(`Đã có Site khác trùng tên "${site.name}".`);
   const nowIso = new Date().toISOString();
+  const isLegacy = site.isLegacyDefault === true || canonicalLegacyDefaultSiteId(dataset) === site.id;
   const updated: WorkSite = {
     ...site,
     isActive: true,
+    ...(isLegacy ? { isLegacyDefault: true } : {}),
+    explicitRestore: true,
     updatedAt: nowIso,
     revision: site.revision + 1
   };
@@ -846,7 +874,7 @@ export function buildRecordSessionOps(
     siteId: input.siteId,
     notes: (input.notes || '').trim(),
     source: 'server',
-    ...(isSameDayFutureStart && isActive && input.allowFutureStartToday ? { allowFutureStartToday: true } : {}),
+    ...(input.workDate === today && isActive && input.allowFutureStartToday ? { allowFutureStartToday: true } : {}),
     createdAt: nowIso,
     updatedAt: nowIso,
     deletedAt: null,
@@ -1021,7 +1049,7 @@ export function buildUpdateSessionOps(
     equipmentId: input.equipmentId,
     siteId: input.siteId,
     notes: input.notes.trim(),
-    ...(isSameDayFutureStart && isActive && (input.allowFutureStartToday || startUnchanged)
+    ...(session.workDate === today && isActive && (input.allowFutureStartToday || (isSameDayFutureStart && startUnchanged))
       ? { allowFutureStartToday: true }
       : {}),
     updatedAt: nowIso,

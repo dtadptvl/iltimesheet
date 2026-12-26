@@ -35,6 +35,8 @@ export interface WorkSite {
   name: string;
   normalizedName: string;
   isActive: boolean;
+  isLegacyDefault?: boolean;
+  explicitRestore?: boolean; // Transient operator restore authorization validated & stripped by server
   lastUsedAt?: string | null;
   createdAt: string;
   updatedAt: string;

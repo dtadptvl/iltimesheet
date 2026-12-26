@@ -43,6 +43,8 @@ import {
   buildCheckoutSessionOps,
   buildCreateSiteOps,
   buildCreateWorkerOps,
+  canonicalLegacyDefaultSiteId,
+  findDefaultSiteId,
   buildDeleteEmptySiteOps,
   buildFindOrCreateEquipmentOps,
   buildQuickTextSaveOps,
@@ -587,7 +589,68 @@ test('v2.7.0 Build 29: Web Site management lifecycle (create, rename preserving 
   const archivedPayroll = weeklyPayrollForWorker(dsArchived.workers[0], '2026-12-20', dsArchived.sessions, dsArchived.payments, dsArchived.payrollRules, 'SITE-H', 'SITE-A');
   assert.equal(archivedPayroll.scopedWageVND, 100_000);
 
-  // Restore archived Site succeeds
+  // Restore archived Site succeeds & carries explicitRestore: true
   const restoreOps = buildRestoreSiteOps(dsArchived, archivedSite);
-  assert.equal((restoreOps[0].payload as { workSite: { isActive: boolean } }).workSite.isActive, true);
+  assert.equal((restoreOps[0].payload as { workSite: { isActive: boolean; explicitRestore?: boolean } }).workSite.isActive, true);
+  assert.equal((restoreOps[0].payload as { workSite: { explicitRestore?: boolean } }).workSite.explicitRestore, true);
+});
+
+test('v2.7.1 Build 30: Immutable historical Site identity across rename/former-name reuse & operational fallback when Trịnh Xá is archived', () => {
+  const siteA = { id: 'SITE-A', name: 'Trịnh Xá', normalizedName: 'trinh xa', isActive: true, createdAt: '2026-12-20T00:00:00Z', updatedAt: '2026-12-20T00:00:00Z', revision: 1 };
+  const siteB = { id: 'SITE-B', name: 'Khu B', normalizedName: 'khu b', isActive: true, createdAt: '2026-12-21T00:00:00Z', updatedAt: '2026-12-21T00:00:00Z', revision: 1 };
+
+  const baseDs: AppDataset = {
+    sites: [siteA, siteB],
+    workers: [
+      { id: 'W-A', fullName: 'Nguyễn Văn An', birthYear: 1990, cccd: null, siteId: 'SITE-A', notes: '', isActive: true, createdAt: '2026-12-20T00:00:00Z', updatedAt: '2026-12-20T00:00:00Z', revision: 1 }
+    ],
+    equipment: [
+      { id: 'E-A', code: 'IL04', normalizedCode: 'IL04', siteId: 'SITE-A', notes: '', isActive: true, createdAt: '2026-12-20T00:00:00Z', updatedAt: '2026-12-20T00:00:00Z', revision: 1 }
+    ],
+    equipmentAssignments: [],
+    sessions: [
+      // Legacy session with siteId: null
+      { id: 'S-LEG', workerId: 'W-A', workDate: '2026-12-23', startMinute: 480, endMinute: 780, state: 'completed', equipmentId: 'E-A', siteId: null, notes: '', source: 'xlsx_import', createdAt: '2026-12-23T00:00:00Z', updatedAt: '2026-12-23T00:00:00Z', revision: 1 },
+      // Scoped session with explicit siteId: SITE-A
+      { id: 'S-EXP', workerId: 'W-A', workDate: '2026-12-24', startMinute: 450, endMinute: 690, state: 'completed', equipmentId: 'E-A', siteId: 'SITE-A', notes: '', source: 'ios_app', createdAt: '2026-12-24T00:00:00Z', updatedAt: '2026-12-24T00:00:00Z', revision: 1 }
+    ],
+    payments: [],
+    payrollRules: [V1_PAYROLL_RULE, V2_PAYROLL_RULE],
+    latestSeq: 1
+  };
+
+  // 1. Rename Trịnh Xá -> Trịnh Xá 1 stamps isLegacyDefault: true
+  const renamed = buildRenameSiteOps(baseDs, siteA, 'Trịnh Xá 1');
+  assert.equal(renamed.site.isLegacyDefault, true);
+  const dsAfterRename: AppDataset = { ...baseDs, sites: [renamed.site, siteB] };
+
+  // 2. Create brand-new Site using former name "Trịnh Xá" -> MUST NOT inherit legacy sessions!
+  const createdFormerName = buildCreateSiteOps(dsAfterRename, 'Trịnh Xá');
+  assert.notEqual(createdFormerName.site.isLegacyDefault, true);
+  const dsWithReuse: AppDataset = { ...dsAfterRename, sites: [renamed.site, siteB, createdFormerName.site] };
+
+  const legacyId = canonicalLegacyDefaultSiteId(dsWithReuse);
+  assert.equal(legacyId, 'SITE-A', 'Immutable historical identity must stay on renamed SITE-A');
+
+  const payrollA = weeklyPayrollForWorker(dsWithReuse.workers[0], '2026-12-20', dsWithReuse.sessions, [], dsWithReuse.payrollRules, 'SITE-A', legacyId);
+  assert.equal(payrollA.scopedWageVND, 225_000);
+  const payrollNewTrinhXa = weeklyPayrollForWorker(dsWithReuse.workers[0], '2026-12-20', dsWithReuse.sessions, [], dsWithReuse.payrollRules, createdFormerName.site.id, legacyId);
+  assert.equal(payrollNewTrinhXa.scopedWageVND, 0);
+
+  // Deletion safeguard recognizes legacy refs on renamed SITE-A while new "Trịnh Xá" is genuinely empty
+  assert.equal(getSiteUsageStats(dsWithReuse, 'SITE-A').canDeleteEmpty, false);
+  assert.equal(getSiteUsageStats(dsWithReuse, createdFormerName.site.id).canDeleteEmpty, true);
+
+  // 3. Archive legacy SITE-A -> findDefaultSiteId MUST NOT return archived SITE-A (operational fallback to active Site),
+  //    while canonicalLegacyDefaultSiteId STILL returns SITE-A for read-only historical inspection!
+  const archOps = buildArchiveSiteOps(dsAfterRename, renamed.site);
+  const archivedSiteA = (archOps[0].payload as { workSite: typeof siteA }).workSite;
+  const dsArchivedLegacy: AppDataset = { ...dsAfterRename, sites: [archivedSiteA, siteB] };
+
+  assert.equal(canonicalLegacyDefaultSiteId(dsArchivedLegacy), 'SITE-A');
+  assert.equal(findDefaultSiteId(dsArchivedLegacy), 'SITE-B', 'Operational workspace fallback MUST pick active SITE-B, never archived SITE-A');
+  assert.throws(
+    () => buildRecordSessionOps(dsArchivedLegacy, { workerId: 'W-A', workDate: '2026-12-25', startMinute: 450, endMinute: 690, equipmentId: 'E-A', siteId: null }),
+    /đã được lưu trữ/
+  );
 });

@@ -146,9 +146,19 @@ function foldVietnamese(input) {
 }
 
 function canonicalLegacyDefaultSiteId(sites) {
+  const live = sites.filter((s) => !s.deletedAt);
+  const flagged = live.find((s) => s.isLegacyDefault === true);
+  if (flagged) return flagged.id;
   const target = foldVietnamese('Trịnh Xá');
-  const match = sites.find((s) => !s.deletedAt && foldVietnamese(s.name || s.normalizedName) === target);
+  const match = live.find((s) => foldVietnamese(s.name || s.normalizedName) === target);
   return match ? match.id : null;
+}
+
+function workerMatchesSite(worker, siteId, legacyDefaultSiteId) {
+  if (!siteId) return true;
+  if (!worker) return false;
+  if (worker.siteId) return worker.siteId === siteId;
+  return Boolean(legacyDefaultSiteId) && siteId === legacyDefaultSiteId;
 }
 
 function sessionMatchesSite(session, siteId, legacyDefaultSiteId) {
@@ -190,7 +200,7 @@ export function buildPeriodReportData(db, { startDate, endDate, siteId = null, w
   const matchingPayments = data.payments.filter((p) => {
     if (p.isVoided) return false;
     if (workerId && p.workerId !== workerId) return false;
-    if (siteId && workerById.get(p.workerId)?.siteId !== siteId) return false;
+    if (siteId && !workerMatchesSite(workerById.get(p.workerId), siteId, legacyDefaultSiteId)) return false;
     if (Array.isArray(p.allocations) && p.allocations.length > 0) {
       return p.allocations.some((a) => a.workDate >= startDate && a.workDate <= endDate);
     }
@@ -225,7 +235,10 @@ export function buildPeriodReportData(db, { startDate, endDate, siteId = null, w
         if (s.state === 'completed') dayMin += sessionDurationMinutes(s);
         if (s.state === 'incomplete' || s.state === 'active') hasIncomplete = true;
         if (s.equipmentId && eqById.has(s.equipmentId)) eqSet.add(eqById.get(s.equipmentId).code);
-        if (s.siteId && siteById.has(s.siteId)) siteSet.add(siteById.get(s.siteId).name);
+        const resolvedSessionSiteId = s.siteId || legacyDefaultSiteId;
+        if (resolvedSessionSiteId && siteById.has(resolvedSessionSiteId)) {
+          siteSet.add(siteById.get(resolvedSessionSiteId).name);
+        }
       }
 
       const dayWage = computeIndependentDayWage(dayList, date, data.payrollRules, legacyDefaultSiteId);

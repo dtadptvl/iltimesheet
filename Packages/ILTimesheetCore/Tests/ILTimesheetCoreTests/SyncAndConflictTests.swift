@@ -1861,6 +1861,423 @@ struct SyncAndConflictTests {
         #expect(authFail.failureKind == .authenticationInvalid)
     }
 
+    @Test("v2.7.1 Build 30: Immutable legacy Site identity across rename/former-name reuse, archive/restore, operational fallback & explicitRestore wire guard")
+    func build30ImmutableHistoricalSiteAndArchivedEnforcement() throws {
+        var db = DatabaseSnapshot()
+        let t0 = makeVNDate(2026, 12, 26, 10, 0)
+        let siteA = AttendanceService.ensureDefaultSite(in: &db, preferredName: "Trịnh Xá", now: t0)
+        #expect(siteA.isLegacyDefault == true)
+        let siteB = try AttendanceService.findOrCreateSite(in: &db, name: "Khu B", now: t0)
+
+        let workerA = try AttendanceService.createWorker(in: &db, fullName: "Nguyễn Văn An", birthYear: 1990, siteId: siteA.id, now: t0).worker
+        let eqA = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL04", siteId: siteA.id, now: t0)
+
+        // Add one explicitly scoped session (Dec 24: 4h = 100k) and one legacy nil-site session (Dec 23: 5h = 125k)
+        _ = try AttendanceService.upsertStructuredSession(
+            in: &db, sessionId: nil, workerId: workerA.id, workDate: WorkDate(year: 2026, month: 12, day: 24),
+            startMinute: 450, endMinute: 690, equipmentId: eqA.id, siteId: siteA.id, now: t0
+        )
+        let legacySession = AttendanceSession(
+            workerId: workerA.id,
+            workDate: WorkDate(year: 2026, month: 12, day: 23),
+            startMinute: 480,
+            endMinute: 780,
+            state: .completed,
+            equipmentId: eqA.id,
+            siteId: nil,
+            source: .xlsxImport,
+            createdAt: t0,
+            updatedAt: t0,
+            revision: 1
+        )
+        db.sessions.append(legacySession)
+
+        let cycleStart = WorkDate(year: 2026, month: 12, day: 20)
+        let baseline = PayrollEngine.weeklyPayroll(
+            worker: workerA, weekStart: cycleStart, sessions: db.sessions, payments: db.payments,
+            rules: db.payrollRules, siteId: siteA.id, legacyDefaultSiteId: AttendanceService.canonicalLegacyDefaultSiteId(in: db.sites)
+        )
+        #expect(baseline.scopedWageVND == 225_000)
+
+        // Rename Trịnh Xá -> Trịnh Xá 1 and create brand-new Site named Trịnh Xá
+        let renamedA = try AttendanceService.renameSite(in: &db, siteId: siteA.id, newName: "Trịnh Xá 1", now: t0)
+        #expect(renamedA.isLegacyDefault == true)
+        let newTrinhXa = try AttendanceService.findOrCreateSite(in: &db, name: "Trịnh Xá", now: t0)
+        #expect(newTrinhXa.id != siteA.id)
+        #expect(newTrinhXa.isLegacyDefault != true)
+
+        let legacyId = AttendanceService.canonicalLegacyDefaultSiteId(in: db.sites)
+        #expect(legacyId == siteA.id)
+
+        let afterRenameA = PayrollEngine.weeklyPayroll(
+            worker: workerA, weekStart: cycleStart, sessions: db.sessions, payments: db.payments,
+            rules: db.payrollRules, siteId: siteA.id, legacyDefaultSiteId: legacyId
+        )
+        #expect(afterRenameA.scopedWageVND == 225_000)
+
+        let newSitePayroll = PayrollEngine.weeklyPayroll(
+            worker: workerA, weekStart: cycleStart, sessions: db.sessions, payments: db.payments,
+            rules: db.payrollRules, siteId: newTrinhXa.id, legacyDefaultSiteId: legacyId
+        )
+        #expect(newSitePayroll.scopedWageVND == 0)
+
+        // Deletion safeguard detects legacy refs on renamed Site A while allowing empty new Trịnh Xá delete
+        #expect(AttendanceService.siteUsageStats(for: siteA.id, in: db).canDeleteEmpty == false)
+        #expect(AttendanceService.siteUsageStats(for: newTrinhXa.id, in: db).canDeleteEmpty == true)
+
+        // Archive legacy Site A -> ensureOperationalSite rejects nil siteId too, and restoreSite emits explicitSiteRestore
+        _ = try AttendanceService.archiveSite(in: &db, siteId: siteA.id, now: t0)
+        #expect(throws: Error.self) {
+            try AttendanceService.ensureOperationalSite(nil, in: db)
+        }
+        #expect(AttendanceService.canonicalLegacyDefaultSiteId(in: db.sites) == siteA.id)
+
+        _ = try AttendanceService.restoreSite(in: &db, siteId: siteA.id, now: t0)
+        let batch = SelfHostedSyncEngine.prepareSyncBatch(from: db, deviceId: "dev-b30")
+        let siteOp = batch.operations.first(where: { $0.entity == .workSite && $0.entityId == siteA.id })
+        #expect(siteOp?.payload.workSiteExplicitRestore == true)
+        _ = siteB
+    }
+
+    @Test("v2.7.1 Build 30: Future-start approval persistence across coalescing, restart, equipment remap, conflict recovery, bulk overrides & Build 28 premature checkout")
+    func build30FutureStartApprovalLifecycleUnit() throws {
+        let t1555 = makeVNDate(2026, 12, 26, 15, 55)
+        let t1556 = makeVNDate(2026, 12, 26, 15, 56)
+        let t1600 = makeVNDate(2026, 12, 26, 16, 0)
+        let t1605 = makeVNDate(2026, 12, 26, 16, 5)
+        let day = WorkDate(year: 2026, month: 12, day: 26)
+
+        var db = DatabaseSnapshot()
+        let site = AttendanceService.ensureDefaultSite(in: &db, preferredName: "Trịnh Xá", now: t1555)
+        let w1 = try AttendanceService.createWorker(in: &db, fullName: "Nguyễn Văn A", birthYear: 1990, siteId: site.id, now: t1555).worker
+        let w2 = try AttendanceService.createWorker(in: &db, fullName: "Trần Thị B", birthYear: 1992, siteId: site.id, now: t1555).worker
+        let w3 = try AttendanceService.createWorker(in: &db, fullName: "Lê Văn C", birthYear: 1988, siteId: site.id, now: t1555).worker
+        let eq1 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL01", siteId: site.id, now: t1555)
+        let eq2 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL02", siteId: site.id, now: t1555)
+        let eq3 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL03", siteId: site.id, now: t1555)
+
+        // 1. Unapproved 16:00 start at 15:55 is rejected
+        #expect(throws: Error.self) {
+            _ = try AttendanceService.startRealTimeSession(
+                in: &db, workerId: w1.id, equipmentId: eq1.id, siteId: site.id,
+                startTime: t1600, allowFutureStartToday: false, now: t1555
+            )
+        }
+
+        // 2. Approved 16:00 start at 15:55 binds approval to (2026-12-26, 960)
+        let s1 = try AttendanceService.startRealTimeSession(
+            in: &db, workerId: w1.id, equipmentId: eq1.id, siteId: site.id,
+            startTime: t1600, allowFutureStartToday: true, now: t1555
+        )
+        let m1 = try #require(db.pendingMutations.first(where: { $0.entity == .session && $0.entityId == s1.id }))
+        #expect(m1.allowFutureStartToday == true)
+        #expect(m1.approvedFutureStartWorkDate == day)
+        #expect(m1.approvedFutureStartMinute == 960)
+
+        // 3. Non-material edit coalescing (notes update without re-passing allowFutureStartToday) RETAINS bound approval!
+        _ = try AttendanceService.upsertStructuredSession(
+            in: &db, sessionId: s1.id, workerId: w1.id, workDate: day,
+            startMinute: 960, endMinute: nil, equipmentId: eq1.id, siteId: site.id,
+            notes: "Ghi chú thêm", allowFutureStartToday: false, now: t1556
+        )
+        let m1AfterEdit = try #require(db.pendingMutations.first(where: { $0.entity == .session && $0.entityId == s1.id }))
+        #expect(m1AfterEdit.isFutureStartApproved(for: db.sessions.first(where: { $0.id == s1.id })!) == true)
+
+        // 4. Changing start time to ANOTHER future time (16:15 = 975) WITHOUT fresh approval is REJECTED and does NOT reuse 16:00 approval!
+        #expect(throws: Error.self) {
+            _ = try AttendanceService.upsertStructuredSession(
+                in: &db, sessionId: s1.id, workerId: w1.id, workDate: day,
+                startMinute: 975, endMinute: nil, equipmentId: eq1.id, siteId: site.id,
+                notes: "Đổi giờ chưa duyệt", allowFutureStartToday: false, now: t1556
+            )
+        }
+
+        // 5. Durable disk persistence & restart retains bound approval verbatim
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("il-b30-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let store = LocalDatabaseStore(directoryURL: tmpDir)
+        try store.save(db)
+        var reloaded = try store.load()
+        let batchAfterRestart = SelfHostedSyncEngine.prepareSyncBatch(from: reloaded, deviceId: "dev-b30")
+        let s1Op = try #require(batchAfterRestart.operations.first(where: { $0.entity == .session && $0.entityId == s1.id }))
+        #expect(s1Op.payload.sessionAllowFutureStartToday == true)
+
+        // 6. Equipment canonical reconciliation / remapping preserves bound approval!
+        let serverEq1 = Equipment(id: UUID(), code: "IL01", siteId: site.id, createdAt: t1555, updatedAt: t1555, revision: 1)
+        reloaded.equipment.append(serverEq1)
+        _ = SelfHostedSyncEngine.reconcileCanonicalEquipment(in: &reloaded, now: t1556)
+        let batchAfterRemap = SelfHostedSyncEngine.prepareSyncBatch(from: reloaded, deviceId: "dev-b30")
+        let s1OpRemapped = try #require(batchAfterRemap.operations.first(where: { $0.entity == .session && $0.entityId == s1.id }))
+        #expect(s1OpRemapped.payload.session?.equipmentId == serverEq1.id)
+        #expect(s1OpRemapped.payload.sessionAllowFutureStartToday == true)
+
+        // 7. Minute-boundary clock-skew guard: explicit allowFutureStartToday: true at 16:00:11 (iPhone) STILL persists approval!
+        let t160011 = makeVNDate(2026, 12, 26, 16, 0, 11)
+        let sBoundary = try AttendanceService.startRealTimeSession(
+            in: &db, workerId: w2.id, equipmentId: eq2.id, siteId: site.id,
+            startTime: t1600, allowFutureStartToday: true, now: t160011
+        )
+        let mBoundary = try #require(db.pendingMutations.first(where: { $0.entity == .session && $0.entityId == sBoundary.id }))
+        #expect(mBoundary.isFutureStartApproved(for: sBoundary) == true)
+
+        // 8. Bulk check-in with individual start-time override preserves bound approval for overridden worker!
+        let bulkRes = AttendanceService.bulkRecordAttendance(
+            in: &db,
+            workerIds: [w3.id],
+            workDate: day,
+            equipmentByWorker: [w3.id: eq3.id],
+            siteId: site.id,
+            startMinute: 900,
+            useCurrentTimeForStart: false,
+            endMinute: nil,
+            startMinuteByWorker: [w3.id: 960],
+            allowFutureStartToday: true,
+            now: t1555
+        )
+        #expect(bulkRes.succeededWorkerIds == [w3.id])
+        let s3 = try #require(db.sessions.first(where: { $0.workerId == w3.id && !$0.isDeleted }))
+        let m3 = try #require(db.pendingMutations.first(where: { $0.entity == .session && $0.entityId == s3.id }))
+        #expect(m3.isFutureStartApproved(for: s3) == true)
+
+        // 9. Premature checkout before 16:00 (Build 28) remains unconditionally blocked
+        #expect(throws: Error.self) {
+            _ = try AttendanceService.endRealTimeSession(in: &db, sessionId: s1.id, endTime: makeVNDate(2026, 12, 26, 16, 0), now: t1556)
+        }
+
+        // 10. Safe auto-revalidation unlocks an exclusively-expired future-start conflict after 16:00,
+        //     while NEVER touching unrelated revision, custody, Site, or payment conflicts!
+        var conflictDB = db
+        let expiredConflict = SyncConflict(
+            entity: .session,
+            entityId: s1.id,
+            workerId: w1.id,
+            workDate: day,
+            conflictKind: .rejectedLocalCreation,
+            serverRevision: 0,
+            title: "Bản ghi bị từ chối (Phiên chấm công): Giờ vào không được lớn hơn giờ hiện tại (15:58)",
+            localDescription: "26/12: 16h – Đang làm",
+            remoteDescription: "(Không có bản ghi tương ứng trên máy chủ)",
+            localPayloadJSON: "{}",
+            remotePayloadJSON: "",
+            detectedAt: t1555
+        )
+        let unrelatedPaymentConflict = SyncConflict(
+            entity: .payment,
+            entityId: UUID(),
+            workerId: w1.id,
+            workDate: day,
+            conflictKind: .businessRuleCrossRecord,
+            serverRevision: 0,
+            title: "Xung đột quy tắc (Thanh toán lương): Số tiền còn phải trả trên máy chủ đã thay đổi",
+            localDescription: "100.000đ",
+            remoteDescription: "50.000đ",
+            localPayloadJSON: "{}",
+            remotePayloadJSON: "{\"payment\":{}}",
+            detectedAt: t1555
+        )
+        conflictDB.conflicts = [expiredConflict, unrelatedPaymentConflict]
+        let recoveredCount = SelfHostedSyncEngine.revalidateExpiredFutureStartConflicts(in: &conflictDB, now: t1605)
+        #expect(recoveredCount == 1)
+        #expect(conflictDB.conflicts.count == 1)
+        #expect(conflictDB.conflicts[0].id == unrelatedPaymentConflict.id)
+    }
+
+    @Test("v2.7.1 Build 30 Live HTTP E2E (when IL_LIVE_BUILD30_SERVER_URL is set): All 10 future-start regression cases with actual Swift payloads against real Fastify+SQLite")
+    func build30LiveHTTPAll10FutureStartCases() async throws {
+        guard let urlStr = ProcessInfo.processInfo.environment["IL_LIVE_BUILD30_SERVER_URL"],
+              let token = ProcessInfo.processInfo.environment["IL_LIVE_BUILD30_TOKEN"],
+              let controlURLStr = ProcessInfo.processInfo.environment["IL_LIVE_BUILD30_CONTROL_URL"],
+              let baseURL = URL(string: urlStr),
+              let controlURL = URL(string: controlURLStr) else {
+            return
+        }
+
+        struct EnvTokenProvider: BearerTokenProvider {
+            let token: String
+            func currentBearerToken() async throws -> String { token }
+        }
+
+        func setServerClock(_ iso: String) async throws {
+            var req = URLRequest(url: controlURL)
+            req.httpMethod = "POST"
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = Data(#"{"now":"\#(iso)"}"#.utf8)
+            let (_, resp) = try await URLSession.shared.data(for: req)
+            #expect((resp as? HTTPURLResponse)?.statusCode == 200)
+        }
+
+        let api = SelfHostedAPIClient(baseURL: baseURL, tokenProvider: EnvTokenProvider(token: token))
+        let engine = SelfHostedSyncEngine(api: api)
+
+        let day = WorkDate(year: 2026, month: 12, day: 26)
+        let t1555 = makeVNDate(2026, 12, 26, 15, 55)
+        let t1556 = makeVNDate(2026, 12, 26, 15, 56)
+        let t1600 = makeVNDate(2026, 12, 26, 16, 0)
+        let t1605 = makeVNDate(2026, 12, 26, 16, 5)
+        try await setServerClock("2026-12-26T15:55:00+07:00")
+
+        var db = DatabaseSnapshot()
+        let site = AttendanceService.ensureDefaultSite(in: &db, preferredName: "Trịnh Xá", now: t1555)
+        let w1 = try AttendanceService.createWorker(in: &db, fullName: "Nguyễn Văn Một", birthYear: 1990, siteId: site.id, now: t1555).worker
+        let w2 = try AttendanceService.createWorker(in: &db, fullName: "Trần Thị Hai", birthYear: 1991, siteId: site.id, now: t1555).worker
+        let w3 = try AttendanceService.createWorker(in: &db, fullName: "Lê Văn Ba", birthYear: 1992, siteId: site.id, now: t1555).worker
+        let w4 = try AttendanceService.createWorker(in: &db, fullName: "Phạm Thị Bốn", birthYear: 1993, siteId: site.id, now: t1555).worker
+        let w5 = try AttendanceService.createWorker(in: &db, fullName: "Hoàng Văn Năm", birthYear: 1994, siteId: site.id, now: t1555).worker
+        let w6 = try AttendanceService.createWorker(in: &db, fullName: "Vũ Thị Sáu", birthYear: 1995, siteId: site.id, now: t1555).worker
+        let eq1 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL01", siteId: site.id, now: t1555)
+        let eq2 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL02", siteId: site.id, now: t1555)
+        let eq3 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL03", siteId: site.id, now: t1555)
+        let eq4 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL04", siteId: site.id, now: t1555)
+        let eq5 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL05", siteId: site.id, now: t1555)
+        let eq6 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL06", siteId: site.id, now: t1555)
+
+        // Seed base entities first
+        let seedOut = try await engine.synchronize(db: &db, deviceId: "ios-b30", now: t1555)
+        #expect(seedOut.conflictsDetected == 0)
+
+        // CASE 1: At 15:55, approve 16:00 start (single check-in) and immediately synchronize -> SUCCEEDS with 0 conflicts!
+        let s1 = try AttendanceService.startRealTimeSession(
+            in: &db, workerId: w1.id, equipmentId: eq1.id, siteId: site.id,
+            startTime: t1600, allowFutureStartToday: true, now: t1555
+        )
+        let out1 = try await engine.synchronize(db: &db, deviceId: "ios-b30", now: t1555)
+        #expect(out1.conflictsDetected == 0)
+        #expect(out1.pushedApplied >= 2)
+        #expect(db.conflicts.isEmpty)
+
+        // CASE 2: At 15:55, submit same future start WITHOUT approval directly via Swift wire payload -> REJECTED by server!
+        let unapprovedSess = AttendanceSession(
+            workerId: w2.id, workDate: day, startMinute: 960, endMinute: nil,
+            state: .active, equipmentId: eq2.id, siteId: site.id, source: .iosApp,
+            createdAt: t1555, updatedAt: t1555, revision: 1
+        )
+        let unapprovedResp = try await api.push(SyncPushRequest(deviceId: "ios-b30", operations: [
+            SyncPushOperation(operationId: UUID(), entity: .session, entityId: unapprovedSess.id, baseRevision: 0, payload: WireEntityPayload(session: unapprovedSess))
+        ]))
+        #expect(unapprovedResp.results[0].status == .conflict)
+        #expect(unapprovedResp.results[0].reason?.contains("Giờ vào không được lớn hơn giờ hiện tại") == true)
+
+        // CASE 3: Approve while offline (Thêm phiên mới via upsertStructuredSession), persist to disk, restart, sync BEFORE 16:00 -> SUCCEEDS!
+        let s3Arr = try AttendanceService.upsertStructuredSession(
+            in: &db, sessionId: nil, workerId: w2.id, workDate: day,
+            startMinute: 960, endMinute: nil, equipmentId: eq2.id, siteId: site.id,
+            allowFutureStartToday: true, now: t1555
+        )
+        let s3 = s3Arr[0]
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("il-live-b30-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let store = LocalDatabaseStore(directoryURL: tmpDir)
+        try store.save(db)
+        var restartedDB = try store.load()
+
+        // CASE 4: Perform legitimate non-material update (notes) on s3 before initial sync -> approval RETAINED & syncs cleanly before 16:00!
+        _ = try AttendanceService.upsertStructuredSession(
+            in: &restartedDB, sessionId: s3.id, workerId: w2.id, workDate: day,
+            startMinute: 960, endMinute: nil, equipmentId: eq2.id, siteId: site.id,
+            notes: "Ghi chú sau khi tạo", allowFutureStartToday: false, now: t1556
+        )
+        let out34 = try await engine.synchronize(db: &restartedDB, deviceId: "ios-b30", now: t1556)
+        #expect(out34.conflictsDetected == 0)
+        #expect(restartedDB.conflicts.isEmpty)
+        db = restartedDB
+
+        // CASE 5: Bulk check-in with individual start-time override + offline duplicate equipment reconciliation before 16:00 -> SUCCEEDS!
+        // Create a local duplicate UUID for IL03 (already exists on server as eq3) and check in w3 at 16:00 via bulk override
+        let dupEq3 = Equipment(id: UUID(), code: "il03", siteId: site.id, createdAt: t1556, updatedAt: t1556, revision: 1)
+        db.equipment.append(dupEq3)
+        db.pendingMutations.append(PendingMutation(entity: .equipment, entityId: dupEq3.id, baseRevision: 0, localUpdatedAt: t1556))
+        let bulkOut = AttendanceService.bulkRecordAttendance(
+            in: &db, workerIds: [w3.id], workDate: day, equipmentByWorker: [w3.id: dupEq3.id],
+            siteId: site.id, startMinute: 900, useCurrentTimeForStart: false, endMinute: nil,
+            startMinuteByWorker: [w3.id: 960], allowFutureStartToday: true, now: t1556
+        )
+        #expect(bulkOut.succeededWorkerIds == [w3.id])
+        // Pass 1 remaps dupEq3 -> eq3; Pass 2 pushes remapped session WITH retained approval!
+        _ = try await engine.synchronize(db: &db, deviceId: "ios-b30", now: t1556)
+        let out5Pass2 = try await engine.synchronize(db: &db, deviceId: "ios-b30", now: t1556)
+        #expect(out5Pass2.conflictsDetected == 0)
+        #expect(db.conflicts.isEmpty)
+        let syncedS3 = try #require(db.sessions.first(where: { $0.workerId == w3.id && !$0.isDeleted }))
+        #expect(syncedS3.equipmentId == eq3.id)
+
+        // CASE 6: Interrupt sync (push succeeds on server, client retries same batch) before 16:00 -> idempotent, zero duplicates, zero approval loss!
+        let s4 = try AttendanceService.startRealTimeSession(
+            in: &db, workerId: w4.id, equipmentId: eq4.id, siteId: site.id,
+            startTime: t1600, allowFutureStartToday: true, now: t1556
+        )
+        let batchBeforeInterrupt = SelfHostedSyncEngine.prepareSyncBatch(from: db, deviceId: "ios-b30")
+        let firstPush = try await api.push(SyncPushRequest(deviceId: "ios-b30", operations: batchBeforeInterrupt.operations))
+        #expect(firstPush.results.allSatisfy { $0.status == .applied })
+        // Simulate lost HTTP response: client still has pendingMutations untouched and syncs again!
+        let retryOut = try await engine.synchronize(db: &db, deviceId: "ios-b30", now: t1556)
+        #expect(retryOut.conflictsDetected == 0)
+        #expect(retryOut.pushedDuplicates >= 2)
+        #expect(db.sessions.filter { $0.workerId == w4.id && !$0.isDeleted }.count == 1)
+        #expect(db.equipmentAssignments.filter { $0.sessionId == s4.id && $0.deletedAt == nil }.count == 1)
+
+        // CASE 9: Change approved start time (16:00) to another future time (16:15 = 975) WITHOUT fresh approval -> REJECTED both locally and on server!
+        #expect(throws: Error.self) {
+            _ = try AttendanceService.upsertStructuredSession(
+                in: &db, sessionId: s4.id, workerId: w4.id, workDate: day,
+                startMinute: 975, endMinute: nil, equipmentId: eq4.id, siteId: site.id,
+                allowFutureStartToday: false, now: t1556
+            )
+        }
+        var tamperedS4 = try #require(db.sessions.first(where: { $0.id == s4.id }))
+        tamperedS4.startMinute = 975
+        tamperedS4.revision += 1
+        let tamperedResp = try await api.push(SyncPushRequest(deviceId: "ios-b30", operations: [
+            SyncPushOperation(operationId: UUID(), entity: .session, entityId: tamperedS4.id, baseRevision: s4.revision, payload: WireEntityPayload(session: tamperedS4))
+        ]))
+        #expect(tamperedResp.results[0].status == .conflict)
+
+        // CASE 10: Attempt premature checkout before 16:00 -> Build 28 safeguards reject both locally and on server!
+        #expect(throws: Error.self) {
+            _ = try AttendanceService.endRealTimeSession(in: &db, sessionId: s1.id, endTime: t1600, now: t1556)
+        }
+        var prematureS1 = try #require(db.sessions.first(where: { $0.id == s1.id }))
+        prematureS1.state = .completed
+        prematureS1.endMinute = 975
+        prematureS1.revision += 1
+        let prematureResp = try await api.push(SyncPushRequest(deviceId: "ios-b30", operations: [
+            SyncPushOperation(operationId: UUID(), entity: .session, entityId: prematureS1.id, baseRevision: s1.revision, payload: WireEntityPayload(session: prematureS1, sessionAllowFutureStartToday: true))
+        ]))
+        #expect(prematureResp.results[0].status == .conflict)
+        #expect(prematureResp.results[0].reason?.contains("Không thể ra ca trước giờ vào") == true)
+
+        // CASE 8: Reproduce owner's exact incident (unapproved/clock-skewed 16:00 rejected at 15:58 -> auto-recovers after 16:00 WITHOUT manual Thử đồng bộ lại!)
+        let sIncident = try AttendanceService.startRealTimeSession(
+            in: &db, workerId: w5.id, equipmentId: eq5.id, siteId: site.id,
+            startTime: t1600, allowFutureStartToday: true, now: t1556
+        )
+        // Simulate legacy Build 29 state where approval flag had been dropped before 15:58 push
+        if let mIdx = db.pendingMutations.firstIndex(where: { $0.entity == .session && $0.entityId == sIncident.id }) {
+            db.pendingMutations[mIdx].allowFutureStartToday = nil
+            db.pendingMutations[mIdx].approvedFutureStartWorkDate = nil
+            db.pendingMutations[mIdx].approvedFutureStartMinute = nil
+        }
+        let failAt1556 = try await engine.synchronize(db: &db, deviceId: "ios-b30", now: t1556)
+        #expect(failAt1556.conflictsDetected == 1)
+        #expect(db.conflicts.count == 1)
+
+        // Advance server & client clock to 16:05 -> automatic sync revalidates expired future-start conflict & commits WITHOUT tapping Thử đồng bộ lại!
+        try await setServerClock("2026-12-26T16:05:00+07:00")
+        let autoRecovered = try await engine.synchronize(db: &db, deviceId: "ios-b30", now: t1605)
+        #expect(autoRecovered.conflictsDetected == 0)
+        #expect(autoRecovered.pushedApplied >= 2)
+        #expect(db.conflicts.isEmpty)
+
+        // CASE 7: Normal check-in & sync after 16:00 converges cleanly
+        _ = try AttendanceService.startRealTimeSession(
+            in: &db, workerId: w6.id, equipmentId: eq6.id, siteId: site.id,
+            startTime: t1600, allowFutureStartToday: false, now: t1605
+        )
+        let outAfter16 = try await engine.synchronize(db: &db, deviceId: "ios-b30", now: t1605)
+        #expect(outAfter16.conflictsDetected == 0)
+        #expect(db.conflicts.isEmpty)
+        #expect(db.pendingMutations.isEmpty)
+    }
+
     private func makeVNDate(_ y: Int, _ m: Int, _ d: Int, _ h: Int, _ min: Int, _ sec: Int = 0) -> Date {
         var c = DateComponents()
         c.year = y; c.month = m; c.day = d; c.hour = h; c.minute = min; c.second = sec

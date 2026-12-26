@@ -401,7 +401,80 @@ function migrate(db) {
     }
   }
 
+  // Ensure immutable legacy default Site identity is anchored before serving traffic
+  ensureLegacyDefaultSiteIdentity(db);
+
   db.prepare(`INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)`).run(String(SCHEMA_VERSION));
+}
+
+function foldVietnameseSiteName(raw) {
+  return String(raw || '')
+    .trim()
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'd')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+}
+
+/**
+ * Anchors the original legacy default Site ("Trịnh Xá") using an immutable `isLegacyDefault: true`
+ * flag on `work_sites.payload_json` and `meta['legacy_default_site_id']`, so renaming or archiving
+ * that Site or creating a new Site named "Trịnh Xá" never reassigns historical `site_id IS NULL` records.
+ */
+export function ensureLegacyDefaultSiteIdentity(db) {
+  const metaRow = db.prepare("SELECT value FROM meta WHERE key = 'legacy_default_site_id'").get();
+  const metaSiteId = typeof metaRow?.value === 'string' && metaRow.value.trim() ? metaRow.value.trim() : null;
+
+  const liveSites = db
+    .prepare('SELECT id, normalized_name, revision, updated_at, payload_json FROM work_sites WHERE deleted_at IS NULL ORDER BY rowid ASC')
+    .all()
+    .map((r) => {
+      let payload = null;
+      try { payload = JSON.parse(r.payload_json); } catch { payload = null; }
+      return { row: r, payload };
+    })
+    .filter((entry) => entry.payload && !entry.payload.deletedAt);
+
+  if (liveSites.length === 0) return null;
+
+  const flagged = liveSites.find((e) => e.payload.isLegacyDefault === true);
+  if (flagged) {
+    if (metaSiteId !== flagged.row.id) {
+      db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('legacy_default_site_id', ?)").run(flagged.row.id);
+    }
+    return flagged.row.id;
+  }
+
+  let target = metaSiteId ? liveSites.find((e) => e.row.id === metaSiteId) : null;
+  if (!target) {
+    target = liveSites.find((e) => foldVietnameseSiteName(e.payload.name || e.row.normalized_name) === 'trinh xa') || null;
+  }
+  if (!target) return null;
+
+  const nextRev = Number(target.row.revision || 0) + 1;
+  const nowIso = new Date().toISOString();
+  const updatedPayload = {
+    ...target.payload,
+    isLegacyDefault: true,
+    revision: nextRev,
+    updatedAt: target.payload.updatedAt || nowIso
+  };
+  const payloadJson = JSON.stringify(updatedPayload);
+  const wrappedJson = JSON.stringify({ workSite: updatedPayload });
+
+  const anchorTx = db.transaction(() => {
+    db.prepare('UPDATE work_sites SET revision = ?, payload_json = ? WHERE id = ?')
+      .run(nextRev, payloadJson, target.row.id);
+    db.prepare(
+      'INSERT INTO change_log (entity, entity_id, revision, payload_json, device_id, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+    ).run('workSite', target.row.id, nextRev, wrappedJson, 'server-migration', nowIso);
+    db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('legacy_default_site_id', ?)")
+      .run(target.row.id);
+  });
+  anchorTx();
+  return target.row.id;
 }
 
 export function getLatestSeq(db) {

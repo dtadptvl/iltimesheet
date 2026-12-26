@@ -413,9 +413,14 @@ public enum AttendanceService {
         return updated
     }
 
-    /// Resolves the canonical legacy Site ("Trịnh Xá") if present, used strictly for reading legacy
-    /// historical sessions whose `siteId` was nil before Site-based management without rewriting history.
+    /// Resolves the canonical legacy Site (originally "Trịnh Xá") using its immutable `isLegacyDefault`
+    /// marker so historical sessions with `siteId == nil` remain permanently associated with the original
+    /// Site across rename, archive, restore, synchronization, reinstall, and former-name reuse.
+    /// Falls back to folded name `"Trịnh Xá"` ONLY when no Site in `sites` carries `isLegacyDefault == true`.
     public static func canonicalLegacyDefaultSiteId(in sites: [WorkSite]) -> UUID? {
+        if let anchored = sites.first(where: { !$0.isDeleted && $0.isLegacyDefault == true }) {
+            return anchored.id
+        }
         let foldedDefault = VietnameseSearch.fold("Trịnh Xá")
         return sites.first(where: { !$0.isDeleted && $0.normalizedName == foldedDefault })?.id
     }
@@ -651,10 +656,10 @@ public enum AttendanceService {
 
     // MARK: - Site Lifecycle Management (v2.7.0: Rename, Archive, Restore, Empty-Only Delete)
 
-    /// Verifies that a supplied `siteId` refers to an existing, non-deleted, non-archived operational Site.
+    /// Verifies that a supplied (or legacy-resolved) `siteId` refers to an existing, non-deleted, non-archived operational Site.
     public static func ensureOperationalSite(_ siteId: UUID?, in db: DatabaseSnapshot) throws {
-        guard let siteId else { return }
-        guard let site = db.sites.first(where: { $0.id == siteId && !$0.isDeleted }) else {
+        guard let effectiveSiteId = siteId ?? canonicalLegacyDefaultSiteId(in: db.sites) else { return }
+        guard let site = db.sites.first(where: { $0.id == effectiveSiteId && !$0.isDeleted }) else {
             throw DomainError.invalidInput("Site đã chọn không tồn tại hoặc đã bị xóa.")
         }
         guard site.isActive else {
@@ -750,9 +755,11 @@ public enum AttendanceService {
         if before.name == trimmed && before.normalizedName == normalized {
             return before
         }
+        let isLegacy = before.isLegacyDefault == true || canonicalLegacyDefaultSiteId(in: db.sites) == siteId
         var updated = before
         updated.name = trimmed
         updated.normalizedName = normalized
+        if isLegacy { updated.isLegacyDefault = true }
         updated.updatedAt = now
         updated.revision += 1
         db.sites[idx] = updated
@@ -793,8 +800,10 @@ public enum AttendanceService {
             throw DomainError.invalidInput("Cần giữ ít nhất một Site đang hoạt động. Hãy tạo hoặc khôi phục Site khác trước.")
         }
 
+        let isLegacy = before.isLegacyDefault == true || canonicalLegacyDefaultSiteId(in: db.sites) == siteId
         var updated = before
         updated.isActive = false
+        if isLegacy { updated.isLegacyDefault = true }
         updated.updatedAt = now
         updated.revision += 1
         db.sites[idx] = updated
@@ -830,12 +839,14 @@ public enum AttendanceService {
         if db.sites.contains(where: { !$0.isDeleted && $0.id != siteId && $0.normalizedName == before.normalizedName }) {
             throw DomainError.invalidInput("Đã có Site khác trùng tên \"\(before.name)\".")
         }
+        let isLegacy = before.isLegacyDefault == true || canonicalLegacyDefaultSiteId(in: db.sites) == siteId
         var updated = before
         updated.isActive = true
+        if isLegacy { updated.isLegacyDefault = true }
         updated.updatedAt = now
         updated.revision += 1
         db.sites[idx] = updated
-        recordMutation(in: &db, entity: .workSite, entityId: updated.id, baseRevision: before.revision, now: now)
+        recordMutation(in: &db, entity: .workSite, entityId: updated.id, baseRevision: before.revision, now: now, explicitSiteRestore: true)
         recordAudit(
             in: &db,
             entityType: "site",
@@ -917,8 +928,16 @@ public enum AttendanceService {
             recordMutation(in: &db, entity: .workSite, entityId: restored.id, baseRevision: before.revision, now: now)
             return restored
         }
-        return (try? findOrCreateSite(in: &db, name: preferredName, now: now, source: source))
-            ?? WorkSite(name: preferredName, createdAt: now, updatedAt: now)
+        if let created = try? findOrCreateSite(in: &db, name: preferredName, now: now, source: source) {
+            if normalized == VietnameseSearch.fold("Trịnh Xá"),
+               !db.sites.contains(where: { !$0.isDeleted && $0.isLegacyDefault == true }),
+               let idx = db.sites.firstIndex(where: { $0.id == created.id }) {
+                db.sites[idx].isLegacyDefault = true
+                return db.sites[idx]
+            }
+            return created
+        }
+        return WorkSite(name: preferredName, isLegacyDefault: normalized == VietnameseSearch.fold("Trịnh Xá") ? true : nil, createdAt: now, updatedAt: now)
     }
 
     // MARK: - Per-Session Equipment Availability & Conflict Prevention
@@ -1451,6 +1470,7 @@ public enum AttendanceService {
         }
         db.workers[workerIdx].lastUsedAt = now
 
+        let shouldPersistFutureApproval = (workDate == todayDate && allowFutureStartToday)
         recordMutation(
             in: &db,
             entity: .session,
@@ -1459,7 +1479,9 @@ public enum AttendanceService {
             now: now,
             workDate: workDate,
             workerId: workerId,
-            allowFutureStartToday: isSameDayFutureStart ? true : nil
+            allowFutureStartToday: shouldPersistFutureApproval ? true : false,
+            approvedFutureStartWorkDate: shouldPersistFutureApproval ? workDate : nil,
+            approvedFutureStartMinute: shouldPersistFutureApproval ? startMinute : nil
         )
         recordMutation(in: &db, entity: .equipmentAssignment, entityId: assignment.id, baseRevision: 0, now: now, workDate: workDate, workerId: workerId)
         let shiftTag = shift.map { " · \($0.displayNameVietnamese)" } ?? ""
@@ -2438,6 +2460,9 @@ public enum AttendanceService {
                 db.sessions[dbIdx] = updated
                 resulting.append(updated)
 
+                let shouldApproveQuickFuture = targetIsActive && workDate == todayDate && allowFutureStartToday
+                let isUnchangedActiveStart = targetIsActive && existing.workDate == workDate && existing.startMinute == targetStart
+                let quickApprovalFlag: Bool? = shouldApproveQuickFuture ? true : (isUnchangedActiveStart ? nil : false)
                 recordMutation(
                     in: &db,
                     entity: .session,
@@ -2446,7 +2471,9 @@ public enum AttendanceService {
                     now: now,
                     workDate: workDate,
                     workerId: workerId,
-                    allowFutureStartToday: futureStartApprovedTokenIndices.contains(idx) ? true : nil
+                    allowFutureStartToday: quickApprovalFlag,
+                    approvedFutureStartWorkDate: shouldApproveQuickFuture ? workDate : nil,
+                    approvedFutureStartMinute: shouldApproveQuickFuture ? targetStart : nil
                 )
                 // Updates active or historical EquipmentAssignment IN PLACE so server session_id + equipment_id stay 100% consistent!
                 syncEquipmentAssignment(in: &db, for: updated, now: now, source: source)
@@ -2507,6 +2534,7 @@ public enum AttendanceService {
                 )
                 db.sessions.append(active)
                 created.append(active)
+                let shouldApproveCreatedQuickFuture = (workDate == todayDate && allowFutureStartToday)
                 recordMutation(
                     in: &db,
                     entity: .session,
@@ -2515,7 +2543,9 @@ public enum AttendanceService {
                     now: now,
                     workDate: workDate,
                     workerId: workerId,
-                    allowFutureStartToday: futureStartApprovedTokenIndices.contains(idx) ? true : nil
+                    allowFutureStartToday: shouldApproveCreatedQuickFuture ? true : false,
+                    approvedFutureStartWorkDate: shouldApproveCreatedQuickFuture ? workDate : nil,
+                    approvedFutureStartMinute: shouldApproveCreatedQuickFuture ? s : nil
                 )
                 syncEquipmentAssignment(in: &db, for: active, now: now, source: source)
             } else if token.isIncomplete {
@@ -2679,7 +2709,8 @@ public enum AttendanceService {
             if isSameDayFutureStart && !startUnchangedOnEdit && !allowFutureStartToday {
                 throw DomainError.invalidInput("Giờ vào không được lớn hơn giờ hiện tại (\(MinuteFormatter.formatClockColon(nowMinute))).")
             }
-            let markFutureStartApproved: Bool? = isSameDayFutureStart ? true : nil
+            let shouldApproveActiveFuture = (workDate == todayDate && allowFutureStartToday)
+            let markFutureStartApproved: Bool? = shouldApproveActiveFuture ? true : (startUnchangedOnEdit ? nil : false)
 
             // Require equipment for ordinary new active check-ins; allow nil when editing an existing imported/historical session
             if sessionId == nil && requireEquipmentForNewActive && equipmentId == nil {
@@ -2812,7 +2843,9 @@ public enum AttendanceService {
                     now: now,
                     workDate: workDate,
                     workerId: workerId,
-                    allowFutureStartToday: markFutureStartApproved
+                    allowFutureStartToday: markFutureStartApproved,
+                    approvedFutureStartWorkDate: shouldApproveActiveFuture ? workDate : nil,
+                    approvedFutureStartMinute: shouldApproveActiveFuture ? startMinute : nil
                 )
                 syncEquipmentAssignment(in: &db, for: updated, now: now, source: source)
                 recordAudit(
@@ -2856,7 +2889,9 @@ public enum AttendanceService {
                     now: now,
                     workDate: workDate,
                     workerId: workerId,
-                    allowFutureStartToday: markFutureStartApproved
+                    allowFutureStartToday: markFutureStartApproved,
+                    approvedFutureStartWorkDate: shouldApproveActiveFuture ? workDate : nil,
+                    approvedFutureStartMinute: shouldApproveActiveFuture ? startMinute : nil
                 )
                 syncEquipmentAssignment(in: &db, for: created, now: now, source: source)
                 recordAudit(
@@ -3024,7 +3059,7 @@ public enum AttendanceService {
             updated.updatedAt = now
             updated.revision += 1
             db.sessions[idx] = updated
-            recordMutation(in: &db, entity: .session, entityId: updated.id, baseRevision: before.revision, now: now, workDate: workDate, workerId: workerId)
+            recordMutation(in: &db, entity: .session, entityId: updated.id, baseRevision: before.revision, now: now, workDate: workDate, workerId: workerId, allowFutureStartToday: false)
             syncEquipmentAssignment(in: &db, for: updated, now: now, source: source)
 
             var out = [updated]
@@ -3441,7 +3476,7 @@ public enum AttendanceService {
         db.sessions[idx].updatedAt = now
         db.sessions[idx].revision += 1
         let after = db.sessions[idx]
-        recordMutation(in: &db, entity: .session, entityId: after.id, baseRevision: before.revision, now: now, workDate: after.workDate, workerId: after.workerId)
+        recordMutation(in: &db, entity: .session, entityId: after.id, baseRevision: before.revision, now: now, workDate: after.workDate, workerId: after.workerId, allowFutureStartToday: false)
         syncEquipmentAssignment(in: &db, for: after, now: now, source: source)
         recordAudit(
             in: &db,
@@ -3948,6 +3983,11 @@ public enum AttendanceService {
     /// Records or updates a pending outbox operation.
     /// Always assigns a NEW `operationId` while preserving the original `baseRevision` from the last
     /// server-acknowledged state, guaranteeing both idempotent retries AND zero lost concurrent edits.
+    ///
+    /// Future-start approval coalescing semantics (`entity == .session`):
+    /// - `allowFutureStartToday == true`: records approval bound strictly to `(approvedFutureStartWorkDate, approvedFutureStartMinute)`.
+    /// - `allowFutureStartToday == false`: explicitly clears any prior future-start approval (e.g. start time changed without re-approval, session completed, or deleted).
+    /// - `allowFutureStartToday == nil`: preserves existing bound approval ONLY while the live session remains `.active`, non-deleted, and matches the exact authorized `(workDate, startMinute)`.
     static func recordMutation(
         in db: inout DatabaseSnapshot,
         entity: SyncMutationEntity,
@@ -3957,8 +3997,15 @@ public enum AttendanceService {
         workDate: WorkDate? = nil,
         workerId: UUID? = nil,
         expectedOutstandingVND: Int? = nil,
-        allowFutureStartToday: Bool? = nil
+        allowFutureStartToday: Bool? = nil,
+        approvedFutureStartWorkDate: WorkDate? = nil,
+        approvedFutureStartMinute: Int? = nil,
+        explicitSiteRestore: Bool? = nil
     ) {
+        let resolvedSession = (entity == .session) ? db.sessions.first(where: { $0.id == entityId }) : nil
+        let boundDate = approvedFutureStartWorkDate ?? resolvedSession?.workDate ?? workDate
+        let boundMinute = approvedFutureStartMinute ?? resolvedSession?.startMinute
+
         if let existingIdx = db.pendingMutations.firstIndex(where: { $0.entity == entity && $0.entityId == entityId }) {
             db.pendingMutations[existingIdx].operationId = UUID()
             db.pendingMutations[existingIdx].localUpdatedAt = now
@@ -3968,9 +4015,40 @@ public enum AttendanceService {
                 db.pendingMutations[existingIdx].expectedOutstandingVND = expectedOutstandingVND
             }
             if entity == .session {
-                db.pendingMutations[existingIdx].allowFutureStartToday = (allowFutureStartToday == true) ? true : nil
+                if allowFutureStartToday == true {
+                    db.pendingMutations[existingIdx].allowFutureStartToday = true
+                    db.pendingMutations[existingIdx].approvedFutureStartWorkDate = boundDate
+                    db.pendingMutations[existingIdx].approvedFutureStartMinute = boundMinute
+                } else if allowFutureStartToday == false {
+                    db.pendingMutations[existingIdx].allowFutureStartToday = nil
+                    db.pendingMutations[existingIdx].approvedFutureStartWorkDate = nil
+                    db.pendingMutations[existingIdx].approvedFutureStartMinute = nil
+                } else {
+                    // Non-material edit coalescing: retain prior approval ONLY if the live session still
+                    // matches the exact authorized (workDate, startMinute) and remains active.
+                    if let s = resolvedSession, db.pendingMutations[existingIdx].isFutureStartApproved(for: s) {
+                        if db.pendingMutations[existingIdx].approvedFutureStartWorkDate == nil {
+                            db.pendingMutations[existingIdx].approvedFutureStartWorkDate = s.workDate
+                        }
+                        if db.pendingMutations[existingIdx].approvedFutureStartMinute == nil {
+                            db.pendingMutations[existingIdx].approvedFutureStartMinute = s.startMinute
+                        }
+                    } else {
+                        db.pendingMutations[existingIdx].allowFutureStartToday = nil
+                        db.pendingMutations[existingIdx].approvedFutureStartWorkDate = nil
+                        db.pendingMutations[existingIdx].approvedFutureStartMinute = nil
+                    }
+                }
+            }
+            if entity == .workSite {
+                if explicitSiteRestore == true {
+                    db.pendingMutations[existingIdx].explicitSiteRestore = true
+                } else if let s = db.sites.first(where: { $0.id == entityId }), (s.isDeleted || !s.isActive) {
+                    db.pendingMutations[existingIdx].explicitSiteRestore = nil
+                }
             }
         } else {
+            let grantFuture = (entity == .session && allowFutureStartToday == true)
             db.pendingMutations.append(PendingMutation(
                 operationId: UUID(),
                 entity: entity,
@@ -3980,7 +4058,10 @@ public enum AttendanceService {
                 workDate: workDate,
                 workerId: workerId,
                 expectedOutstandingVND: expectedOutstandingVND,
-                allowFutureStartToday: (entity == .session && allowFutureStartToday == true) ? true : nil
+                allowFutureStartToday: grantFuture ? true : nil,
+                approvedFutureStartWorkDate: grantFuture ? boundDate : nil,
+                approvedFutureStartMinute: grantFuture ? boundMinute : nil,
+                explicitSiteRestore: (entity == .workSite && explicitSiteRestore == true) ? true : nil
             ))
         }
     }

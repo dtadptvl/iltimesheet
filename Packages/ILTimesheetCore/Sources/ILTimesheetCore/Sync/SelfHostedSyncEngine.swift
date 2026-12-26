@@ -327,11 +327,58 @@ private struct WireSessionPushRecord: Codable, Sendable, Equatable {
     }
 }
 
+/// Wire-only wrapper for pushing a `WorkSite` together with transient `explicitRestore: true`
+/// strictly on intentional operator restoration so stale updates or conflict retries cannot
+/// implicitly reactivate an archived Site on the server.
+private struct WireWorkSitePushRecord: Codable, Sendable, Equatable {
+    let id: UUID
+    let name: String
+    let normalizedName: String
+    let isActive: Bool
+    let isLegacyDefault: Bool?
+    let lastUsedAt: Date?
+    let createdAt: Date
+    let updatedAt: Date
+    let deletedAt: Date?
+    let revision: Int
+    let explicitRestore: Bool?
+
+    init(site: WorkSite, explicitRestore: Bool?) {
+        self.id = site.id
+        self.name = site.name
+        self.normalizedName = site.normalizedName
+        self.isActive = site.isActive
+        self.isLegacyDefault = site.isLegacyDefault
+        self.lastUsedAt = site.lastUsedAt
+        self.createdAt = site.createdAt
+        self.updatedAt = site.updatedAt
+        self.deletedAt = site.deletedAt
+        self.revision = site.revision
+        self.explicitRestore = explicitRestore
+    }
+
+    var asWorkSite: WorkSite {
+        WorkSite(
+            id: id,
+            name: name,
+            isActive: isActive,
+            isLegacyDefault: isLegacyDefault,
+            lastUsedAt: lastUsedAt,
+            createdAt: createdAt,
+            updatedAt: updatedAt,
+            deletedAt: deletedAt,
+            revision: revision
+        )
+    }
+}
+
 public struct WireEntityPayload: Codable, Sendable, Equatable {
     public var worker: Worker?
     public var equipment: Equipment?
     public var equipmentAssignment: EquipmentAssignment?
     public var workSite: WorkSite?
+    /// Transient operator authorization attached strictly when intentionally restoring an archived Site.
+    public var workSiteExplicitRestore: Bool?
     public var session: AttendanceSession?
     /// Transient operator approval attached strictly during outbound sync push of approved same-day future-start active sessions.
     public var sessionAllowFutureStartToday: Bool?
@@ -346,6 +393,7 @@ public struct WireEntityPayload: Codable, Sendable, Equatable {
         equipment: Equipment? = nil,
         equipmentAssignment: EquipmentAssignment? = nil,
         workSite: WorkSite? = nil,
+        workSiteExplicitRestore: Bool? = nil,
         session: AttendanceSession? = nil,
         sessionAllowFutureStartToday: Bool? = nil,
         payment: PaymentRecord? = nil,
@@ -357,6 +405,7 @@ public struct WireEntityPayload: Codable, Sendable, Equatable {
         self.equipment = equipment
         self.equipmentAssignment = equipmentAssignment
         self.workSite = workSite
+        self.workSiteExplicitRestore = workSiteExplicitRestore
         self.session = session
         self.sessionAllowFutureStartToday = sessionAllowFutureStartToday
         self.payment = payment
@@ -374,7 +423,13 @@ public struct WireEntityPayload: Codable, Sendable, Equatable {
         self.worker = try c.decodeIfPresent(Worker.self, forKey: .worker)
         self.equipment = try c.decodeIfPresent(Equipment.self, forKey: .equipment)
         self.equipmentAssignment = try c.decodeIfPresent(EquipmentAssignment.self, forKey: .equipmentAssignment)
-        self.workSite = try c.decodeIfPresent(WorkSite.self, forKey: .workSite)
+        if let wireSite = try c.decodeIfPresent(WireWorkSitePushRecord.self, forKey: .workSite) {
+            self.workSite = wireSite.asWorkSite
+            self.workSiteExplicitRestore = wireSite.explicitRestore
+        } else {
+            self.workSite = nil
+            self.workSiteExplicitRestore = nil
+        }
         if let wireSession = try c.decodeIfPresent(WireSessionPushRecord.self, forKey: .session) {
             self.session = wireSession.asSessionRecord
             self.sessionAllowFutureStartToday = wireSession.allowFutureStartToday
@@ -398,7 +453,13 @@ public struct WireEntityPayload: Codable, Sendable, Equatable {
         try c.encodeIfPresent(worker, forKey: .worker)
         try c.encodeIfPresent(equipment, forKey: .equipment)
         try c.encodeIfPresent(equipmentAssignment, forKey: .equipmentAssignment)
-        try c.encodeIfPresent(workSite, forKey: .workSite)
+        if let workSite {
+            if workSiteExplicitRestore == true {
+                try c.encode(WireWorkSitePushRecord(site: workSite, explicitRestore: true), forKey: .workSite)
+            } else {
+                try c.encode(workSite, forKey: .workSite)
+            }
+        }
         if let session {
             if sessionAllowFutureStartToday == true {
                 try c.encode(WireSessionPushRecord(session: session, allowFutureStartToday: true), forKey: .session)
@@ -1010,8 +1071,11 @@ public final class SelfHostedSyncEngine: Sendable {
             if m.entity == .payment && m.baseRevision == 0 {
                 payload.paymentExpectedOutstandingVND = m.expectedOutstandingVND
             }
-            if m.entity == .session && m.allowFutureStartToday == true {
+            if m.entity == .session, let session = payload.session, m.isFutureStartApproved(for: session) {
                 payload.sessionAllowFutureStartToday = true
+            }
+            if m.entity == .workSite, let site = payload.workSite, m.explicitSiteRestore == true, !site.isDeleted, site.isActive {
+                payload.workSiteExplicitRestore = true
             }
             ops.append(SyncPushOperation(
                 operationId: m.operationId,
@@ -1343,6 +1407,7 @@ public final class SelfHostedSyncEngine: Sendable {
         liveDB.payrollRules = PayrollRule.ensuringCurrentDefaults(in: liveDB.payrollRules)
 
         _ = reconcileCanonicalEquipment(in: &liveDB, now: now)
+        _ = revalidateExpiredFutureStartConflicts(in: &liveDB, now: pullResponse.serverTime)
 
         let remainingSyncable = syncablePendingCount(in: liveDB)
 
@@ -1357,10 +1422,90 @@ public final class SelfHostedSyncEngine: Sendable {
         )
     }
 
+    /// Safely revalidates existing conflicts that relate EXCLUSIVELY to a now-expired same-day
+    /// future-start restriction (or a previously conflicted session whose pending mutation carries
+    /// valid bound operator approval). Never auto-resolves revision, equipment custody, Site ownership,
+    /// archival, premature-checkout, or payment conflicts.
+    @discardableResult
+    public static func revalidateExpiredFutureStartConflicts(
+        in db: inout DatabaseSnapshot,
+        now: Date = Date()
+    ) -> Int {
+        var recoveredIds: [UUID] = []
+        for conflict in db.conflicts {
+            guard conflict.entity == .session,
+                  conflict.conflictKind == .rejectedLocalCreation,
+                  conflict.serverRevision == 0,
+                  !conflict.hasValidRemotePayload,
+                  conflict.title.contains("Giờ vào không được lớn hơn giờ hiện tại"),
+                  !conflict.title.contains("Không thể ra ca trước giờ vào") else {
+                continue
+            }
+            guard let session = db.sessions.first(where: { $0.id == conflict.entityId && !$0.isDeleted && $0.state == .active }),
+                  let startMin = session.startMinute else {
+                continue
+            }
+            let hasArrived = AttendanceService.hasSessionStartArrived(workDate: session.workDate, startMinute: startMin, relativeTo: now)
+            let existingMutation = db.pendingMutations.first(where: { $0.entity == .session && $0.entityId == session.id })
+            let hasValidBoundApproval = existingMutation?.isFutureStartApproved(for: session) == true
+            guard hasArrived || hasValidBoundApproval else {
+                continue
+            }
+            // Verify no other active session for the same worker or same equipment exists locally
+            let hasWorkerConflict = db.sessions.contains(where: {
+                !$0.isDeleted && $0.id != session.id && $0.workerId == session.workerId && $0.state == .active
+            })
+            let hasEquipmentConflict = session.equipmentId.map { eqId in
+                db.sessions.contains(where: {
+                    !$0.isDeleted && $0.id != session.id && $0.equipmentId == eqId && $0.state == .active
+                })
+            } ?? false
+            guard !hasWorkerConflict && !hasEquipmentConflict else {
+                continue
+            }
+
+            if let mIdx = db.pendingMutations.firstIndex(where: { $0.entity == .session && $0.entityId == session.id }) {
+                db.pendingMutations[mIdx].baseRevision = 0
+                db.pendingMutations[mIdx].operationId = UUID()
+                db.pendingMutations[mIdx].localUpdatedAt = now
+                if !db.pendingMutations[mIdx].isFutureStartApproved(for: session) {
+                    db.pendingMutations[mIdx].allowFutureStartToday = nil
+                    db.pendingMutations[mIdx].approvedFutureStartWorkDate = nil
+                    db.pendingMutations[mIdx].approvedFutureStartMinute = nil
+                }
+            } else {
+                db.pendingMutations.append(PendingMutation(
+                    operationId: UUID(),
+                    entity: .session,
+                    entityId: session.id,
+                    baseRevision: 0,
+                    localUpdatedAt: now,
+                    workDate: session.workDate,
+                    workerId: session.workerId
+                ))
+            }
+            db.auditLog.append(AuditEvent(
+                entityType: "sync_conflict",
+                entityId: session.id.uuidString,
+                action: "auto_revalidate_expired_future_start",
+                timestamp: now,
+                source: .iosApp,
+                summary: "Tự động mở khóa đồng bộ cho phiên \(session.formattedRangeVietnamese) sau khi điều kiện giờ vào đã hợp lệ"
+            ))
+            recoveredIds.append(conflict.id)
+        }
+        if !recoveredIds.isEmpty {
+            let recoveredSet = Set(recoveredIds)
+            db.conflicts.removeAll { recoveredSet.contains($0.id) }
+        }
+        return recoveredIds.count
+    }
+
     /// Convenience sync for tests and background helpers when caller owns `db`.
     /// When Pass 1 defers pending pushes to complete Site ownership backfill first, automatically
     /// executes Pass 2 so pending offline mutations are pushed with their recovered Site ownership.
     public func synchronize(db: inout DatabaseSnapshot, deviceId: String, now: Date = Date()) async throws -> SyncRunOutcome {
+        _ = Self.revalidateExpiredFutureStartConflicts(in: &db, now: now)
         let batch1 = Self.prepareSyncBatch(from: db, deviceId: deviceId)
         let (pushResp1, pullResp1) = try await executeNetworkRoundTrip(batch: batch1)
         let outcome1 = Self.mergeSyncResults(into: &db, batch: batch1, pushResponse: pushResp1, pullResponse: pullResp1, now: now)
@@ -1409,10 +1554,28 @@ public final class SelfHostedSyncEngine: Sendable {
             guard conflict.serverRevision > 0 else {
                 throw SyncError.invalidConflictResolution("Không có phiên bản máy chủ hợp lệ để ghi đè cục bộ.")
             }
+            let restoredFutureApproval = Self.recoveredFutureApproval(for: conflict, in: db, decoder: decoder)
             if let mIdx = db.pendingMutations.firstIndex(where: { $0.entity == conflict.entity && $0.entityId == conflict.entityId }) {
                 db.pendingMutations[mIdx].baseRevision = conflict.serverRevision
                 db.pendingMutations[mIdx].operationId = UUID()
                 db.pendingMutations[mIdx].localUpdatedAt = now
+                if conflict.entity == .workSite {
+                    // Conflict retry MUST NEVER implicitly reactivate an archived Site
+                    db.pendingMutations[mIdx].explicitSiteRestore = nil
+                }
+                if conflict.entity == .session, let liveSession = db.sessions.first(where: { $0.id == conflict.entityId }) {
+                    if !db.pendingMutations[mIdx].isFutureStartApproved(for: liveSession) {
+                        if let restored = restoredFutureApproval {
+                            db.pendingMutations[mIdx].allowFutureStartToday = true
+                            db.pendingMutations[mIdx].approvedFutureStartWorkDate = restored.workDate
+                            db.pendingMutations[mIdx].approvedFutureStartMinute = restored.startMinute
+                        } else {
+                            db.pendingMutations[mIdx].allowFutureStartToday = nil
+                            db.pendingMutations[mIdx].approvedFutureStartWorkDate = nil
+                            db.pendingMutations[mIdx].approvedFutureStartMinute = nil
+                        }
+                    }
+                }
             } else {
                 db.pendingMutations.append(PendingMutation(
                     operationId: UUID(),
@@ -1421,7 +1584,10 @@ public final class SelfHostedSyncEngine: Sendable {
                     baseRevision: conflict.serverRevision,
                     localUpdatedAt: now,
                     workDate: conflict.workDate,
-                    workerId: conflict.workerId
+                    workerId: conflict.workerId,
+                    allowFutureStartToday: restoredFutureApproval != nil ? true : nil,
+                    approvedFutureStartWorkDate: restoredFutureApproval?.workDate,
+                    approvedFutureStartMinute: restoredFutureApproval?.startMinute
                 ))
             }
             db.auditLog.append(AuditEvent(
@@ -1486,10 +1652,24 @@ public final class SelfHostedSyncEngine: Sendable {
             ))
 
         case .retryLocal:
+            let restoredFutureApproval = Self.recoveredFutureApproval(for: conflict, in: db, decoder: decoder)
             if let mIdx = db.pendingMutations.firstIndex(where: { $0.entity == conflict.entity && $0.entityId == conflict.entityId }) {
                 db.pendingMutations[mIdx].baseRevision = 0
                 db.pendingMutations[mIdx].operationId = UUID()
                 db.pendingMutations[mIdx].localUpdatedAt = now
+                if conflict.entity == .session, let liveSession = db.sessions.first(where: { $0.id == conflict.entityId }) {
+                    if !db.pendingMutations[mIdx].isFutureStartApproved(for: liveSession) {
+                        if let restored = restoredFutureApproval {
+                            db.pendingMutations[mIdx].allowFutureStartToday = true
+                            db.pendingMutations[mIdx].approvedFutureStartWorkDate = restored.workDate
+                            db.pendingMutations[mIdx].approvedFutureStartMinute = restored.startMinute
+                        } else {
+                            db.pendingMutations[mIdx].allowFutureStartToday = nil
+                            db.pendingMutations[mIdx].approvedFutureStartWorkDate = nil
+                            db.pendingMutations[mIdx].approvedFutureStartMinute = nil
+                        }
+                    }
+                }
             } else {
                 db.pendingMutations.append(PendingMutation(
                     operationId: UUID(),
@@ -1498,7 +1678,10 @@ public final class SelfHostedSyncEngine: Sendable {
                     baseRevision: 0,
                     localUpdatedAt: now,
                     workDate: conflict.workDate,
-                    workerId: conflict.workerId
+                    workerId: conflict.workerId,
+                    allowFutureStartToday: restoredFutureApproval != nil ? true : nil,
+                    approvedFutureStartWorkDate: restoredFutureApproval?.workDate,
+                    approvedFutureStartMinute: restoredFutureApproval?.startMinute
                 ))
             }
             db.auditLog.append(AuditEvent(
@@ -1685,6 +1868,28 @@ public final class SelfHostedSyncEngine: Sendable {
     }
 
     // MARK: - Private Merge, Discard & Extraction Helpers
+
+    /// Recovers bound future-start approval from `conflict.localPayloadJSON` ONLY when the original
+    /// rejected payload explicitly carried `sessionAllowFutureStartToday == true` AND the live local
+    /// session is still `.active`, non-deleted, and matches the exact `(workDate, startMinute)`.
+    private static func recoveredFutureApproval(
+        for conflict: SyncConflict,
+        in db: DatabaseSnapshot,
+        decoder: JSONDecoder
+    ) -> (workDate: WorkDate, startMinute: Int)? {
+        guard conflict.entity == .session,
+              let liveSession = db.sessions.first(where: { $0.id == conflict.entityId && !$0.isDeleted && $0.state == .active }),
+              let liveStart = liveSession.startMinute,
+              let data = conflict.localPayloadJSON.data(using: .utf8),
+              let decoded = try? decoder.decode(WireEntityPayload.self, from: data),
+              decoded.sessionAllowFutureStartToday == true,
+              let origSession = decoded.session,
+              origSession.workDate == liveSession.workDate,
+              origSession.startMinute == liveStart else {
+            return nil
+        }
+        return (liveSession.workDate, liveStart)
+    }
 
     /// Removes a rejected local entity cleanly AND cleans up any orphaned child `EquipmentAssignment`
     /// and pending outbox mutations so payroll, equipment availability, and server state converge cleanly.

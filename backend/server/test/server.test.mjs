@@ -2588,7 +2588,7 @@ test('v2.6.3 Build 27: Authoritative same-day future-start override, strict bool
   });
   try {
     const health = (await app.inject({ method: 'GET', url: '/health/ready' })).json();
-    assert.equal(health.version, '2.7.0');
+    assert.equal(health.version, '2.7.1');
 
     const loginRes = await app.inject({ method: 'POST', url: '/api/web/auth/login', payload: { passcode: '272727' } });
     const cookiePair = String(loginRes.headers['set-cookie']).split(';')[0];
@@ -2892,7 +2892,7 @@ test('v2.7.0 Build 29: Authoritative Site management (create, rename, empty-only
     assert.equal(health.statusCode, 200);
     assert.equal(health.json().ok, true);
     assert.equal(health.json().db, 'ok');
-    assert.equal(health.json().version, '2.7.0');
+    assert.equal(health.json().version, '2.7.1');
 
     const badAuth = await app.inject({ method: 'GET', url: '/api/v1/auth/me', headers: { authorization: 'Bearer invalid-token' } });
     assert.equal(badAuth.statusCode, 401);
@@ -3045,9 +3045,9 @@ test('v2.7.0 Build 29: Authoritative Site management (create, rename, empty-only
     assert.equal(app.db.prepare('SELECT COUNT(*) AS c FROM payments').get().c, payCountBefore);
     assert.equal(app.db.prepare('SELECT COUNT(*) AS c FROM attendance_sessions').get().c, sessCountBefore);
 
-    // 11. Restore archived Site & verify cross-device pull converges
+    // 11. Restore archived Site (explicit operator restore) & verify cross-device pull converges
     const restoreOk = applyPushOperations(app.db, 'dev-b29', [
-      { operationId: id(), entity: 'workSite', entityId: site2, baseRevision: 3, payload: { workSite: { id: site2, name: 'Khu B Mới', normalizedName: 'khu b moi', isActive: true, deletedAt: null, createdAt: nowIso, updatedAt: nowIso, revision: 4 } } }
+      { operationId: id(), entity: 'workSite', entityId: site2, baseRevision: 3, payload: { workSite: { id: site2, name: 'Khu B Mới', normalizedName: 'khu b moi', isActive: true, explicitRestore: true, deletedAt: null, createdAt: nowIso, updatedAt: nowIso, revision: 4 } } }
     ]);
     assert.equal(restoreOk.results[0].status, 'applied');
 
@@ -3059,6 +3059,314 @@ test('v2.7.0 Build 29: Authoritative Site management (create, rename, empty-only
     assert.equal(pulledSite2.name, 'Khu B Mới');
     assert.equal(pulledSite2.isActive, true);
     assert.ok(pulledEmpty.deletedAt);
+  } finally {
+    await app.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('v2.7.1 Build 30 P1-1: Immutable historical Site identity preserves legacy siteId:null ownership across rename, former-name reuse, archive/restore, payroll & actual PDF/XLSX export contents', async () => {
+  const dir = makeTempDir();
+  const dbPath = path.join(dir, 'b30-p1-1.db');
+  const passcode = '654321';
+  const app = buildApp({ dbPath, webPasscodeHash: hashWebPasscode(passcode), webPasscodeHashFile: '', webLoginFailureDelayMs: 0, forceSecureCookie: false });
+  await app.ready();
+  try {
+    const { buildCashPaymentSheetData } = await import('../src/paymentSheet.mjs');
+    const zlib = await import('node:zlib');
+
+    const extractZipFileText = (zipBuf, targetName) => {
+      let offset = 0;
+      while (offset + 30 <= zipBuf.length) {
+        if (zipBuf.readUInt32LE(offset) !== 0x04034b50) break;
+        const compSize = zipBuf.readUInt32LE(offset + 18);
+        const nameLen = zipBuf.readUInt16LE(offset + 26);
+        const extraLen = zipBuf.readUInt16LE(offset + 28);
+        const name = zipBuf.subarray(offset + 30, offset + 30 + nameLen).toString('utf8');
+        const dataStart = offset + 30 + nameLen + extraLen;
+        const compData = zipBuf.subarray(dataStart, dataStart + compSize);
+        if (name === targetName) {
+          return zlib.inflateRawSync(compData).toString('utf8');
+        }
+        offset = dataStart + compSize;
+      }
+      return null;
+    };
+
+    const loginRes = await app.inject({
+      method: 'POST',
+      url: '/api/web/auth/login',
+      headers: { origin: 'https://il.esma.eu.org', host: 'il.esma.eu.org' },
+      payload: { passcode }
+    });
+    assert.equal(loginRes.statusCode, 200);
+    const cookiePair = String(loginRes.headers['set-cookie']).split(';')[0];
+
+    const id = () => crypto.randomUUID().toUpperCase();
+    const nowIso = '2026-12-26T08:00:00.000Z';
+    const checkNow = new Date('2026-12-26T15:00:00+07:00');
+    const siteA = id();
+    const wLegacy = id();
+    const eqLegacy = id();
+    const sScoped = id();
+    const sUnscoped = id();
+    const aUnscoped = id();
+    const pay1 = id();
+
+    const seed = applyPushOperations(app.db, 'dev-b30', [
+      { operationId: id(), entity: 'workSite', entityId: siteA, baseRevision: 0, payload: { workSite: { id: siteA, name: 'Trịnh Xá', normalizedName: 'trinh xa', isActive: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+      { operationId: id(), entity: 'worker', entityId: wLegacy, baseRevision: 0, payload: { worker: { id: wLegacy, fullName: 'Nguyễn Văn An', birthYear: 1990, cccd: null, siteId: siteA, notes: '', isActive: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+      { operationId: id(), entity: 'equipment', entityId: eqLegacy, baseRevision: 0, payload: { equipment: { id: eqLegacy, code: 'IL04', normalizedCode: 'IL04', siteId: siteA, notes: '', isActive: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+      { operationId: id(), entity: 'session', entityId: sScoped, baseRevision: 0, payload: { session: { id: sScoped, workerId: wLegacy, workDate: '2026-12-24', startMinute: 450, endMinute: 690, state: 'completed', equipmentId: eqLegacy, siteId: siteA, notes: '', source: 'ios_app', createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+      { operationId: id(), entity: 'session', entityId: sUnscoped, baseRevision: 0, payload: { session: { id: sUnscoped, workerId: wLegacy, workDate: '2026-12-23', startMinute: 480, endMinute: 780, state: 'completed', equipmentId: eqLegacy, siteId: null, notes: '', source: 'xlsx_import', createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+      { operationId: id(), entity: 'equipmentAssignment', entityId: aUnscoped, baseRevision: 0, payload: { equipmentAssignment: { id: aUnscoped, equipmentId: eqLegacy, workerId: wLegacy, workDate: '2026-12-23', sessionId: sUnscoped, assignedAt: nowIso, returnedAt: nowIso, siteId: null, notes: '', updatedAt: nowIso, revision: 1 } } },
+      { operationId: id(), entity: 'payment', entityId: pay1, baseRevision: 0, payload: { payment: { id: pay1, workerId: wLegacy, weekStart: '2026-12-20', cycleEnd: '2026-12-26', amountVND: 125000, expectedOutstandingVND: 225000, paidAt: nowIso, note: 'Tạm ứng', idempotencyKey: 'pay-b30-1', allocations: [{ workDate: '2026-12-23', amountVND: 125000 }], isVoided: false, createdAt: nowIso, updatedAt: nowIso, revision: 1 } } }
+    ], { now: checkNow });
+    assert.ok(seed.results.every((r) => r.status === 'applied'), JSON.stringify(seed.results));
+
+    // 1. Baseline totals
+    const baseSheet = buildCashPaymentSheetData(app.db, { cycleStart: '2026-12-20', siteId: siteA });
+    assert.equal(baseSheet.totalWorkers, 1);
+    assert.equal(baseSheet.totalMinutes, 540);
+    assert.equal(baseSheet.totalWageVND, 225000);
+    assert.equal(baseSheet.totalPaidVND, 125000);
+    assert.equal(baseSheet.totalNetPayableVND, 100000);
+
+    // 2. Rename original Site A: Trịnh Xá -> Trịnh Xá 1
+    const renameA = applyPushOperations(app.db, 'dev-b30', [
+      { operationId: id(), entity: 'workSite', entityId: siteA, baseRevision: 1, payload: { workSite: { id: siteA, name: 'Trịnh Xá 1', normalizedName: 'trinh xa 1', isActive: true, createdAt: nowIso, updatedAt: nowIso, revision: 2 } } }
+    ]);
+    assert.equal(renameA.results[0].status, 'applied');
+    const storedA = JSON.parse(app.db.prepare('SELECT payload_json FROM work_sites WHERE id = ?').get(siteA).payload_json);
+    assert.equal(storedA.isLegacyDefault, true);
+
+    // 3. Create Site B using former name "Trịnh Xá" (even attempting spoofed isLegacyDefault: true)
+    const siteB = id();
+    const createB = applyPushOperations(app.db, 'dev-b30', [
+      { operationId: id(), entity: 'workSite', entityId: siteB, baseRevision: 0, payload: { workSite: { id: siteB, name: 'Trịnh Xá', normalizedName: 'trinh xa', isActive: true, isLegacyDefault: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } } }
+    ]);
+    assert.equal(createB.results[0].status, 'applied');
+    const storedB = JSON.parse(app.db.prepare('SELECT payload_json FROM work_sites WHERE id = ?').get(siteB).payload_json);
+    assert.notEqual(storedB.isLegacyDefault, true);
+
+    // 4 & 5. Site A retains ALL historical records & totals; Site B is completely empty
+    const afterRenameA = buildCashPaymentSheetData(app.db, { cycleStart: '2026-12-20', siteId: siteA });
+    assert.equal(afterRenameA.siteName, 'Trịnh Xá 1');
+    assert.equal(afterRenameA.totalWorkers, 1);
+    assert.equal(afterRenameA.totalMinutes, 540);
+    assert.equal(afterRenameA.totalWageVND, 225000);
+    assert.equal(afterRenameA.totalPaidVND, 125000);
+    assert.equal(afterRenameA.totalNetPayableVND, 100000);
+
+    const afterRenameB = buildCashPaymentSheetData(app.db, { cycleStart: '2026-12-20', siteId: siteB });
+    assert.equal(afterRenameB.siteName, 'Trịnh Xá');
+    assert.equal(afterRenameB.totalWorkers, 0);
+    assert.equal(afterRenameB.totalMinutes, 0);
+    assert.equal(afterRenameB.totalWageVND, 0);
+    assert.equal(afterRenameB.totalPaidVND, 0);
+    assert.equal(afterRenameB.totalNetPayableVND, 0);
+
+    // 6 & 7. Archive & restore Site A -> identical historical totals throughout
+    const archA = applyPushOperations(app.db, 'dev-b30', [
+      { operationId: id(), entity: 'workSite', entityId: siteA, baseRevision: 2, payload: { workSite: { id: siteA, name: 'Trịnh Xá 1', normalizedName: 'trinh xa 1', isActive: false, createdAt: nowIso, updatedAt: nowIso, revision: 3 } } }
+    ]);
+    assert.equal(archA.results[0].status, 'applied');
+    const whileArchivedA = buildCashPaymentSheetData(app.db, { cycleStart: '2026-12-20', siteId: siteA });
+    assert.equal(whileArchivedA.totalMinutes, 540);
+    assert.equal(whileArchivedA.totalWageVND, 225000);
+    assert.equal(whileArchivedA.totalNetPayableVND, 100000);
+
+    const restA = applyPushOperations(app.db, 'dev-b30', [
+      { operationId: id(), entity: 'workSite', entityId: siteA, baseRevision: 3, payload: { workSite: { id: siteA, name: 'Trịnh Xá 1', normalizedName: 'trinh xa 1', isActive: true, explicitRestore: true, createdAt: nowIso, updatedAt: nowIso, revision: 4 } } }
+    ]);
+    assert.equal(restA.results[0].status, 'applied');
+    const afterRestoreA = buildCashPaymentSheetData(app.db, { cycleStart: '2026-12-20', siteId: siteA });
+    assert.equal(afterRestoreA.totalMinutes, 540);
+    assert.equal(afterRestoreA.totalWageVND, 225000);
+    assert.equal(afterRestoreA.totalNetPayableVND, 100000);
+
+    // 8. Verify ACTUAL XLSX XML contents & totals + PDF output for Site A and Site B
+    const xlsxA = await app.inject({
+      method: 'GET',
+      url: `/api/web/export/payment-sheet/xlsx?cycleStart=2026-12-20&siteId=${siteA}`,
+      headers: { cookie: cookiePair }
+    });
+    assert.equal(xlsxA.statusCode, 200);
+    const sheetXmlA = extractZipFileText(xlsxA.rawPayload, 'xl/worksheets/sheet1.xml');
+    assert.ok(sheetXmlA);
+    assert.match(sheetXmlA, /Trịnh Xá 1/);
+    assert.match(sheetXmlA, /Nguyễn Văn An/);
+    assert.match(sheetXmlA, /225000|225\.000/);
+    assert.match(sheetXmlA, /100000|100\.000/);
+
+    const xlsxB = await app.inject({
+      method: 'GET',
+      url: `/api/web/export/payment-sheet/xlsx?cycleStart=2026-12-20&siteId=${siteB}`,
+      headers: { cookie: cookiePair }
+    });
+    assert.equal(xlsxB.statusCode, 200);
+    const sheetXmlB = extractZipFileText(xlsxB.rawPayload, 'xl/worksheets/sheet1.xml');
+    assert.ok(sheetXmlB);
+    assert.doesNotMatch(sheetXmlB, /Nguyễn Văn An/);
+
+    const pdfA = await app.inject({
+      method: 'GET',
+      url: `/api/web/export/payment-sheet/pdf?cycleStart=2026-12-20&siteId=${siteA}`,
+      headers: { cookie: cookiePair }
+    });
+    assert.equal(pdfA.statusCode, 200);
+    assert.equal(pdfA.rawPayload.subarray(0, 5).toString('ascii'), '%PDF-');
+    assert.ok(pdfA.rawPayload.length > 5000);
+
+    // 9. Deletion safeguard still detects legacy references on renamed Site A while allowing empty Site B delete
+    const delA = applyPushOperations(app.db, 'dev-b30', [
+      { operationId: id(), entity: 'workSite', entityId: siteA, baseRevision: 4, payload: { workSite: { id: siteA, name: 'Trịnh Xá 1', normalizedName: 'trinh xa 1', isActive: false, deletedAt: nowIso, createdAt: nowIso, updatedAt: nowIso, revision: 5 } } }
+    ]);
+    assert.equal(delA.results[0].status, 'conflict');
+    assert.match(delA.results[0].reason, /dữ liệu lịch sử/);
+
+    const delB = applyPushOperations(app.db, 'dev-b30', [
+      { operationId: id(), entity: 'workSite', entityId: siteB, baseRevision: 1, payload: { workSite: { id: siteB, name: 'Trịnh Xá', normalizedName: 'trinh xa', isActive: false, deletedAt: nowIso, createdAt: nowIso, updatedAt: nowIso, revision: 2 } } }
+    ]);
+    assert.equal(delB.results[0].status, 'applied');
+  } finally {
+    await app.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('v2.7.1 Build 30 P1-2: Authoritative archived-Site enforcement blocks omitted/null/inconsistent siteId, worker/equipment/custody/stale-reactivation bypasses while preserving history & explicit restore', async () => {
+  const dir = makeTempDir();
+  const dbPath = path.join(dir, 'b30-p1-2.db');
+  const app = buildApp({ dbPath, webPasscodeHashFile: '', webLoginFailureDelayMs: 0, forceSecureCookie: false });
+  await app.ready();
+  try {
+    const id = () => crypto.randomUUID().toUpperCase();
+    const nowIso = '2026-12-26T08:00:00.000Z';
+    const checkNow = new Date('2026-12-26T15:00:00+07:00');
+
+    const siteA = id();
+    const siteB = id();
+    const wA = id();
+    const wADeleted = id();
+    const eqA = id();
+    const eqADeleted = id();
+    const wB = id();
+    const eqB = id();
+    const sHistA = id();
+
+    const seed = applyPushOperations(app.db, 'dev-b30', [
+      { operationId: id(), entity: 'workSite', entityId: siteA, baseRevision: 0, payload: { workSite: { id: siteA, name: 'Trịnh Xá', normalizedName: 'trinh xa', isActive: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+      { operationId: id(), entity: 'workSite', entityId: siteB, baseRevision: 0, payload: { workSite: { id: siteB, name: 'Khu B', normalizedName: 'khu b', isActive: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+      { operationId: id(), entity: 'worker', entityId: wA, baseRevision: 0, payload: { worker: { id: wA, fullName: 'Trần Văn A', birthYear: 1990, cccd: null, siteId: siteA, notes: '', isActive: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+      { operationId: id(), entity: 'worker', entityId: wADeleted, baseRevision: 0, payload: { worker: { id: wADeleted, fullName: 'Lê Văn Cũ', birthYear: 1985, cccd: null, siteId: siteA, notes: '', isActive: false, deletedAt: nowIso, createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+      { operationId: id(), entity: 'equipment', entityId: eqA, baseRevision: 0, payload: { equipment: { id: eqA, code: 'IL01', normalizedCode: 'IL01', siteId: siteA, notes: '', isActive: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+      { operationId: id(), entity: 'equipment', entityId: eqADeleted, baseRevision: 0, payload: { equipment: { id: eqADeleted, code: 'IL02', normalizedCode: 'IL02', siteId: siteA, notes: '', isActive: false, deletedAt: nowIso, createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+      { operationId: id(), entity: 'worker', entityId: wB, baseRevision: 0, payload: { worker: { id: wB, fullName: 'Phạm Thị B', birthYear: 1992, cccd: null, siteId: siteB, notes: '', isActive: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+      { operationId: id(), entity: 'equipment', entityId: eqB, baseRevision: 0, payload: { equipment: { id: eqB, code: 'IL01', normalizedCode: 'IL01', siteId: siteB, notes: '', isActive: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+      { operationId: id(), entity: 'session', entityId: sHistA, baseRevision: 0, payload: { session: { id: sHistA, workerId: wA, workDate: '2026-12-24', startMinute: 450, endMinute: 690, state: 'completed', equipmentId: eqA, siteId: siteA, notes: '', source: 'ios_app', createdAt: nowIso, updatedAt: nowIso, revision: 1 } } }
+    ], { now: checkNow });
+    assert.ok(seed.results.every((r) => r.status === 'applied'));
+
+    // Archive Site A ("Trịnh Xá") while Site B remains active
+    const archA = applyPushOperations(app.db, 'dev-b30', [
+      { operationId: id(), entity: 'workSite', entityId: siteA, baseRevision: 1, payload: { workSite: { id: siteA, name: 'Trịnh Xá', normalizedName: 'trinh xa', isActive: false, createdAt: nowIso, updatedAt: nowIso, revision: 2 } } }
+    ]);
+    assert.equal(archA.results[0].status, 'applied');
+
+    // 1. Explicit archived siteId -> REJECTED
+    const sExp = id();
+    const resExp = applyPushOperations(app.db, 'dev-stale', [
+      { operationId: id(), entity: 'session', entityId: sExp, baseRevision: 0, payload: { session: { id: sExp, workerId: wA, workDate: '2026-12-26', startMinute: 480, endMinute: null, state: 'active', equipmentId: eqA, siteId: siteA, notes: '', source: 'ios_app', createdAt: nowIso, updatedAt: nowIso, revision: 1 } } }
+    ], { now: checkNow });
+    assert.equal(resExp.results[0].status, 'conflict');
+    assert.match(resExp.results[0].reason, /đã được lưu trữ/);
+
+    // 2. OMITTED siteId -> REJECTED
+    const sOmit = id();
+    const resOmit = applyPushOperations(app.db, 'dev-stale', [
+      { operationId: id(), entity: 'session', entityId: sOmit, baseRevision: 0, payload: { session: { id: sOmit, workerId: wA, workDate: '2026-12-26', startMinute: 480, endMinute: null, state: 'active', equipmentId: eqA, notes: '', source: 'ios_app', createdAt: nowIso, updatedAt: nowIso, revision: 1 } } }
+    ], { now: checkNow });
+    assert.equal(resOmit.results[0].status, 'conflict');
+    assert.match(resOmit.results[0].reason, /đã được lưu trữ/);
+
+    // 3. EXPLICIT siteId: null -> REJECTED
+    const sNull = id();
+    const resNull = applyPushOperations(app.db, 'dev-stale', [
+      { operationId: id(), entity: 'session', entityId: sNull, baseRevision: 0, payload: { session: { id: sNull, workerId: wA, workDate: '2026-12-25', startMinute: 480, endMinute: 720, state: 'completed', equipmentId: eqA, siteId: null, notes: '', source: 'ios_app', createdAt: nowIso, updatedAt: nowIso, revision: 1 } } }
+    ], { now: checkNow });
+    assert.equal(resNull.results[0].status, 'conflict');
+    assert.match(resNull.results[0].reason, /đã được lưu trữ/);
+
+    // 4. Inconsistent references -> REJECTED
+    const sInc1 = id();
+    const resInc1 = applyPushOperations(app.db, 'dev-stale', [
+      { operationId: id(), entity: 'session', entityId: sInc1, baseRevision: 0, payload: { session: { id: sInc1, workerId: wA, workDate: '2026-12-26', startMinute: 480, endMinute: null, state: 'active', equipmentId: eqB, siteId: siteB, notes: '', source: 'ios_app', createdAt: nowIso, updatedAt: nowIso, revision: 1 } } }
+    ], { now: checkNow });
+    assert.equal(resInc1.results[0].status, 'conflict');
+
+    const sInc2 = id();
+    const resInc2 = applyPushOperations(app.db, 'dev-stale', [
+      { operationId: id(), entity: 'session', entityId: sInc2, baseRevision: 0, payload: { session: { id: sInc2, workerId: wA, workDate: '2026-12-26', startMinute: 480, endMinute: null, state: 'active', equipmentId: eqB, siteId: null, notes: '', source: 'ios_app', createdAt: nowIso, updatedAt: nowIso, revision: 1 } } }
+    ], { now: checkNow });
+    assert.equal(resInc2.results[0].status, 'conflict');
+    assert.match(resInc2.results[0].reason, /không thuộc cùng một Site/);
+
+    // 5. Restoring deleted worker/equipment or null-site worker in archived Site -> REJECTED
+    const resRestoreW = applyPushOperations(app.db, 'dev-stale', [
+      { operationId: id(), entity: 'worker', entityId: wADeleted, baseRevision: 1, payload: { worker: { id: wADeleted, fullName: 'Lê Văn Cũ', birthYear: 1985, cccd: null, siteId: siteA, notes: '', isActive: true, deletedAt: null, createdAt: nowIso, updatedAt: nowIso, revision: 2 } } }
+    ]);
+    assert.equal(resRestoreW.results[0].status, 'conflict');
+    assert.match(resRestoreW.results[0].reason, /đã được lưu trữ/);
+
+    const resRestoreEq = applyPushOperations(app.db, 'dev-stale', [
+      { operationId: id(), entity: 'equipment', entityId: eqADeleted, baseRevision: 1, payload: { equipment: { id: eqADeleted, code: 'IL02', normalizedCode: 'IL02', siteId: siteA, notes: '', isActive: true, deletedAt: null, createdAt: nowIso, updatedAt: nowIso, revision: 2 } } }
+    ]);
+    assert.equal(resRestoreEq.results[0].status, 'conflict');
+    assert.match(resRestoreEq.results[0].reason, /đã được lưu trữ/);
+
+    const wNull = id();
+    const resNullWorker = applyPushOperations(app.db, 'dev-stale', [
+      { operationId: id(), entity: 'worker', entityId: wNull, baseRevision: 0, payload: { worker: { id: wNull, fullName: 'Ngô Văn Lạc', birthYear: 1995, cccd: null, siteId: null, notes: '', isActive: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } } }
+    ]);
+    assert.equal(resNullWorker.results[0].status, 'conflict');
+    assert.match(resNullWorker.results[0].reason, /đã được lưu trữ/);
+
+    // 6. Active equipment custody targeting archived Site -> REJECTED
+    const aArchived = id();
+    const resAssignArch = applyPushOperations(app.db, 'dev-stale', [
+      { operationId: id(), entity: 'equipmentAssignment', entityId: aArchived, baseRevision: 0, payload: { equipmentAssignment: { id: aArchived, equipmentId: eqA, workerId: wA, workDate: '2026-12-24', sessionId: sHistA, assignedAt: nowIso, returnedAt: null, siteId: null, notes: '', updatedAt: nowIso, revision: 1 } } }
+    ]);
+    assert.equal(resAssignArch.results[0].status, 'conflict');
+    assert.match(resAssignArch.results[0].reason, /đã được lưu trữ/);
+
+    // 7. Stale update / conflict retry WITHOUT explicitRestore: true CANNOT implicitly reactivate archived Site A!
+    const implicitReactivate = applyPushOperations(app.db, 'dev-stale', [
+      { operationId: id(), entity: 'workSite', entityId: siteA, baseRevision: 2, payload: { workSite: { id: siteA, name: 'Trịnh Xá (sửa cũ)', normalizedName: 'trinh xa (sua cu)', isActive: true, createdAt: nowIso, updatedAt: nowIso, revision: 3 } } }
+    ]);
+    assert.equal(implicitReactivate.results[0].status, 'conflict');
+    assert.match(implicitReactivate.results[0].reason, /Khôi phục Site/);
+
+    // 8. Historical completed correction on existing session remains allowed without reopening Site
+    const histFix = applyPushOperations(app.db, 'dev-b30', [
+      { operationId: id(), entity: 'session', entityId: sHistA, baseRevision: 1, payload: { session: { id: sHistA, workerId: wA, workDate: '2026-12-24', startMinute: 450, endMinute: 690, state: 'completed', equipmentId: eqA, siteId: siteA, notes: 'Ghi chú lịch sử', source: 'ios_app', createdAt: nowIso, updatedAt: nowIso, revision: 2 } } }
+    ], { now: checkNow });
+    assert.equal(histFix.results[0].status, 'applied');
+
+    // 9. Intentional explicitRestore: true succeeds, strips flag, and re-enables normal operations
+    const explicitRestore = applyPushOperations(app.db, 'dev-b30', [
+      { operationId: id(), entity: 'workSite', entityId: siteA, baseRevision: 2, payload: { workSite: { id: siteA, name: 'Trịnh Xá', normalizedName: 'trinh xa', isActive: true, explicitRestore: true, createdAt: nowIso, updatedAt: nowIso, revision: 3 } } }
+    ]);
+    assert.equal(explicitRestore.results[0].status, 'applied');
+    const restoredPayload = JSON.parse(app.db.prepare('SELECT payload_json FROM work_sites WHERE id = ?').get(siteA).payload_json);
+    assert.equal(restoredPayload.isActive, true);
+    assert.equal(Object.prototype.hasOwnProperty.call(restoredPayload, 'explicitRestore'), false);
+
+    const sAfterRestore = id();
+    const resAfterRestore = applyPushOperations(app.db, 'dev-b30', [
+      { operationId: id(), entity: 'session', entityId: sAfterRestore, baseRevision: 0, payload: { session: { id: sAfterRestore, workerId: wA, workDate: '2026-12-26', startMinute: 480, endMinute: null, state: 'active', equipmentId: eqA, siteId: siteA, notes: '', source: 'ios_app', createdAt: nowIso, updatedAt: nowIso, revision: 1 } } }
+    ], { now: checkNow });
+    assert.equal(resAfterRestore.results[0].status, 'applied');
   } finally {
     await app.close();
     fs.rmSync(dir, { recursive: true, force: true });

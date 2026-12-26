@@ -443,6 +443,10 @@ public struct WorkSite: Identifiable, Codable, Sendable, Equatable {
     public var name: String
     public var normalizedName: String
     public var isActive: Bool
+    /// Immutable marker identifying the original legacy default Site (formerly "Trịnh Xá")
+    /// so legacy historical sessions with `siteId == nil` remain bound to this UUID across
+    /// rename, archive, restore, synchronization, reinstall, and former-name reuse.
+    public var isLegacyDefault: Bool?
     public var lastUsedAt: Date?
     public var createdAt: Date
     public var updatedAt: Date
@@ -453,6 +457,7 @@ public struct WorkSite: Identifiable, Codable, Sendable, Equatable {
         id: UUID = UUID(),
         name: String,
         isActive: Bool = true,
+        isLegacyDefault: Bool? = nil,
         lastUsedAt: Date? = nil,
         createdAt: Date = Date(),
         updatedAt: Date = Date(),
@@ -464,6 +469,7 @@ public struct WorkSite: Identifiable, Codable, Sendable, Equatable {
         self.name = cleaned
         self.normalizedName = VietnameseSearch.fold(cleaned)
         self.isActive = isActive
+        self.isLegacyDefault = isLegacyDefault
         self.lastUsedAt = lastUsedAt
         self.createdAt = createdAt
         self.updatedAt = updatedAt
@@ -897,9 +903,14 @@ public struct PendingMutation: Identifiable, Codable, Sendable, Equatable {
     /// synchronization submits it intact to the server without polluting `PaymentRecord` history.
     public var expectedOutstandingVND: Int?
     /// Transient outbox operator approval flag for same-day future-start `.session` records:
-    /// persists explicit operator authorization across offline storage and app restarts without
-    /// altering stored session schema or requiring global sync upgrades.
+    /// persists explicit operator authorization across offline storage, coalescing, and app restarts
+    /// bound to the exact authorized `(approvedFutureStartWorkDate, approvedFutureStartMinute)`.
     public var allowFutureStartToday: Bool?
+    public var approvedFutureStartWorkDate: WorkDate?
+    public var approvedFutureStartMinute: Int?
+    /// Transient outbox flag sent strictly on intentional `.workSite` restoration so stale offline
+    /// edits or conflict retries can never implicitly reactivate an archived Site on the server.
+    public var explicitSiteRestore: Bool?
 
     public init(
         id: UUID = UUID(),
@@ -911,7 +922,10 @@ public struct PendingMutation: Identifiable, Codable, Sendable, Equatable {
         workDate: WorkDate? = nil,
         workerId: UUID? = nil,
         expectedOutstandingVND: Int? = nil,
-        allowFutureStartToday: Bool? = nil
+        allowFutureStartToday: Bool? = nil,
+        approvedFutureStartWorkDate: WorkDate? = nil,
+        approvedFutureStartMinute: Int? = nil,
+        explicitSiteRestore: Bool? = nil
     ) {
         self.id = id
         self.operationId = operationId
@@ -923,10 +937,29 @@ public struct PendingMutation: Identifiable, Codable, Sendable, Equatable {
         self.workerId = workerId
         self.expectedOutstandingVND = expectedOutstandingVND
         self.allowFutureStartToday = allowFutureStartToday
+        self.approvedFutureStartWorkDate = approvedFutureStartWorkDate
+        self.approvedFutureStartMinute = approvedFutureStartMinute
+        self.explicitSiteRestore = explicitSiteRestore
+    }
+
+    /// Returns `true` only when this mutation holds valid future-start approval bound to the
+    /// exact active session timing (or legacy Build 27–29 persisted outbox approval).
+    public func isFutureStartApproved(for session: AttendanceSession) -> Bool {
+        guard entity == .session,
+              allowFutureStartToday == true,
+              !session.isDeleted,
+              session.state == .active,
+              let startMin = session.startMinute else {
+            return false
+        }
+        if let boundDate = approvedFutureStartWorkDate, let boundMin = approvedFutureStartMinute {
+            return session.workDate == boundDate && startMin == boundMin
+        }
+        return true
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, operationId, entity, entityId, baseRevision, localUpdatedAt, workDate, workerId, expectedOutstandingVND, allowFutureStartToday
+        case id, operationId, entity, entityId, baseRevision, localUpdatedAt, workDate, workerId, expectedOutstandingVND, allowFutureStartToday, approvedFutureStartWorkDate, approvedFutureStartMinute, explicitSiteRestore
     }
 
     public init(from decoder: Decoder) throws {
@@ -942,6 +975,9 @@ public struct PendingMutation: Identifiable, Codable, Sendable, Equatable {
         self.workerId = try c.decodeIfPresent(UUID.self, forKey: .workerId)
         self.expectedOutstandingVND = try c.decodeIfPresent(Int.self, forKey: .expectedOutstandingVND)
         self.allowFutureStartToday = try c.decodeIfPresent(Bool.self, forKey: .allowFutureStartToday)
+        self.approvedFutureStartWorkDate = try c.decodeIfPresent(WorkDate.self, forKey: .approvedFutureStartWorkDate)
+        self.approvedFutureStartMinute = try c.decodeIfPresent(Int.self, forKey: .approvedFutureStartMinute)
+        self.explicitSiteRestore = try c.decodeIfPresent(Bool.self, forKey: .explicitSiteRestore)
     }
 }
 

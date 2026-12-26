@@ -70,10 +70,17 @@ export const App: React.FC = () => {
     return findDefaultSiteId(dataset);
   }, [dataset, selectedSiteId, activeSites]);
 
-  // Safely reconcile stored browser-local site selection if another device archived/deleted it
+  // Safely reconcile stored browser-local site selection if empty or if another device archived/deleted it
   useEffect(() => {
-    if (!dataset || !selectedSiteId) return;
-    if (!activeSites.some((s) => s.id === selectedSiteId) && resolvedSiteId && resolvedSiteId !== selectedSiteId) {
+    if (!dataset) return;
+    if (!selectedSiteId && resolvedSiteId) {
+      setSelectedSiteId(resolvedSiteId);
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem('il_selected_site_id', resolvedSiteId);
+      }
+      return;
+    }
+    if (selectedSiteId && !activeSites.some((s) => s.id === selectedSiteId) && resolvedSiteId && resolvedSiteId !== selectedSiteId) {
       setSelectedSiteId(resolvedSiteId);
       if (typeof window !== 'undefined') {
         window.localStorage.setItem('il_selected_site_id', resolvedSiteId);
@@ -295,7 +302,7 @@ export const App: React.FC = () => {
           </div>
           <div className="min-w-0">
             <p className="text-sm font-bold leading-tight truncate text-[var(--color-ink-primary)]">IL Timesheet</p>
-            <p className="text-[11px] text-[var(--color-ink-muted)]">v2.7.0 Web</p>
+            <p className="text-[11px] text-[var(--color-ink-muted)]">v2.7.1 Web</p>
           </div>
         </div>
 
@@ -615,7 +622,7 @@ export const App: React.FC = () => {
           </div>
 
           <div className="pt-2 border-t border-[var(--color-border)] flex items-center justify-between">
-            <span className="text-xs text-[var(--color-ink-muted)]">IL Timesheet v2.7.0 Web</span>
+            <span className="text-xs text-[var(--color-ink-muted)]">IL Timesheet v2.7.1 Web</span>
             <button
               type="button"
               onClick={handleLogout}

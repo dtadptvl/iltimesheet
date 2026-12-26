@@ -223,7 +223,7 @@ export function buildApp({
   app.get('/health/live', async () => ({
     ok: true,
     service: 'il-timesheet',
-    version: '2.7.0'
+    version: '2.7.1'
   }));
 
   app.get('/health/ready', async (_request, reply) => {
@@ -236,7 +236,7 @@ export function buildApp({
         ok: true,
         db: 'ok',
         service: 'il-timesheet',
-        version: '2.7.0',
+        version: '2.7.1',
         schemaVersion: SCHEMA_VERSION
       };
     } catch {
@@ -336,7 +336,7 @@ export function buildApp({
       String(request.query?.backfillSiteOwnership || '').toLowerCase() === '1' ||
       String(request.query?.backfillSiteOwnership || '').toLowerCase() === 'true';
 
-    return pullSince(db, since, { includeShiftSchedules, backfillShiftSchedules, backfillSiteOwnership });
+    return pullSince(db, since, { includeShiftSchedules, backfillShiftSchedules, backfillSiteOwnership, now: nowProvider() });
   });
 
   // ============================================================
@@ -444,7 +444,7 @@ export function buildApp({
     const session = requireWebAuth(request, reply);
     if (!session) return;
     const since = request.query?.since ?? 0;
-    return pullSince(db, since, { includeShiftSchedules: true, backfillShiftSchedules: false });
+    return pullSince(db, since, { includeShiftSchedules: true, backfillShiftSchedules: false, now: nowProvider() });
   });
 
   app.post('/api/web/sync/push', async (request, reply) => {

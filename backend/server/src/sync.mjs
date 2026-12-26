@@ -147,13 +147,31 @@ function getSiteState(db, siteId) {
   };
 }
 
-function getCanonicalLegacyDefaultSiteId(db) {
-  const rows = db.prepare('SELECT id, normalized_name, payload_json FROM work_sites WHERE deleted_at IS NULL').all();
+export function getCanonicalLegacyDefaultSiteId(db) {
+  const rows = db.prepare('SELECT id, normalized_name, payload_json FROM work_sites WHERE deleted_at IS NULL ORDER BY rowid ASC').all();
+  const liveEntries = [];
   for (const r of rows) {
     let payload = null;
     try { payload = JSON.parse(r.payload_json); } catch { payload = null; }
-    const folded = foldVietnameseSiteName(payload?.name || r.normalized_name);
-    if (folded === 'trinh xa') return r.id;
+    if (payload && !payload.deletedAt) {
+      liveEntries.push({ row: r, payload });
+    }
+  }
+  // 1. Prefer explicit immutable `isLegacyDefault === true` marker on a non-deleted Site
+  const flagged = liveEntries.find((e) => e.payload.isLegacyDefault === true);
+  if (flagged) return flagged.row.id;
+
+  // 2. Next check durable `meta['legacy_default_site_id']` (survives rename/archive/restore)
+  const metaRow = db.prepare("SELECT value FROM meta WHERE key = 'legacy_default_site_id'").get();
+  const metaId = typeof metaRow?.value === 'string' && metaRow.value.trim() ? metaRow.value.trim() : null;
+  if (metaId && liveEntries.some((e) => e.row.id === metaId)) {
+    return metaId;
+  }
+
+  // 3. Fallback to legacy name ONLY when no legacy default Site has been anchored yet
+  if (!metaId) {
+    const byName = liveEntries.find((e) => foldVietnameseSiteName(e.payload.name || e.row.normalized_name) === 'trinh xa');
+    if (byName) return byName.row.id;
   }
   return null;
 }
@@ -294,12 +312,17 @@ function upsertEntityRow(db, entity, record, serverRevision) {
     case 'workSite': {
       const canonicalName = String(updated.name || '').trim();
       const canonicalNormalized = foldVietnameseSiteName(canonicalName || updated.normalizedName);
+      const { explicitRestore: _stripRestore, ...cleanSiteBase } = updated;
       const canonicalSite = {
-        ...updated,
+        ...cleanSiteBase,
         name: canonicalName,
         normalizedName: canonicalNormalized,
-        isActive: updated.deletedAt ? false : updated.isActive !== false
+        isActive: updated.deletedAt ? false : updated.isActive !== false,
+        ...(updated.isLegacyDefault === true ? { isLegacyDefault: true } : {})
       };
+      if (canonicalSite.isLegacyDefault !== true) {
+        delete canonicalSite.isLegacyDefault;
+      }
       const siteJson = JSON.stringify(canonicalSite);
       db.prepare(`
         INSERT INTO work_sites (id, normalized_name, revision, deleted_at, updated_at, payload_json)
@@ -318,6 +341,9 @@ function upsertEntityRow(db, entity, record, serverRevision) {
         canonicalSite.updatedAt ?? nowIso,
         siteJson
       );
+      if (canonicalSite.isLegacyDefault === true && !canonicalSite.deletedAt) {
+        db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('legacy_default_site_id', ?)").run(canonicalSite.id);
+      }
       return canonicalSite;
     }
 
@@ -567,11 +593,24 @@ export function applyPushOperations(
 
       const incomingDeleted = Boolean(record.deletedAt);
       const incomingActive = incomingDeleted ? false : record.isActive !== false;
+      const explicitRestore = record.explicitRestore === true;
 
       // Never allow stale offline mutations to resurrect a deleted Site tombstone
       if (existingPayload && existingPayload.deletedAt && !incomingDeleted) {
         return rejectSite(
           'Site này đã bị xóa trên máy chủ và không thể khôi phục từ dữ liệu cũ',
+          'business_rule_cross_record',
+          entityId,
+          currentRev,
+          existingPayload
+        );
+      }
+
+      // Prevent stale updates or conflict retries from implicitly reactivating an archived Site:
+      // restoration MUST be an intentional operator action carrying `explicitRestore: true`.
+      if (existingPayload && !existingPayload.deletedAt && existingPayload.isActive === false && incomingActive && !explicitRestore) {
+        return rejectSite(
+          `Site "${existingPayload.name || trimmedName}" đã được lưu trữ trên máy chủ. Không thể tự kích hoạt lại từ bản chỉnh sửa cũ — hãy dùng chức năng Khôi phục Site.`,
           'business_rule_cross_record',
           entityId,
           currentRev,
@@ -652,12 +691,22 @@ export function applyPushOperations(
         }
       }
 
+      const anchoredLegacyId = getCanonicalLegacyDefaultSiteId(db);
+      const resolvedIsLegacyDefault = existing
+        ? (existingPayload?.isLegacyDefault === true || anchoredLegacyId === entityId)
+        : (!anchoredLegacyId && normalizedName === 'trinh xa');
+
+      const { explicitRestore: _stripSiteRestore, ...cleanSiteRecord } = record;
       effectiveRecord = {
-        ...record,
+        ...cleanSiteRecord,
         name: trimmedName,
         normalizedName,
-        isActive: incomingActive
+        isActive: incomingActive,
+        ...(resolvedIsLegacyDefault ? { isLegacyDefault: true } : {})
       };
+      if (!resolvedIsLegacyDefault) {
+        delete effectiveRecord.isLegacyDefault;
+      }
     }
 
     if (entity === 'worker') {
@@ -749,6 +798,9 @@ export function applyPushOperations(
           ? existingSiteId
           : (hasExplicitSiteKey ? incomingSiteId : null);
 
+      const isRestoringDeletedWorker = Boolean(existingPayload?.deletedAt) && !record.deletedAt;
+      const effectiveWorkerSiteId = resolvedSiteId ?? getCanonicalLegacyDefaultSiteId(db);
+
       if (resolvedSiteId !== null) {
         const siteState = getSiteState(db, resolvedSiteId);
         if (!siteState.exists || siteState.deleted) {
@@ -766,7 +818,26 @@ export function applyPushOperations(
             serverPayload: existingPayload ? wrapPayload('worker', existingPayload) : null
           };
         }
-        if (!existing && !siteState.isActive) {
+      }
+
+      if ((!existing || isRestoringDeletedWorker) && !record.deletedAt && effectiveWorkerSiteId !== null) {
+        const siteState = getSiteState(db, effectiveWorkerSiteId);
+        if (!siteState.exists || siteState.deleted) {
+          return {
+            operationId,
+            entity,
+            entityId,
+            status: 'conflict',
+            conflictKind: existing ? 'same_record_revision' : 'rejected_local_creation',
+            conflictingEntityId: existing ? entityId : null,
+            serverRevision: currentRev,
+            conflictingServerRevision: existing ? currentRev : null,
+            seq: null,
+            reason: 'Site đích không tồn tại hoặc đã bị xóa trên máy chủ',
+            serverPayload: existingPayload ? wrapPayload('worker', existingPayload) : null
+          };
+        }
+        if (!siteState.isActive) {
           return {
             operationId,
             entity,
@@ -777,7 +848,7 @@ export function applyPushOperations(
             serverRevision: currentRev,
             conflictingServerRevision: Number(siteState.row.revision),
             seq: null,
-            reason: `Site "${siteState.name || ''}" đã được lưu trữ trên máy chủ. Hãy khôi phục Site trước khi thêm nhân công mới.`,
+            reason: `Site "${siteState.name || ''}" đã được lưu trữ trên máy chủ. Hãy khôi phục Site trước khi thêm hoặc khôi phục nhân công.`,
             serverPayload: siteState.payload ? wrapPayload('workSite', siteState.payload) : null
           };
         }
@@ -874,6 +945,9 @@ export function applyPushOperations(
           ? existingSiteId
           : (hasExplicitSiteKey ? incomingSiteId : null);
 
+      const isRestoringDeletedEquipment = Boolean(existingPayload?.deletedAt) && !record.deletedAt;
+      const effectiveEqSiteId = resolvedSiteId ?? getCanonicalLegacyDefaultSiteId(db);
+
       if (resolvedSiteId !== null) {
         const siteState = getSiteState(db, resolvedSiteId);
         if (!siteState.exists || siteState.deleted) {
@@ -891,7 +965,26 @@ export function applyPushOperations(
             serverPayload: existingPayload ? wrapPayload('equipment', existingPayload) : null
           };
         }
-        if (!existing && !siteState.isActive) {
+      }
+
+      if ((!existing || isRestoringDeletedEquipment) && !record.deletedAt && effectiveEqSiteId !== null) {
+        const siteState = getSiteState(db, effectiveEqSiteId);
+        if (!siteState.exists || siteState.deleted) {
+          return {
+            operationId,
+            entity,
+            entityId,
+            status: 'conflict',
+            conflictKind: existing ? 'same_record_revision' : 'rejected_local_creation',
+            conflictingEntityId: existing ? entityId : null,
+            serverRevision: currentRev,
+            conflictingServerRevision: existing ? currentRev : null,
+            seq: null,
+            reason: 'Site đích không tồn tại hoặc đã bị xóa trên máy chủ',
+            serverPayload: existingPayload ? wrapPayload('equipment', existingPayload) : null
+          };
+        }
+        if (!siteState.isActive) {
           return {
             operationId,
             entity,
@@ -902,7 +995,7 @@ export function applyPushOperations(
             serverRevision: currentRev,
             conflictingServerRevision: Number(siteState.row.revision),
             seq: null,
-            reason: `Site "${siteState.name || ''}" đã được lưu trữ trên máy chủ. Hãy khôi phục Site trước khi thêm mã máy mới.`,
+            reason: `Site "${siteState.name || ''}" đã được lưu trữ trên máy chủ. Hãy khôi phục Site trước khi thêm hoặc khôi phục mã máy.`,
             serverPayload: siteState.payload ? wrapPayload('workSite', siteState.payload) : null
           };
         }
@@ -981,14 +1074,96 @@ export function applyPushOperations(
       };
 
       if (!record.deletedAt) {
-        // Authoritative Site lifecycle guard: block stale offline or concurrent operational attendance
-        // targeting a deleted or archived Site until restored.
-        if (record.siteId) {
-          const siteState = getSiteState(db, record.siteId);
+        // Authoritative Site resolution & lifecycle enforcement (unconditional — independent of optional `record.siteId`!):
+        // Resolves effective Site from explicit `record.siteId`, existing session ownership, linked worker & equipment
+        // ownership, and immutable legacy Site identity; rejects inconsistent cross-Site references and blocks any
+        // new, restored, or active attendance targeting an archived or deleted Site even when `siteId` is omitted or null.
+        const rawExplicitSite = normalizeOptionalSiteId(record.siteId);
+        if (rawExplicitSite === '__INVALID__') {
+          return rejectSession('Mã Site của phiên chấm công không hợp lệ');
+        }
+        const rawExistingSite = normalizeOptionalSiteId(existingPayload?.siteId);
+        const existingSessionSiteId = rawExistingSite === '__INVALID__' ? null : rawExistingSite;
+
+        const workerRow = db.prepare('SELECT id, revision, site_id, deleted_at, payload_json FROM workers WHERE id = ?').get(record.workerId);
+        if (!workerRow) {
+          return rejectSession('Nhân công của phiên chấm công không tồn tại trên máy chủ');
+        }
+        const eqRow = record.equipmentId
+          ? db.prepare('SELECT id, revision, site_id, deleted_at, payload_json FROM equipment WHERE id = ?').get(record.equipmentId)
+          : null;
+        if (record.equipmentId && !eqRow) {
+          return rejectSession('Mã máy của phiên chấm công không tồn tại trên máy chủ');
+        }
+
+        const workerSiteId = workerRow.site_id || null;
+        const eqSiteId = eqRow?.site_id || null;
+
+        if (existingPayload && existingSessionSiteId && rawExplicitSite && rawExplicitSite !== existingSessionSiteId) {
+          return rejectSession('Không thể thay đổi Site của phiên chấm công đã thuộc một Site cố định');
+        }
+        if (rawExplicitSite && workerSiteId && rawExplicitSite !== workerSiteId) {
+          const curSiteName = getSiteNameById(db, workerSiteId) || 'Site khác';
+          return {
+            operationId,
+            entity,
+            entityId,
+            status: 'conflict',
+            conflictKind: 'business_rule_cross_record',
+            conflictingEntityId: workerRow.id,
+            serverRevision: currentRev,
+            conflictingServerRevision: Number(workerRow.revision),
+            seq: null,
+            reason: `Nhân công thuộc Site ${curSiteName}, không khớp với Site của phiên chấm công`,
+            serverPayload: wrapPayload('worker', JSON.parse(workerRow.payload_json))
+          };
+        }
+        if (rawExplicitSite && eqSiteId && rawExplicitSite !== eqSiteId) {
+          const curSiteName = getSiteNameById(db, eqSiteId) || 'Site khác';
+          return {
+            operationId,
+            entity,
+            entityId,
+            status: 'conflict',
+            conflictKind: 'business_rule_cross_record',
+            conflictingEntityId: eqRow.id,
+            serverRevision: currentRev,
+            conflictingServerRevision: Number(eqRow.revision),
+            seq: null,
+            reason: `Mã máy thuộc Site ${curSiteName}, không khớp với Site của phiên chấm công`,
+            serverPayload: wrapPayload('equipment', JSON.parse(eqRow.payload_json))
+          };
+        }
+        if (workerSiteId && eqSiteId && workerSiteId !== eqSiteId) {
+          return {
+            operationId,
+            entity,
+            entityId,
+            status: 'conflict',
+            conflictKind: 'business_rule_cross_record',
+            conflictingEntityId: eqRow.id,
+            serverRevision: currentRev,
+            conflictingServerRevision: Number(eqRow.revision),
+            seq: null,
+            reason: 'Nhân công và mã máy không thuộc cùng một Site',
+            serverPayload: wrapPayload('equipment', JSON.parse(eqRow.payload_json))
+          };
+        }
+
+        const effectiveSessionSiteId =
+          rawExplicitSite ||
+          existingSessionSiteId ||
+          workerSiteId ||
+          eqSiteId ||
+          getCanonicalLegacyDefaultSiteId(db);
+
+        if (effectiveSessionSiteId) {
+          const siteState = getSiteState(db, effectiveSessionSiteId);
           if (!siteState.exists || siteState.deleted) {
             return rejectSession('Site của phiên chấm công không tồn tại hoặc đã bị xóa trên máy chủ');
           }
-          if (!siteState.isActive && (!existingPayload || record.state === 'active')) {
+          const isRestoringDeletedSession = Boolean(existingPayload?.deletedAt);
+          if (!siteState.isActive && (!existingPayload || isRestoringDeletedSession || record.state === 'active')) {
             return {
               operationId,
               entity,
@@ -1224,7 +1399,7 @@ export function applyPushOperations(
       }
 
       const parentSession = db.prepare(`
-        SELECT id, worker_id, equipment_id, state, deleted_at, revision, payload_json
+        SELECT id, worker_id, equipment_id, site_id, state, deleted_at, revision, payload_json
         FROM attendance_sessions
         WHERE id = ?
       `).get(record.sessionId);
@@ -1262,6 +1437,77 @@ export function applyPushOperations(
       }
 
       if (!record.deletedAt) {
+        const existingAssignPayload = existing ? JSON.parse(existing.payload_json) : null;
+        const rawAssignSite = normalizeOptionalSiteId(record.siteId);
+        if (rawAssignSite === '__INVALID__') {
+          return {
+            operationId,
+            entity,
+            entityId,
+            status: 'conflict',
+            conflictKind: existing ? 'same_record_revision' : 'rejected_local_creation',
+            conflictingEntityId: existing ? entityId : null,
+            serverRevision: currentRev,
+            conflictingServerRevision: existing ? currentRev : null,
+            seq: null,
+            reason: 'Mã Site trong bản ghi giao/trả máy không hợp lệ',
+            serverPayload: existingAssignPayload ? wrapPayload('equipmentAssignment', existingAssignPayload) : null
+          };
+        }
+        const assignWorkerRow = db.prepare('SELECT id, site_id FROM workers WHERE id = ?').get(record.workerId);
+        const assignEqRow = db.prepare('SELECT id, site_id FROM equipment WHERE id = ?').get(record.equipmentId);
+        const linkedSites = [rawAssignSite, parentSession.site_id || null, assignWorkerRow?.site_id || null, assignEqRow?.site_id || null].filter(Boolean);
+        if (new Set(linkedSites).size > 1) {
+          return {
+            operationId,
+            entity,
+            entityId,
+            status: 'conflict',
+            conflictKind: existing ? 'same_record_revision' : 'rejected_local_creation',
+            conflictingEntityId: existing ? entityId : null,
+            serverRevision: currentRev,
+            conflictingServerRevision: existing ? currentRev : null,
+            seq: null,
+            reason: 'Bản ghi giao/trả máy không khớp Site với phiên chấm công, nhân công hoặc mã máy',
+            serverPayload: existingAssignPayload ? wrapPayload('equipmentAssignment', existingAssignPayload) : null
+          };
+        }
+        const effectiveAssignSiteId = linkedSites[0] || getCanonicalLegacyDefaultSiteId(db);
+        const isRestoringAssign = Boolean(existingAssignPayload?.deletedAt);
+        if (effectiveAssignSiteId && (!record.returnedAt || !existing || isRestoringAssign)) {
+          const siteState = getSiteState(db, effectiveAssignSiteId);
+          if (!siteState.exists || siteState.deleted) {
+            return {
+              operationId,
+              entity,
+              entityId,
+              status: 'conflict',
+              conflictKind: existing ? 'same_record_revision' : 'rejected_local_creation',
+              conflictingEntityId: existing ? entityId : null,
+              serverRevision: currentRev,
+              conflictingServerRevision: existing ? currentRev : null,
+              seq: null,
+              reason: 'Site của bản ghi giao/trả máy không tồn tại hoặc đã bị xóa trên máy chủ',
+              serverPayload: existingAssignPayload ? wrapPayload('equipmentAssignment', existingAssignPayload) : null
+            };
+          }
+          if (!siteState.isActive && (!record.returnedAt || !existing || isRestoringAssign)) {
+            return {
+              operationId,
+              entity,
+              entityId,
+              status: 'conflict',
+              conflictKind: 'business_rule_cross_record',
+              conflictingEntityId: siteState.row.id,
+              serverRevision: currentRev,
+              conflictingServerRevision: Number(siteState.row.revision),
+              seq: null,
+              reason: `Site "${siteState.name || ''}" đã được lưu trữ trên máy chủ. Không thể giao máy trong Site đã lưu trữ.`,
+              serverPayload: siteState.payload ? wrapPayload('workSite', siteState.payload) : null
+            };
+          }
+        }
+
         if (parentSession.deleted_at !== null) {
           return {
             operationId,
@@ -1498,8 +1744,7 @@ export function applyPushOperations(
           .all(record.workerId)
           .map((r) => JSON.parse(r.payload_json));
         const rules = db.prepare('SELECT payload_json FROM payroll_rules').all().map((r) => JSON.parse(r.payload_json));
-        const sites = db.prepare('SELECT payload_json FROM work_sites WHERE deleted_at IS NULL').all().map((r) => JSON.parse(r.payload_json));
-        const legacyDefaultSite = sites.find((s) => String(s.normalizedName || '').toLowerCase() === 'trinh xa')?.id ?? null;
+        const legacyDefaultSite = getCanonicalLegacyDefaultSiteId(db);
 
         const computed = computeOldestDayFirstAllocations({
           workerId: record.workerId,
@@ -1837,11 +2082,11 @@ export function applyPushOperationGroups(db, deviceId, groups, { now = new Date(
 export function pullSince(
   db,
   sinceSeq,
-  { includeShiftSchedules = true, backfillShiftSchedules = false, backfillSiteOwnership = false } = {}
+  { includeShiftSchedules = true, backfillShiftSchedules = false, backfillSiteOwnership = false, now = new Date() } = {}
 ) {
   const parsedSince = Number.isFinite(Number(sinceSeq)) ? Math.max(0, Math.floor(Number(sinceSeq))) : 0;
   const latestSeq = getLatestSeq(db);
-  const serverTime = new Date().toISOString();
+  const serverTime = now.toISOString();
 
   if (parsedSince === 0) {
     const readTable = (table) =>
