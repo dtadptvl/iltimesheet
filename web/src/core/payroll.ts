@@ -1,13 +1,15 @@
 import type { AttendanceSession, PaymentDayAllocation, PaymentRecord, PayrollRule, Worker } from './types';
 import { addDaysISO, cycleDaysISO, liveElapsedMinutes, todayVN } from './time.ts';
 
+export const UNIVERSAL_ROUNDING_STEP_VND = 1000;
+
 export const V1_PAYROLL_RULE: PayrollRule = {
   id: '00000000-0000-0000-0000-000000000001',
   effectiveFrom: '2020-01-01',
   thresholdMinutes: 480,
   rateBelowThresholdVND: 25000,
   rateAtOrAboveThresholdVND: 30000,
-  roundingStepVND: 1000,
+  roundingStepVND: UNIVERSAL_ROUNDING_STEP_VND,
   revision: 1,
   updatedAt: '2023-11-14T22:13:20.000Z'
 };
@@ -29,8 +31,8 @@ export const DEFAULT_PAYROLL_RULE: PayrollRule = V2_PAYROLL_RULE;
 export function ensuringDefaultPayrollRules(rules: PayrollRule[] | undefined | null): PayrollRule[] {
   if (!rules || rules.length === 0) return [...DEFAULT_PAYROLL_RULES];
   const normalized = rules.map((r) => {
-    if (r.id === V1_PAYROLL_RULE.id && Number(r.roundingStepVND) === 5000) {
-      return { ...r, roundingStepVND: 1000 };
+    if (Number(r.roundingStepVND) !== UNIVERSAL_ROUNDING_STEP_VND) {
+      return { ...r, roundingStepVND: UNIVERSAL_ROUNDING_STEP_VND };
     }
     return r;
   });
@@ -48,7 +50,9 @@ export function ruleForDate(isoDate: string, rules: PayrollRule[]): PayrollRule 
     return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
   });
   for (const r of sorted) {
-    if (r.effectiveFrom <= isoDate) return r;
+    if (r.effectiveFrom <= isoDate) {
+      return { ...r, roundingStepVND: UNIVERSAL_ROUNDING_STEP_VND };
+    }
   }
   return V2_PAYROLL_RULE;
 }
@@ -59,13 +63,13 @@ export function hourlyRateVND(totalMinutes: number, rule: PayrollRule = V2_PAYRO
 
 /**
  * Exact integer-minute daily wage matching Swift PayrollEngine & Node backend/server/src/payroll.mjs:
- * rounded up to nearest `rule.roundingStepVND` (universal 1,000 VND under v2.7.5)
- * using exact integer ceil(exactNumerator / (60 * increment)) * increment.
+ * universal invariant (v2.7.6) strictly rounds upward to nearest 1,000 VND for all rules & all dates
+ * using exact integer ceil(exactNumerator / (60 * 1000)) * 1000.
  */
 export function dailyWageVND(totalMinutes: number, rule: PayrollRule = V2_PAYROLL_RULE): number {
   if (totalMinutes <= 0) return 0;
   const rate = hourlyRateVND(totalMinutes, rule);
-  const step = Math.max(1, Number(rule.roundingStepVND || 1000));
+  const step = UNIVERSAL_ROUNDING_STEP_VND;
   const numerator = BigInt(Math.round(totalMinutes)) * BigInt(rate);
   const denominator = 60n * BigInt(step);
   const roundedSteps = (numerator + denominator - 1n) / denominator;

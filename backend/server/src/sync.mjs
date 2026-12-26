@@ -1,5 +1,5 @@
 import { getLatestSeq, normalizeEquipmentCode, normalizeWorkerCCCD, isValidWorkerCCCD } from './db.mjs';
-import { addDaysISO, computeOldestDayFirstAllocations, V1_PAYROLL_RULE, V2_PAYROLL_RULE } from './payroll.mjs';
+import { addDaysISO, computeOldestDayFirstAllocations, UNIVERSAL_ROUNDING_STEP_VND, V1_PAYROLL_RULE, V2_PAYROLL_RULE } from './payroll.mjs';
 
 const SUPPORTED_RECORD_SOURCES = new Set(['ios_app', 'server', 'xlsx_import', 'google_sheets']);
 
@@ -1934,26 +1934,27 @@ export function applyPushOperations(
     }
 
     if (entity === 'payrollRule') {
-      const isBuiltInDefault =
-        effectiveRecord.id === V1_PAYROLL_RULE.id ||
-        effectiveRecord.id === V2_PAYROLL_RULE.id;
-      const incomingStep = Number(effectiveRecord.roundingStepVND ?? effectiveRecord.roundingIncrementVND ?? 0);
-      if (isBuiltInDefault && incomingStep !== 1000) {
-        const serverRule = existing ? JSON.parse(existing.payload_json) : V1_PAYROLL_RULE;
+      const incomingStep = Number(effectiveRecord.roundingStepVND ?? effectiveRecord.roundingIncrementVND ?? NaN);
+      if (!Number.isInteger(incomingStep) || incomingStep !== UNIVERSAL_ROUNDING_STEP_VND) {
+        const serverRule = existing ? JSON.parse(existing.payload_json) : null;
         return {
           operationId,
           entity,
           entityId,
           status: 'conflict',
-          conflictKind: 'business_rule_cross_record',
+          conflictKind: existing ? 'business_rule_cross_record' : 'rejected_local_creation',
           conflictingEntityId: existing ? entityId : null,
           serverRevision: currentRev,
           conflictingServerRevision: existing ? currentRev : null,
           seq: null,
-          reason: 'Quy tắc làm tròn mặc định toàn hệ thống là 1.000đ cho mọi ngày. Không thể hạ về 5.000đ.',
-          serverPayload: wrapPayload('payrollRule', serverRule)
+          reason: 'Hệ thống áp dụng cố định làm tròn lên 1.000đ cho mọi quy tắc lương và mọi ngày. Không thể dùng bước làm tròn khác.',
+          serverPayload: serverRule ? wrapPayload('payrollRule', serverRule) : null
         };
       }
+      effectiveRecord = {
+        ...effectiveRecord,
+        roundingStepVND: UNIVERSAL_ROUNDING_STEP_VND
+      };
     }
 
     // 4. Atomic commit: upsert entity + append change_log + record applied_operations

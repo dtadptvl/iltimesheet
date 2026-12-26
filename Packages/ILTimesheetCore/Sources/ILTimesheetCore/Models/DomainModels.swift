@@ -769,6 +769,10 @@ public struct PaymentRecord: Identifiable, Codable, Sendable, Equatable {
 }
 
 public struct PayrollRule: Identifiable, Codable, Sendable, Equatable {
+    /// System-wide invariant: upward daily wage rounding is permanently fixed to 1,000 VND
+    /// for all historical, present, and future dates, including custom payroll rules (`v2.7.6`).
+    public static let universalRoundingStepVND: Int = 1_000
+
     public let id: UUID
     public var effectiveFrom: WorkDate
     public var thresholdMinutes: Int
@@ -830,16 +834,16 @@ public struct PayrollRule: Identifiable, Codable, Sendable, Equatable {
 
     public static let defaultRules: [PayrollRule] = [.v1Default, .v2Default]
 
-    /// Normalizes built-in default rules so the superseded 5,000 VND historical rounding rule
-    /// (`v1Default` ID `00000000-0000-0000-0000-000000000001`) can never silently reappear
-    /// through old snapshots, backup restores, or stale sync payloads, while preserving any
-    /// operator-defined custom rules with distinct UUIDs.
+    /// Normalizes ALL payroll rules (both built-in and custom) so upward daily wage rounding is
+    /// strictly fixed to `PayrollRule.universalRoundingStepVND` (1,000 VND) across all dates,
+    /// ensuring legacy snapshots, custom rules, backup restores, and stale sync payloads can never
+    /// reintroduce a different rounding increment while preserving custom rates and thresholds.
     public static func ensuringCurrentDefaults(in rules: [PayrollRule]) -> [PayrollRule] {
         if rules.isEmpty { return defaultRules }
         let normalized = rules.map { rule -> PayrollRule in
-            if rule.id == v1Default.id && rule.roundingStepVND == 5_000 {
+            if rule.roundingStepVND != universalRoundingStepVND {
                 var upgraded = rule
-                upgraded.roundingStepVND = 1_000
+                upgraded.roundingStepVND = universalRoundingStepVND
                 return upgraded
             }
             return rule

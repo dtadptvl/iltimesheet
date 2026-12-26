@@ -4,13 +4,15 @@
  * Verified against `backend/shared/payroll_fixtures.json`.
  */
 
+export const UNIVERSAL_ROUNDING_STEP_VND = 1000;
+
 export const V1_PAYROLL_RULE = Object.freeze({
   id: '00000000-0000-0000-0000-000000000001',
   effectiveFrom: '2020-01-01',
   thresholdMinutes: 480,
   rateBelowThresholdVND: 25000,
   rateAtOrAboveThresholdVND: 30000,
-  roundingStepVND: 1000,
+  roundingStepVND: UNIVERSAL_ROUNDING_STEP_VND,
   createdAt: '2023-11-14T22:13:20.000Z',
   updatedAt: '2023-11-14T22:13:20.000Z',
   revision: 1
@@ -38,8 +40,8 @@ export function ensuringDefaultPayrollRules(rules) {
     return [...DEFAULT_PAYROLL_RULES];
   }
   const normalized = rules.map((r) => {
-    if (r && r.id === V1_PAYROLL_RULE.id && Number(r.roundingStepVND ?? r.roundingIncrementVND) === 5000) {
-      return { ...r, roundingStepVND: 1000 };
+    if (r && Number(r.roundingStepVND ?? r.roundingIncrementVND) !== UNIVERSAL_ROUNDING_STEP_VND) {
+      return { ...r, roundingStepVND: UNIVERSAL_ROUNDING_STEP_VND };
     }
     return r;
   });
@@ -61,7 +63,7 @@ export function ruleForDate(isoDate, rules) {
       return {
         ...V2_PAYROLL_RULE,
         ...r,
-        roundingStepVND: Number(r.roundingStepVND ?? r.roundingIncrementVND ?? 1000)
+        roundingStepVND: UNIVERSAL_ROUNDING_STEP_VND
       };
     }
   }
@@ -111,7 +113,8 @@ export function dailyWageVND(totalMinutes, rule = V2_PAYROLL_RULE) {
     return 0;
   }
   const rate = hourlyRateVND(totalMinutes, rule);
-  const step = Math.max(1, Number(rule.roundingStepVND || 1000));
+  // Universal invariant (v2.7.6): upward rounding is strictly fixed to 1,000 VND for all rules.
+  const step = UNIVERSAL_ROUNDING_STEP_VND;
   const numerator = BigInt(totalMinutes) * BigInt(rate);
   const denominator = 60n * BigInt(step);
   const roundedSteps = (numerator + denominator - 1n) / denominator;

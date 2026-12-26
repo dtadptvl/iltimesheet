@@ -2589,7 +2589,7 @@ test('v2.6.3 Build 27: Authoritative same-day future-start override, strict bool
   });
   try {
     const health = (await app.inject({ method: 'GET', url: '/health/ready' })).json();
-    assert.equal(health.version, '2.7.5');
+    assert.equal(health.version, '2.7.6');
 
     const loginRes = await app.inject({ method: 'POST', url: '/api/web/auth/login', payload: { passcode: '272727' } });
     const cookiePair = String(loginRes.headers['set-cookie']).split(';')[0];
@@ -2893,7 +2893,7 @@ test('v2.7.0 Build 29: Authoritative Site management (create, rename, empty-only
     assert.equal(health.statusCode, 200);
     assert.equal(health.json().ok, true);
     assert.equal(health.json().db, 'ok');
-    assert.equal(health.json().version, '2.7.5');
+    assert.equal(health.json().version, '2.7.6');
 
     const badAuth = await app.inject({ method: 'GET', url: '/api/v1/auth/me', headers: { authorization: 'Bearer invalid-token' } });
     assert.equal(badAuth.statusCode, 401);
@@ -3894,8 +3894,87 @@ test('v2.7.5 Universal 1,000 VND rounding: all 11 examples, DB migration with ch
       }
     }]);
     assert.equal(universalPay.results[0].status, 'applied');
+
+    // 5. v2.7.6 Custom payroll rule universal 1,000 VND invariant:
+    //    - Reject ANY custom rule push with non-1,000 VND rounding (5000, 2000, 500)
+    //    - Accept valid custom rule with roundingStepVND: 1000 & custom hourly rates
+    //    - Verify openDatabase migrates pre-existing custom non-1,000 VND rows to 1000 + change_log
+    const customBadId = id();
+    const badCustomPush = applyPushOperations(app.db, 'dev-old', [{
+      operationId: id(),
+      entity: 'payrollRule',
+      entityId: customBadId,
+      baseRevision: 0,
+      payload: {
+        payrollRule: {
+          id: customBadId,
+          effectiveFrom: '2027-02-01',
+          thresholdMinutes: 480,
+          rateBelowThresholdVND: 28000,
+          rateAtOrAboveThresholdVND: 33000,
+          roundingStepVND: 5000,
+          revision: 1,
+          createdAt: nowIso,
+          updatedAt: nowIso
+        }
+      }
+    }]);
+    assert.equal(badCustomPush.results[0].status, 'conflict');
+    assert.equal(app.db.prepare('SELECT id FROM payroll_rules WHERE id = ?').get(customBadId), undefined);
+
+    const customGoodId = id();
+    const goodCustomPush = applyPushOperations(app.db, 'dev-v276', [{
+      operationId: id(),
+      entity: 'payrollRule',
+      entityId: customGoodId,
+      baseRevision: 0,
+      payload: {
+        payrollRule: {
+          id: customGoodId,
+          effectiveFrom: '2027-02-01',
+          thresholdMinutes: 480,
+          rateBelowThresholdVND: 28000,
+          rateAtOrAboveThresholdVND: 33000,
+          roundingStepVND: 1000,
+          revision: 1,
+          createdAt: nowIso,
+          updatedAt: nowIso
+        }
+      }
+    }]);
+    assert.equal(goodCustomPush.results[0].status, 'applied');
+
+    // Direct calculation guard: even a raw custom 5,000 VND rule object uses 1,000 VND invariant
+    const rawCustom5k = { thresholdMinutes: 480, rateBelowThresholdVND: 28000, rateAtOrAboveThresholdVND: 33000, roundingStepVND: 5000 };
+    assert.equal(dailyWageVND(270, rawCustom5k), 126000); // 270*28k/60 = 126,000 (not 130,000!)
+
+    // Inject a pre-existing custom 2,000 VND rule row directly into SQLite, reopen DB -> must auto-upgrade to 1,000 + change_log!
+    const customLegacyDbId = id();
+    app.db.prepare('INSERT INTO payroll_rules (id, effective_from, revision, updated_at, payload_json) VALUES (?, ?, ?, ?, ?)')
+      .run(customLegacyDbId, '2027-03-01', 1, nowIso, JSON.stringify({
+        id: customLegacyDbId, effectiveFrom: '2027-03-01', thresholdMinutes: 480,
+        rateBelowThresholdVND: 26000, rateAtOrAboveThresholdVND: 31000, roundingStepVND: 2000,
+        revision: 1, createdAt: nowIso, updatedAt: nowIso
+      }));
   } finally {
     await app.close();
+  }
+
+  const reopenedApp = buildApp({ dbPath, logger: false });
+  try {
+    const allRulesAfter = reopenedApp.db.prepare('SELECT id, revision, payload_json FROM payroll_rules').all();
+    assert.ok(allRulesAfter.length >= 4);
+    for (const r of allRulesAfter) {
+      assert.equal(JSON.parse(r.payload_json).roundingStepVND, 1000);
+    }
+    const customMigrated = allRulesAfter.find((r) => JSON.parse(r.payload_json).effectiveFrom === '2027-03-01');
+    assert.equal(customMigrated.revision, 2);
+    assert.equal(JSON.parse(customMigrated.payload_json).rateBelowThresholdVND, 26000);
+    const customLog = reopenedApp.db.prepare("SELECT * FROM change_log WHERE entity = 'payrollRule' AND entity_id = ?").get(customMigrated.id);
+    assert.ok(customLog);
+    assert.equal(JSON.parse(customLog.payload_json).payrollRule.roundingStepVND, 1000);
+  } finally {
+    await reopenedApp.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -1,7 +1,7 @@
 import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
-import { V1_PAYROLL_RULE, V2_PAYROLL_RULE } from './payroll.mjs';
+import { UNIVERSAL_ROUNDING_STEP_VND, V1_PAYROLL_RULE, V2_PAYROLL_RULE } from './payroll.mjs';
 
 export const SCHEMA_VERSION = 3;
 
@@ -401,33 +401,40 @@ function migrate(db) {
     }
   }
 
-  // Idempotent migration (v2.7.5): upgrade legacy built-in V1_PAYROLL_RULE from 5,000 VND -> 1,000 VND
-  // and append a change_log entry so all already-paired iOS/Web clients automatically receive the
-  // authoritative 1,000 VND historical rule on their next incremental pull.
-  const v1Row = db.prepare('SELECT id, revision, updated_at, payload_json FROM payroll_rules WHERE id = ?').get(V1_PAYROLL_RULE.id);
-  if (v1Row) {
-    let parsedV1 = null;
-    try { parsedV1 = JSON.parse(v1Row.payload_json); } catch { parsedV1 = null; }
-    if (parsedV1 && Number(parsedV1.roundingStepVND ?? parsedV1.roundingIncrementVND) === 5000) {
-      const nextRev = Number(v1Row.revision || 0) + 1;
-      const nowIso = new Date().toISOString();
-      const upgradedPayload = {
-        ...parsedV1,
-        roundingStepVND: 1000,
-        revision: nextRev,
-        updatedAt: nowIso
-      };
-      const payloadJson = JSON.stringify(upgradedPayload);
-      const wrappedJson = JSON.stringify({ payrollRule: upgradedPayload });
-      const upgradeV1Tx = db.transaction(() => {
-        db.prepare('UPDATE payroll_rules SET revision = ?, updated_at = ?, payload_json = ? WHERE id = ?')
-          .run(nextRev, nowIso, payloadJson, V1_PAYROLL_RULE.id);
-        db.prepare(
-          'INSERT INTO change_log (entity, entity_id, revision, payload_json, device_id, created_at) VALUES (?, ?, ?, ?, ?, ?)'
-        ).run('payrollRule', V1_PAYROLL_RULE.id, nextRev, wrappedJson, 'server-migration', nowIso);
-      });
-      upgradeV1Tx();
+  // Idempotent migration (v2.7.6): upgrade ANY payroll rule (built-in OR custom) whose
+  // roundingStepVND != 1000 to universal 1,000 VND and append a change_log entry so all paired
+  // clients automatically receive the authoritative 1,000 VND rule on their next incremental pull.
+  const allRuleRows = db.prepare('SELECT id, revision, updated_at, payload_json FROM payroll_rules').all();
+  const nonUniversalRules = [];
+  for (const row of allRuleRows) {
+    let parsed = null;
+    try { parsed = JSON.parse(row.payload_json); } catch { parsed = null; }
+    if (parsed && Number(parsed.roundingStepVND ?? parsed.roundingIncrementVND) !== UNIVERSAL_ROUNDING_STEP_VND) {
+      nonUniversalRules.push({ row, parsed });
     }
+  }
+  if (nonUniversalRules.length > 0) {
+    const nowIso = new Date().toISOString();
+    const upgradeRulesTx = db.transaction(() => {
+      const updateStmt = db.prepare('UPDATE payroll_rules SET revision = ?, updated_at = ?, payload_json = ? WHERE id = ?');
+      const logStmt = db.prepare(
+        'INSERT INTO change_log (entity, entity_id, revision, payload_json, device_id, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+      );
+      for (const { row, parsed } of nonUniversalRules) {
+        const nextRev = Number(row.revision || 0) + 1;
+        const upgradedPayload = {
+          ...parsed,
+          roundingStepVND: UNIVERSAL_ROUNDING_STEP_VND,
+          revision: nextRev,
+          updatedAt: nowIso
+        };
+        const payloadJson = JSON.stringify(upgradedPayload);
+        const wrappedJson = JSON.stringify({ payrollRule: upgradedPayload });
+        updateStmt.run(nextRev, nowIso, payloadJson, row.id);
+        logStmt.run('payrollRule', row.id, nextRev, wrappedJson, 'server-migration', nowIso);
+      }
+    });
+    upgradeRulesTx();
   }
 
   // Ensure immutable legacy default Site identity is anchored before serving traffic

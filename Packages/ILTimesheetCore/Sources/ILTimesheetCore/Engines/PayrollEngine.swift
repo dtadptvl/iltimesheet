@@ -100,7 +100,9 @@ public enum PayrollEngine {
         let hourlyRate = totalMinutes >= rule.thresholdMinutes
             ? rule.rateAtOrAboveThresholdVND
             : rule.rateBelowThresholdVND
-        let step = max(1, rule.roundingStepVND)
+        // Universal invariant (v2.7.6): daily wages always round upward to 1,000 VND regardless of
+        // any legacy or custom rule's serialized `roundingStepVND`.
+        let step = PayrollRule.universalRoundingStepVND
         // rawVND = (totalMinutes * hourlyRate) / 60
         // ceil(rawVND / step) * step = ceil((totalMinutes * hourlyRate) / (60 * step)) * step
         let numerator = Int64(totalMinutes) * Int64(hourlyRate)

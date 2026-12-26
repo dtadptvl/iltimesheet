@@ -74,13 +74,37 @@ struct FlexiblePayrollAndPaymentSheetTests {
             #expect(PayrollEngine.dailyWageVND(totalMinutes: 245, rule: applied) == 103_000)
         }
 
-        // Restoring a pre-v2.7.5 backup containing legacy v1Default (roundingStepVND: 5000) MUST pass SHA-256
-        // checksum verification AND normalize to universal 1,000 VND so 5,000 VND never reappears!
+        // Restoring a pre-v2.7.6 backup containing BOTH legacy built-in 5,000đ rule AND a custom 5,000đ rule
+        // MUST pass SHA-256 checksum verification AND normalize ALL rules to universal 1,000 VND while preserving custom rates!
+        let custom5k = PayrollRule(
+            effectiveFrom: WorkDate(year: 2027, month: 2, day: 1),
+            thresholdMinutes: 480,
+            rateBelowThresholdVND: 28_000,
+            rateAtOrAboveThresholdVND: 33_000,
+            roundingStepVND: 5_000
+        )
+        let custom2k = PayrollRule(
+            effectiveFrom: WorkDate(year: 2027, month: 3, day: 1),
+            thresholdMinutes: 480,
+            rateBelowThresholdVND: 25_000,
+            rateAtOrAboveThresholdVND: 30_000,
+            roundingStepVND: 2_000
+        )
+        // Direct calculation with custom non-1,000 rule STILL enforces 1,000 VND invariant!
+        // 4h05p (245m) @ 28,000/h = 114,333.33 -> ceil to 1,000 = 115,000 (NOT 115,000 by coincidence; test 4h05p @ 25k = 103,000 not 105k or 104k!)
+        #expect(PayrollEngine.dailyWageVND(totalMinutes: 245, rule: custom2k) == 103_000)
+        #expect(PayrollEngine.dailyWageVND(totalMinutes: 270, rule: custom5k) == 126_000) // 270*28000/60 = 126,000 (exact 1k, would be 130,000 under 5k!)
+        #expect(PayrollEngine.rule(for: WorkDate(year: 2027, month: 2, day: 15), rules: [legacyV1, PayrollRule.v2Default, custom5k]).roundingStepVND == 1_000)
+
         var preV275Snap = DatabaseSnapshot()
-        preV275Snap.payrollRules = [legacyV1, PayrollRule.v2Default]
+        preV275Snap.payrollRules = [legacyV1, PayrollRule.v2Default, custom5k, custom2k]
         let exportedPreV275 = try BackupManager.exportBackup(snapshot: preV275Snap)
         let restored = try BackupManager.restoreBackup(from: exportedPreV275)
         #expect(restored.snapshot.payrollRules.allSatisfy { $0.roundingStepVND == 1_000 })
+        let restoredCustom = try #require(restored.snapshot.payrollRules.first(where: { $0.id == custom5k.id }))
+        #expect(restoredCustom.rateBelowThresholdVND == 28_000)
+        #expect(restoredCustom.rateAtOrAboveThresholdVND == 33_000)
+        #expect(restoredCustom.roundingStepVND == 1_000)
         #expect(PayrollEngine.rule(for: WorkDate(year: 2026, month: 12, day: 15), rules: restored.snapshot.payrollRules).roundingStepVND == 1_000)
     }
 

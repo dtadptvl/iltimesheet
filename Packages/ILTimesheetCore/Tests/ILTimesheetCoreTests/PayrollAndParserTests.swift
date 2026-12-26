@@ -56,15 +56,14 @@ struct PayrollAndParserTests {
 
         let data = try Data(contentsOf: fixtureURL)
         let fixtures = try JSONDecoder().decode(SharedFixtures.self, from: data)
-        let custom5kRule = PayrollRule(roundingStepVND: 5_000)
         #expect(fixtures.dailyCases.count == 11)
         for c in fixtures.dailyCases {
-            #expect(PayrollEngine.dailyWageVND(totalMinutes: c.minutes, rule: custom5kRule) == c.expectedWageVND)
-            #expect(PayrollEngine.hourlyRateVND(totalMinutes: c.minutes, rule: custom5kRule) == c.expectedRateVND)
+            #expect(PayrollEngine.dailyWageVND(totalMinutes: c.minutes, rule: .v1Default) == c.expectedWageVND)
+            #expect(PayrollEngine.hourlyRateVND(totalMinutes: c.minutes, rule: .v1Default) == c.expectedRateVND)
         }
         for w in fixtures.weeklyCases {
             let totalMin = w.dailyMinutes.reduce(0, +)
-            let weeklySum = w.dailyMinutes.reduce(0) { $0 + PayrollEngine.dailyWageVND(totalMinutes: $1, rule: custom5kRule) }
+            let weeklySum = w.dailyMinutes.reduce(0) { $0 + PayrollEngine.dailyWageVND(totalMinutes: $1, rule: .v1Default) }
             #expect(totalMin == w.expectedTotalMinutes)
             #expect(weeklySum == w.expectedWeeklyWageVND)
         }
@@ -135,14 +134,14 @@ struct PayrollAndParserTests {
         let oldDate = WorkDate(year: 2026, month: 12, day: 21)
         let newDate = WorkDate(year: 2027, month: 1, day: 4)
 
-        _ = try AttendanceService.addPayrollRule(
+        let addedCustom = try AttendanceService.addPayrollRule(
             in: &db,
             effectiveFrom: WorkDate(year: 2027, month: 1, day: 1),
             thresholdMinutes: 480,
             rateBelowThresholdVND: 30_000,
-            rateAtOrAboveThresholdVND: 35_000,
-            roundingStepVND: 5_000
+            rateAtOrAboveThresholdVND: 35_000
         )
+        #expect(addedCustom.roundingStepVND == PayrollRule.universalRoundingStepVND)
 
         let futureNow = WorkDate(year: 2027, month: 1, day: 5).toStartOfDayDate().addingTimeInterval(18 * 3600)
         _ = try AttendanceService.saveDaySessionsFromText(in: &db, workerId: worker.id, workDate: oldDate, text: "8h-12h", now: futureNow)

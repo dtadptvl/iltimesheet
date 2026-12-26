@@ -512,3 +512,16 @@ This log distinguishes **Owner-Approved Requirements**, **Engineering Decisions*
     - Authoritative Dec 20–26, 2026 payable total for `Trịnh Xá` across Backend, Web, Swift Core, and actual generated PDF & XLSX Cash Payment Sheets is **`14,648,000 VND`** (`28` workers, `74` worker-days, `144` completed sessions, `30,665` completed minutes, `0 VND` paid).
   - **Gemini Frontend Design Exploration**: Presented 3 genuinely distinct UI/UX concepts with real rendered visual previews for owner direction selection before implementing the next application-wide UI redesign (zero premature `DESIGN.md` changes in Build 34).
   - Delivered as **`v2.7.5`, Build `34`** via `--release patch` under `D022`/`D023`, preserving bundle ID `com.dtadptvl.iltimesheet`, schema `v3`, pairing credentials, pending offline mutations, and production endpoint `https://il.esma.eu.org`.
+
+## D046 — Universal `1,000 VND` Daily Wage Rounding Invariant Across Built-In & Custom Rules (`v2.7.6`, Build `35`) (Owner-Approved)
+- **Date**: 2026-12-27
+- **Closes**: Build 34 review finding where custom payroll rules could still configure or synchronize a non-`1,000 VND` rounding increment (`DomainModels.swift`, `SettingsAndSyncSheet.swift`, `AppStore.swift`, `backend/server/src/sync.mjs`).
+- **Summary**:
+  - **Invariant Across All Platforms & All Rules**: Defined `PayrollRule.universalRoundingStepVND = 1_000` (Swift) and `UNIVERSAL_ROUNDING_STEP_VND = 1000` (Backend & Web). `dailyWageVND` unconditionally rounds upward to `1,000 VND` regardless of any legacy or custom rule's serialized `roundingStepVND`, while preserving configurable hourly rates (`<8h` / `>=8h`) and daily hour thresholds.
+  - **Normalization & Sync Rejection**:
+    - `PayrollRule.ensuringCurrentDefaults(in:)` (Swift) and `ensuringDefaultPayrollRules` (Backend/Web) normalize **every** rule (built-in and custom) to `1,000 VND` on load, post-checksum backup restore (`BackupManager.restoreBackup`), and sync pull.
+    - `backend/server/src/db.mjs` idempotently upgrades **any** non-`1,000 VND` row in `payroll_rules` (built-in or custom) to `1000` with bumped `revision` and a `change_log` entry.
+    - `backend/server/src/sync.mjs` rejects **any** incoming `payrollRule` push (built-in or custom UUID) whose `roundingStepVND` is not `1000` (`status: 'conflict'`), preventing stale clients or custom rule creation from synchronizing another increment.
+  - **Settings UI Cleanup**: Removed the rounding-increment input field from `SettingsAndSyncSheet.swift` and `AppStore.addPayrollRule` / `AttendanceService.addPayrollRule`, displaying fixed `Làm tròn lên 1.000 đ (cố định)` instead.
+  - **Design Approval Gate**: Previous Concepts A, B, and C were rejected by the owner; zero unapproved UI changes are included in `v2.7.6 — Build 35`. A single refined, reference-driven native SwiftUI `Chấm công` proposal (informed by Things 3, Timery, Apple Health, Linear, and Copilot Money) is presented separately in full-resolution Light and Dark Mode for owner approval before any application-wide UI redesign.
+  - Delivered as **`v2.7.6`, Build `35`** via `--release patch` under `D022`/`D023`, preserving bundle ID `com.dtadptvl.iltimesheet`, schema `v3`, pairing credentials, pending offline mutations, and production endpoint `https://il.esma.eu.org`.

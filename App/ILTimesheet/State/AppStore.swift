@@ -1190,7 +1190,7 @@ final class AppStore: ObservableObject {
         }
     }
 
-    func addPayrollRule(effectiveFrom: WorkDate, thresholdMinutes: Int, rateBelow: Int, rateAtOrAbove: Int, roundingStep: Int) -> Bool {
+    func addPayrollRule(effectiveFrom: WorkDate, thresholdMinutes: Int, rateBelow: Int, rateAtOrAbove: Int) -> Bool {
         do {
             _ = try commitTransaction { candidate in
                 try AttendanceService.addPayrollRule(
@@ -1198,8 +1198,7 @@ final class AppStore: ObservableObject {
                     effectiveFrom: effectiveFrom,
                     thresholdMinutes: thresholdMinutes,
                     rateBelowThresholdVND: rateBelow,
-                    rateAtOrAboveThresholdVND: rateAtOrAbove,
-                    roundingStepVND: roundingStep
+                    rateAtOrAboveThresholdVND: rateAtOrAbove
                 )
             }
             scheduleAutoSync()

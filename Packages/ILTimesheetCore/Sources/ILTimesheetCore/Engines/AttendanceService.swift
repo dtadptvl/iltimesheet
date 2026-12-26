@@ -3704,11 +3704,10 @@ public enum AttendanceService {
         thresholdMinutes: Int,
         rateBelowThresholdVND: Int,
         rateAtOrAboveThresholdVND: Int,
-        roundingStepVND: Int,
         now: Date = Date(),
         source: RecordSource = .iosApp
     ) throws -> PayrollRule {
-        guard thresholdMinutes > 0, rateBelowThresholdVND > 0, rateAtOrAboveThresholdVND > 0, roundingStepVND > 0 else {
+        guard thresholdMinutes > 0, rateBelowThresholdVND > 0, rateAtOrAboveThresholdVND > 0 else {
             throw DomainError.invalidInput("Thông số quy tắc lương phải lớn hơn 0.")
         }
         let rule = PayrollRule(
@@ -3716,7 +3715,7 @@ public enum AttendanceService {
             thresholdMinutes: thresholdMinutes,
             rateBelowThresholdVND: rateBelowThresholdVND,
             rateAtOrAboveThresholdVND: rateAtOrAboveThresholdVND,
-            roundingStepVND: roundingStepVND,
+            roundingStepVND: PayrollRule.universalRoundingStepVND,
             createdAt: now,
             updatedAt: now,
             revision: 1

@@ -1007,4 +1007,21 @@ test('v2.7.5 Universal 1,000 VND rounding: all 11 examples across historical/fut
   assert.equal(nextCycle.totalPaidVND, 0);
   assert.equal(nextCycle.outstandingVND, 100000);
   assert.equal(nextCycle.status, 'unpaid');
+
+  // v2.7.6: Custom payroll rule with non-1,000 rounding step STILL enforces universal 1,000 VND invariant while preserving custom rates
+  const custom5kRule = {
+    id: 'CUSTOM-5K',
+    effectiveFrom: '2027-02-01',
+    thresholdMinutes: 480,
+    rateBelowThresholdVND: 28000,
+    rateAtOrAboveThresholdVND: 33000,
+    roundingStepVND: 5000,
+    revision: 1,
+    updatedAt: '2027-02-01T00:00:00Z'
+  };
+  const resolvedCustom = ruleForDate('2027-02-15', [legacyV1Rule, V2_PAYROLL_RULE, custom5kRule]);
+  assert.equal(resolvedCustom.roundingStepVND, 1000);
+  assert.equal(resolvedCustom.rateBelowThresholdVND, 28000);
+  assert.equal(dailyWageVND(270, custom5kRule), 126000); // 270*28k/60 = 126,000 (NOT 130,000!)
+  assert.equal(dailyWageVND(245, { ...custom5kRule, rateBelowThresholdVND: 25000, roundingStepVND: 2000 }), 103000);
 });

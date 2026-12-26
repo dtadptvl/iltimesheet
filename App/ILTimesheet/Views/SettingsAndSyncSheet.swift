@@ -28,7 +28,6 @@ struct SettingsAndSyncSheet: View {
     @State private var newThresholdHours = "8"
     @State private var newRateBelow = "25000"
     @State private var newRateAbove = "30000"
-    @State private var newRoundingStep = "1000"
 
     var body: some View {
         NavigationStack {
@@ -489,7 +488,7 @@ struct SettingsAndSyncSheet: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Áp dụng từ \(rule.effectiveFrom.displayDDMMYYYY)")
                                 .font(.subheadline.weight(.semibold))
-                            Text("<\(rule.thresholdMinutes / 60)h: \(CurrencyFormatter.formatVND(rule.rateBelowThresholdVND))/h · ≥\(rule.thresholdMinutes / 60)h: \(CurrencyFormatter.formatVND(rule.rateAtOrAboveThresholdVND))/h · Làm tròn lên \(CurrencyFormatter.formatVND(rule.roundingStepVND))")
+                            Text("<\(rule.thresholdMinutes / 60)h: \(CurrencyFormatter.formatVND(rule.rateBelowThresholdVND))/h · ≥\(rule.thresholdMinutes / 60)h: \(CurrencyFormatter.formatVND(rule.rateAtOrAboveThresholdVND))/h · Làm tròn lên \(CurrencyFormatter.formatVND(PayrollRule.universalRoundingStepVND))")
                                 .font(.caption)
                                 .foregroundStyle(DSColor.inkSecondary)
                         }
@@ -516,18 +515,27 @@ struct SettingsAndSyncSheet: View {
                             TextField("Mốc giờ/ngày (mặc định 8)", text: $newThresholdHours).keyboardType(.numberPad).padding(10).background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 8))
                             TextField("Đơn giá dưới mốc (VNĐ/h)", text: $newRateBelow).keyboardType(.numberPad).padding(10).background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 8))
                             TextField("Đơn giá từ mốc trở lên (VNĐ/h)", text: $newRateAbove).keyboardType(.numberPad).padding(10).background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 8))
-                            TextField("Bước làm tròn lên (VNĐ)", text: $newRoundingStep).keyboardType(.numberPad).padding(10).background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 8))
+                            HStack {
+                                Text("Làm tròn lương ngày")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(DSColor.inkSecondary)
+                                Spacer()
+                                Text("Làm tròn lên 1.000 đ (cố định)")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(DSColor.inkPrimary)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 8))
                             Button("Lưu quy tắc mới") {
                                 let h = Int(newThresholdHours) ?? 8
                                 let below = Int(newRateBelow) ?? 25_000
                                 let above = Int(newRateAbove) ?? 30_000
-                                let step = Int(newRoundingStep) ?? 1_000
                                 if store.addPayrollRule(
                                     effectiveFrom: newRuleDate,
                                     thresholdMinutes: h * 60,
                                     rateBelow: below,
-                                    rateAtOrAbove: above,
-                                    roundingStep: step
+                                    rateAtOrAbove: above
                                 ) {
                                     DSHaptics.success()
                                     showAddRule = false
