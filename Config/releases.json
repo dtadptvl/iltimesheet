@@ -190,6 +190,15 @@
       "gitCommit": "10a6ed2a846b930f18082e41c09db60d81e985a5",
       "ipaSha256": "a3916ea8bf62d854c88002b97002f764de0b09a009365f6f83efa5c4c3d3e06c",
       "notes": "Independent Site workspaces & Site-local CCCD/equipment uniqueness (removed Chuyển Site), independent Site payroll (4h+4h=200k), automatic Build <=20 upgrade ownership backfill (backfillSiteOwnership=1), live active-session timer (● HH:mm · XhYYp) + 8h amber lightning icon, adaptive 1-session horizontal vs multi-session vertical cards, non-collapsing DSActiveSiteBar, and docked non-overlapping action bars across iOS & Web; live deployed at https://il.esma.eu.org; Telegram message_id 103"
+    },
+    {
+      "marketingVersion": "2.5.1",
+      "buildNumber": 22,
+      "releaseType": "patch",
+      "date": "2026-12-26",
+      "gitCommit": "d2a60a996de62fba82e67716ce7faef5e74487f9",
+      "ipaSha256": "64fc17b70b21c29aeb64e35c296203fec2d8ba9682a4c9ce2943b32b7d9b4622",
+      "notes": "v2.5.1 Build 22: Sync safety (426 independent_sites gate + pull-before-push Site backfill + server Site guard) and refined session duration display (17h-20h • 3h, 17h • 1h pulsing green) on iOS & Web"
     }
   ]
 }
