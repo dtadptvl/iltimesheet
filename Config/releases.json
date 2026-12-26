@@ -235,6 +235,15 @@
       "gitCommit": "6a658da9b608cf305091c9ec21be26a17870288c",
       "ipaSha256": "8143f02f867b40a054f0f11208999e2bff7e8592c312c666ebcfc8071ae36f9f",
       "notes": "Frontend-only Casio-style sharp binary blinking (500ms ON/OFF, zero layout shift, Reduce Motion safe) and presentation-only live cumulative wage estimate (~...đ) on iOS and Web"
+    },
+    {
+      "marketingVersion": "2.6.3",
+      "buildNumber": 27,
+      "releaseType": "patch",
+      "date": "2026-12-26",
+      "gitCommit": "d52f96ca5c2e943c111d748c98577fb79e17f8b5",
+      "ipaSha256": "212ec5866b4d1edc81362375643a299eb9d1bac27aee38024362443dc812c691",
+      "notes": "Gentler 1500/500ms Casio blink, always-visible 2h30p card totals, and end-to-end one-tap same-day future-start override across iOS, Web, and Backend"
     }
   ]
 }

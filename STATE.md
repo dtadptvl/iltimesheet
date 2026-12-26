@@ -3,7 +3,7 @@
 Last updated: 2026-12-26 (Asia/Ho_Chi_Minh)
 
 ## 1. Current Implementation Status
-- **Phase**: M31 — IL Timesheet **v2.6.3 — Build 27**: Gentler Blinking, Consistent Totals & Future Start Override (`D037`) — **COMPLETED, VERIFIED ACROSS SWIFT / LIVE SWIFT↔FASTIFY E2E / BACKEND / WEB / INTERACTIVE BROWSER / SIMULATOR (LIGHT & DARK), DEPLOYED LIVE AT `https://il.esma.eu.org` BEHIND ENCRYPTED R2 BACKUPS, PACKAGED LOCALLY WITH XCODE 26.3 & READY FOR TELEGRAM DELIVERY**.
+- **Phase**: M31 — IL Timesheet **v2.6.3 — Build 27**: Gentler Blinking, Consistent Totals & Future Start Override (`D037`) — **COMPLETED, VERIFIED ACROSS SWIFT / LIVE SWIFT↔FASTIFY E2E / BACKEND / WEB / INTERACTIVE BROWSER / SIMULATOR (LIGHT & DARK), DEPLOYED LIVE AT `https://il.esma.eu.org` BEHIND ENCRYPTED R2 BACKUPS, PACKAGED LOCALLY WITH XCODE 26.3 & DELIVERED VIA TELEGRAM**.
 - **Completed & Verified in M31 (v2.6.3 — Build 27)**:
   - **Gentler Casio-Style Binary Blinking (`1,500 ms` ON / `500 ms` OFF = `2,000 ms` cycle)**:
     - Updated `CasioBlinkText` ([AttendanceTabView.swift](App/ILTimesheet/Views/AttendanceTabView.swift)) to use a lightweight 2 Hz shared-epoch 4-step cycle (`phase < 3` visible / `phase == 3` invisible) with instant transitions, zero layout shift, and `accessibilityReduceMotion` static fallback.
@@ -19,7 +19,7 @@ Last updated: 2026-12-26 (Asia/Ho_Chi_Minh)
 ## 2. Repositories, Commits & Release Provenance
 - **Application & Backend Repo (`dtadptvl/iltimesheet`, `main`)**:
   - Previous delivered release (`v2.6.2`, Build `26`): `6a658da9b608cf305091c9ec21be26a17870288c` (provenance `605cb335ecc7d1e0390a4577334cdf4261494037`)
-  - **Current delivered release (`v2.6.3`, Build `27`) implementation commit**: *(recorded in provenance update immediately following push)*
+  - **Current delivered release (`v2.6.3`, Build `27`) implementation commit**: `d52f96ca5c2e943c111d748c98577fb79e17f8b5`
 - **Local Xcode 26.3 v2.6.3 (Build 27) Unsigned ARM64 IPA**:
   - Local path: `dist/ILTimesheet-unsigned.ipa`
   - Toolchain: `Xcode 26.3 (17C529)`, `iphoneos26.2` SDK, persistent incremental `build/DerivedData` (`scripts/build_unsigned_ipa.sh --release patch`)
@@ -30,7 +30,7 @@ Last updated: 2026-12-26 (Asia/Ho_Chi_Minh)
   - File size: `2,510,789 bytes` (`2.39 MiB`)
   - SHA-256: `212ec5866b4d1edc81362375643a299eb9d1bac27aee38024362443dc812c691`
 - **Telegram Delivery**:
-  - **v2.6.3 — Build 27 Unsigned IPA (`sendDocument`)**: *(recorded immediately following delivery)*
+  - **v2.6.3 — Build 27 Unsigned IPA (`sendDocument`)**: **SUCCESS** (`ok: true`, `message_id: 109`, `file_name: ILTimesheet-unsigned.ipa`, `file_size: 2510789`).
 - **Production Audit, Deployment, Backups & Rollback (`minipc-il-timesheet`, `https://il.esma.eu.org`)**:
   - Live URL verified: `https://il.esma.eu.org` serves `assets/index-BfJ85G4s.js` (`v2.6.3 Web`) & `assets/index-Da9zH-iK.css` (`il-casio-blink`, `74.999%`); `GET /health/ready` → `{"ok":true,"db":"ok","service":"il-timesheet","version":"2.6.3","schemaVersion":3}`.
   - Production SQLite audit (pre- and post-deploy): `integrity = ok`, `fkViolations = 0`, `workers = 23`, `sessions = 130`, `payments = 0`, `latestSeq = 652` preserved untouched.
