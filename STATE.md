@@ -24,7 +24,7 @@ Last updated: 2026-12-26 (Asia/Ho_Chi_Minh)
 ## 2. Repositories, Commits & Release Provenance
 - **Application & Backend Repo (`dtadptvl/iltimesheet`, `main`)**:
   - Previous delivered release (`v2.4.0`, Build `20`): `6af560880d7dcd9c31b7f54a47163ef5571b45d4`
-  - **Current delivered release (`v2.5.0`, Build `21`) implementation commit**: *(updated after push)*
+  - **Current delivered release (`v2.5.0`, Build `21`) implementation commit**: `10a6ed2a846b930f18082e41c09db60d81e985a5`
 - **Local Xcode 26.3 v2.5.0 (Build 21) Unsigned ARM64 IPA**:
   - Local path: `dist/ILTimesheet-unsigned.ipa`
   - Toolchain: `Xcode 26.3 (17C529)`, `iphoneos26.2` SDK, persistent incremental `build/DerivedData` (`scripts/build_unsigned_ipa.sh --release minor`)
@@ -35,7 +35,7 @@ Last updated: 2026-12-26 (Asia/Ho_Chi_Minh)
   - File size: `2,348,307 bytes` (`2.24 MiB`)
   - SHA-256: `a3916ea8bf62d854c88002b97002f764de0b09a009365f6f83efa5c4c3d3e06c`
 - **Telegram Delivery**:
-  - **v2.5.0 — Build 21 Unsigned IPA (`sendDocument`)**: *(updated after delivery)*
+  - **v2.5.0 — Build 21 Unsigned IPA (`sendDocument`)**: **SUCCESS** (`ok: true`, `message_id: 103`, `file_name: ILTimesheet-unsigned.ipa`, `file_size: 2348307`).
 - **Production Deployment, Backups & Rollback (`minipc-il-timesheet`, `https://il.esma.eu.org`)**:
   - Live URL: `https://il.esma.eu.org` (`{"ok":true,"db":"ok","service":"il-timesheet","version":"2.5.0","schemaVersion":3}`)
   - SQLite health: `integrity_check = ok`, `foreign_key_check = []`, new Site-local unique indexes active (`idx_equipment_unique_site_code`, `idx_workers_unique_site_cccd`), `wActive: 23`, `eActive: 20`, `sActive: 13`, `latestSeq: 560` (all live production records & active sessions preserved verbatim).

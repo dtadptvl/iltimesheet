@@ -181,6 +181,15 @@
       "gitCommit": "6af560880d7dcd9c31b7f54a47163ef5571b45d4",
       "ipaSha256": "117c46254e3901bb4bd3dce1d9707f0704e0471f594a9a452d0251559d02fb76",
       "notes": "Compact bulk check-in/checkout & two-column daily attendance cards (no Site label on ordinary cards, Site kept in details), Site-based operational management (local per-device/browser Site switcher, Worker/Equipment siteId ownership, Build <=19 omission protection, Chuyển Site with active transfer & concurrency guards, cross-Site daily/weekly payroll & export reconciliation, production Trịnh Xá migration); live deployed to https://il.esma.eu.org; Telegram message_id 102"
+    },
+    {
+      "marketingVersion": "2.5.0",
+      "buildNumber": 21,
+      "releaseType": "minor",
+      "date": "2026-12-26",
+      "gitCommit": "10a6ed2a846b930f18082e41c09db60d81e985a5",
+      "ipaSha256": "a3916ea8bf62d854c88002b97002f764de0b09a009365f6f83efa5c4c3d3e06c",
+      "notes": "Independent Site workspaces & Site-local CCCD/equipment uniqueness (removed Chuyển Site), independent Site payroll (4h+4h=200k), automatic Build <=20 upgrade ownership backfill (backfillSiteOwnership=1), live active-session timer (● HH:mm · XhYYp) + 8h amber lightning icon, adaptive 1-session horizontal vs multi-session vertical cards, non-collapsing DSActiveSiteBar, and docked non-overlapping action bars across iOS & Web; live deployed at https://il.esma.eu.org; Telegram message_id 103"
     }
   ]
 }
