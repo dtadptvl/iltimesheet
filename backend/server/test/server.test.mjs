@@ -120,7 +120,10 @@ test('Transactional push, idempotent retry, conflict detection, equipment handov
       url: '/api/v1/auth/pair',
       payload: { pairingCode: code.pairingCode, deviceName: 'iPhone Owner' }
     })).json();
-    const authHeaders = { authorization: `Bearer ${pair.token}` };
+    const authHeaders = {
+      authorization: `Bearer ${pair.token}`,
+      'x-il-capabilities': 'shift_schedules,independent_sites'
+    };
 
     const now = new Date().toISOString();
     const wA = crypto.randomUUID().toUpperCase();
@@ -399,7 +402,10 @@ test('P1 Equipment Assignment Integrity (Tests A, B, C, D & SQLite FK enforcemen
       url: '/api/v1/auth/pair',
       payload: { pairingCode: code.pairingCode, deviceName: 'iPhone Owner' }
     })).json();
-    const authHeaders = { authorization: `Bearer ${pair.token}` };
+    const authHeaders = {
+      authorization: `Bearer ${pair.token}`,
+      'x-il-capabilities': 'shift_schedules,independent_sites'
+    };
 
     const now = '2026-12-21T06:00:00.000Z';
     const wA = crypto.randomUUID().toUpperCase();
@@ -691,7 +697,10 @@ test('Build 6 P1-2: correcting active session equipment updates assignment in-pl
       url: '/api/v1/auth/pair',
       payload: { pairingCode: code.pairingCode, deviceName: 'iPhone B6 Test' }
     })).json();
-    const authHeaders = { authorization: `Bearer ${pair.token}` };
+    const authHeaders = {
+      authorization: `Bearer ${pair.token}`,
+      'x-il-capabilities': 'shift_schedules,independent_sites'
+    };
 
     const wA = crypto.randomUUID().toUpperCase();
     const wB = crypto.randomUUID().toUpperCase();
@@ -777,7 +786,10 @@ test('Build 9 P1-1 & P1-3: shift_schedules persistence, overnight schedules, con
       url: '/api/v1/auth/pair',
       payload: { pairingCode: code.pairingCode, deviceName: 'iPhone B9 Test' }
     })).json();
-    const authHeaders = { authorization: `Bearer ${pair.token}` };
+    const authHeaders = {
+      authorization: `Bearer ${pair.token}`,
+      'x-il-capabilities': 'shift_schedules,independent_sites'
+    };
 
     const now = '2026-12-24T09:00:00.000Z';
     const sched24 = crypto.randomUUID().toUpperCase();
@@ -928,20 +940,20 @@ test('Build 9 P1-1 & P1-3: shift_schedules persistence, overnight schedules, con
     assert.equal(dupDateRes.results[0].serverRevision, 0);
     assert.equal(dupDateRes.results[0].conflictingServerRevision, 2);
 
-    // 5. Build 8 compatibility pull (no capability param): delta omits shiftSchedule so Build 8 never crashes!
+    // 5. Pull with independent_sites capability only (no shift_schedules): delta omits shiftSchedule!
     const build8Delta = (await app.inject({
       method: 'GET',
-      url: '/api/v1/sync/pull?since=1',
-      headers: authHeaders
+      url: '/api/v1/sync/pull?since=1&capabilities=independent_sites',
+      headers: { authorization: authHeaders.authorization }
     })).json();
     assert.equal(build8Delta.fullSnapshot, false);
     assert.equal(build8Delta.changes.length, 0);
 
-    // 6. Build 9 capability pull includes all shiftSchedule delta changes
+    // 6. Full capability pull includes all shiftSchedule delta changes
     const build9Delta = (await app.inject({
       method: 'GET',
-      url: '/api/v1/sync/pull?since=1&capabilities=shift_schedules',
-      headers: authHeaders
+      url: '/api/v1/sync/pull?since=1&capabilities=shift_schedules,independent_sites',
+      headers: { authorization: authHeaders.authorization }
     })).json();
     assert.equal(build9Delta.fullSnapshot, false);
     assert.equal(build9Delta.changes.length, 2);
@@ -993,7 +1005,10 @@ test('Build 10: Build 8->10 shiftSchedule backfill, stale previous-day transitio
       url: '/api/v1/auth/pair',
       payload: { pairingCode: code.pairingCode, deviceName: 'iPhone B10 Test' }
     })).json();
-    const authHeaders = { authorization: `Bearer ${pair.token}` };
+    const authHeaders = {
+      authorization: `Bearer ${pair.token}`,
+      'x-il-capabilities': 'shift_schedules,independent_sites'
+    };
 
     const tDay1 = '2026-12-24T11:00:00.000Z';
     const tDay2 = '2026-12-25T00:30:00.000Z';
@@ -1024,11 +1039,11 @@ test('Build 10: Build 8->10 shiftSchedule backfill, stale previous-day transitio
     assert.ok(seedRes.results.every((r) => r.status === 'applied'));
     const latestSeqAfterSeed = seedRes.latestSeq;
 
-    // Build 8 client pulls delta from seq=1 without capability -> advances to latestSeqAfterSeed WITHOUT seeing sched24!
+    // Pull without shift_schedules capability -> advances to latestSeqAfterSeed WITHOUT seeing sched24!
     const b8Pull = (await app.inject({
       method: 'GET',
-      url: '/api/v1/sync/pull?since=1',
-      headers: authHeaders
+      url: '/api/v1/sync/pull?since=1&capabilities=independent_sites',
+      headers: { authorization: authHeaders.authorization }
     })).json();
     assert.equal(b8Pull.latestSeq, latestSeqAfterSeed);
     assert.ok(!b8Pull.changes.some((c) => c.entity === 'shiftSchedule'));
@@ -1106,7 +1121,10 @@ test('Build 17: canonical equipment uniqueness across case/whitespace, leading z
   const app = buildApp({ dbPath: path.join(dir, 'test.db') });
   const { pairingCode } = generatePairingCode(app.db, { label: 'Build17Test', ttlMinutes: 10 });
   const pair = (await app.inject({ method: 'POST', url: '/api/v1/auth/pair', payload: { pairingCode, deviceName: 'iPhone B17' } })).json();
-  const authHeaders = { authorization: `Bearer ${pair.token}` };
+  const authHeaders = {
+      authorization: `Bearer ${pair.token}`,
+      'x-il-capabilities': 'shift_schedules,independent_sites'
+    };
   try {
     const t0 = '2026-12-25T02:00:00.000Z';
     const eq43Id = crypto.randomUUID().toUpperCase();
@@ -1318,7 +1336,10 @@ test('Build 18: Web auth, cookies, CSRF, per-IP + global rate limit, CCCD backwa
       url: '/api/v1/auth/pair',
       payload: { pairingCode, deviceName: 'iPhone B18' }
     })).json();
-    const iosHeaders = { authorization: `Bearer ${pair.token}` };
+    const iosHeaders = {
+      authorization: `Bearer ${pair.token}`,
+      'x-il-capabilities': 'shift_schedules,independent_sites'
+    };
     const webPostHeaders = { cookie: cookiePair, 'x-csrf-token': csrfToken };
 
     const t0 = '2026-12-25T01:00:00.000Z';
@@ -1846,7 +1867,10 @@ test('Build 21 (v2.5.0): Independent Sites, Site-local SQLite uniqueness, legacy
       url: '/api/v1/auth/pair',
       payload: { pairingCode: pairCode.pairingCode, deviceName: 'iPhone B21' }
     })).json();
-    const iosHeaders = { authorization: `Bearer ${paired.token}` };
+    const iosHeaders = {
+      authorization: `Bearer ${paired.token}`,
+      'x-il-capabilities': 'shift_schedules,independent_sites'
+    };
 
     const loginRes = await app.inject({
       method: 'POST',
@@ -1977,6 +2001,164 @@ test('Build 21 (v2.5.0): Independent Sites, Site-local SQLite uniqueness, legacy
     assert.ok(csvA.includes('100000') && csvA.includes('60000') && csvA.includes('40000'));
     assert.ok(csvB.includes('100000') && !csvB.includes('60000'));
     assert.ok(csvAll.includes('200000') && !csvAll.includes('240000'));
+  } finally {
+    await app.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('v2.5.1 Build 22: Legacy client 426 capability gate & server-side Site-ownership protection', async () => {
+  const dir = makeTempDir();
+  const dbPath = path.join(dir, 'build22.db');
+  const app = buildApp({ dbPath, logger: false });
+
+  try {
+    const code = generatePairingCode(app.db, { label: 'test-b22', ttlMinutes: 10 });
+    const pair = (await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/pair',
+      payload: { pairingCode: code.pairingCode, deviceName: 'iPhone B22 Test' }
+    })).json();
+
+    const legacyHeaders = { authorization: `Bearer ${pair.token}` };
+    const b20Headers = {
+      authorization: `Bearer ${pair.token}`,
+      'x-il-capabilities': 'shift_schedules'
+    };
+    const modernHeaders = {
+      authorization: `Bearer ${pair.token}`,
+      'x-il-capabilities': 'shift_schedules,independent_sites'
+    };
+
+    const t0 = '2026-12-26T00:00:00.000Z';
+    const siteA = crypto.randomUUID().toUpperCase();
+    const siteB = crypto.randomUUID().toUpperCase();
+    const wAssigned = crypto.randomUUID().toUpperCase();
+    const eqAssigned = crypto.randomUUID().toUpperCase();
+    const eqOtherSite = crypto.randomUUID().toUpperCase();
+    const wUnassigned = crypto.randomUUID().toUpperCase();
+    const eqUnassigned = crypto.randomUUID().toUpperCase();
+
+    // 1. Legacy client WITHOUT independent_sites is blocked on BOTH push & pull with HTTP 426 (NEVER 401/403!)
+    const legacyPullNoCap = await app.inject({
+      method: 'GET',
+      url: '/api/v1/sync/pull?since=0',
+      headers: legacyHeaders
+    });
+    assert.equal(legacyPullNoCap.statusCode, 426);
+    assert.equal(legacyPullNoCap.json().error, 'upgrade_required');
+    assert.ok(legacyPullNoCap.json().message.includes('cập nhật'));
+
+    const b20Pull = await app.inject({
+      method: 'GET',
+      url: '/api/v1/sync/pull?since=0&capabilities=shift_schedules',
+      headers: b20Headers
+    });
+    assert.equal(b20Pull.statusCode, 426);
+    assert.equal(b20Pull.json().error, 'upgrade_required');
+
+    const b20Push = await app.inject({
+      method: 'POST',
+      url: '/api/v1/sync/push',
+      headers: b20Headers,
+      payload: { deviceId: pair.deviceId, operations: [] }
+    });
+    assert.equal(b20Push.statusCode, 426);
+    assert.equal(b20Push.json().error, 'upgrade_required');
+
+    // Device token remains valid & NOT revoked after 426!
+    const meRes = await app.inject({
+      method: 'GET',
+      url: '/api/v1/auth/me',
+      headers: legacyHeaders
+    });
+    assert.equal(meRes.statusCode, 200);
+    assert.equal(meRes.json().deviceId, pair.deviceId);
+
+    // 2. Modern client seeds Site A, Site B, identical equipment code IL04 in both Sites, plus genuinely unassigned legacy records
+    const seedRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/sync/push',
+      headers: modernHeaders,
+      payload: {
+        deviceId: pair.deviceId,
+        operations: [
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'workSite', entityId: siteA, baseRevision: 0, payload: { workSite: { id: siteA, name: 'Trịnh Xá', normalizedName: 'trinh xa', isActive: true, createdAt: t0, updatedAt: t0, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'workSite', entityId: siteB, baseRevision: 0, payload: { workSite: { id: siteB, name: 'Đông Anh', normalizedName: 'dong anh', isActive: true, createdAt: t0, updatedAt: t0, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'worker', entityId: wAssigned, baseRevision: 0, payload: { worker: { id: wAssigned, fullName: 'Nguyễn Văn An', birthYear: 1990, cccd: null, siteId: siteA, notes: '', isActive: true, createdAt: t0, updatedAt: t0, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipment', entityId: eqAssigned, baseRevision: 0, payload: { equipment: { id: eqAssigned, code: 'IL04', normalizedCode: 'IL04', siteId: siteA, notes: '', isActive: true, createdAt: t0, updatedAt: t0, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipment', entityId: eqOtherSite, baseRevision: 0, payload: { equipment: { id: eqOtherSite, code: 'IL04', normalizedCode: 'IL04', siteId: siteB, notes: '', isActive: true, createdAt: t0, updatedAt: t0, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'worker', entityId: wUnassigned, baseRevision: 0, payload: { worker: { id: wUnassigned, fullName: 'Lê Thị Cũ', birthYear: 1985, cccd: null, siteId: null, notes: '', isActive: true, createdAt: t0, updatedAt: t0, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipment', entityId: eqUnassigned, baseRevision: 0, payload: { equipment: { id: eqUnassigned, code: 'IL99', normalizedCode: 'IL99', siteId: null, notes: '', isActive: true, createdAt: t0, updatedAt: t0, revision: 1 } } }
+        ]
+      }
+    });
+    assert.equal(seedRes.statusCode, 200);
+    assert.ok(seedRes.json().results.every((r) => r.status === 'applied'));
+
+    // 3. Stale payload sending explicit `siteId: null` on an already-assigned Worker or Equipment MUST NEVER clear its authoritative Site!
+    const nullSitePush = (await app.inject({
+      method: 'POST',
+      url: '/api/v1/sync/push',
+      headers: modernHeaders,
+      payload: {
+        deviceId: pair.deviceId,
+        operations: [
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'worker', entityId: wAssigned, baseRevision: 1, payload: { worker: { id: wAssigned, fullName: 'Nguyễn Văn An', birthYear: 1990, cccd: null, siteId: null, notes: 'Sửa ghi chú offline', isActive: true, createdAt: t0, updatedAt: t0, revision: 2 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipment', entityId: eqAssigned, baseRevision: 1, payload: { equipment: { id: eqAssigned, code: 'IL04', normalizedCode: 'IL04', siteId: null, notes: 'Sửa máy offline', isActive: true, createdAt: t0, updatedAt: t0, revision: 2 } } }
+        ]
+      }
+    })).json();
+    assert.ok(nullSitePush.results.every((r) => r.status === 'applied'));
+    const wRowAfterNull = app.db.prepare('SELECT site_id, payload_json FROM workers WHERE id = ?').get(wAssigned);
+    assert.equal(wRowAfterNull.site_id, siteA);
+    assert.equal(JSON.parse(wRowAfterNull.payload_json).siteId, siteA);
+    assert.equal(JSON.parse(wRowAfterNull.payload_json).notes, 'Sửa ghi chú offline');
+    const eqRowAfterNull = app.db.prepare('SELECT site_id, payload_json FROM equipment WHERE id = ?').get(eqAssigned);
+    assert.equal(eqRowAfterNull.site_id, siteA);
+    assert.equal(JSON.parse(eqRowAfterNull.payload_json).siteId, siteA);
+    assert.equal(JSON.parse(eqRowAfterNull.payload_json).notes, 'Sửa máy offline');
+
+    // 4. Attempting to move an established Site-local Worker or Equipment to a DIFFERENT Site MUST be rejected as conflict!
+    const moveSitePush = (await app.inject({
+      method: 'POST',
+      url: '/api/v1/sync/push',
+      headers: modernHeaders,
+      payload: {
+        deviceId: pair.deviceId,
+        operations: [
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'worker', entityId: wAssigned, baseRevision: 2, payload: { worker: { id: wAssigned, fullName: 'Nguyễn Văn An', birthYear: 1990, cccd: null, siteId: siteB, notes: 'Đổi Site trái phép', isActive: true, createdAt: t0, updatedAt: t0, revision: 3 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipment', entityId: eqAssigned, baseRevision: 2, payload: { equipment: { id: eqAssigned, code: 'IL04', normalizedCode: 'IL04', siteId: siteB, notes: 'Đổi Site trái phép', isActive: true, createdAt: t0, updatedAt: t0, revision: 3 } } }
+        ]
+      }
+    })).json();
+    assert.equal(moveSitePush.results[0].status, 'conflict');
+    assert.equal(moveSitePush.results[0].conflictKind, 'business_rule_cross_record');
+    assert.equal(moveSitePush.results[1].status, 'conflict');
+    assert.equal(moveSitePush.results[1].conflictKind, 'business_rule_cross_record');
+    assert.equal(app.db.prepare('SELECT site_id FROM workers WHERE id = ?').get(wAssigned).site_id, siteA);
+    assert.equal(app.db.prepare('SELECT site_id FROM equipment WHERE id = ?').get(eqAssigned).site_id, siteA);
+
+    // 5. Genuinely unassigned legacy records (`site_id IS NULL`) CAN receive a valid initial Site assignment!
+    const initialAssign = (await app.inject({
+      method: 'POST',
+      url: '/api/v1/sync/push',
+      headers: modernHeaders,
+      payload: {
+        deviceId: pair.deviceId,
+        operations: [
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'worker', entityId: wUnassigned, baseRevision: 1, payload: { worker: { id: wUnassigned, fullName: 'Lê Thị Cũ', birthYear: 1985, cccd: null, siteId: siteB, notes: 'Gán Site đầu tiên', isActive: true, createdAt: t0, updatedAt: t0, revision: 2 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipment', entityId: eqUnassigned, baseRevision: 1, payload: { equipment: { id: eqUnassigned, code: 'IL99', normalizedCode: 'IL99', siteId: siteB, notes: 'Gán Site đầu tiên', isActive: true, createdAt: t0, updatedAt: t0, revision: 2 } } }
+        ]
+      }
+    })).json();
+    assert.ok(initialAssign.results.every((r) => r.status === 'applied'));
+    assert.equal(app.db.prepare('SELECT site_id FROM workers WHERE id = ?').get(wUnassigned).site_id, siteB);
+    assert.equal(app.db.prepare('SELECT site_id FROM equipment WHERE id = ?').get(eqUnassigned).site_id, siteB);
+
+    // Confirm both Sites' IL04 equipment remain completely independent
+    const il04Rows = app.db.prepare("SELECT id, site_id FROM equipment WHERE normalized_code = 'IL04'").all();
+    assert.equal(il04Rows.length, 2);
   } finally {
     await app.close();
     fs.rmSync(dir, { recursive: true, force: true });

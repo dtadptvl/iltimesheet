@@ -2,8 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { dailySiteSummaryForWorker, dailyWageVND, hourlyRateVND, weeklyPayrollForWorker } from './payroll.ts';
+import { dailySiteSummaryForWorker, dailyWageVND, hourlyRateVND, sessionCompletedMinutes, weeklyPayrollForWorker } from './payroll.ts';
 import {
+  formatClockVietnamese,
   formatDurationShortVietnamese,
   formatLiveElapsed,
   liveElapsedMinutes,
@@ -216,10 +217,17 @@ test('Build 21 (v2.5.0): Web Independent Sites, Site-local uniqueness, independe
   assert.equal(wpB.totalPaidVND, 0);
   assert.equal(wpB.outstandingVND, 100000);
 
-  // Live elapsed timer helper (07:00 VN -> 10:05 VN = 185 min = 3h05p; future clamped to 0p)
+  // Live elapsed & session row duration formatting (17h–20h • 3h, 17h • 1h, 17h15 • 45p, 3h05p)
   const now1005 = new Date('2026-12-26T03:05:00.000Z'); // 10:05 +07:00
   assert.equal(liveElapsedMinutes(420, '2026-12-26', now1005), 185);
+  assert.equal(formatClockVietnamese(17 * 60), '17h');
+  assert.equal(formatClockVietnamese(17 * 60 + 15), '17h15');
+  assert.equal(formatLiveElapsed(180), '3h');
   assert.equal(formatLiveElapsed(185), '3h05p');
+  assert.equal(formatLiveElapsed(60), '1h');
+  assert.equal(formatLiveElapsed(45), '45p');
   assert.equal(formatLiveElapsed(0), '0p');
+  assert.equal(sessionCompletedMinutes(ds.sessions[0]), 240);
+  assert.equal(formatLiveElapsed(sessionCompletedMinutes(ds.sessions[0])), '4h');
   assert.equal(liveElapsedMinutes(720, '2026-12-26', now1005), 0);
 });

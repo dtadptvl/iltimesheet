@@ -455,14 +455,16 @@ export function applyPushOperations(
         }
       }
 
-      // Protect against older iOS clients (Build <= 19) that omit the `siteId` key silently erasing Site membership!
+      // Enforce Site-ownership invariants (D032):
+      // 1. Existing assigned workers NEVER lose their authoritative Site due to stale `siteId: null` or omitted key.
+      // 2. Existing assigned workers CANNOT be moved to a different Site (independent Site-local identities).
+      // 3. Genuinely unassigned legacy workers (`existingSiteId === null`) may receive a valid initial Site assignment.
       const hasExplicitSiteKey = Object.prototype.hasOwnProperty.call(record, 'siteId');
-      const existingSiteId = normalizeOptionalSiteId(existingPayload?.siteId);
-      const resolvedSiteId = hasExplicitSiteKey
-        ? normalizeOptionalSiteId(record.siteId)
-        : (existingSiteId === '__INVALID__' ? null : existingSiteId);
+      const rawExistingSiteId = normalizeOptionalSiteId(existingPayload?.siteId);
+      const existingSiteId = rawExistingSiteId === '__INVALID__' ? null : rawExistingSiteId;
+      const incomingSiteId = hasExplicitSiteKey ? normalizeOptionalSiteId(record.siteId) : null;
 
-      if (resolvedSiteId === '__INVALID__') {
+      if (hasExplicitSiteKey && incomingSiteId === '__INVALID__') {
         return {
           operationId,
           entity,
@@ -477,6 +479,27 @@ export function applyPushOperations(
           serverPayload: existingPayload ? wrapPayload('worker', existingPayload) : null
         };
       }
+
+      if (existing && existingSiteId !== null && incomingSiteId !== null && incomingSiteId !== existingSiteId) {
+        return {
+          operationId,
+          entity,
+          entityId,
+          status: 'conflict',
+          conflictKind: 'business_rule_cross_record',
+          conflictingEntityId: entityId,
+          serverRevision: currentRev,
+          conflictingServerRevision: currentRev,
+          seq: null,
+          reason: 'Không thể thay đổi Site của nhân công đã thuộc một Site cố định',
+          serverPayload: existingPayload ? wrapPayload('worker', existingPayload) : null
+        };
+      }
+
+      const resolvedSiteId =
+        existing && existingSiteId !== null
+          ? existingSiteId
+          : (hasExplicitSiteKey ? incomingSiteId : null);
 
       if (resolvedSiteId !== null) {
         const siteExists = db.prepare('SELECT id FROM work_sites WHERE id = ? AND deleted_at IS NULL').get(resolvedSiteId);
@@ -542,14 +565,16 @@ export function applyPushOperations(
         };
       }
 
-      // Protect against older iOS clients (Build <= 19) omitting `siteId`!
+      // Enforce Site-ownership invariants (D032):
+      // 1. Existing assigned equipment NEVER loses its authoritative Site due to stale `siteId: null` or omitted key.
+      // 2. Existing assigned equipment CANNOT be moved to a different Site (independent Site-local identities).
+      // 3. Genuinely unassigned legacy equipment (`existingSiteId === null`) may receive a valid initial Site assignment.
       const hasExplicitSiteKey = Object.prototype.hasOwnProperty.call(record, 'siteId');
-      const existingSiteId = normalizeOptionalSiteId(existingPayload?.siteId);
-      const resolvedSiteId = hasExplicitSiteKey
-        ? normalizeOptionalSiteId(record.siteId)
-        : (existingSiteId === '__INVALID__' ? null : existingSiteId);
+      const rawExistingSiteId = normalizeOptionalSiteId(existingPayload?.siteId);
+      const existingSiteId = rawExistingSiteId === '__INVALID__' ? null : rawExistingSiteId;
+      const incomingSiteId = hasExplicitSiteKey ? normalizeOptionalSiteId(record.siteId) : null;
 
-      if (resolvedSiteId === '__INVALID__') {
+      if (hasExplicitSiteKey && incomingSiteId === '__INVALID__') {
         return {
           operationId,
           entity,
@@ -564,6 +589,27 @@ export function applyPushOperations(
           serverPayload: existingPayload ? wrapPayload('equipment', existingPayload) : null
         };
       }
+
+      if (existing && existingSiteId !== null && incomingSiteId !== null && incomingSiteId !== existingSiteId) {
+        return {
+          operationId,
+          entity,
+          entityId,
+          status: 'conflict',
+          conflictKind: 'business_rule_cross_record',
+          conflictingEntityId: entityId,
+          serverRevision: currentRev,
+          conflictingServerRevision: currentRev,
+          seq: null,
+          reason: 'Không thể thay đổi Site của thiết bị đã thuộc một Site cố định',
+          serverPayload: existingPayload ? wrapPayload('equipment', existingPayload) : null
+        };
+      }
+
+      const resolvedSiteId =
+        existing && existingSiteId !== null
+          ? existingSiteId
+          : (hasExplicitSiteKey ? incomingSiteId : null);
 
       if (resolvedSiteId !== null) {
         const siteExists = db.prepare('SELECT id FROM work_sites WHERE id = ? AND deleted_at IS NULL').get(resolvedSiteId);

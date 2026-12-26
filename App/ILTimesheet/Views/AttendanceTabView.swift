@@ -587,7 +587,7 @@ private struct DailyWorkerCard: View {
         }
     }
 
-    private func completedIntervalText(for session: AttendanceSession) -> String {
+    private func sessionTimeRangeText(for session: AttendanceSession) -> String {
         switch session.state {
         case .completed:
             if let st = session.startMinute, let en = session.endMinute {
@@ -595,15 +595,27 @@ private struct DailyWorkerCard: View {
             }
             return session.formattedRangeVietnamese
         case .active:
-            let st = session.startMinute ?? 0
-            let elapsed = MinuteFormatter.liveElapsedMinutes(startMinute: st, workDate: summary.workDate, now: liveNow)
-            return "\(MinuteFormatter.formatClockColon(st)) · \(MinuteFormatter.formatLiveElapsed(elapsed))"
+            return MinuteFormatter.formatClockVietnamese(session.startMinute ?? 0)
         case .incomplete:
             if let st = session.startMinute, session.endMinute == nil {
                 return "\(MinuteFormatter.formatClockVietnamese(st))–?"
             }
             return session.formattedRangeVietnamese
         }
+    }
+
+    private func completedDurationText(for session: AttendanceSession) -> String? {
+        guard session.state == .completed,
+              let st = session.startMinute,
+              let en = session.endMinute else { return nil }
+        let minutes = max(0, en - st)
+        return MinuteFormatter.formatLiveElapsed(minutes)
+    }
+
+    private func activeDurationText(for session: AttendanceSession) -> String {
+        let st = session.startMinute ?? 0
+        let elapsed = MinuteFormatter.liveElapsedMinutes(startMinute: st, workDate: summary.workDate, now: liveNow)
+        return MinuteFormatter.formatLiveElapsed(elapsed)
     }
 
     var body: some View {
@@ -647,19 +659,34 @@ private struct DailyWorkerCard: View {
                 ForEach(orderedSessions) { session in
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         if session.state == .active {
-                            HStack(spacing: 4) {
-                                Circle()
-                                    .fill(DSColor.success)
-                                    .frame(width: 6, height: 6)
-                                Text(completedIntervalText(for: session))
+                            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                                Text(sessionTimeRangeText(for: session))
+                                    .font(.footnote.weight(.medium).monospacedDigit())
+                                    .foregroundStyle(DSColor.inkPrimary)
+                                    .lineLimit(1)
+                                Text("•")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(DSColor.inkMuted)
+                                PulsingLiveDurationText(text: activeDurationText(for: session))
+                            }
+                        } else if session.state == .completed, let durationText = completedDurationText(for: session) {
+                            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                                Text(sessionTimeRangeText(for: session))
+                                    .font(.footnote.weight(.medium).monospacedDigit())
+                                    .foregroundStyle(DSColor.inkPrimary)
+                                    .lineLimit(1)
+                                Text("•")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(DSColor.inkMuted)
+                                Text(durationText)
                                     .font(.footnote.weight(.semibold).monospacedDigit())
-                                    .foregroundStyle(DSColor.success)
+                                    .foregroundStyle(DSColor.inkSecondary)
                                     .lineLimit(1)
                             }
                         } else {
-                            Text(completedIntervalText(for: session))
+                            Text(sessionTimeRangeText(for: session))
                                 .font(.footnote.weight(.medium).monospacedDigit())
-                                .foregroundStyle(DSColor.inkPrimary)
+                                .foregroundStyle(DSColor.warning)
                                 .lineLimit(1)
                         }
 
@@ -781,5 +808,38 @@ private struct DailyWorkerCard: View {
         ) {
             onEdit()
         }
+    }
+}
+
+/// Subtle opacity-only pulsing green duration for currently active sessions.
+/// Respects Reduce Motion and introduces zero layout shift or background polling.
+private struct PulsingLiveDurationText: View {
+    let text: String
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isDimmed = false
+
+    var body: some View {
+        Text(text)
+            .font(.footnote.weight(.semibold).monospacedDigit())
+            .foregroundStyle(DSColor.success)
+            .lineLimit(1)
+            .opacity(reduceMotion ? 1.0 : (isDimmed ? 0.42 : 1.0))
+            .onAppear {
+                guard !reduceMotion else { return }
+                isDimmed = false
+                withAnimation(.easeInOut(duration: 1.4).repeatForever(autoreverses: true)) {
+                    isDimmed = true
+                }
+            }
+            .onChange(of: reduceMotion) { _, reduced in
+                if reduced {
+                    withAnimation(.none) { isDimmed = false }
+                } else {
+                    isDimmed = false
+                    withAnimation(.easeInOut(duration: 1.4).repeatForever(autoreverses: true)) {
+                        isDimmed = true
+                    }
+                }
+            }
     }
 }

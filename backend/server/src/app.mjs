@@ -186,11 +186,42 @@ export function buildApp({
     return session;
   }
 
+  function extractCapabilities(request) {
+    const rawParts = [
+      request.headers['x-il-capabilities'],
+      request.query?.capabilities,
+      Array.isArray(request.body?.capabilities) ? request.body.capabilities.join(',') : request.body?.capabilities
+    ];
+    const capSet = new Set();
+    for (const part of rawParts) {
+      if (!part) continue;
+      for (const token of String(part).split(',')) {
+        const trimmed = token.trim().toLowerCase();
+        if (trimmed) capSet.add(trimmed);
+      }
+    }
+    return capSet;
+  }
+
+  function requireIndependentSitesCapability(request, reply) {
+    const capSet = extractCapabilities(request);
+    if (!capSet.has('independent_sites')) {
+      reply.code(426).send({
+        error: 'upgrade_required',
+        minVersion: '2.5.1',
+        requiredCapability: 'independent_sites',
+        message: 'Phiên bản IL Timesheet hiện tại quá cũ và không tương thích với chế độ Site độc lập. Vui lòng cập nhật ứng dụng lên bản mới nhất để tiếp tục đồng bộ (dữ liệu trên máy vẫn được giữ nguyên).'
+      });
+      return null;
+    }
+    return capSet;
+  }
+
   // Health & readiness probes (no sensitive business data)
   app.get('/health/live', async () => ({
     ok: true,
     service: 'il-timesheet',
-    version: '2.5.0'
+    version: '2.5.1'
   }));
 
   app.get('/health/ready', async (_request, reply) => {
@@ -203,7 +234,7 @@ export function buildApp({
         ok: true,
         db: 'ok',
         service: 'il-timesheet',
-        version: '2.5.0',
+        version: '2.5.1',
         schemaVersion: SCHEMA_VERSION
       };
     } catch {
@@ -265,6 +296,7 @@ export function buildApp({
   app.post('/api/v1/sync/push', async (request, reply) => {
     const device = requireDeviceAuth(request, reply);
     if (!device) return;
+    if (!requireIndependentSitesCapability(request, reply)) return;
 
     const body = request.body || {};
     const operations = Array.isArray(body.operations) ? body.operations : null;
@@ -287,15 +319,10 @@ export function buildApp({
   app.get('/api/v1/sync/pull', async (request, reply) => {
     const device = requireDeviceAuth(request, reply);
     if (!device) return;
+    const capSet = requireIndependentSitesCapability(request, reply);
+    if (!capSet) return;
 
     const since = request.query?.since ?? 0;
-    const rawCaps = String(request.query?.capabilities || request.headers['x-il-capabilities'] || '');
-    const capSet = new Set(
-      rawCaps
-        .split(',')
-        .map((c) => c.trim().toLowerCase())
-        .filter(Boolean)
-    );
     const includeShiftSchedules =
       capSet.has('shift_schedules') ||
       String(request.query?.includeShiftSchedules || '').toLowerCase() === '1' ||

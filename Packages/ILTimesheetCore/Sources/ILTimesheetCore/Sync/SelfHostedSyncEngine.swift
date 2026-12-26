@@ -41,6 +41,7 @@ public protocol BearerTokenProvider: Sendable {
 public enum SyncError: LocalizedError, Sendable, Equatable {
     case notAuthenticated
     case unauthorized(String)
+    case upgradeRequired(String)
     case invalidServerURL(String)
     case networkFailure(String)
     case httpError(statusCode: Int, message: String)
@@ -54,7 +55,7 @@ public enum SyncError: LocalizedError, Sendable, Equatable {
             return true
         case .httpError(let code, _):
             return code == 408 || code == 429 || (500...599).contains(code)
-        case .notAuthenticated, .unauthorized, .invalidServerURL, .invalidResponse, .conflictNotFound, .invalidConflictResolution:
+        case .notAuthenticated, .unauthorized, .upgradeRequired, .invalidServerURL, .invalidResponse, .conflictNotFound, .invalidConflictResolution:
             return false
         }
     }
@@ -63,7 +64,7 @@ public enum SyncError: LocalizedError, Sendable, Equatable {
         switch self {
         case .notAuthenticated, .unauthorized:
             return true
-        default:
+        case .upgradeRequired, .invalidServerURL, .networkFailure, .httpError, .invalidResponse, .conflictNotFound, .invalidConflictResolution:
             return false
         }
     }
@@ -74,6 +75,8 @@ public enum SyncError: LocalizedError, Sendable, Equatable {
             return "Thiết bị chưa được ghép nối với máy chủ IL Timesheet."
         case .unauthorized(let msg):
             return msg.isEmpty ? "Phiên thiết bị hết hạn hoặc đã bị thu hồi. Vui lòng ghép nối lại." : msg
+        case .upgradeRequired(let msg):
+            return msg.isEmpty ? "Phiên bản ứng dụng đã cũ. Vui lòng cập nhật IL Timesheet lên bản mới nhất để tiếp tục đồng bộ." : msg
         case .invalidServerURL(let url):
             return "Địa chỉ máy chủ không hợp lệ: \(url)"
         case .networkFailure(let msg):
@@ -444,6 +447,8 @@ public struct SyncRunOutcome: Sendable, Equatable {
 // MARK: - Self-Hosted API Client
 
 public final class SelfHostedAPIClient: Sendable {
+    public static let supportedCapabilities = "shift_schedules,independent_sites"
+
     public let baseURL: URL
     private let transport: HTTPTransport
     private let tokenProvider: BearerTokenProvider?
@@ -498,7 +503,7 @@ public final class SelfHostedAPIClient: Sendable {
         backfillSiteOwnership: Bool = false
     ) async throws -> SyncPullResponse {
         let clamped = max(0, seq)
-        var path = "/api/v1/sync/pull?since=\(clamped)&capabilities=shift_schedules"
+        var path = "/api/v1/sync/pull?since=\(clamped)&capabilities=\(Self.supportedCapabilities)"
         if clamped > 0 && backfillShiftSchedules {
             path += "&backfillShiftSchedules=1"
         }
@@ -528,6 +533,7 @@ public final class SelfHostedAPIClient: Sendable {
         guard !token.isEmpty else { throw SyncError.notAuthenticated }
         var req = makeRequest(path: path, method: method)
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        req.setValue(Self.supportedCapabilities, forHTTPHeaderField: "X-IL-Capabilities")
         return req
     }
 
@@ -548,6 +554,9 @@ public final class SelfHostedAPIClient: Sendable {
         let serverMessage = extractServerMessage(from: response.body)
         if response.statusCode == 401 || response.statusCode == 403 {
             throw SyncError.unauthorized(serverMessage)
+        }
+        if response.statusCode == 426 {
+            throw SyncError.upgradeRequired(serverMessage)
         }
         throw SyncError.httpError(statusCode: response.statusCode, message: serverMessage)
     }
@@ -664,24 +673,26 @@ public final class SelfHostedSyncEngine: Sendable {
             ))
         }
 
-        let hasUnassignedActiveRecords = db.workers.contains { !$0.isDeleted && $0.siteId == nil }
-            || db.equipment.contains { !$0.isDeleted && $0.siteId == nil }
         return PreparedSyncBatch(
             deviceId: deviceId,
             sinceSeq: db.syncMetadata.lastSyncSeq,
             operations: ops,
             skippedConflictCount: skipped,
             backfillShiftSchedules: db.syncMetadata.lastSyncSeq > 0 && !db.syncMetadata.didBackfillShiftSchedules,
-            backfillSiteOwnership: db.syncMetadata.lastSyncSeq > 0 && (!db.syncMetadata.didBackfillSiteOwnership || hasUnassignedActiveRecords)
+            backfillSiteOwnership: db.syncMetadata.lastSyncSeq > 0 && !db.syncMetadata.didBackfillSiteOwnership
         )
     }
 
     /// Phase 2 (Async off-MainActor): Executes network push (if non-empty) and delta/full pull.
+    /// Safety (D032): When `backfillSiteOwnership` is required on an upgraded legacy snapshot,
+    /// NEVER push pending mutations before recovering authoritative Site ownership from the server.
+    /// Run a pull-only backfill pass first so pending local workers/equipment inherit their
+    /// authoritative `siteId`, then push them cleanly on the immediate follow-up pass.
     public func executeNetworkRoundTrip(
         batch: PreparedSyncBatch
     ) async throws -> (pushResponse: SyncPushResponse?, pullResponse: SyncPullResponse) {
         var pushResp: SyncPushResponse? = nil
-        if !batch.operations.isEmpty {
+        if !batch.operations.isEmpty && !batch.backfillSiteOwnership {
             pushResp = try await api.push(SyncPushRequest(deviceId: batch.deviceId, operations: batch.operations))
         }
         let pullResp = try await api.pull(
@@ -885,11 +896,15 @@ public final class SelfHostedSyncEngine: Sendable {
                 for serverWorker in siteBackfill.workers {
                     let key = entityKey(.worker, serverWorker.id)
                     if protectedKeys.contains(key) {
-                        // Preserve offline local edits while restoring authoritative server Site ownership if local was nil
+                        // Preserve offline local edits while restoring authoritative server Site ownership if local was nil.
+                        // Refresh the pending mutation operationId so the follow-up push submits the recovered siteId cleanly.
                         if let idx = liveDB.workers.firstIndex(where: { $0.id == serverWorker.id }),
                            liveDB.workers[idx].siteId == nil,
                            let authoritativeSite = serverWorker.siteId {
                             liveDB.workers[idx].siteId = authoritativeSite
+                            if let mIdx = liveDB.pendingMutations.firstIndex(where: { $0.entity == .worker && $0.entityId == serverWorker.id }) {
+                                liveDB.pendingMutations[mIdx].operationId = UUID()
+                            }
                             pulledCount += 1
                         }
                     } else if let idx = liveDB.workers.firstIndex(where: { $0.id == serverWorker.id }) {
@@ -909,6 +924,9 @@ public final class SelfHostedSyncEngine: Sendable {
                            liveDB.equipment[idx].siteId == nil,
                            let authoritativeSite = serverEq.siteId {
                             liveDB.equipment[idx].siteId = authoritativeSite
+                            if let mIdx = liveDB.pendingMutations.firstIndex(where: { $0.entity == .equipment && $0.entityId == serverEq.id }) {
+                                liveDB.pendingMutations[mIdx].operationId = UUID()
+                            }
                             pulledCount += 1
                         }
                     } else if let idx = liveDB.equipment.firstIndex(where: { $0.id == serverEq.id }) {
@@ -922,6 +940,11 @@ public final class SelfHostedSyncEngine: Sendable {
                     }
                 }
                 liveDB.syncMetadata.didBackfillSiteOwnership = true
+                // Ensure the SyncCoordinator immediately schedules the follow-up pass to push any
+                // pending mutations that were intentionally deferred until Site ownership backfill completed.
+                if batch.backfillSiteOwnership && !batch.operations.isEmpty && pulledCount == 0 {
+                    pulledCount = 1
+                }
             }
             for change in pullResponse.changes {
                 let key = entityKey(change.entity, change.entityId)
@@ -987,11 +1010,29 @@ public final class SelfHostedSyncEngine: Sendable {
         )
     }
 
-    /// Convenience single-call sync for tests and background helpers when caller owns `db`.
+    /// Convenience sync for tests and background helpers when caller owns `db`.
+    /// When Pass 1 defers pending pushes to complete Site ownership backfill first, automatically
+    /// executes Pass 2 so pending offline mutations are pushed with their recovered Site ownership.
     public func synchronize(db: inout DatabaseSnapshot, deviceId: String, now: Date = Date()) async throws -> SyncRunOutcome {
-        let batch = Self.prepareSyncBatch(from: db, deviceId: deviceId)
-        let (pushResp, pullResp) = try await executeNetworkRoundTrip(batch: batch)
-        return Self.mergeSyncResults(into: &db, batch: batch, pushResponse: pushResp, pullResponse: pullResp, now: now)
+        let batch1 = Self.prepareSyncBatch(from: db, deviceId: deviceId)
+        let (pushResp1, pullResp1) = try await executeNetworkRoundTrip(batch: batch1)
+        let outcome1 = Self.mergeSyncResults(into: &db, batch: batch1, pushResponse: pushResp1, pullResponse: pullResp1, now: now)
+
+        if batch1.backfillSiteOwnership && !batch1.operations.isEmpty && outcome1.hasRemainingPendingMutations && db.syncMetadata.didBackfillSiteOwnership {
+            let batch2 = Self.prepareSyncBatch(from: db, deviceId: deviceId)
+            let (pushResp2, pullResp2) = try await executeNetworkRoundTrip(batch: batch2)
+            let outcome2 = Self.mergeSyncResults(into: &db, batch: batch2, pushResponse: pushResp2, pullResponse: pullResp2, now: now)
+            return SyncRunOutcome(
+                pushedApplied: outcome1.pushedApplied + outcome2.pushedApplied,
+                pushedDuplicates: outcome1.pushedDuplicates + outcome2.pushedDuplicates,
+                conflictsDetected: outcome1.conflictsDetected + outcome2.conflictsDetected,
+                pulledChanges: outcome1.pulledChanges + outcome2.pulledChanges,
+                latestSeq: max(outcome1.latestSeq, outcome2.latestSeq),
+                remainingSyncablePendingCount: outcome2.remainingSyncablePendingCount,
+                unresolvedConflictCount: outcome2.unresolvedConflictCount
+            )
+        }
+        return outcome1
     }
 
     /// Resolves an explicit conflict safely according to `conflict.conflictKind` and `conflict.allowedChoices`.
@@ -1408,11 +1449,35 @@ public final class SelfHostedSyncEngine: Sendable {
         protectedKeys: Set<String>
     ) -> Int {
         var count = 0
-        for item in snap.workers where !protectedKeys.contains(entityKey(.worker, item.id)) {
-            upsert(item, into: &db.workers); count += 1
+        for item in snap.workers {
+            if protectedKeys.contains(entityKey(.worker, item.id)) {
+                if let idx = db.workers.firstIndex(where: { $0.id == item.id }),
+                   db.workers[idx].siteId == nil,
+                   let authoritativeSite = item.siteId {
+                    db.workers[idx].siteId = authoritativeSite
+                    if let mIdx = db.pendingMutations.firstIndex(where: { $0.entity == .worker && $0.entityId == item.id }) {
+                        db.pendingMutations[mIdx].operationId = UUID()
+                    }
+                    count += 1
+                }
+            } else {
+                upsert(item, into: &db.workers); count += 1
+            }
         }
-        for item in snap.equipment where !protectedKeys.contains(entityKey(.equipment, item.id)) {
-            upsert(item, into: &db.equipment); count += 1
+        for item in snap.equipment {
+            if protectedKeys.contains(entityKey(.equipment, item.id)) {
+                if let idx = db.equipment.firstIndex(where: { $0.id == item.id }),
+                   db.equipment[idx].siteId == nil,
+                   let authoritativeSite = item.siteId {
+                    db.equipment[idx].siteId = authoritativeSite
+                    if let mIdx = db.pendingMutations.firstIndex(where: { $0.entity == .equipment && $0.entityId == item.id }) {
+                        db.pendingMutations[mIdx].operationId = UUID()
+                    }
+                    count += 1
+                }
+            } else {
+                upsert(item, into: &db.equipment); count += 1
+            }
         }
         for item in snap.sites where !protectedKeys.contains(entityKey(.workSite, item.id)) {
             upsert(item, into: &db.sites); count += 1

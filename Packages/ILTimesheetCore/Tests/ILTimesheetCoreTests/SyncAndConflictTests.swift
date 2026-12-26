@@ -23,8 +23,13 @@ private actor MockSelfHostedServer: HTTPTransport {
     var dropNextPushResponseAfterCommit: Bool = false
     var failNextPushBeforeCommit: Bool = false
     var serviceOutageActive: Bool = false
+    var upgradeRequiredMessage: String? = nil
     var pushRequestCount: Int = 0
     var pullRequestCount: Int = 0
+    var requestLog: [String] = []
+    var pushedWorkerSiteIds: [UUID: UUID?] = [:]
+    var pushedEquipmentSiteIds: [UUID: UUID?] = [:]
+    var lastObservedCapabilitiesHeader: String? = nil
     var onPushStart: (@Sendable (Int) async -> Void)? = nil
 
     func revokeToken(_ token: String) { validTokens.remove(token) }
@@ -32,8 +37,13 @@ private actor MockSelfHostedServer: HTTPTransport {
     func setDropNextPushResponseAfterCommit(_ enabled: Bool) { dropNextPushResponseAfterCommit = enabled }
     func setFailNextPushBeforeCommit(_ enabled: Bool) { failNextPushBeforeCommit = enabled }
     func setServiceOutage(_ enabled: Bool) { serviceOutageActive = enabled }
+    func setUpgradeRequired(_ message: String?) { upgradeRequiredMessage = message }
     func setOnPushStart(_ hook: (@Sendable (Int) async -> Void)?) { onPushStart = hook }
     func getRequestCounts() -> (pushes: Int, pulls: Int) { (pushRequestCount, pullRequestCount) }
+    func getRequestLog() -> [String] { requestLog }
+    func getPushedWorkerSiteIds() -> [UUID: UUID?] { pushedWorkerSiteIds }
+    func getPushedEquipmentSiteIds() -> [UUID: UUID?] { pushedEquipmentSiteIds }
+    func getLastCapabilitiesHeader() -> String? { lastObservedCapabilitiesHeader }
 
     func injectRemoteUpdate(entity: SyncMutationEntity, entityId: UUID, payload: WireEntityPayload) {
         let key = "\(entity.rawValue)|\(entityId.uuidString)"
@@ -54,11 +64,15 @@ private actor MockSelfHostedServer: HTTPTransport {
 
         if path == "/api/v1/sync/push" && request.httpMethod == "POST" {
             pushRequestCount += 1
+            requestLog.append("POST /api/v1/sync/push")
+            lastObservedCapabilitiesHeader = request.value(forHTTPHeaderField: "X-IL-Capabilities")
             if let hook = onPushStart {
                 await hook(pushRequestCount)
             }
         } else if path == "/api/v1/sync/pull" && request.httpMethod == "GET" {
             pullRequestCount += 1
+            requestLog.append("GET \(path)?\(request.url?.query ?? "")")
+            lastObservedCapabilitiesHeader = request.value(forHTTPHeaderField: "X-IL-Capabilities")
         }
 
         if artificialDelayNanoseconds > 0 {
@@ -67,6 +81,11 @@ private actor MockSelfHostedServer: HTTPTransport {
 
         if serviceOutageActive {
             return HTTPResponse(statusCode: 503, body: Data("{\"error\":\"unavailable\",\"message\":\"MiniPC temporarily unavailable\"}".utf8))
+        }
+
+        if let upgradeMsg = upgradeRequiredMessage, path.hasPrefix("/api/v1/sync/") {
+            let body = try JSONSerialization.data(withJSONObject: ["error": "upgrade_required", "message": upgradeMsg])
+            return HTTPResponse(statusCode: 426, body: body)
         }
 
         if path == "/health/ready" {
@@ -91,6 +110,14 @@ private actor MockSelfHostedServer: HTTPTransport {
             }
 
             let pushReq = try decoder.decode(SyncPushRequest.self, from: request.httpBody ?? Data())
+            for op in pushReq.operations {
+                if op.entity == .worker, let w = op.payload.worker {
+                    pushedWorkerSiteIds[w.id] = w.siteId
+                }
+                if op.entity == .equipment, let e = op.payload.equipment {
+                    pushedEquipmentSiteIds[e.id] = e.siteId
+                }
+            }
             var results: [SyncPushOperationResult] = []
 
             for op in pushReq.operations {
@@ -388,7 +415,22 @@ private actor MockSelfHostedServer: HTTPTransport {
                 return HTTPResponse(statusCode: 200, body: try encoder.encode(resp))
             } else {
                 let delta = changeLog.filter { $0.seq > since }
-                let resp = SyncPullResponse(fullSnapshot: false, snapshot: nil, changes: delta, latestSeq: seq, serverTime: Date())
+                let wantsSiteBackfill = comps?.queryItems?.first(where: { $0.name == "backfillSiteOwnership" })?.value == "1"
+                let siteBackfill: SyncSiteOwnershipBackfillPayload? = wantsSiteBackfill
+                    ? SyncSiteOwnershipBackfillPayload(
+                        sites: store.values.compactMap(\.payload.workSite),
+                        workers: store.values.compactMap(\.payload.worker),
+                        equipment: store.values.compactMap(\.payload.equipment)
+                    )
+                    : nil
+                let resp = SyncPullResponse(
+                    fullSnapshot: false,
+                    snapshot: nil,
+                    changes: delta,
+                    siteOwnershipBackfill: siteBackfill,
+                    latestSeq: seq,
+                    serverTime: Date()
+                )
                 return HTTPResponse(statusCode: 200, body: try encoder.encode(resp))
             }
         }
@@ -1550,6 +1592,122 @@ struct SyncAndConflictTests {
         #expect(MinuteFormatter.formatLiveElapsed(180) == "3h")
         // Future start safely clamps to 0
         #expect(MinuteFormatter.liveElapsedMinutes(startMinute: 12 * 60, workDate: d26, now: makeVNDate(2026, 12, 26, 10, 5)) == 0)
+    }
+
+    @Test("v2.5.1 Build 22: Pull-before-push Site ownership backfill preserves offline edits & active custody, 426 upgrade error preserves credentials, and session duration formatting")
+    @MainActor
+    func build22PullBeforePushSiteBackfillAndUpgradeRequiredSafety() async throws {
+        let server = MockSelfHostedServer()
+        let t0 = makeVNDate(2026, 12, 26, 7, 0)
+        let siteTrinhXa = WorkSite(id: UUID(), name: "Trịnh Xá", createdAt: t0, updatedAt: t0, revision: 1)
+        let serverWorker = Worker(id: UUID(), fullName: "Nguyễn Văn An", birthYear: 1990, siteId: siteTrinhXa.id, notes: "", createdAt: t0, updatedAt: t0, revision: 1)
+        let serverEq = Equipment(id: UUID(), code: "IL04", siteId: siteTrinhXa.id, notes: "", createdAt: t0, updatedAt: t0, revision: 1)
+
+        await server.injectRemoteUpdate(entity: .workSite, entityId: siteTrinhXa.id, payload: WireEntityPayload(workSite: siteTrinhXa))
+        await server.injectRemoteUpdate(entity: .worker, entityId: serverWorker.id, payload: WireEntityPayload(worker: serverWorker))
+        await server.injectRemoteUpdate(entity: .equipment, entityId: serverEq.id, payload: WireEntityPayload(equipment: serverEq))
+
+        // Upgraded legacy snapshot (Build <=20): advanced cursor, missing siteId on local worker/equipment,
+        // PLUS pending offline edits to worker notes, equipment notes, and an active session + equipment custody!
+        let policy = SyncBackoffPolicy(debounceNanoseconds: 10_000_000, continuationDelayNanoseconds: 10_000_000, retryDelaysSeconds: [0.04, 0.08])
+        let (box, coord) = CoordinatorHarness.make(server: server, policy: policy)
+        defer { coord.cancelAll() }
+
+        var localWorker = serverWorker; localWorker.siteId = nil
+        var localEq = serverEq; localEq.siteId = nil
+        box.db.sites = [siteTrinhXa]
+        box.db.workers = [localWorker]
+        box.db.equipment = [localEq]
+        box.db.syncMetadata.lastSyncSeq = 3
+        box.db.syncMetadata.didBackfillSiteOwnership = false
+        box.db.syncMetadata.didBackfillShiftSchedules = true
+
+        // Offline edit to worker notes (while local siteId is still nil!) + active session with custody
+        _ = try AttendanceService.updateWorker(
+            in: &box.db,
+            workerId: localWorker.id,
+            fullName: localWorker.fullName,
+            birthYear: localWorker.birthYear,
+            notes: "Ghi chú sửa offline trước backfill",
+            isActive: true,
+            now: makeVNDate(2026, 12, 26, 7, 10)
+        )
+        let activeSession = try AttendanceService.startRealTimeSession(
+            in: &box.db,
+            workerId: localWorker.id,
+            equipmentId: localEq.id,
+            siteId: siteTrinhXa.id,
+            startTime: makeVNDate(2026, 12, 26, 7, 15),
+            now: makeVNDate(2026, 12, 26, 7, 20)
+        )
+
+        #expect(box.db.workers.first(where: { $0.id == localWorker.id })?.siteId == nil)
+        let hasPendingWorkerBefore = box.db.pendingMutations.contains { $0.entity == .worker && $0.entityId == localWorker.id }
+        #expect(hasPendingWorkerBefore)
+
+        // Run actual SyncCoordinator push-and-pull sequence (Pass 1 pull-only backfill -> automatic Pass 2 push)!
+        coord.scheduleSync(immediate: true)
+        for _ in 0..<60 {
+            if box.db.pendingMutations.isEmpty && coord.state == .idle { break }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+
+        let reqLog = await server.getRequestLog()
+        // Pass 1 MUST be pull-only with backfillSiteOwnership=1 (NEVER push before backfill!)
+        #expect(reqLog.count >= 2)
+        #expect(reqLog[0].hasPrefix("GET /api/v1/sync/pull?"))
+        #expect(reqLog[0].contains("backfillSiteOwnership=1"))
+        #expect(reqLog[0].contains("independent_sites"))
+        // Pass 2 MUST push pending mutations AFTER backfill, with X-IL-Capabilities header!
+        #expect(reqLog[1] == "POST /api/v1/sync/push")
+        #expect(await server.getLastCapabilitiesHeader() == SelfHostedAPIClient.supportedCapabilities)
+
+        // The pushed worker payload MUST have carried authoritative `siteTrinhXa.id`, NEVER `nil`!
+        let pushedSite = await server.getPushedWorkerSiteIds()[localWorker.id] ?? nil
+        #expect(pushedSite == siteTrinhXa.id)
+        #expect(box.db.pendingMutations.isEmpty)
+        #expect(coord.state == .idle)
+        #expect(box.db.syncMetadata.didBackfillSiteOwnership == true)
+        #expect(box.db.workers.first(where: { $0.id == localWorker.id })?.siteId == siteTrinhXa.id)
+        #expect(box.db.workers.first(where: { $0.id == localWorker.id })?.notes == "Ghi chú sửa offline trước backfill")
+        #expect(box.db.equipment.first(where: { $0.id == localEq.id })?.siteId == siteTrinhXa.id)
+        let hasActiveSession = box.db.sessions.contains { $0.id == activeSession.id && $0.state == .active }
+        let hasActiveCustody = box.db.equipmentAssignments.contains { $0.sessionId == activeSession.id && $0.returnedAt == nil }
+        #expect(hasActiveSession)
+        #expect(hasActiveCustody)
+
+        // 2. HTTP 426 Upgrade Required MUST NOT trigger unauthorized/credential wipe and MUST preserve local pending queue!
+        await server.setUpgradeRequired("Vui lòng cập nhật IL Timesheet lên bản mới nhất.")
+        _ = try AttendanceService.updateWorker(
+            in: &box.db,
+            workerId: localWorker.id,
+            fullName: localWorker.fullName,
+            birthYear: localWorker.birthYear,
+            notes: "Thay đổi giữ nguyên khi gặp 426",
+            isActive: true,
+            now: makeVNDate(2026, 12, 26, 8, 0)
+        )
+        do {
+            _ = try await coord.syncNow()
+            Issue.record("Expected SyncError.upgradeRequired on HTTP 426")
+        } catch let err as SyncError {
+            #expect(err == .upgradeRequired("Vui lòng cập nhật IL Timesheet lên bản mới nhất."))
+            #expect(err.isPermanentAuthFailure == false)
+            #expect(err.isTransientRetryable == false)
+        }
+        #expect(box.unauthorizedCalled == false)
+        #expect(box.isPaired == true)
+        let hasPendingWorkerAfter426 = box.db.pendingMutations.contains { $0.entity == .worker && $0.entityId == localWorker.id }
+        #expect(hasPendingWorkerAfter426)
+        #expect(box.db.workers.first(where: { $0.id == localWorker.id })?.notes == "Thay đổi giữ nguyên khi gặp 426")
+
+        // 3. Session duration formatting parity: completed (`17h–20h • 3h`) & active (`17h • 1h`, `17h15 • 45p`)
+        #expect(MinuteFormatter.formatClockVietnamese(17 * 60) == "17h")
+        #expect(MinuteFormatter.formatClockVietnamese(17 * 60 + 15) == "17h15")
+        #expect(MinuteFormatter.formatLiveElapsed(3 * 60) == "3h")
+        #expect(MinuteFormatter.formatLiveElapsed(3 * 60 + 5) == "3h05p")
+        #expect(MinuteFormatter.formatLiveElapsed(45) == "45p")
+        #expect(MinuteFormatter.formatLiveElapsed(60) == "1h")
     }
 
     private func makeVNDate(_ y: Int, _ m: Int, _ d: Int, _ h: Int, _ min: Int, _ sec: Int = 0) -> Date {
