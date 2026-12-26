@@ -23,10 +23,12 @@ struct PayrollTabView: View {
         store.selectedWeekStart.weekDays()
     }
 
-    /// Build 10 (Sec 9): Includes soft-deleted workers whenever they have historical attendance or
-    /// payment records in the selected week so historical payroll & balances are NEVER lost!
+    /// Scopes weekly payroll to the active operational Site using each session's recorded Site
+    /// while preserving full-day combined 8-hour thresholds and authoritative worker-level payments.
     private var allWeekPayrolls: [WeeklyWorkerPayroll] {
         let monday = store.selectedWeekStart.weekStartMonday()
+        let activeSiteId = store.resolvedDefaultSiteId
+        let legacySiteId = store.legacyDefaultSiteId
         return store.db.workers
             .map { worker in
                 PayrollEngine.weeklyPayroll(
@@ -36,10 +38,17 @@ struct PayrollTabView: View {
                     payments: store.db.payments,
                     equipment: store.db.equipment,
                     sites: store.db.sites,
-                    rules: store.db.payrollRules
+                    rules: store.db.payrollRules,
+                    siteId: activeSiteId,
+                    legacyDefaultSiteId: legacySiteId
                 )
             }
-            .filter { $0.attendanceDayCount > 0 || $0.totalPaidVND > 0 }
+            .filter { p in
+                if let activeSiteId {
+                    return p.scopedAttendanceDayCount > 0 || (p.worker.siteId == activeSiteId && p.totalPaidVND > 0)
+                }
+                return p.attendanceDayCount > 0 || p.totalPaidVND > 0
+            }
             .sorted { lhs, rhs in
                 if lhs.outstandingVND != rhs.outstandingVND { return lhs.outstandingVND > rhs.outstandingVND }
                 return VietnameseSearch.compareWorkers(lhs.worker, rhs.worker)
@@ -61,9 +70,9 @@ struct PayrollTabView: View {
         }
     }
 
-    private var totalWageVND: Int { allWeekPayrolls.reduce(0) { $0 + $1.totalWageVND } }
+    private var totalWageVND: Int { allWeekPayrolls.reduce(0) { $0 + $1.scopedWageVND } }
     private var totalPaidVND: Int { allWeekPayrolls.reduce(0) { $0 + $1.totalPaidVND } }
-    private var totalOutstandingVND: Int { totalWageVND - totalPaidVND }
+    private var totalOutstandingVND: Int { allWeekPayrolls.reduce(0) { $0 + max(0, $1.outstandingVND) } }
     private var incompleteWorkersCount: Int { allWeekPayrolls.filter(\.hasIncompleteAttendance).count }
     private var activeWorkersCount: Int { allWeekPayrolls.filter(\.hasActiveSession).count }
     private var unpaidWorkersCount: Int { allWeekPayrolls.filter { $0.outstandingVND > 0 }.count }
@@ -121,16 +130,35 @@ struct PayrollTabView: View {
             }
             .background(DSColor.canvas)
             .navigationTitle("Trả lương")
-            .searchable(text: $searchText, prompt: "Tìm nhân công...")
+            .searchable(text: $searchText, prompt: "Tìm tên, năm sinh hoặc CCCD...")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    let thisMonday = WorkDate.today().weekStartMonday()
-                    if store.selectedWeekStart != thisMonday {
-                        Button("Tuần này") {
-                            DSHaptics.selection()
-                            store.selectedWeekStart = thisMonday
+                    HStack(spacing: 8) {
+                        Button {
+                            onOpenSettings()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "building.2.fill")
+                                    .font(.caption2.weight(.semibold))
+                                Text(store.activeSiteName)
+                                    .font(.caption.weight(.semibold))
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(DSColor.primaryText)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(DSColor.primarySoft, in: Capsule())
                         }
-                        .font(.subheadline.weight(.semibold))
+                        .buttonStyle(.plain)
+
+                        let thisMonday = WorkDate.today().weekStartMonday()
+                        if store.selectedWeekStart != thisMonday {
+                            Button("Tuần này") {
+                                DSHaptics.selection()
+                                store.selectedWeekStart = thisMonday
+                            }
+                            .font(.subheadline.weight(.semibold))
+                        }
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -281,7 +309,7 @@ private struct WeeklyPayrollCard: View {
                 }
 
                 HStack(spacing: DSSpacing.sm) {
-                    Label("\(payroll.attendanceDayCount) ngày · \(MinuteFormatter.formatDurationShortVietnamese(payroll.totalMinutes))", systemImage: "clock")
+                    Label("\(payroll.scopedAttendanceDayCount) ngày · \(MinuteFormatter.formatDurationShortVietnamese(payroll.scopedMinutes))", systemImage: "clock")
                         .font(.caption.weight(.medium).monospacedDigit())
                         .foregroundStyle(DSColor.inkSecondary)
                     if !payroll.equipmentCodesUsed.isEmpty {
@@ -294,9 +322,18 @@ private struct WeeklyPayrollCard: View {
 
                 HStack(alignment: .bottom) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Tổng lương: \(CurrencyFormatter.formatVND(payroll.totalWageVND))")
-                            .font(.subheadline.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(DSColor.inkPrimary)
+                        if payroll.isMultiSiteWeek {
+                            Text("Tại Site này: \(CurrencyFormatter.formatVND(payroll.scopedWageVND))")
+                                .font(.caption.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(DSColor.primaryText)
+                            Text("Tổng cả tuần (nhiều Site): \(CurrencyFormatter.formatVND(payroll.totalWageVND))")
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(DSColor.inkSecondary)
+                        } else {
+                            Text("Tổng lương: \(CurrencyFormatter.formatVND(payroll.totalWageVND))")
+                                .font(.subheadline.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(DSColor.inkPrimary)
+                        }
                         Text("Đã trả: \(CurrencyFormatter.formatVND(payroll.totalPaidVND))")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(DSColor.inkSecondary)

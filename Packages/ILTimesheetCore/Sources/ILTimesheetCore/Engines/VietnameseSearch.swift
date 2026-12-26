@@ -139,9 +139,14 @@ public enum VietnameseSearch {
     public static func searchWorkers(
         query: String,
         in workers: [Worker],
-        includeInactive: Bool = false
+        includeInactive: Bool = false,
+        siteId: UUID? = nil
     ) -> [Worker] {
-        let active = workers.filter { !$0.isDeleted && (includeInactive || $0.isActive) }
+        let active = workers.filter {
+            !$0.isDeleted &&
+            (includeInactive || $0.isActive) &&
+            (siteId == nil || $0.siteId == siteId)
+        }
         let q = fold(query)
 
         let filtered: [Worker]
@@ -188,10 +193,15 @@ public enum VietnameseSearch {
     public static func searchEquipment(
         query: String,
         in equipment: [Equipment],
-        preferredEquipmentIds: [UUID] = []
+        preferredEquipmentIds: [UUID] = [],
+        siteId: UUID? = nil
     ) -> [Equipment] {
         _ = preferredEquipmentIds
-        let active = equipment.filter { !$0.isDeleted && $0.isActive }
+        let active = equipment.filter {
+            !$0.isDeleted &&
+            $0.isActive &&
+            (siteId == nil || $0.siteId == siteId)
+        }
         let q = fold(query)
 
         let filtered = q.isEmpty ? active : active.filter { eq in

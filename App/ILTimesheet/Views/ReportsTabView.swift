@@ -11,6 +11,7 @@ struct ReportsTabView: View {
     @State private var customEnd: WorkDate = WorkDate.today()
     @State private var filterWorkerId: UUID? = nil
     @State private var filterSiteId: UUID? = nil
+    @State private var didInitSiteFilter = false
     @State private var shareItems: [Any]? = nil
 
     private var query: ReportQuery {
@@ -76,7 +77,35 @@ struct ReportsTabView: View {
             }
             .background(DSColor.canvas)
             .navigationTitle("Báo cáo")
+            .onAppear {
+                if !didInitSiteFilter {
+                    filterSiteId = store.resolvedDefaultSiteId
+                    didInitSiteFilter = true
+                }
+            }
+            .onChange(of: store.defaultSiteId) { _, _ in
+                filterSiteId = store.resolvedDefaultSiteId
+                filterWorkerId = nil
+            }
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        onOpenSettings()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "building.2.fill")
+                                .font(.caption2.weight(.semibold))
+                            Text(store.activeSiteName)
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(DSColor.primaryText)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(DSColor.primarySoft, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     SyncToolbarButton(onOpenSettings: onOpenSettings)
                 }

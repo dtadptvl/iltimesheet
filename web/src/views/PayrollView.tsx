@@ -13,17 +13,18 @@ import {
   weekStartMondayISO
 } from '../core/time';
 import { weeklyPayrollForWorker, type WeeklyWorkerPayroll } from '../core/payroll';
-import { buildRecordPaymentOps, buildVoidPaymentOps } from '../core/operations';
+import { buildRecordPaymentOps, buildVoidPaymentOps, canonicalLegacyDefaultSiteId } from '../core/operations';
 import { Modal } from '../components/Modal';
 
 interface PayrollViewProps {
   dataset: AppDataset;
+  selectedSiteId: string | null;
   onCommit: (ops: SyncPushOperation[], toastMessage?: string) => Promise<boolean>;
 }
 
 type PayFilter = 'all' | 'unpaid' | 'partial' | 'paid';
 
-export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, onCommit }) => {
+export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteId, onCommit }) => {
   const thisMonday = weekStartMondayISO(todayVN());
   const [weekStart, setWeekStart] = useState(thisMonday);
   const [search, setSearch] = useState('');
@@ -36,16 +37,31 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, onCommit }) =
   const [saving, setSaving] = useState(false);
 
   const weekEnd = addDaysISO(weekStart, 6);
+  const legacyDefaultSiteId = useMemo(() => canonicalLegacyDefaultSiteId(dataset), [dataset]);
 
   const allPayrolls = useMemo(() => {
     return dataset.workers
-      .map((w) => weeklyPayrollForWorker(w, weekStart, dataset.sessions, dataset.payments, dataset.payrollRules))
-      .filter((p) => p.attendanceDayCount > 0 || p.totalPaidVND > 0 || p.payments.length > 0)
+      .map((w) =>
+        weeklyPayrollForWorker(
+          w,
+          weekStart,
+          dataset.sessions,
+          dataset.payments,
+          dataset.payrollRules,
+          selectedSiteId,
+          legacyDefaultSiteId
+        )
+      )
+      .filter((p) =>
+        selectedSiteId
+          ? p.scopedAttendanceDayCount > 0 || (p.worker.siteId === selectedSiteId && p.totalPaidVND > 0)
+          : p.attendanceDayCount > 0 || p.totalPaidVND > 0 || p.payments.length > 0
+      )
       .sort((a, b) => {
         if (a.outstandingVND !== b.outstandingVND) return b.outstandingVND - a.outstandingVND;
         return compareWorkers(a.worker, b.worker);
       });
-  }, [dataset, weekStart]);
+  }, [dataset, weekStart, selectedSiteId, legacyDefaultSiteId]);
 
   const filtered = useMemo(() => {
     return allPayrolls.filter((p) => {
@@ -58,8 +74,8 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, onCommit }) =
   const totals = useMemo(() => {
     return allPayrolls.reduce(
       (acc, p) => ({
-        minutes: acc.minutes + p.totalMinutes,
-        wage: acc.wage + p.totalWageVND,
+        minutes: acc.minutes + p.scopedMinutes,
+        wage: acc.wage + p.scopedWageVND,
         paid: acc.paid + p.totalPaidVND,
         outstanding: acc.outstanding + p.outstandingVND
       }),
@@ -234,15 +250,22 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, onCommit }) =
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-sm">
                   {filtered.map((p) => (
                     <tr key={p.worker.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40">
-                      <td className="py-2.5 px-4 font-semibold">{workerDisplayName(p.worker)}</td>
+                      <td className="py-2.5 px-4 font-semibold">
+                        <div>{workerDisplayName(p.worker)}</div>
+                        {p.isMultiSiteWeek && (
+                          <div className="text-[11px] font-normal text-slate-500">
+                            Tổng cả tuần (nhiều Site): {formatVND(p.totalWageVND)}
+                          </div>
+                        )}
+                      </td>
                       <td className="py-2.5 px-2 text-center tabular-nums text-xs text-slate-600 dark:text-slate-400">
-                        {p.attendanceDayCount}
+                        {p.scopedAttendanceDayCount}
                       </td>
                       <td className="py-2.5 px-3 text-right tabular-nums font-medium">
-                        {formatDurationShortVietnamese(p.totalMinutes)}
+                        {formatDurationShortVietnamese(p.scopedMinutes)}
                       </td>
                       <td className="py-2.5 px-3 text-right tabular-nums font-semibold text-blue-600 dark:text-blue-400">
-                        {formatVND(p.totalWageVND)}
+                        {formatVND(p.scopedWageVND)}
                       </td>
                       <td className="py-2.5 px-3 text-right tabular-nums text-emerald-600 dark:text-emerald-400">
                         {formatVND(p.totalPaidVND)}
@@ -282,15 +305,18 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, onCommit }) =
                   <div className="flex items-center gap-2">
                     {statusBadge(p.status)}
                     <span className="text-xs text-slate-500 tabular-nums">
-                      {p.attendanceDayCount} ngày · {formatDurationShortVietnamese(p.totalMinutes)}
+                      {p.scopedAttendanceDayCount} ngày · {formatDurationShortVietnamese(p.scopedMinutes)}
                     </span>
                   </div>
                 </div>
 
                 <div className="grid grid-cols-3 gap-2 text-xs tabular-nums pt-1">
                   <div>
-                    <p className="text-slate-500">Lương tuần</p>
-                    <p className="font-bold text-blue-600 dark:text-blue-400">{formatVND(p.totalWageVND)}</p>
+                    <p className="text-slate-500">{p.isMultiSiteWeek ? 'Tại Site này' : 'Lương tuần'}</p>
+                    <p className="font-bold text-blue-600 dark:text-blue-400">{formatVND(p.scopedWageVND)}</p>
+                    {p.isMultiSiteWeek && (
+                      <p className="text-[10px] text-slate-500">Cả tuần: {formatVND(p.totalWageVND)}</p>
+                    )}
                   </div>
                   <div>
                     <p className="text-slate-500">Đã trả</p>

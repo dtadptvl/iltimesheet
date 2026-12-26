@@ -175,6 +175,7 @@ public enum ReportingEngine {
 
         var contributions: [DayContribution] = []
         var incompleteWarnings: [ReportIncompleteWarning] = []
+        let legacyDefaultSiteId = AttendanceService.canonicalLegacyDefaultSiteId(in: db.sites)
 
         for (key, daySessions) in sessionsByWorkerDay {
             let fullDaySummary = PayrollEngine.dailySummary(
@@ -185,12 +186,15 @@ public enum ReportingEngine {
             )
 
             if let filterSite = query.siteId {
-                let siteSessions = daySessions.filter { $0.siteId == filterSite }
+                let siteSessions = daySessions.filter {
+                    AttendanceService.sessionMatchesSite($0, siteId: filterSite, legacyDefaultSiteId: legacyDefaultSiteId)
+                }
                 guard !siteSessions.isEmpty else { continue }
 
                 let siteAllocation = allocateDailyWageBySite(
                     daySessions: daySessions,
-                    fullDayWageVND: fullDaySummary.dailyWageVND
+                    fullDayWageVND: fullDaySummary.dailyWageVND,
+                    legacyDefaultSiteId: legacyDefaultSiteId
                 )
                 let siteMinutes = siteSessions.compactMap(\.durationMinutes).reduce(0, +)
                 let allocatedWage = siteAllocation[filterSite] ?? 0
@@ -497,14 +501,16 @@ public enum ReportingEngine {
     /// 2. Daily 8h threshold is NEVER recalculated per site!
     public static func allocateDailyWageBySite(
         daySessions: [AttendanceSession],
-        fullDayWageVND: Int
+        fullDayWageVND: Int,
+        legacyDefaultSiteId: UUID? = nil
     ) -> [UUID?: Int] {
         var minutesBySite: [UUID?: Int] = [:]
         var totalMinutes = 0
 
         for s in daySessions {
             guard let dur = s.durationMinutes, dur > 0 else { continue }
-            minutesBySite[s.siteId, default: 0] += dur
+            let bucketKey = s.siteId ?? legacyDefaultSiteId
+            minutesBySite[bucketKey, default: 0] += dur
             totalMinutes += dur
         }
 

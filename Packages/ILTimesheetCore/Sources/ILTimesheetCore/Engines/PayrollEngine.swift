@@ -53,6 +53,12 @@ public struct WeeklyWorkerPayroll: Identifiable, Sendable, Equatable {
     public let hasPostPaymentAdjustment: Bool
     public let equipmentCodesUsed: [String]
     public let siteNamesUsed: [String]
+    /// When scoped to a specific operational Site, holds that Site's attributed minutes and daily-reconciled wage.
+    /// Equal to `totalMinutes` / `totalWageVND` when unscoped or when the worker only worked at one Site that week.
+    public let scopedMinutes: Int
+    public let scopedAttendanceDayCount: Int
+    public let scopedWageVND: Int
+    public let isMultiSiteWeek: Bool
 }
 
 public enum PayrollEngine {
@@ -198,8 +204,75 @@ public enum PayrollEngine {
         )
     }
 
+    /// Computes a Site-scoped daily summary while ALWAYS applying the 8-hour threshold and 5,000 VND
+    /// upward rounding to the worker's COMBINED attendance across all Sites on `date` first, then
+    /// allocating `siteId`'s share proportionally so Site totals reconcile exactly to the daily wage.
+    public static func dailySiteSummary(
+        workerId: UUID,
+        date: WorkDate,
+        siteId: UUID,
+        legacyDefaultSiteId: UUID? = nil,
+        allSessions: [AttendanceSession],
+        rules: [PayrollRule] = [.v1Default]
+    ) -> DailyAttendanceSummary {
+        let fullDay = dailySummary(workerId: workerId, date: date, sessions: allSessions, rules: rules)
+        let siteSessions = fullDay.sessions.filter {
+            AttendanceService.sessionMatchesSite($0, siteId: siteId, legacyDefaultSiteId: legacyDefaultSiteId)
+        }
+        guard !siteSessions.isEmpty else {
+            return DailyAttendanceSummary(
+                workerId: workerId,
+                workDate: date,
+                sessions: [],
+                totalCompletedMinutes: 0,
+                hourlyRateVND: fullDay.hourlyRateVND,
+                dailyWageVND: 0,
+                appliedRuleId: fullDay.appliedRuleId,
+                status: .empty,
+                hasActiveSession: false,
+                hasIncompleteSession: false,
+                warnings: []
+            )
+        }
+
+        let allocation = ReportingEngine.allocateDailyWageBySite(
+            daySessions: fullDay.sessions,
+            fullDayWageVND: fullDay.dailyWageVND,
+            legacyDefaultSiteId: legacyDefaultSiteId
+        )
+        let siteMinutes = siteSessions.compactMap(\.durationMinutes).reduce(0, +)
+        let siteWage = allocation[siteId] ?? 0
+        let hasActive = siteSessions.contains { $0.state == .active }
+        let hasIncomplete = siteSessions.contains { $0.state == .incomplete }
+        let status: DailyAttendanceStatus = hasIncomplete ? .incomplete : (hasActive ? .active : .completed)
+        let warnings = siteSessions.compactMap { s -> String? in
+            if s.state == .incomplete {
+                return s.validationIssue ?? "Thiếu giờ vào hoặc giờ ra (\(s.formattedRangeVietnamese))"
+            }
+            return nil
+        }
+
+        return DailyAttendanceSummary(
+            workerId: workerId,
+            workDate: date,
+            sessions: siteSessions,
+            totalCompletedMinutes: siteMinutes,
+            hourlyRateVND: fullDay.hourlyRateVND,
+            dailyWageVND: siteWage,
+            appliedRuleId: fullDay.appliedRuleId,
+            status: status,
+            hasActiveSession: hasActive,
+            hasIncompleteSession: hasIncomplete,
+            warnings: warnings
+        )
+    }
+
     /// Calculates weekly payroll (Mon–Sun) for a single worker.
     /// Weekly total wage = exact sum of individually rounded daily wages.
+    /// When `siteId` is provided, `dailySummaries`, `scopedMinutes`, `scopedAttendanceDayCount`, and
+    /// `scopedWageVND` reflect that Site's attributed share (computed AFTER applying the combined daily
+    /// 8-hour threshold), while `totalWageVND`, `totalPaidVND`, and `outstandingVND` preserve the worker's
+    /// single authoritative weekly balance so switching Sites or transferring never duplicates payments.
     public static func weeklyPayroll(
         worker: Worker,
         weekStart: WorkDate,
@@ -207,7 +280,9 @@ public enum PayrollEngine {
         payments: [PaymentRecord],
         equipment: [Equipment] = [],
         sites: [WorkSite] = [],
-        rules: [PayrollRule] = [.v1Default]
+        rules: [PayrollRule] = [.v1Default],
+        siteId: UUID? = nil,
+        legacyDefaultSiteId: UUID? = nil
     ) -> WeeklyWorkerPayroll {
         let monday = weekStart.weekStartMonday()
         let days = monday.weekDays()
@@ -217,13 +292,33 @@ public enum PayrollEngine {
             !$0.isDeleted && $0.workerId == worker.id && $0.workDate >= monday && $0.workDate <= sunday
         }
 
-        let summaries = days.map { day in
+        let fullDaySummaries = days.map { day in
             dailySummary(workerId: worker.id, date: day, sessions: workerWeekSessions, rules: rules)
         }
+        let displaySummaries: [DailyAttendanceSummary]
+        if let siteId {
+            displaySummaries = days.map { day in
+                dailySiteSummary(
+                    workerId: worker.id,
+                    date: day,
+                    siteId: siteId,
+                    legacyDefaultSiteId: legacyDefaultSiteId,
+                    allSessions: workerWeekSessions,
+                    rules: rules
+                )
+            }
+        } else {
+            displaySummaries = fullDaySummaries
+        }
 
-        let totalMinutes = summaries.reduce(0) { $0 + $1.totalCompletedMinutes }
-        let totalWageVND = summaries.reduce(0) { $0 + $1.dailyWageVND }
-        let attendanceDayCount = summaries.filter { !$0.sessions.isEmpty }.count
+        let totalMinutes = fullDaySummaries.reduce(0) { $0 + $1.totalCompletedMinutes }
+        let totalWageVND = fullDaySummaries.reduce(0) { $0 + $1.dailyWageVND }
+        let attendanceDayCount = fullDaySummaries.filter { !$0.sessions.isEmpty }.count
+
+        let scopedMinutes = displaySummaries.reduce(0) { $0 + $1.totalCompletedMinutes }
+        let scopedWageVND = displaySummaries.reduce(0) { $0 + $1.dailyWageVND }
+        let scopedAttendanceDayCount = displaySummaries.filter { !$0.sessions.isEmpty }.count
+        let isMultiSiteWeek = siteId != nil && (scopedWageVND != totalWageVND || scopedMinutes != totalMinutes)
 
         let weekPaymentsAll = payments
             .filter { $0.workerId == worker.id && $0.weekStart == monday }
@@ -247,11 +342,11 @@ public enum PayrollEngine {
             status = .partial
         }
 
-        let incompleteWarnings = summaries.flatMap { daySummary in
+        let incompleteWarnings = displaySummaries.flatMap { daySummary in
             daySummary.warnings.map { "\(daySummary.workDate.weekdayVietnamese) (\(daySummary.workDate.displayDDMM)): \($0)" }
         }
-        let hasActive = summaries.contains { $0.hasActiveSession }
-        let hasIncomplete = summaries.contains { $0.hasIncompleteSession }
+        let hasActive = displaySummaries.contains { $0.hasActiveSession }
+        let hasIncomplete = displaySummaries.contains { $0.hasIncompleteSession }
 
         let latestPaymentDate = activePayments.map(\.paidAt).max()
         let latestSessionUpdate = workerWeekSessions.map(\.updatedAt).max()
@@ -265,14 +360,17 @@ public enum PayrollEngine {
         let equipmentById = Dictionary(uniqueKeysWithValues: equipment.map { ($0.id, $0.code) })
         let sitesById = Dictionary(uniqueKeysWithValues: sites.map { ($0.id, $0.name) })
 
-        let eqCodes = Array(Set(workerWeekSessions.compactMap { $0.equipmentId.flatMap { equipmentById[$0] } })).sorted()
+        let scopedSessions = siteId.map { sid in
+            workerWeekSessions.filter { AttendanceService.sessionMatchesSite($0, siteId: sid, legacyDefaultSiteId: legacyDefaultSiteId) }
+        } ?? workerWeekSessions
+        let eqCodes = Array(Set(scopedSessions.compactMap { $0.equipmentId.flatMap { equipmentById[$0] } })).sorted(by: VietnameseSearch.compareEquipmentCodes)
         let siteNames = Array(Set(workerWeekSessions.compactMap { $0.siteId.flatMap { sitesById[$0] } })).sorted()
 
         return WeeklyWorkerPayroll(
             worker: worker,
             weekStart: monday,
             weekEnd: sunday,
-            dailySummaries: summaries,
+            dailySummaries: displaySummaries,
             totalMinutes: totalMinutes,
             attendanceDayCount: attendanceDayCount,
             totalWageVND: totalWageVND,
@@ -286,7 +384,11 @@ public enum PayrollEngine {
             incompleteWarnings: incompleteWarnings,
             hasPostPaymentAdjustment: hasPostPaymentAdjustment,
             equipmentCodesUsed: eqCodes,
-            siteNamesUsed: siteNames
+            siteNamesUsed: siteNames,
+            scopedMinutes: scopedMinutes,
+            scopedAttendanceDayCount: scopedAttendanceDayCount,
+            scopedWageVND: scopedWageVND,
+            isMultiSiteWeek: isMultiSiteWeek
         )
     }
 }

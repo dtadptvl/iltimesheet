@@ -1418,6 +1418,120 @@ struct SyncAndConflictTests {
         #expect(decodedFallback == .server)
     }
 
+    @Test("v2.4.0 Build 20: Site ownership, scoping, cross-Site uniqueness, active transfer guards, historical preservation & cross-Site daily/weekly payroll")
+    func build20SiteManagementTransferAndCrossSitePayroll() throws {
+        var db = DatabaseSnapshot()
+        let t0 = makeVNDate(2026, 12, 25, 7, 30)
+        let day = WorkDate(year: 2026, month: 12, day: 25)
+
+        let siteA = try AttendanceService.findOrCreateSite(in: &db, name: "Trịnh Xá", now: t0)
+        let siteB = try AttendanceService.findOrCreateSite(in: &db, name: "Đông Anh", now: t0)
+
+        // New worker & equipment created in Site A receive siteA.id
+        let wA = try AttendanceService.createWorker(
+            in: &db, fullName: "Nguyễn Văn An", birthYear: 1990, cccd: "001090000123", siteId: siteA.id, now: t0
+        ).worker
+        let eq04 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL04", siteId: siteA.id, now: t0)
+        #expect(wA.siteId == siteA.id)
+        #expect(eq04.siteId == siteA.id)
+
+        // Explicit JSON wire encoding includes "siteId" key even when nil (Build <=19 omission protection)
+        let encodedWorkerJSON = String(data: try SelfHostedJSONCodec.makeEncoder().encode(wA), encoding: .utf8) ?? ""
+        let encodedEqJSON = String(data: try SelfHostedJSONCodec.makeEncoder().encode(eq04), encoding: .utf8) ?? ""
+        #expect(encodedWorkerJSON.contains("\"siteId\""))
+        #expect(encodedEqJSON.contains("\"siteId\""))
+
+        // Switching to empty Site B yields empty operational lists; switching back to Site A restores records
+        #expect(VietnameseSearch.searchWorkers(query: "", in: db.workers, siteId: siteB.id).isEmpty)
+        #expect(VietnameseSearch.searchEquipment(query: "", in: db.equipment, siteId: siteB.id).isEmpty)
+        #expect(AttendanceService.equipmentAvailability(in: db, siteId: siteB.id).available.isEmpty)
+        #expect(VietnameseSearch.searchWorkers(query: "", in: db.workers, siteId: siteA.id).map(\.id) == [wA.id])
+        #expect(VietnameseSearch.searchEquipment(query: "", in: db.equipment, siteId: siteA.id).map(\.id) == [eq04.id])
+
+        // Global uniqueness across Sites: duplicate CCCD & duplicate equipment code blocked with other-Site transfer errors
+        do {
+            _ = try AttendanceService.createWorker(in: &db, fullName: "Trùng CCCD", birthYear: 1990, cccd: "001090000123", siteId: siteB.id, now: t0)
+            Issue.record("Expected workerBelongsToOtherSite")
+        } catch let err as DomainError {
+            if case .workerBelongsToOtherSite(let id, _, let curSite, _) = err {
+                #expect(id == wA.id && curSite == siteA.id)
+            } else {
+                Issue.record("Unexpected error: \(err)")
+            }
+        }
+        do {
+            _ = try AttendanceService.findOrCreateEquipment(in: &db, code: "il04", siteId: siteB.id, now: t0)
+            Issue.record("Expected equipmentBelongsToOtherSite")
+        } catch let err as DomainError {
+            if case .equipmentBelongsToOtherSite(let id, let code, let curSite, _) = err {
+                #expect(id == eq04.id && code == "IL04" && curSite == siteA.id)
+            } else {
+                Issue.record("Unexpected error: \(err)")
+            }
+        }
+
+        // Start active session in Site A -> active worker & active equipment transfers MUST be rejected!
+        let sMorning = try AttendanceService.startRealTimeSession(
+            in: &db, workerId: wA.id, equipmentId: eq04.id, siteId: siteA.id,
+            startTime: makeVNDate(2026, 12, 25, 7, 30), now: makeVNDate(2026, 12, 25, 7, 35)
+        )
+        #expect(throws: DomainError.self) {
+            try AttendanceService.transferWorkerSite(in: &db, workerId: wA.id, toSiteId: siteB.id, now: makeVNDate(2026, 12, 25, 8, 0))
+        }
+        #expect(throws: DomainError.self) {
+            try AttendanceService.transferEquipmentSite(in: &db, equipmentId: eq04.id, toSiteId: siteB.id, now: makeVNDate(2026, 12, 25, 8, 0))
+        }
+
+        // Complete 4h morning session (07:30–11:30) at Site A, then transfer worker & equipment to Site B
+        _ = try AttendanceService.endRealTimeSession(
+            in: &db, sessionId: sMorning.id,
+            endTime: makeVNDate(2026, 12, 25, 11, 30), now: makeVNDate(2026, 12, 25, 11, 30)
+        )
+        let transferredW = try AttendanceService.transferWorkerSite(in: &db, workerId: wA.id, toSiteId: siteB.id, now: makeVNDate(2026, 12, 25, 12, 0))
+        let transferredEq = try AttendanceService.transferEquipmentSite(in: &db, equipmentId: eq04.id, toSiteId: siteB.id, now: makeVNDate(2026, 12, 25, 12, 0))
+        #expect(transferredW.id == wA.id && transferredW.siteId == siteB.id)
+        #expect(transferredEq.id == eq04.id && transferredEq.siteId == siteB.id)
+
+        // Historical morning session retains Site A verbatim!
+        let storedMorning = try #require(db.sessions.first(where: { $0.id == sMorning.id }))
+        #expect(storedMorning.siteId == siteA.id)
+        #expect(AttendanceService.sessionMatchesSite(storedMorning, siteId: siteA.id, legacyDefaultSiteId: siteA.id))
+        #expect(!AttendanceService.sessionMatchesSite(storedMorning, siteId: siteB.id, legacyDefaultSiteId: siteA.id))
+
+        // Work 4h afternoon (13:00–17:00) at Site B -> combined daily = 8h = 480 min -> 30,000 VND/h -> 240,000 VND total!
+        _ = try AttendanceService.upsertStructuredSession(
+            in: &db, workerId: wA.id, workDate: day,
+            startMinute: 13 * 60, endMinute: 17 * 60,
+            equipmentId: eq04.id, siteId: siteB.id,
+            now: makeVNDate(2026, 12, 25, 17, 0)
+        )
+
+        let fullDay = PayrollEngine.dailySummary(workerId: wA.id, date: day, sessions: db.sessions, rules: db.payrollRules)
+        let siteADay = PayrollEngine.dailySiteSummary(workerId: wA.id, date: day, siteId: siteA.id, legacyDefaultSiteId: siteA.id, allSessions: db.sessions, rules: db.payrollRules)
+        let siteBDay = PayrollEngine.dailySiteSummary(workerId: wA.id, date: day, siteId: siteB.id, legacyDefaultSiteId: siteA.id, allSessions: db.sessions, rules: db.payrollRules)
+        #expect(fullDay.totalCompletedMinutes == 480 && fullDay.dailyWageVND == 240_000)
+        #expect(siteADay.totalCompletedMinutes == 240 && siteADay.dailyWageVND == 120_000) // NOT downgraded to 100,000!
+        #expect(siteBDay.totalCompletedMinutes == 240 && siteBDay.dailyWageVND == 120_000)
+        #expect(siteADay.dailyWageVND + siteBDay.dailyWageVND == fullDay.dailyWageVND)
+
+        // Record partial payment 150,000 VND -> authoritative outstanding = 90,000 VND across BOTH Sites (never duplicated!)
+        let weekStart = day.weekStartMonday()
+        _ = try AttendanceService.recordPayment(
+            in: &db, workerId: wA.id, weekStart: weekStart, amountVND: 150_000, note: "Ứng lương", now: makeVNDate(2026, 12, 25, 18, 0)
+        )
+        let wpA = PayrollEngine.weeklyPayroll(worker: transferredW, weekStart: weekStart, sessions: db.sessions, payments: db.payments, equipment: db.equipment, sites: db.sites, rules: db.payrollRules, siteId: siteA.id, legacyDefaultSiteId: siteA.id)
+        let wpB = PayrollEngine.weeklyPayroll(worker: transferredW, weekStart: weekStart, sessions: db.sessions, payments: db.payments, equipment: db.equipment, sites: db.sites, rules: db.payrollRules, siteId: siteB.id, legacyDefaultSiteId: siteA.id)
+        #expect(wpA.scopedWageVND == 120_000 && wpA.totalWageVND == 240_000 && wpA.totalPaidVND == 150_000 && wpA.outstandingVND == 90_000 && wpA.isMultiSiteWeek)
+        #expect(wpB.scopedWageVND == 120_000 && wpB.totalWageVND == 240_000 && wpB.totalPaidVND == 150_000 && wpB.outstandingVND == 90_000 && wpB.isMultiSiteWeek)
+
+        // Reports reconcile across Sites & All Sites
+        let repA = ReportingEngine.generate(query: .week(containing: day, siteId: siteA.id), db: db)
+        let repB = ReportingEngine.generate(query: .week(containing: day, siteId: siteB.id), db: db)
+        let repAll = ReportingEngine.generate(query: .week(containing: day, siteId: nil), db: db)
+        #expect(repA.totalPayrollVND == 120_000 && repB.totalPayrollVND == 120_000 && repAll.totalPayrollVND == 240_000)
+        #expect(repA.totalPaidVND + repB.totalPaidVND == repAll.totalPaidVND)
+    }
+
     private func makeVNDate(_ y: Int, _ m: Int, _ d: Int, _ h: Int, _ min: Int, _ sec: Int = 0) -> Date {
         var c = DateComponents()
         c.year = y; c.month = m; c.day = d; c.hour = h; c.minute = min; c.second = sec

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { dailyWageVND, hourlyRateVND } from './payroll.ts';
+import { dailySiteSummaryForWorker, dailyWageVND, hourlyRateVND, weeklyPayrollForWorker } from './payroll.ts';
 import {
   formatDurationShortVietnamese,
   suggestedRoundedEndMinute,
@@ -16,7 +16,15 @@ import {
   parseWorkerIdentifier,
   workerDisplayName
 } from './vietnamese.ts';
-import { buildQuickTextSaveOps, buildRecordSessionOps, DomainValidationError } from './operations.ts';
+import {
+  buildCreateWorkerOps,
+  buildFindOrCreateEquipmentOps,
+  buildQuickTextSaveOps,
+  buildRecordSessionOps,
+  buildTransferEquipmentSiteOps,
+  buildTransferWorkerSiteOps,
+  DomainValidationError
+} from './operations.ts';
 import type { AppDataset, Worker } from './types.ts';
 
 test('Web TypeScript payroll matches shared backend/iOS payroll_fixtures.json', () => {
@@ -140,4 +148,71 @@ test('Quick-text parser & Build 17 stale revision guard protect against silent o
   });
   const sessPayload = recOps.find((o) => o.entity === 'session')?.payload as { session?: { source?: string } } | undefined;
   assert.equal(sessPayload?.session?.source, 'server');
+});
+
+test('Build 20: Web Site ownership, cross-Site uniqueness, active transfer rejection & cross-Site daily/weekly payroll reconciliation', () => {
+  const ds: AppDataset = {
+    sites: [
+      { id: 'SITE-A', name: 'Trịnh Xá', normalizedName: 'trinh xa', isActive: true, createdAt: '2026-12-25T00:00:00Z', updatedAt: '2026-12-25T00:00:00Z', revision: 1 },
+      { id: 'SITE-B', name: 'Đông Anh', normalizedName: 'dong anh', isActive: true, createdAt: '2026-12-25T00:00:00Z', updatedAt: '2026-12-25T00:00:00Z', revision: 1 }
+    ],
+    workers: [
+      { id: 'W1', fullName: 'Nguyễn Văn An', birthYear: 1990, cccd: '001090000123', siteId: 'SITE-A', notes: '', isActive: true, createdAt: '2026-12-25T00:00:00Z', updatedAt: '2026-12-25T00:00:00Z', revision: 1 }
+    ],
+    equipment: [
+      { id: 'EQ1', code: 'IL04', normalizedCode: 'IL04', siteId: 'SITE-A', notes: '', isActive: true, createdAt: '2026-12-25T00:00:00Z', updatedAt: '2026-12-25T00:00:00Z', revision: 1 }
+    ],
+    equipmentAssignments: [],
+    sessions: [
+      { id: 'S-ACT', workerId: 'W1', workDate: '2026-12-25', startMinute: 450, endMinute: null, state: 'active', equipmentId: 'EQ1', siteId: 'SITE-A', notes: '', source: 'server', createdAt: '2026-12-25T00:30:00Z', updatedAt: '2026-12-25T00:30:00Z', revision: 1 }
+    ],
+    payments: [],
+    payrollRules: [],
+    latestSeq: 1
+  };
+
+  // Duplicate CCCD & duplicate equipment code across Sites throw transfer-hint errors
+  assert.throws(
+    () => buildCreateWorkerOps(ds, { fullName: 'Trùng CCCD', identifierText: '001090000123', siteId: 'SITE-B' }),
+    (err: unknown) => err instanceof DomainValidationError && err.code === 'worker_in_other_site'
+  );
+  assert.throws(
+    () => buildFindOrCreateEquipmentOps(ds, 'il04', 'SITE-B'),
+    (err: unknown) => err instanceof DomainValidationError && err.code === 'equipment_in_other_site'
+  );
+
+  // Active worker & equipment transfers rejected
+  assert.throws(() => buildTransferWorkerSiteOps(ds, ds.workers[0], 'SITE-B'), DomainValidationError);
+  assert.throws(() => buildTransferEquipmentSiteOps(ds, ds.equipment[0], 'SITE-B'), DomainValidationError);
+
+  // Complete morning 4h at Site A + add 4h afternoon at Site B -> transfer succeeds & combined 8h = 240,000 VND (120k + 120k)
+  ds.sessions[0] = { ...ds.sessions[0], endMinute: 690, state: 'completed' };
+  const wTransferOps = buildTransferWorkerSiteOps(ds, ds.workers[0], 'SITE-B');
+  const eqTransferOps = buildTransferEquipmentSiteOps(ds, ds.equipment[0], 'SITE-B');
+  assert.equal(wTransferOps.length, 1);
+  assert.equal(eqTransferOps.length, 1);
+
+  ds.sessions.push({
+    id: 'S-PM', workerId: 'W1', workDate: '2026-12-25', startMinute: 780, endMinute: 1020, state: 'completed',
+    equipmentId: 'EQ1', siteId: 'SITE-B', notes: '', source: 'server', createdAt: '2026-12-25T06:00:00Z', updatedAt: '2026-12-25T10:00:00Z', revision: 1
+  });
+  ds.payments.push({
+    id: 'PAY1', workerId: 'W1', weekStart: '2026-12-21', amountVND: 150000, paidAt: '2026-12-25T11:00:00Z',
+    note: 'Ứng', idempotencyKey: 'PAY1', isVoided: false, updatedAt: '2026-12-25T11:00:00Z', revision: 1
+  });
+
+  const dayA = dailySiteSummaryForWorker('W1', '2026-12-25', 'SITE-A', 'SITE-A', ds.sessions, ds.payrollRules);
+  const dayB = dailySiteSummaryForWorker('W1', '2026-12-25', 'SITE-B', 'SITE-A', ds.sessions, ds.payrollRules);
+  assert.equal(dayA.dailyWageVND, 120000);
+  assert.equal(dayB.dailyWageVND, 120000);
+
+  const wpA = weeklyPayrollForWorker(ds.workers[0], '2026-12-21', ds.sessions, ds.payments, ds.payrollRules, 'SITE-A', 'SITE-A');
+  const wpB = weeklyPayrollForWorker(ds.workers[0], '2026-12-21', ds.sessions, ds.payments, ds.payrollRules, 'SITE-B', 'SITE-A');
+  assert.equal(wpA.scopedWageVND, 120000);
+  assert.equal(wpB.scopedWageVND, 120000);
+  assert.equal(wpA.totalWageVND, 240000);
+  assert.equal(wpA.totalPaidVND, 150000);
+  assert.equal(wpA.outstandingVND, 90000);
+  assert.equal(wpB.outstandingVND, 90000);
+  assert.equal(wpA.isMultiSiteWeek, true);
 });

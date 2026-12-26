@@ -189,7 +189,7 @@ function migrate(db) {
     );
   `);
 
-  // Additive migration: workers.cccd column + unique index (preserves leading zeros as TEXT)
+  // Additive migration: workers.cccd and workers.site_id / equipment.site_id columns
   const workerCols = db.prepare('PRAGMA table_info(workers)').all();
   if (!workerCols.some((c) => c.name === 'cccd')) {
     db.exec('ALTER TABLE workers ADD COLUMN cccd TEXT;');
@@ -200,6 +200,36 @@ function migrate(db) {
         const parsed = JSON.parse(row.payload_json);
         const cccd = normalizeWorkerCCCD(parsed?.cccd);
         if (cccd) updateWorkerCccd.run(cccd, row.id);
+      } catch {
+        // ignore malformed legacy json
+      }
+    }
+  }
+  if (!workerCols.some((c) => c.name === 'site_id')) {
+    db.exec('ALTER TABLE workers ADD COLUMN site_id TEXT;');
+    const existingWorkers = db.prepare('SELECT id, payload_json FROM workers').all();
+    const updateWorkerSite = db.prepare('UPDATE workers SET site_id = ? WHERE id = ?');
+    for (const row of existingWorkers) {
+      try {
+        const parsed = JSON.parse(row.payload_json);
+        const sid = typeof parsed?.siteId === 'string' && parsed.siteId.trim() ? parsed.siteId.trim() : null;
+        if (sid) updateWorkerSite.run(sid, row.id);
+      } catch {
+        // ignore malformed legacy json
+      }
+    }
+  }
+
+  const equipmentCols = db.prepare('PRAGMA table_info(equipment)').all();
+  if (!equipmentCols.some((c) => c.name === 'site_id')) {
+    db.exec('ALTER TABLE equipment ADD COLUMN site_id TEXT;');
+    const existingEq = db.prepare('SELECT id, payload_json FROM equipment').all();
+    const updateEqSite = db.prepare('UPDATE equipment SET site_id = ? WHERE id = ?');
+    for (const row of existingEq) {
+      try {
+        const parsed = JSON.parse(row.payload_json);
+        const sid = typeof parsed?.siteId === 'string' && parsed.siteId.trim() ? parsed.siteId.trim() : null;
+        if (sid) updateEqSite.run(sid, row.id);
       } catch {
         // ignore malformed legacy json
       }
@@ -340,6 +370,12 @@ function migrate(db) {
 
     CREATE INDEX IF NOT EXISTS idx_web_login_failures_time
       ON web_login_failures(created_at);
+
+    CREATE INDEX IF NOT EXISTS idx_workers_site_id
+      ON workers(site_id);
+
+    CREATE INDEX IF NOT EXISTS idx_equipment_site_id
+      ON equipment(site_id);
   `);
 
   db.prepare(`INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)`).run(String(SCHEMA_VERSION));

@@ -1825,3 +1825,197 @@ test('Build 19: RecordSource wire compatibility, atomic web rollback, bulk per-w
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Build 20: Site ownership, legacy Build <=19 siteId preservation, active transfer guards, concurrent transfer vs check-in race & cross-Site payroll exports', async () => {
+  const dir = makeTempDir();
+  const fixedNow = new Date('2026-12-25T10:30:00.000Z'); // 17:30 Asia/Ho_Chi_Minh
+  const webPasscodeHash = hashWebPasscode('246810');
+  const app = buildApp({
+    dbPath: path.join(dir, 'build20.db'),
+    webPasscodeHash,
+    webPasscodeHashFile: '',
+    webLoginFailureDelayMs: 0,
+    forceSecureCookie: false,
+    nowProvider: () => fixedNow
+  });
+
+  try {
+    const pairCode = generatePairingCode(app.db, { label: 'b20-ios', ttlMinutes: 10 });
+    const paired = (await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/pair',
+      payload: { pairingCode: pairCode.pairingCode, deviceName: 'iPhone B20' }
+    })).json();
+    const iosHeaders = { authorization: `Bearer ${paired.token}` };
+
+    const loginRes = await app.inject({
+      method: 'POST',
+      url: '/api/web/auth/login',
+      payload: { passcode: '246810' }
+    });
+    const cookiePair = String(loginRes.headers['set-cookie']).split(';')[0];
+    const { csrfToken } = loginRes.json();
+    const webHeaders = { cookie: cookiePair, 'x-csrf-token': csrfToken };
+
+    const t0 = '2026-12-25T00:30:00.000Z';
+    const siteA = crypto.randomUUID().toUpperCase();
+    const siteB = crypto.randomUUID().toUpperCase();
+    const wA = crypto.randomUUID().toUpperCase();
+    const eq04 = crypto.randomUUID().toUpperCase();
+
+    // 1. Seed Site A ("Trịnh Xá"), Site B ("Đông Anh"), Worker A & Equipment IL04 owned by Site A
+    const seed = (await app.inject({
+      method: 'POST',
+      url: '/api/web/sync/push',
+      headers: webHeaders,
+      payload: {
+        operations: [
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'workSite', entityId: siteA, baseRevision: 0, payload: { workSite: { id: siteA, name: 'Trịnh Xá', normalizedName: 'trinh xa', isActive: true, createdAt: t0, updatedAt: t0, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'workSite', entityId: siteB, baseRevision: 0, payload: { workSite: { id: siteB, name: 'Đông Anh', normalizedName: 'dong anh', isActive: true, createdAt: t0, updatedAt: t0, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'worker', entityId: wA, baseRevision: 0, payload: { worker: { id: wA, fullName: 'Nguyễn Văn An', birthYear: 1990, cccd: '001090000123', siteId: siteA, notes: '', isActive: true, createdAt: t0, updatedAt: t0, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipment', entityId: eq04, baseRevision: 0, payload: { equipment: { id: eq04, code: 'IL04', normalizedCode: 'IL04', siteId: siteA, notes: '', isActive: true, createdAt: t0, updatedAt: t0, revision: 1 } } }
+        ]
+      }
+    })).json();
+    assert.equal(seed.rolledBack, false);
+    assert.equal(app.db.prepare('SELECT site_id FROM workers WHERE id = ?').get(wA).site_id, siteA);
+    assert.equal(app.db.prepare('SELECT site_id FROM equipment WHERE id = ?').get(eq04).site_id, siteA);
+
+    // 2. Older Build <=19 iOS client edits Worker & Equipment OMITTING `siteId` -> server MUST preserve `siteA`!
+    const legacyEdit = (await app.inject({
+      method: 'POST',
+      url: '/api/v1/sync/push',
+      headers: iosHeaders,
+      payload: {
+        deviceId: paired.deviceId,
+        operations: [
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'worker', entityId: wA, baseRevision: 1, payload: { worker: { id: wA, fullName: 'Nguyễn Văn An', birthYear: 1990, notes: 'Sửa từ Build 19', isActive: true, createdAt: t0, updatedAt: t0, revision: 2 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipment', entityId: eq04, baseRevision: 1, payload: { equipment: { id: eq04, code: 'IL04', normalizedCode: 'IL04', notes: 'Sửa máy Build 19', isActive: true, createdAt: t0, updatedAt: t0, revision: 2 } } }
+        ]
+      }
+    })).json();
+    assert.ok(legacyEdit.results.every((r) => r.status === 'applied'));
+    assert.equal(app.db.prepare('SELECT site_id, cccd FROM workers WHERE id = ?').get(wA).site_id, siteA);
+    assert.equal(app.db.prepare('SELECT site_id, cccd FROM workers WHERE id = ?').get(wA).cccd, '001090000123');
+    assert.equal(app.db.prepare('SELECT site_id FROM equipment WHERE id = ?').get(eq04).site_id, siteA);
+
+    // 3. Start active session at Site A -> active worker & equipment transfers MUST be rejected!
+    const s1 = crypto.randomUUID().toUpperCase();
+    const a1 = crypto.randomUUID().toUpperCase();
+    const startA = (await app.inject({
+      method: 'POST',
+      url: '/api/web/sync/push',
+      headers: webHeaders,
+      payload: {
+        operations: [
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: s1, baseRevision: 0, payload: { session: { id: s1, workerId: wA, workDate: '2026-12-25', startMinute: 450, endMinute: null, state: 'active', equipmentId: eq04, siteId: siteA, notes: '', source: 'server', createdAt: t0, updatedAt: t0, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: a1, baseRevision: 0, payload: { equipmentAssignment: { id: a1, equipmentId: eq04, workerId: wA, workDate: '2026-12-25', sessionId: s1, assignedAt: t0, returnedAt: null, siteId: siteA, notes: '', updatedAt: t0, revision: 1 } } }
+        ]
+      }
+    })).json();
+    assert.equal(startA.rolledBack, false);
+
+    const activeTransferW = (await app.inject({
+      method: 'POST',
+      url: '/api/web/sync/push',
+      headers: webHeaders,
+      payload: {
+        operations: [
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'worker', entityId: wA, baseRevision: 2, payload: { worker: { id: wA, fullName: 'Nguyễn Văn An', birthYear: 1990, cccd: '001090000123', siteId: siteB, notes: '', isActive: true, createdAt: t0, updatedAt: t0, revision: 3 } } }
+        ]
+      }
+    })).json();
+    assert.equal(activeTransferW.rolledBack, true);
+    assert.equal(activeTransferW.results[0].conflictKind, 'business_rule_cross_record');
+
+    const activeTransferEq = (await app.inject({
+      method: 'POST',
+      url: '/api/web/sync/push',
+      headers: webHeaders,
+      payload: {
+        operations: [
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipment', entityId: eq04, baseRevision: 2, payload: { equipment: { id: eq04, code: 'IL04', normalizedCode: 'IL04', siteId: siteB, notes: '', isActive: true, createdAt: t0, updatedAt: t0, revision: 3 } } }
+        ]
+      }
+    })).json();
+    assert.equal(activeTransferEq.rolledBack, true);
+    assert.equal(activeTransferEq.results[0].conflictKind, 'business_rule_cross_record');
+
+    // 4. Complete morning 4h session (07:30-11:30) at Site A, then transfer both worker & equipment to Site B
+    const tOut = '2026-12-25T04:30:00.000Z';
+    const closeA = (await app.inject({
+      method: 'POST',
+      url: '/api/web/sync/push',
+      headers: webHeaders,
+      payload: {
+        operations: [
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: s1, baseRevision: 1, payload: { session: { id: s1, workerId: wA, workDate: '2026-12-25', startMinute: 450, endMinute: 690, state: 'completed', equipmentId: eq04, siteId: siteA, notes: '', source: 'server', createdAt: t0, updatedAt: tOut, revision: 2 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: a1, baseRevision: 1, payload: { equipmentAssignment: { id: a1, equipmentId: eq04, workerId: wA, workDate: '2026-12-25', sessionId: s1, assignedAt: t0, returnedAt: tOut, siteId: siteA, notes: '', updatedAt: tOut, revision: 2 } } }
+        ]
+      }
+    })).json();
+    assert.equal(closeA.rolledBack, false);
+
+    const transferBoth = (await app.inject({
+      method: 'POST',
+      url: '/api/web/sync/push',
+      headers: webHeaders,
+      payload: {
+        operations: [
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'worker', entityId: wA, baseRevision: 2, payload: { worker: { id: wA, fullName: 'Nguyễn Văn An', birthYear: 1990, cccd: '001090000123', siteId: siteB, notes: '', isActive: true, createdAt: t0, updatedAt: tOut, revision: 3 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipment', entityId: eq04, baseRevision: 2, payload: { equipment: { id: eq04, code: 'IL04', normalizedCode: 'IL04', siteId: siteB, notes: '', isActive: true, createdAt: t0, updatedAt: tOut, revision: 3 } } }
+        ]
+      }
+    })).json();
+    assert.equal(transferBoth.rolledBack, false);
+    assert.equal(app.db.prepare('SELECT site_id FROM workers WHERE id = ?').get(wA).site_id, siteB);
+    assert.equal(app.db.prepare('SELECT site_id FROM equipment WHERE id = ?').get(eq04).site_id, siteB);
+    // Historical session keeps Site A verbatim
+    assert.equal(app.db.prepare('SELECT site_id FROM attendance_sessions WHERE id = ?').get(s1).site_id, siteA);
+
+    // 5. Concurrent check-in at OLD Site A after worker transferred to Site B MUST be rejected!
+    const sStale = crypto.randomUUID().toUpperCase();
+    const staleCheckin = (await app.inject({
+      method: 'POST',
+      url: '/api/v1/sync/push',
+      headers: iosHeaders,
+      payload: {
+        deviceId: paired.deviceId,
+        operations: [
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: sStale, baseRevision: 0, payload: { session: { id: sStale, workerId: wA, workDate: '2026-12-25', startMinute: 780, endMinute: null, state: 'active', equipmentId: eq04, siteId: siteA, notes: '', source: 'ios_app', createdAt: tOut, updatedAt: tOut, revision: 1 } } }
+        ]
+      }
+    })).json();
+    assert.equal(staleCheckin.results[0].status, 'conflict');
+    assert.equal(staleCheckin.results[0].conflictKind, 'business_rule_cross_record');
+
+    // 6. Add 4h afternoon completed session (13:00-17:00) at Site B + 150,000 VND payment -> exports reconcile!
+    const s2 = crypto.randomUUID().toUpperCase();
+    const a2 = crypto.randomUUID().toUpperCase();
+    const p1 = crypto.randomUUID().toUpperCase();
+    const afternoonRes = (await app.inject({
+      method: 'POST',
+      url: '/api/web/sync/push',
+      headers: webHeaders,
+      payload: {
+        operations: [
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: s2, baseRevision: 0, payload: { session: { id: s2, workerId: wA, workDate: '2026-12-25', startMinute: 780, endMinute: 1020, state: 'completed', equipmentId: eq04, siteId: siteB, notes: '', source: 'server', createdAt: tOut, updatedAt: tOut, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: a2, baseRevision: 0, payload: { equipmentAssignment: { id: a2, equipmentId: eq04, workerId: wA, workDate: '2026-12-25', sessionId: s2, assignedAt: tOut, returnedAt: tOut, siteId: siteB, notes: '', updatedAt: tOut, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'payment', entityId: p1, baseRevision: 0, payload: { payment: { id: p1, workerId: wA, weekStart: '2026-12-21', amountVND: 150000, paidAt: tOut, note: 'Ứng', idempotencyKey: p1, isVoided: false, updatedAt: tOut, revision: 1 } } }
+        ]
+      }
+    })).json();
+    assert.equal(afternoonRes.rolledBack, false);
+
+    // Verify cross-Site CSV export reconciles 120,000 + 120,000 = 240,000 VND and 75,000 + 75,000 = 150,000 VND paid!
+    const csvA = (await app.inject({ method: 'GET', url: `/api/web/export/csv?startDate=2026-12-25&endDate=2026-12-25&siteId=${siteA}`, headers: { cookie: cookiePair } })).body;
+    const csvB = (await app.inject({ method: 'GET', url: `/api/web/export/csv?startDate=2026-12-25&endDate=2026-12-25&siteId=${siteB}`, headers: { cookie: cookiePair } })).body;
+    const csvAll = (await app.inject({ method: 'GET', url: '/api/web/export/csv?startDate=2026-12-25&endDate=2026-12-25', headers: { cookie: cookiePair } })).body;
+    assert.ok(csvA.includes('120000') && csvA.includes('75000'));
+    assert.ok(csvB.includes('120000') && csvB.includes('75000'));
+    assert.ok(csvAll.includes('240000') && csvAll.includes('150000'));
+  } finally {
+    await app.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

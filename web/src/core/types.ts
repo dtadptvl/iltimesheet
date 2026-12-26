@@ -6,6 +6,7 @@ export interface Worker {
   fullName: string;
   birthYear: number | null;
   cccd: string | null;
+  siteId?: string | null;
   notes: string;
   isActive: boolean;
   lastUsedAt?: string | null;
@@ -19,6 +20,7 @@ export interface Equipment {
   id: string;
   code: string;
   normalizedCode: string;
+  siteId?: string | null;
   notes: string;
   isActive: boolean;
   lastUsedAt?: string | null;

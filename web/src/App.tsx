@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
+  Building2,
   Clock,
   LogOut,
   Moon,
@@ -18,6 +19,8 @@ import {
   pullWebDataset,
   pushWebOperations
 } from './core/api';
+import { findDefaultSiteId } from './core/operations';
+import { compareSites } from './core/vietnamese';
 import { todayVN } from './core/time';
 import { LoginScreen } from './components/LoginScreen';
 import { AttendanceView } from './views/AttendanceView';
@@ -34,10 +37,35 @@ export const App: React.FC = () => {
 
   const [activeTab, setActiveTab] = useState<NavTab>('attendance');
   const [selectedDate, setSelectedDate] = useState<string>(() => todayVN());
+  const [selectedSiteId, setSelectedSiteId] = useState<string>(() => {
+    if (typeof window === 'undefined') return '';
+    return window.localStorage.getItem('il_selected_site_id') || '';
+  });
   const [dataset, setDataset] = useState<AppDataset | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [bannerError, setBannerError] = useState<string | null>(null);
+
+  const activeSites = useMemo(
+    () => (dataset ? dataset.sites.filter((s) => !s.deletedAt && s.isActive).sort(compareSites) : []),
+    [dataset]
+  );
+
+  const resolvedSiteId = useMemo(() => {
+    if (!dataset) return selectedSiteId || null;
+    if (selectedSiteId && activeSites.some((s) => s.id === selectedSiteId)) {
+      return selectedSiteId;
+    }
+    return findDefaultSiteId(dataset);
+  }, [dataset, selectedSiteId, activeSites]);
+
+  const handleSelectSite = useCallback((siteId: string) => {
+    setSelectedSiteId(siteId);
+    if (typeof window !== 'undefined') {
+      if (siteId) window.localStorage.setItem('il_selected_site_id', siteId);
+      else window.localStorage.removeItem('il_selected_site_id');
+    }
+  }, []);
 
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
@@ -224,9 +252,33 @@ export const App: React.FC = () => {
           </div>
           <div className="min-w-0">
             <p className="text-sm font-bold leading-tight truncate">IL Timesheet</p>
-            <p className="text-[11px] text-slate-500">v2.3.1 Web</p>
+            <p className="text-[11px] text-slate-500">v2.4.0 Web</p>
           </div>
         </div>
+
+        {/* Desktop Site Selector (Local Per-Browser Operational Scope) */}
+        {activeSites.length > 0 && (
+          <div className="px-2.5 pt-2.5">
+            <label className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 px-1 block mb-1">
+              Site đang làm việc
+            </label>
+            <div className="relative flex items-center">
+              <Building2 className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 absolute left-2.5 pointer-events-none" />
+              <select
+                value={resolvedSiteId || ''}
+                onChange={(e) => handleSelectSite(e.target.value)}
+                aria-label="Chọn Site đang làm việc"
+                className="w-full min-h-9 pl-8 pr-2.5 rounded-xl border border-blue-200 dark:border-blue-900 bg-blue-50/70 dark:bg-blue-950/40 text-xs font-semibold text-blue-800 dark:text-blue-200 truncate cursor-pointer"
+              >
+                {activeSites.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+        )}
 
         <nav className="flex-1 p-2.5 space-y-1">
           {navItems.map((item) => {
@@ -287,6 +339,20 @@ export const App: React.FC = () => {
               <Clock className="w-4 h-4 text-white" />
             </div>
             <h1 className="text-base font-bold truncate">{tabTitle}</h1>
+            {activeSites.length > 0 && (
+              <select
+                value={resolvedSiteId || ''}
+                onChange={(e) => handleSelectSite(e.target.value)}
+                aria-label="Site đang làm việc"
+                className="max-w-[125px] min-h-8 px-2 rounded-lg border border-blue-200 dark:border-blue-900 bg-blue-50 dark:bg-blue-950/50 text-xs font-semibold text-blue-700 dark:text-blue-300 truncate"
+              >
+                {activeSites.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
           <div className="flex items-center gap-1">
             <button
@@ -338,15 +404,38 @@ export const App: React.FC = () => {
             <>
               {activeTab === 'attendance' && (
                 <AttendanceView
+                  key={`att-${resolvedSiteId || 'none'}`}
                   dataset={dataset}
                   selectedDate={selectedDate}
+                  selectedSiteId={resolvedSiteId}
                   onChangeDate={setSelectedDate}
                   onCommit={handleCommit}
                 />
               )}
-              {activeTab === 'workers' && <WorkersView dataset={dataset} onCommit={handleCommit} />}
-              {activeTab === 'payroll' && <PayrollView dataset={dataset} onCommit={handleCommit} />}
-              {activeTab === 'reports' && <ReportsView dataset={dataset} />}
+              {activeTab === 'workers' && (
+                <WorkersView
+                  key={`wrk-${resolvedSiteId || 'none'}`}
+                  dataset={dataset}
+                  selectedSiteId={resolvedSiteId}
+                  onSelectSite={handleSelectSite}
+                  onCommit={handleCommit}
+                />
+              )}
+              {activeTab === 'payroll' && (
+                <PayrollView
+                  key={`pay-${resolvedSiteId || 'none'}`}
+                  dataset={dataset}
+                  selectedSiteId={resolvedSiteId}
+                  onCommit={handleCommit}
+                />
+              )}
+              {activeTab === 'reports' && (
+                <ReportsView
+                  key={`rep-${resolvedSiteId || 'none'}`}
+                  dataset={dataset}
+                  selectedSiteId={resolvedSiteId}
+                />
+              )}
             </>
           )}
         </main>

@@ -11,7 +11,6 @@ import {
 } from 'lucide-react';
 import type { AppDataset, AttendanceSession, SyncOperationGroup, SyncPushOperation, Worker, WorkerDayBaseline } from '../core/types';
 import {
-  compareSites,
   compareWorkers,
   matchesSearch,
   workerDisplayName,
@@ -26,7 +25,8 @@ import {
   todayVN,
   weekdayVietnamese
 } from '../core/time';
-import { dailySummaryForWorker } from '../core/payroll';
+import { dailySiteSummaryForWorker, dailySummaryForWorker } from '../core/payroll';
+import { canonicalLegacyDefaultSiteId, sessionMatchesSite } from '../core/operations';
 import {
   BulkCheckInModal,
   BulkCheckoutModal,
@@ -39,6 +39,7 @@ import {
 interface AttendanceViewProps {
   dataset: AppDataset;
   selectedDate: string;
+  selectedSiteId: string | null;
   onChangeDate: (iso: string) => void;
   onCommit: (
     ops: SyncPushOperation[],
@@ -52,13 +53,13 @@ type StatusFilter = 'all' | 'active' | 'completed' | 'incomplete';
 export const AttendanceView: React.FC<AttendanceViewProps> = ({
   dataset,
   selectedDate,
+  selectedSiteId,
   onChangeDate,
   onCommit
 }) => {
   const today = todayVN();
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
-  const [siteFilter, setSiteFilter] = useState<string>('');
 
   const [showCheckIn, setShowCheckIn] = useState(false);
   const [showBulkIn, setShowBulkIn] = useState(false);
@@ -68,32 +69,30 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   const [detailWorker, setDetailWorker] = useState<Worker | null>(null);
 
   const eqById = useMemo(() => new Map(dataset.equipment.map((e) => [e.id, e.code])), [dataset.equipment]);
-  const siteById = useMemo(() => new Map(dataset.sites.map((s) => [s.id, s.name])), [dataset.sites]);
-  const activeSites = useMemo(
-    () => dataset.sites.filter((s) => !s.deletedAt && s.isActive).sort(compareSites),
-    [dataset.sites]
-  );
+  const legacyDefaultSiteId = useMemo(() => canonicalLegacyDefaultSiteId(dataset), [dataset]);
 
   const dayRows = useMemo(() => {
-    const daySessions = dataset.sessions.filter((s) => !s.deletedAt && s.workDate === selectedDate);
-    const workerIds = new Set(daySessions.map((s) => s.workerId));
+    const allDaySessions = dataset.sessions.filter((s) => !s.deletedAt && s.workDate === selectedDate);
+    const scopedSessions = selectedSiteId
+      ? allDaySessions.filter((s) => sessionMatchesSite(s, selectedSiteId, legacyDefaultSiteId))
+      : allDaySessions;
+    const workerIds = new Set(scopedSessions.map((s) => s.workerId));
     const workers = dataset.workers.filter((w) => workerIds.has(w.id)).sort(compareWorkers);
 
     return workers
       .map((worker) => {
-        const summary = dailySummaryForWorker(worker.id, selectedDate, daySessions, dataset.payrollRules);
+        const summary = selectedSiteId
+          ? dailySiteSummaryForWorker(worker.id, selectedDate, selectedSiteId, legacyDefaultSiteId, allDaySessions, dataset.payrollRules)
+          : dailySummaryForWorker(worker.id, selectedDate, allDaySessions, dataset.payrollRules);
         const activeSession = summary.sessions.find((s) => s.state === 'active') || null;
-        const siteNames = Array.from(
-          new Set(summary.sessions.map((s) => (s.siteId ? siteById.get(s.siteId) : null)).filter(Boolean) as string[])
-        );
-        return { worker, summary, activeSession, siteNames };
+        return { worker, summary, activeSession };
       })
       .filter((row) => {
-        if (siteFilter && !row.summary.sessions.some((s) => s.siteId === siteFilter)) return false;
+        if (row.summary.sessions.length === 0) return false;
         if (search.trim() && !matchesSearch(search, workerSearchableText(row.worker))) return false;
         return true;
       });
-  }, [dataset, selectedDate, siteFilter, search, siteById]);
+  }, [dataset, selectedDate, selectedSiteId, legacyDefaultSiteId, search]);
 
   const counts = useMemo(() => {
     let active = 0;
@@ -116,31 +115,21 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     return dayRows.filter((r) => r.summary.status === statusFilter);
   }, [dayRows, statusFilter]);
 
-  const renderStatusPill = (status: 'active' | 'completed' | 'incomplete' | 'empty') => {
+  const renderStatusDot = (status: 'active' | 'completed' | 'incomplete' | 'empty') => {
     if (status === 'active') {
-      return (
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300 whitespace-nowrap">
-          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-          Đang làm
-        </span>
-      );
+      return <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0 mt-1.5" title="Đang làm" aria-label="Đang làm" />;
     }
     if (status === 'completed') {
-      return (
-        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-blue-100 text-blue-800 dark:bg-blue-950/70 dark:text-blue-300 whitespace-nowrap">
-          Hoàn tất
-        </span>
-      );
+      return <span className="w-2 h-2 rounded-full bg-blue-600 shrink-0 mt-1.5" title="Hoàn tất" aria-label="Hoàn tất" />;
     }
-    return (
-      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300 whitespace-nowrap">
-        Chưa chốt giờ
-      </span>
-    );
+    if (status === 'incomplete') {
+      return <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0 mt-1.5" title="Chưa chốt giờ" aria-label="Chưa chốt giờ" />;
+    }
+    return <span className="w-2 h-2 rounded-full bg-slate-400 shrink-0 mt-1.5" title="Chưa có phiên" aria-label="Chưa có phiên" />;
   };
 
   return (
-    <div className="space-y-4 pb-24 md:pb-6">
+    <div className="space-y-4 pb-36 md:pb-6">
       {/* Top Toolbar: Date Nav + Primary Actions */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-white dark:bg-slate-900 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs">
         <div className="flex items-center gap-2 flex-wrap">
@@ -244,30 +233,15 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
 
       {/* Search + Filters */}
       <div className="flex flex-col sm:flex-row gap-2.5 items-stretch sm:items-center justify-between">
-        <div className="flex items-center gap-2 flex-1">
-          <div className="relative flex-1 max-w-sm">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              placeholder="Tìm tên, năm sinh hoặc CCCD..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              className="w-full min-h-10 pl-9 pr-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-sm"
-            />
-          </div>
-          <select
-            value={siteFilter}
-            onChange={(e) => setSiteFilter(e.target.value)}
-            aria-label="Lọc theo Site"
-            className="min-h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-medium"
-          >
-            <option value="">Tất cả Site</option>
-            {activeSites.map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name}
-              </option>
-            ))}
-          </select>
+        <div className="relative flex-1 max-w-sm">
+          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            placeholder="Tìm tên, năm sinh hoặc CCCD..."
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            className="w-full min-h-10 pl-9 pr-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-sm"
+          />
         </div>
 
         <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
@@ -303,33 +277,33 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
         </div>
       ) : (
         <>
-          {/* DESKTOP: Compact Table */}
+          {/* DESKTOP: Compact Table (Site scope established at app level; Site shown in DayDetailModal) */}
           <div className="hidden md:block bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-xs">
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
                     <th className="py-2.5 px-4">Nhân công</th>
-                    <th className="py-2.5 px-3">Trạng thái</th>
                     <th className="py-2.5 px-3">Các phiên & Mã máy</th>
-                    <th className="py-2.5 px-3">Site</th>
                     <th className="py-2.5 px-3 text-right">Tổng giờ</th>
                     <th className="py-2.5 px-3 text-right">Tiền công</th>
                     <th className="py-2.5 px-4 text-right">Thao tác</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-sm">
-                  {visibleRows.map(({ worker, summary, activeSession, siteNames }) => (
+                  {visibleRows.map(({ worker, summary, activeSession }) => (
                     <tr key={`${selectedDate}-${worker.id}`} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40">
                       <td className="py-2.5 px-4 font-semibold text-slate-900 dark:text-slate-100">
-                        {workerDisplayName(worker)}
+                        <div className="flex items-start gap-2">
+                          {renderStatusDot(summary.status)}
+                          <span>{workerDisplayName(worker)}</span>
+                        </div>
                       </td>
-                      <td className="py-2.5 px-3">{renderStatusPill(summary.status)}</td>
                       <td className="py-2.5 px-3">
                         <div className="flex flex-col gap-1">
                           {summary.sessions.map((s) => (
-                            <div key={s.id} className="flex items-center gap-1.5 text-xs tabular-nums">
-                              <span className="font-medium text-slate-800 dark:text-slate-200">
+                            <div key={s.id} className="flex items-center gap-2 text-xs tabular-nums">
+                              <span className={`font-medium ${s.state === 'active' ? 'text-emerald-700 dark:text-emerald-400' : 'text-slate-800 dark:text-slate-200'}`}>
                                 {formatSessionRangeVietnamese(s)}
                               </span>
                               {s.equipmentId && eqById.get(s.equipmentId) ? (
@@ -345,9 +319,6 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                             </div>
                           ))}
                         </div>
-                      </td>
-                      <td className="py-2.5 px-3 text-xs text-slate-600 dark:text-slate-400">
-                        {siteNames.join(', ') || '—'}
                       </td>
                       <td className="py-2.5 px-3 text-right font-semibold tabular-nums text-slate-900 dark:text-slate-100">
                         {formatDurationShortVietnamese(summary.totalCompletedMinutes)}
@@ -396,88 +367,94 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
             </div>
           </div>
 
-          {/* SMARTPHONE: Compact Worker Cards (matching iOS Build 16 layout!) */}
-          <div className="md:hidden space-y-2.5">
-            {visibleRows.map(({ worker, summary, activeSession, siteNames }) => (
+          {/* SMARTPHONE: Compact Two-Column Daily Cards (Status Dot, Vertical Actions, No Site Label) */}
+          <div className="md:hidden space-y-2">
+            {visibleRows.map(({ worker, summary, activeSession }) => (
               <div
                 key={`${selectedDate}-${worker.id}`}
-                className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 space-y-2.5 shadow-xs"
+                className={`bg-white dark:bg-slate-900 rounded-2xl border p-3 shadow-xs flex items-start justify-between gap-2.5 ${
+                  summary.status === 'active'
+                    ? 'border-emerald-300/70 dark:border-emerald-800/70'
+                    : summary.status === 'incomplete'
+                      ? 'border-amber-300/70 dark:border-amber-800/70'
+                      : 'border-slate-200 dark:border-slate-800'
+                }`}
               >
-                {/* Dedicated full-width wrapping name row — never truncated */}
-                <p className="text-[15px] font-bold text-slate-900 dark:text-slate-100 leading-snug break-words">
-                  {workerDisplayName(worker)}
-                </p>
-
-                {/* Status + Site row below identity */}
-                <div className="flex items-center gap-2 flex-wrap">
-                  {renderStatusPill(summary.status)}
-                  {siteNames.length > 0 && (
-                    <span className="text-xs text-slate-500 dark:text-slate-400">{siteNames.join(', ')}</span>
-                  )}
-                </div>
-
-                {/* Chronological intervals with per-session equipment */}
-                <div className="space-y-1">
-                  {summary.sessions.map((s) => (
-                    <div key={s.id} className="flex items-center justify-between gap-2 text-xs tabular-nums">
-                      <span className="font-semibold text-slate-800 dark:text-slate-200">
-                        {formatSessionRangeVietnamese(s)}
-                      </span>
-                      {s.equipmentId && eqById.get(s.equipmentId) ? (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-semibold">
-                          <Camera className="w-3 h-3" />
-                          {eqById.get(s.equipmentId)}
-                        </span>
-                      ) : (
-                        <span className="px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300">
-                          Thiếu mã máy
-                        </span>
-                      )}
-                    </div>
-                  ))}
-                </div>
-
-                {/* Footer: Totals + 44px touch-target action buttons */}
-                <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
-                  <div className="tabular-nums">
-                    <span className="text-xs text-slate-500">Tổng: </span>
-                    <span className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                      {formatDurationShortVietnamese(summary.totalCompletedMinutes)}
-                    </span>
-                    <span className="text-slate-300 dark:text-slate-700 mx-1.5">·</span>
-                    <span className="text-sm font-bold text-blue-600 dark:text-blue-400">
-                      {formatVND(summary.dailyWageVND)}
-                    </span>
+                {/* Left column: status dot + wrapping identity, compact sessions + camera, single-line totals */}
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex items-start gap-2">
+                    {renderStatusDot(summary.status)}
+                    <p className="text-[14px] font-bold text-slate-900 dark:text-slate-100 leading-snug break-words">
+                      {workerDisplayName(worker)}
+                    </p>
                   </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    {activeSession ? (
-                      <button
-                        type="button"
-                        onClick={() => setCheckoutTarget({ worker, session: activeSession })}
-                        aria-label={`Trả máy và ra ca cho ${worker.fullName}`}
-                        className="min-h-11 min-w-11 rounded-xl bg-red-600 active:bg-red-700 text-white inline-flex items-center justify-center cursor-pointer"
-                      >
-                        <Square className="w-4 h-4 fill-current" />
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setQuickAddWorker(worker)}
-                        aria-label={`Thêm phiên mới cho ${worker.fullName}`}
-                        className="min-h-11 min-w-11 rounded-xl bg-blue-50 active:bg-blue-100 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 inline-flex items-center justify-center cursor-pointer"
-                      >
-                        <Plus className="w-5 h-5" />
-                      </button>
+
+                  <div className="pl-4 space-y-0.5">
+                    {summary.sessions.map((s) => (
+                      <div key={s.id} className="flex items-center gap-2.5 text-xs tabular-nums">
+                        <span
+                          className={`font-medium min-w-[82px] ${
+                            s.state === 'active' ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-800 dark:text-slate-200'
+                          }`}
+                        >
+                          {formatSessionRangeVietnamese(s)}
+                        </span>
+                        {s.equipmentId && eqById.get(s.equipmentId) ? (
+                          <span className="inline-flex items-center gap-1 text-blue-700 dark:text-blue-300 font-semibold">
+                            <Camera className="w-3 h-3 shrink-0" />
+                            {eqById.get(s.equipmentId)}
+                          </span>
+                        ) : (
+                          <span className="text-amber-600 dark:text-amber-400 font-medium">Thiếu máy</span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="pl-4 pt-0.5 flex items-center gap-1.5 text-xs tabular-nums flex-wrap">
+                    <span className="font-semibold text-slate-600 dark:text-slate-400">
+                      Tổng {formatDurationShortVietnamese(summary.totalCompletedMinutes)}
+                    </span>
+                    {summary.dailyWageVND > 0 && (
+                      <>
+                        <span className="text-slate-300 dark:text-slate-700">·</span>
+                        <span className="font-bold text-blue-600 dark:text-blue-400">
+                          {formatVND(summary.dailyWageVND)}
+                        </span>
+                      </>
                     )}
+                  </div>
+                </div>
+
+                {/* Right column: compact vertical action buttons */}
+                <div className="flex flex-col items-center gap-1.5 shrink-0">
+                  {activeSession ? (
                     <button
                       type="button"
-                      onClick={() => setDetailWorker(worker)}
-                      aria-label={`Sửa chấm công của ${worker.fullName}`}
-                      className="min-h-11 min-w-11 rounded-xl bg-slate-100 active:bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-200 inline-flex items-center justify-center cursor-pointer"
+                      onClick={() => setCheckoutTarget({ worker, session: activeSession })}
+                      aria-label={`Trả máy và ra ca cho ${worker.fullName}`}
+                      className="min-h-10 min-w-10 rounded-xl bg-red-600 active:bg-red-700 text-white inline-flex items-center justify-center cursor-pointer"
                     >
-                      <Pencil className="w-4 h-4" />
+                      <Square className="w-3.5 h-3.5 fill-current" />
                     </button>
-                  </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setQuickAddWorker(worker)}
+                      aria-label={`Thêm phiên mới cho ${worker.fullName}`}
+                      className="min-h-10 min-w-10 rounded-xl bg-blue-50 active:bg-blue-100 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 inline-flex items-center justify-center cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setDetailWorker(worker)}
+                    aria-label={`Sửa chấm công của ${worker.fullName}`}
+                    className="min-h-10 min-w-10 rounded-xl bg-slate-100 active:bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-200 inline-flex items-center justify-center cursor-pointer"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                  </button>
                 </div>
               </div>
             ))}
@@ -524,6 +501,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           open={showCheckIn}
           dataset={dataset}
           initialDate={selectedDate}
+          selectedSiteId={selectedSiteId}
           onClose={() => setShowCheckIn(false)}
           onCommit={onCommit}
         />
@@ -533,6 +511,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           open={showBulkIn}
           dataset={dataset}
           initialDate={selectedDate}
+          selectedSiteId={selectedSiteId}
           onClose={() => setShowBulkIn(false)}
           onCommit={onCommit}
         />
@@ -542,6 +521,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           open={showBulkOut}
           dataset={dataset}
           workDate={selectedDate}
+          selectedSiteId={selectedSiteId}
           onClose={() => setShowBulkOut(false)}
           onCommit={onCommit}
         />
@@ -552,6 +532,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           dataset={dataset}
           worker={quickAddWorker}
           workDate={selectedDate}
+          selectedSiteId={selectedSiteId}
           onClose={() => setQuickAddWorker(null)}
           onCommit={onCommit}
         />

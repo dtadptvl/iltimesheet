@@ -105,25 +105,30 @@ struct SettingsAndSyncSheet: View {
         }
     }
 
-    // MARK: - 0. Default Site Selection (Build 10 Sec 11)
+    // MARK: - 0. Active Operational Site Switcher (Local Per-Device Scope)
 
     private var defaultSiteSection: some View {
         let activeSites = VietnameseSearch.searchSites(query: "", in: store.db.sites)
         let selectedDefault = store.resolvedDefaultSiteId
         return VStack(alignment: .leading, spacing: DSSpacing.sm) {
-            DSSectionHeader(title: "Site mặc định")
+            DSSectionHeader(title: "Site đang làm việc")
             DSCard {
                 VStack(alignment: .leading, spacing: DSSpacing.md) {
                     HStack {
-                        Label("Site mặc định khi vào ca", systemImage: "building.2.fill")
+                        Label("Site đang chọn", systemImage: "building.2.fill")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(DSColor.inkPrimary)
                         Spacer()
-                        Picker("Site mặc định", selection: Binding(
+                        Picker("Site đang làm việc", selection: Binding(
                             get: { selectedDefault },
-                            set: { store.setDefaultSite(id: $0) }
+                            set: { newSiteId in
+                                DSHaptics.selection()
+                                store.setDefaultSite(id: newSiteId)
+                                if let name = store.site(by: newSiteId)?.name {
+                                    store.showToast("Đã chuyển sang Site: \(name)")
+                                }
+                            }
                         )) {
-                            Text("Không chọn").tag(UUID?.none)
                             ForEach(activeSites) { site in
                                 Text(site.name).tag(UUID?.some(site.id))
                             }
@@ -135,18 +140,18 @@ struct SettingsAndSyncSheet: View {
                         TextField("Thêm Site mới...", text: $newDefaultSiteName)
                             .padding(10)
                             .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 9))
-                        Button("Thêm & đặt") {
+                        Button("Thêm & chuyển") {
                             if let site = store.findOrCreateSite(name: newDefaultSiteName) {
                                 store.setDefaultSite(id: site.id)
                                 newDefaultSiteName = ""
-                                store.showToast("Đã đặt Site mặc định: \(site.name)")
+                                store.showToast("Đã tạo & chuyển sang Site: \(site.name)")
                             }
                         }
                         .buttonStyle(DSActionButtonStyle(variant: .compactPrimary))
                         .disabled(newDefaultSiteName.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
 
-                    Text("Tự động chọn sẵn cho các lần vào ca và thêm phiên mới (mặc định: Trịnh Xá). Không làm thay đổi Site của các phiên lịch sử đã lưu.")
+                    Text("Áp dụng cho Chấm công, Nhân công, Mã máy, Trả lương và Báo cáo trên riêng thiết bị này. Không ảnh hưởng thiết bị khác hoặc Site của phiên lịch sử.")
                         .font(.caption2)
                         .foregroundStyle(DSColor.inkMuted)
                 }
@@ -154,13 +159,15 @@ struct SettingsAndSyncSheet: View {
         }
     }
 
-    // MARK: - 1b. Equipment Management Quick Access (Build 10 Sec 10)
+    // MARK: - 1b. Equipment Management Quick Access (Scoped to Active Site)
 
     private var equipmentQuickManageSection: some View {
-        let avail = AttendanceService.equipmentAvailability(in: store.db)
+        let activeSiteId = store.resolvedDefaultSiteId
+        let avail = AttendanceService.equipmentAvailability(in: store.db, siteId: activeSiteId)
+        let otherSites = VietnameseSearch.searchSites(query: "", in: store.db.sites).filter { $0.id != activeSiteId }
         let deleted = store.db.equipment.filter { $0.isDeleted }.sorted { $0.code < $1.code }
         return VStack(alignment: .leading, spacing: DSSpacing.sm) {
-            DSSectionHeader(title: "Quản lý mã máy")
+            DSSectionHeader(title: "Mã máy · \(store.activeSiteName)")
             DSCard {
                 DisclosureGroup(
                     "Mã máy (\(avail.available.count) sẵn sàng · \(avail.occupied.count) đang dùng)",
@@ -168,10 +175,20 @@ struct SettingsAndSyncSheet: View {
                 ) {
                     VStack(spacing: DSSpacing.sm) {
                         ForEach(avail.available) { eq in
-                            HStack {
+                            HStack(spacing: DSSpacing.sm) {
                                 Label(eq.code, systemImage: "camera.fill")
                                     .font(.subheadline.weight(.semibold).monospacedDigit())
                                 Spacer()
+                                if !otherSites.isEmpty {
+                                    Menu("Chuyển Site") {
+                                        ForEach(otherSites) { dest in
+                                            Button(dest.name) {
+                                                _ = store.transferEquipmentSite(equipmentId: eq.id, toSiteId: dest.id)
+                                            }
+                                        }
+                                    }
+                                    .font(.caption.weight(.semibold))
+                                }
                                 Button("Xóa", role: .destructive) {
                                     equipmentPendingDelete = eq
                                 }

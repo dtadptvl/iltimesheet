@@ -244,16 +244,76 @@ final class AppStore: ObservableObject {
     // MARK: - Domain Mutations (Auto-Persist + Trigger Non-Stalling Sync)
 
     @discardableResult
-    func createWorker(fullName: String, birthYear: Int?, cccd: String? = nil, notes: String = "") -> WorkerCreationResult? {
-        do {
-            let res = try AttendanceService.createWorker(in: &db, fullName: fullName, birthYear: birthYear, cccd: cccd, notes: notes)
-            persist()
-            scheduleAutoSync()
+    func createWorker(fullName: String, birthYear: Int?, cccd: String? = nil, siteId: UUID? = nil, notes: String = "") -> WorkerCreationResult? {
+        switch createWorkerResult(fullName: fullName, birthYear: birthYear, cccd: cccd, siteId: siteId, notes: notes) {
+        case .success(let res):
             return res
-        } catch {
+        case .failure(let error):
             errorBanner = error.localizedDescription
             return nil
         }
+    }
+
+    func createWorkerResult(
+        fullName: String,
+        birthYear: Int?,
+        cccd: String? = nil,
+        siteId: UUID? = nil,
+        notes: String = ""
+    ) -> Result<WorkerCreationResult, Error> {
+        do {
+            let effectiveSiteId = siteId ?? resolvedDefaultSiteId
+            let res = try AttendanceService.createWorker(
+                in: &db,
+                fullName: fullName,
+                birthYear: birthYear,
+                cccd: cccd,
+                siteId: effectiveSiteId,
+                notes: notes
+            )
+            persist()
+            scheduleAutoSync()
+            return .success(res)
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    func transferWorkerSite(workerId: UUID, toSiteId: UUID) -> Bool {
+        do {
+            let updated = try AttendanceService.transferWorkerSite(in: &db, workerId: workerId, toSiteId: toSiteId)
+            persist()
+            scheduleAutoSync()
+            let siteName = site(by: toSiteId)?.name ?? "Site mới"
+            showToast("Đã chuyển \(updated.fullName) sang \(siteName)")
+            return true
+        } catch {
+            errorBanner = error.localizedDescription
+            return false
+        }
+    }
+
+    func transferEquipmentSite(equipmentId: UUID, toSiteId: UUID) -> Bool {
+        do {
+            let updated = try AttendanceService.transferEquipmentSite(in: &db, equipmentId: equipmentId, toSiteId: toSiteId)
+            persist()
+            scheduleAutoSync()
+            let siteName = site(by: toSiteId)?.name ?? "Site mới"
+            showToast("Đã chuyển mã máy \(updated.code) sang \(siteName)")
+            return true
+        } catch {
+            errorBanner = error.localizedDescription
+            return false
+        }
+    }
+
+    /// Canonical legacy Site ("Trịnh Xá") ID if present, used strictly to preserve legacy `siteId == nil` historical sessions.
+    var legacyDefaultSiteId: UUID? {
+        AttendanceService.canonicalLegacyDefaultSiteId(in: db.sites)
+    }
+
+    var activeSiteName: String {
+        site(by: resolvedDefaultSiteId)?.name ?? "Chưa chọn Site"
     }
 
     func setDefaultSite(id: UUID?) {
@@ -345,15 +405,25 @@ final class AppStore: ObservableObject {
     }
 
     @discardableResult
-    func findOrCreateEquipment(code: String) -> Equipment? {
-        do {
-            let eq = try AttendanceService.findOrCreateEquipment(in: &db, code: code)
-            persist()
-            scheduleAutoSync()
+    func findOrCreateEquipment(code: String, siteId: UUID? = nil) -> Equipment? {
+        switch findOrCreateEquipmentResult(code: code, siteId: siteId) {
+        case .success(let eq):
             return eq
-        } catch {
+        case .failure(let error):
             errorBanner = error.localizedDescription
             return nil
+        }
+    }
+
+    func findOrCreateEquipmentResult(code: String, siteId: UUID? = nil) -> Result<Equipment, Error> {
+        do {
+            let effectiveSiteId = siteId ?? resolvedDefaultSiteId
+            let eq = try AttendanceService.findOrCreateEquipment(in: &db, code: code, siteId: effectiveSiteId)
+            persist()
+            scheduleAutoSync()
+            return .success(eq)
+        } catch {
+            return .failure(error)
         }
     }
 

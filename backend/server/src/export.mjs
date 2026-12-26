@@ -164,18 +164,84 @@ function loadDataset(db) {
   };
 }
 
+function foldVietnamese(input) {
+  return String(input || '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'd')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim()
+    .replace(/\s+/g, ' ');
+}
+
+function canonicalLegacyDefaultSiteId(sites) {
+  const target = foldVietnamese('Trịnh Xá');
+  const match = sites.find((s) => !s.deletedAt && foldVietnamese(s.name || s.normalizedName) === target);
+  return match ? match.id : null;
+}
+
+function sessionMatchesSite(session, siteId, legacyDefaultSiteId) {
+  if (!siteId) return true;
+  if (session.siteId) return session.siteId === siteId;
+  return Boolean(legacyDefaultSiteId) && siteId === legacyDefaultSiteId;
+}
+
+/**
+ * Largest-remainder integer allocation of full-day rounded wage across Sites worked that day.
+ * Guarantees 8h threshold & 5,000 VND rounding are applied ONCE on combined daily minutes and
+ * summing Site shares ALWAYS equals `fullDayWageVND`.
+ */
+function allocateDailyWageBySite(daySessions, fullDayWageVND, legacyDefaultSiteId = null) {
+  const minsBySite = new Map();
+  let totalMinutes = 0;
+  for (const s of daySessions) {
+    const dur = sessionDurationMinutes(s);
+    if (dur <= 0) continue;
+    const key = s.siteId || legacyDefaultSiteId || '__none__';
+    minsBySite.set(key, (minsBySite.get(key) || 0) + dur);
+    totalMinutes += dur;
+  }
+  const result = new Map();
+  if (totalMinutes <= 0 || fullDayWageVND <= 0) return result;
+
+  const keys = [...minsBySite.keys()].sort();
+  const remainders = [];
+  let allocated = 0;
+  for (const k of keys) {
+    const numer = BigInt(fullDayWageVND) * BigInt(minsBySite.get(k));
+    const denom = BigInt(totalMinutes);
+    const share = Number(numer / denom);
+    const rem = numer % denom;
+    result.set(k, share);
+    allocated += share;
+    remainders.push({ k, rem });
+  }
+  let leftover = fullDayWageVND - allocated;
+  remainders.sort((a, b) => (a.rem !== b.rem ? (b.rem > a.rem ? 1 : -1) : a.k.localeCompare(b.k)));
+  for (let i = 0; i < remainders.length && leftover > 0; i++, leftover--) {
+    result.set(remainders[i].k, (result.get(remainders[i].k) || 0) + 1);
+  }
+  return result;
+}
+
 export function buildPeriodReportData(db, { startDate, endDate, siteId = null, workerId = null, includeFullCccd = false }) {
   const data = loadDataset(db);
   const eqById = new Map(data.equipment.map((e) => [e.id, e]));
   const siteById = new Map(data.sites.map((s) => [s.id, s]));
+  const legacyDefaultSiteId = canonicalLegacyDefaultSiteId(data.sites);
 
-  const matchingSessions = data.sessions.filter((s) => {
+  // IMPORTANT: Load ALL sessions in date range across all Sites first so combined daily 8h threshold applies!
+  const rangeSessions = data.sessions.filter((s) => {
     if (s.deletedAt) return false;
     if (s.workDate < startDate || s.workDate > endDate) return false;
-    if (siteId && s.siteId !== siteId) return false;
     if (workerId && s.workerId !== workerId) return false;
     return true;
   });
+
+  const matchingSessions = siteId
+    ? rangeSessions.filter((s) => sessionMatchesSite(s, siteId, legacyDefaultSiteId))
+    : rangeSessions;
 
   const matchingPayments = data.payments.filter((p) => {
     if (p.isVoided) return false;
@@ -185,44 +251,93 @@ export function buildPeriodReportData(db, { startDate, endDate, siteId = null, w
     return wStart <= endDate && wEnd >= startDate;
   });
 
-  const involvedWorkerIds = new Set([
-    ...matchingSessions.map((s) => s.workerId),
-    ...matchingPayments.map((p) => p.workerId)
-  ]);
+  const involvedWorkerIds = new Set(matchingSessions.map((s) => s.workerId));
+  if (!siteId) {
+    for (const p of matchingPayments) involvedWorkerIds.add(p.workerId);
+  }
 
   const workers = data.workers
     .filter((w) => involvedWorkerIds.has(w.id))
     .sort(compareWorkers);
 
   const workerRows = workers.map((w) => {
-    const wSessions = matchingSessions.filter((s) => s.workerId === w.id);
-    const byDate = new Map();
-    for (const s of wSessions) {
-      if (!byDate.has(s.workDate)) byDate.set(s.workDate, []);
-      byDate.get(s.workDate).push(s);
+    const wAllRangeSessions = rangeSessions.filter((s) => s.workerId === w.id);
+    const fullByDate = new Map();
+    for (const s of wAllRangeSessions) {
+      if (!fullByDate.has(s.workDate)) fullByDate.set(s.workDate, []);
+      fullByDate.get(s.workDate).push(s);
     }
 
+    const byDate = new Map();
     let totalMinutes = 0;
     let totalWageVND = 0;
     let hasIncomplete = false;
     const eqSet = new Set();
     const siteSet = new Set();
+    const scopedWageByWeek = new Map();
 
-    for (const [date, list] of byDate.entries()) {
+    for (const [date, allDayList] of fullByDate.entries()) {
+      const siteDayList = siteId
+        ? allDayList.filter((s) => sessionMatchesSite(s, siteId, legacyDefaultSiteId))
+        : allDayList;
+      if (siteDayList.length === 0) continue;
+
+      byDate.set(date, siteDayList);
+      const fullDayMin = allDayList.reduce((acc, s) => acc + sessionDurationMinutes(s), 0);
+      const fullDayWage = dailyWageVND(fullDayMin, ruleForDate(date, data.payrollRules));
+
       let dayMin = 0;
-      for (const s of list) {
+      for (const s of siteDayList) {
         if (s.state === 'completed') dayMin += sessionDurationMinutes(s);
         if (s.state === 'incomplete' || s.state === 'active') hasIncomplete = true;
         if (s.equipmentId && eqById.has(s.equipmentId)) eqSet.add(eqById.get(s.equipmentId).code);
         if (s.siteId && siteById.has(s.siteId)) siteSet.add(siteById.get(s.siteId).name);
       }
+
+      const dayWage = siteId
+        ? (allocateDailyWageBySite(allDayList, fullDayWage, legacyDefaultSiteId).get(siteId) || 0)
+        : fullDayWage;
+
       totalMinutes += dayMin;
-      totalWageVND += dailyWageVND(dayMin, ruleForDate(date, data.payrollRules));
+      totalWageVND += dayWage;
+      const wk = weekStartMondayISO(date);
+      scopedWageByWeek.set(wk, (scopedWageByWeek.get(wk) || 0) + dayWage);
     }
 
-    const totalPaidVND = matchingPayments
-      .filter((p) => p.workerId === w.id)
-      .reduce((acc, p) => acc + Number(p.amountVND || 0), 0);
+    // Reconcile weekly paid attribution without duplicating payments across Sites
+    let totalPaidVND = 0;
+    const relevantWeeks = new Set([
+      ...scopedWageByWeek.keys(),
+      ...matchingPayments.filter((p) => p.workerId === w.id).map((p) => weekStartMondayISO(p.weekStart))
+    ]);
+    for (const wk of relevantWeeks) {
+      const wkEnd = addDaysISO(wk, 6);
+      const weekPaid = data.payments
+        .filter((p) => !p.isVoided && p.workerId === w.id && weekStartMondayISO(p.weekStart) === wk)
+        .reduce((acc, p) => acc + Number(p.amountVND || 0), 0);
+      if (weekPaid <= 0) continue;
+      if (!siteId && wk >= startDate && wkEnd <= endDate) {
+        totalPaidVND += weekPaid;
+      } else {
+        const weekSessions = data.sessions.filter(
+          (s) => !s.deletedAt && s.workerId === w.id && s.workDate >= wk && s.workDate <= wkEnd
+        );
+        const wkByDate = new Map();
+        for (const s of weekSessions) {
+          if (!wkByDate.has(s.workDate)) wkByDate.set(s.workDate, []);
+          wkByDate.get(s.workDate).push(s);
+        }
+        let fullWeekWage = 0;
+        for (const [d, list] of wkByDate.entries()) {
+          const dm = list.reduce((a, s) => a + sessionDurationMinutes(s), 0);
+          fullWeekWage += dailyWageVND(dm, ruleForDate(d, data.payrollRules));
+        }
+        const scopeWage = scopedWageByWeek.get(wk) || 0;
+        if (fullWeekWage > 0 && scopeWage > 0) {
+          totalPaidVND += Math.round((weekPaid * scopeWage) / fullWeekWage);
+        }
+      }
+    }
 
     return {
       worker: w,

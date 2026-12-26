@@ -12,7 +12,6 @@ private struct DailyWorkerRowItem: Identifiable {
     let workDate: WorkDate
     let worker: Worker
     let summary: DailyAttendanceSummary
-    let siteLabel: String?
 }
 
 private struct DailyAttendanceSnapshot {
@@ -56,7 +55,6 @@ struct AttendanceTabView: View {
     let onOpenSettings: () -> Void
 
     @State private var searchText = ""
-    @State private var selectedSiteId: UUID? = nil
     @State private var statusFilter: DailyStatusFilter = .all
     @State private var showDatePickerSheet = false
     @State private var showCheckInSheet = false
@@ -76,15 +74,27 @@ struct AttendanceTabView: View {
         var id: String { rawValue }
     }
 
-    // MARK: - Single Coherent Per-Render Daily Snapshot
+    // MARK: - Single Coherent Per-Render Daily Snapshot (Scoped to Active Operational Site)
 
     private func buildSnapshot() -> DailyAttendanceSnapshot {
         let targetDate = store.selectedDate
-        let daySessions = store.db.sessions.filter { !$0.isDeleted && $0.workDate == targetDate }
-        let staleSessions = ShiftEngine.staleActiveSessions(in: store.db)
+        let activeSiteId = store.resolvedDefaultSiteId
+        let legacyDefaultSiteId = store.legacyDefaultSiteId
+        let allDaySessions = store.db.sessions.filter { !$0.isDeleted && $0.workDate == targetDate }
+        let siteDaySessions: [AttendanceSession] = {
+            guard let activeSiteId else { return allDaySessions }
+            return allDaySessions.filter {
+                AttendanceService.sessionMatchesSite($0, siteId: activeSiteId, legacyDefaultSiteId: legacyDefaultSiteId)
+            }
+        }()
 
-        let activeWorkerIdsOnDate = Set(daySessions.filter { $0.state == .active }.map(\.workerId))
-        let workersWithSessions = Set(daySessions.map(\.workerId))
+        let staleSessions = ShiftEngine.staleActiveSessions(in: store.db).filter { session in
+            guard let activeSiteId else { return true }
+            return AttendanceService.sessionMatchesSite(session, siteId: activeSiteId, legacyDefaultSiteId: legacyDefaultSiteId)
+        }
+
+        let activeWorkerIdsOnDate = Set(siteDaySessions.filter { $0.state == .active }.map(\.workerId))
+        let workersWithSessions = Set(siteDaySessions.map(\.workerId))
         let candidateWorkers = store.db.workers.filter { workersWithSessions.contains($0.id) }
         let filteredWorkers = searchText.isEmpty
             ? candidateWorkers
@@ -92,15 +102,26 @@ struct AttendanceTabView: View {
 
         var allEntries: [(Worker, DailyAttendanceSummary)] = []
         for worker in filteredWorkers {
-            let summary = PayrollEngine.dailySummary(
-                workerId: worker.id,
-                date: targetDate,
-                sessions: daySessions,
-                rules: store.db.payrollRules
-            )
-            if let siteFilter = selectedSiteId, !summary.sessions.contains(where: { $0.siteId == siteFilter }) {
-                continue
+            let summary: DailyAttendanceSummary
+            if let activeSiteId {
+                // Uses combined full-day 8h threshold across all Sites first, then reconciles Site's share!
+                summary = PayrollEngine.dailySiteSummary(
+                    workerId: worker.id,
+                    date: targetDate,
+                    siteId: activeSiteId,
+                    legacyDefaultSiteId: legacyDefaultSiteId,
+                    allSessions: allDaySessions,
+                    rules: store.db.payrollRules
+                )
+            } else {
+                summary = PayrollEngine.dailySummary(
+                    workerId: worker.id,
+                    date: targetDate,
+                    sessions: allDaySessions,
+                    rules: store.db.payrollRules
+                )
             }
+            guard !summary.sessions.isEmpty else { continue }
             allEntries.append((worker, summary))
         }
 
@@ -119,11 +140,10 @@ struct AttendanceTabView: View {
             case .incomplete: if !summary.hasIncompleteSession { continue }
             }
             visibleRows.append(DailyWorkerRowItem(
-                id: "\(targetDate.isoString)|\(worker.id.uuidString)",
+                id: "\(targetDate.isoString)|\(activeSiteId?.uuidString ?? "all")|\(worker.id.uuidString)",
                 workDate: targetDate,
                 worker: worker,
-                summary: summary,
-                siteLabel: siteLabel(for: summary.sessions)
+                summary: summary
             ))
         }
 
@@ -133,7 +153,7 @@ struct AttendanceTabView: View {
         return DailyAttendanceSnapshot(
             workDate: targetDate,
             filter: statusFilter,
-            selectedSiteId: selectedSiteId,
+            selectedSiteId: activeSiteId,
             searchText: searchText,
             stalePreviousDaySessions: staleSessions,
             rows: visibleRows,
@@ -186,15 +206,43 @@ struct AttendanceTabView: View {
             attendanceRootContent(snapshot: snapshot)
                 .navigationTitle("Chấm công")
                 .navigationBarTitleDisplayMode(.large)
-                .searchable(text: $searchText, prompt: "Tìm nhân công theo tên hoặc năm sinh...")
+                .searchable(text: $searchText, prompt: "Tìm tên, năm sinh hoặc CCCD...")
+                .onChange(of: store.defaultSiteId) { _, _ in
+                    searchText = ""
+                    statusFilter = .all
+                    checkoutTarget = nil
+                    editingTarget = nil
+                    returningCheckInWorker = nil
+                    isFabMenuExpanded = false
+                }
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
-                        if store.selectedDate != .today() {
-                            Button("Hôm nay") {
-                                DSHaptics.selection()
-                                navigateToDate(.today())
+                        HStack(spacing: 8) {
+                            Button {
+                                onOpenSettings()
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "building.2.fill")
+                                        .font(.caption2.weight(.semibold))
+                                    Text(store.activeSiteName)
+                                        .font(.caption.weight(.semibold))
+                                        .lineLimit(1)
+                                }
+                                .foregroundStyle(DSColor.primaryText)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
+                                .background(DSColor.primarySoft, in: Capsule())
                             }
-                            .font(.subheadline.weight(.semibold))
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Site đang làm việc: \(store.activeSiteName). Chạm để đổi Site trong Cài đặt.")
+
+                            if store.selectedDate != .today() {
+                                Button("Hôm nay") {
+                                    DSHaptics.selection()
+                                    navigateToDate(.today())
+                                }
+                                .font(.subheadline.weight(.semibold))
+                            }
                         }
                     }
                     ToolbarItem(placement: .topBarTrailing) {
@@ -208,7 +256,7 @@ struct AttendanceTabView: View {
                     ShiftCheckInSheet(
                         workDate: store.selectedDate,
                         preselectedWorker: nil,
-                        defaultSiteId: selectedSiteId
+                        defaultSiteId: store.resolvedDefaultSiteId
                     )
                     .environmentObject(store)
                 }
@@ -216,7 +264,7 @@ struct AttendanceTabView: View {
                     QuickAddWorkerSessionSheet(
                         worker: worker,
                         workDate: store.selectedDate,
-                        defaultSiteId: selectedSiteId
+                        defaultSiteId: store.resolvedDefaultSiteId
                     )
                     .environmentObject(store)
                 }
@@ -265,7 +313,7 @@ struct AttendanceTabView: View {
                     }
                     .padding(.horizontal, DSSpacing.lg)
                     .padding(.top, DSSpacing.sm)
-                    .padding(.bottom, 152)
+                    .padding(.bottom, 168)
                 }
                 .background(DSColor.canvas)
                 .onChange(of: snapshot.listIdentity) { _, _ in
@@ -454,44 +502,21 @@ struct AttendanceTabView: View {
                         statusFilter = option
                     }
                 }
-
-                let activeSites = store.db.sites.filter { !$0.isDeleted && $0.isActive }
-                if !activeSites.isEmpty {
-                    Menu {
-                        Button("Tất cả Site") { selectedSiteId = nil }
-                        ForEach(activeSites) { site in
-                            Button(site.name) { selectedSiteId = site.id }
-                        }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "building.2")
-                                .font(.caption.weight(.semibold))
-                            Text(store.site(by: snapshot.selectedSiteId)?.name ?? "Site")
-                                .font(.subheadline.weight(.semibold))
-                                .lineLimit(1)
-                        }
-                        .foregroundStyle(snapshot.selectedSiteId != nil ? DSColor.primaryText : DSColor.inkPrimary)
-                        .padding(.horizontal, 14)
-                        .frame(minHeight: 38)
-                        .background(snapshot.selectedSiteId != nil ? DSColor.primarySoft : DSColor.surface, in: Capsule())
-                        .overlay(Capsule().strokeBorder(DSColor.border, lineWidth: 1))
-                    }
-                }
             }
             .padding(.vertical, 2)
         }
     }
 
-    // MARK: - Main Content (Strictly One Card Per Participating Worker on Selected Date)
+    // MARK: - Main Content (Strictly One Compact Card Per Participating Worker on Selected Date)
 
     @ViewBuilder
     private func contentSection(snapshot: DailyAttendanceSnapshot) -> some View {
-        VStack(spacing: DSSpacing.sm) {
+        VStack(spacing: 8) {
             if snapshot.rows.isEmpty {
                 DSEmptyState(
                     icon: "clock",
                     title: "Chưa có chấm công ngày \(snapshot.workDate.displayDDMMYYYY)",
-                    message: "Bấm nút + góc dưới phải để bắt đầu chấm công.",
+                    message: "Site \(store.activeSiteName). Bấm nút + góc dưới phải để bắt đầu chấm công.",
                     actionTitle: "Vào ca"
                 ) {
                     showCheckInSheet = true
@@ -502,7 +527,6 @@ struct AttendanceTabView: View {
                         worker: entry.worker,
                         summary: entry.summary,
                         equipmentLookup: { store.equipment(by: $0)?.code },
-                        siteLabel: entry.siteLabel,
                         onCheckOut: { session in
                             openCheckoutSafely(worker: entry.worker, session: session, expectedDate: entry.workDate)
                         },
@@ -517,20 +541,14 @@ struct AttendanceTabView: View {
             }
         }
     }
-
-    private func siteLabel(for sessions: [AttendanceSession]) -> String? {
-        let names = Array(Set(sessions.compactMap { store.site(by: $0.siteId)?.name })).sorted()
-        return names.isEmpty ? nil : names.joined(separator: ", ")
-    }
 }
 
-// MARK: - Clean Daily Worker Card (One Card Per Participating Worker)
+// MARK: - Compact Daily Worker Card (Two-Column Layout, Status Dot, Vertical Actions, No Site Label)
 
 private struct DailyWorkerCard: View {
     let worker: Worker
     let summary: DailyAttendanceSummary
     let equipmentLookup: (UUID?) -> String?
-    let siteLabel: String?
     let onCheckOut: (AttendanceSession) -> Void
     let onAddReturnSession: () -> Void
     let onEdit: () -> Void
@@ -543,8 +561,22 @@ private struct DailyWorkerCard: View {
         orderedSessions.first(where: { $0.state == .active })
     }
 
-    private var hasMissingEquipment: Bool {
-        orderedSessions.contains { $0.equipmentId == nil }
+    private var statusColor: Color {
+        switch summary.status {
+        case .active: return DSColor.success
+        case .completed: return DSColor.primary
+        case .incomplete: return DSColor.warning
+        case .empty: return DSColor.inkMuted
+        }
+    }
+
+    private var statusAccessibilityLabel: String {
+        switch summary.status {
+        case .active: return "Đang làm"
+        case .completed: return "Hoàn tất"
+        case .incomplete: return "Chưa chốt giờ"
+        case .empty: return "Chưa có phiên"
+        }
     }
 
     private func intervalText(for session: AttendanceSession) -> String {
@@ -566,73 +598,74 @@ private struct DailyWorkerCard: View {
 
     var body: some View {
         DSCard(
-            padding: 12,
-            borderColor: summary.hasActiveSession ? DSColor.success.opacity(0.45) : (summary.hasIncompleteSession ? DSColor.warning.opacity(0.5) : DSColor.border)
+            padding: 10,
+            borderColor: summary.hasActiveSession ? DSColor.success.opacity(0.4) : (summary.hasIncompleteSession ? DSColor.warning.opacity(0.45) : DSColor.border)
         ) {
-            VStack(alignment: .leading, spacing: 7) {
-                // Row 1: Dedicated full-width worker name + birth year (NEVER truncated to fit badges or buttons)
-                Text(worker.displayNameWithBirthYear)
-                    .font(.subheadline.weight(.bold))
-                    .foregroundStyle(DSColor.inkPrimary)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                // Row 2: Status pill + Site + secondary warnings below identity
-                HStack(spacing: 6) {
-                    statusPill
-                    if worker.isDeleted {
-                        DSStatusPill(text: "Đã xóa", tone: .neutral)
-                    }
-                    if hasMissingEquipment {
-                        DSStatusPill(text: "Thiếu mã máy", icon: "exclamationmark.circle.fill", tone: .warning)
-                    }
-                    if let site = siteLabel {
-                        Text(site)
-                            .font(.caption)
-                            .foregroundStyle(DSColor.inkMuted)
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: 0)
-                }
-
-                // Row 3: Chronological session lines with per-session equipment code
+            HStack(alignment: .top, spacing: 8) {
+                // Left column: status dot + wrapping identity, compact sessions + camera codes, single-line totals
                 VStack(alignment: .leading, spacing: 4) {
-                    ForEach(orderedSessions) { session in
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text(intervalText(for: session))
-                                .font(.footnote.weight(.medium).monospacedDigit())
-                                .foregroundStyle(session.state == .active ? DSColor.success : DSColor.inkPrimary)
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Circle()
+                            .fill(statusColor)
+                            .frame(width: 8, height: 8)
+                            .accessibilityLabel(statusAccessibilityLabel)
+                        Text(worker.displayNameWithBirthYear)
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(DSColor.inkPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
 
-                            if let eq = equipmentLookup(session.equipmentId) {
-                                Text("·")
-                                    .foregroundStyle(DSColor.inkMuted)
-                                HStack(spacing: 3) {
-                                    Image(systemName: "camera.fill")
-                                        .font(.system(size: 10, weight: .semibold))
-                                    Text(eq)
-                                        .font(.caption.weight(.semibold).monospacedDigit())
+                    VStack(alignment: .leading, spacing: 2.5) {
+                        ForEach(orderedSessions) { session in
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Text(intervalText(for: session))
+                                    .font(.footnote.weight(.medium).monospacedDigit())
+                                    .foregroundStyle(session.state == .active ? DSColor.success : DSColor.inkPrimary)
+                                    .frame(minWidth: 84, alignment: .leading)
+
+                                if let eq = equipmentLookup(session.equipmentId) {
+                                    HStack(spacing: 3) {
+                                        Image(systemName: "camera.fill")
+                                            .font(.system(size: 10, weight: .semibold))
+                                        Text(eq)
+                                            .font(.caption.weight(.semibold).monospacedDigit())
+                                    }
+                                    .foregroundStyle(DSColor.primaryText)
+                                } else {
+                                    HStack(spacing: 3) {
+                                        Image(systemName: "exclamationmark.circle.fill")
+                                            .font(.system(size: 10, weight: .semibold))
+                                        Text("Thiếu máy")
+                                            .font(.caption2.weight(.semibold))
+                                    }
+                                    .foregroundStyle(DSColor.warning)
                                 }
-                                .foregroundStyle(DSColor.primaryText)
                             }
                         }
                     }
-                }
+                    .padding(.leading, 14)
 
-                // Row 4: Daily totals + compact action buttons (Stop / Plus / Pencil)
-                HStack(alignment: .center, spacing: 6) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Tổng: \(MinuteFormatter.formatDurationShortVietnamese(summary.totalCompletedMinutes))")
-                            .font(.footnote.weight(.semibold).monospacedDigit())
+                    HStack(spacing: 5) {
+                        Text("Tổng \(MinuteFormatter.formatDurationShortVietnamese(summary.totalCompletedMinutes))")
+                            .font(.caption.weight(.semibold).monospacedDigit())
                             .foregroundStyle(DSColor.inkSecondary)
 
                         if summary.dailyWageVND > 0 {
+                            Text("·")
+                                .font(.caption)
+                                .foregroundStyle(DSColor.inkMuted)
                             Text(CurrencyFormatter.formatVND(summary.dailyWageVND))
-                                .font(.subheadline.bold().monospacedDigit())
+                                .font(.footnote.bold().monospacedDigit())
                                 .foregroundStyle(DSColor.primaryText)
                         }
                     }
+                    .padding(.leading, 14)
+                    .padding(.top, 1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
 
-                    Spacer(minLength: 6)
-
+                // Right column: compact vertical action buttons
+                VStack(spacing: 6) {
                     if let active = activeSession {
                         DSIconButton(
                             systemName: "stop.fill",
@@ -663,19 +696,5 @@ private struct DailyWorkerCard: View {
         }
         .contentShape(Rectangle())
         .onTapGesture(perform: onEdit)
-    }
-
-    @ViewBuilder
-    private var statusPill: some View {
-        switch summary.status {
-        case .active:
-            DSStatusPill(text: "Đang làm", icon: "circle.fill", tone: .active)
-        case .completed:
-            DSStatusPill(text: "Hoàn tất", icon: "checkmark", tone: .completed)
-        case .incomplete:
-            DSStatusPill(text: "Chưa chốt giờ", icon: "exclamationmark.triangle.fill", tone: .warning)
-        case .empty:
-            EmptyView()
-        }
     }
 }

@@ -37,6 +37,7 @@ struct ShiftCheckInSheet: View {
 
     // Interactive alerts & inline checkout
     @State private var transferAlertInfo: (equipmentId: UUID, code: String, holder: String)? = nil
+    @State private var crossSiteTransferAlert: (kind: String, id: UUID, label: String, fromSite: String)? = nil
     @State private var checkoutTargetFromSheet: (worker: Worker, session: AttendanceSession)? = nil
     @State private var localErrorMessage: String? = nil
 
@@ -78,20 +79,24 @@ struct ShiftCheckInSheet: View {
         return map
     }
 
+    private var effectiveSiteScopeId: UUID? {
+        selectedSiteId ?? store.resolvedDefaultSiteId
+    }
+
     private var matchingWorkers: [Worker] {
-        VietnameseSearch.searchWorkers(query: workerQuery, in: store.db.workers)
+        VietnameseSearch.searchWorkers(query: workerQuery, in: store.db.workers, siteId: effectiveSiteScopeId)
     }
 
     private var liveAvailability: (available: [Equipment], occupied: [(equipment: Equipment, holder: Worker, session: AttendanceSession, assignment: EquipmentAssignment?)]) {
-        AttendanceService.equipmentAvailability(in: store.db)
+        AttendanceService.equipmentAvailability(in: store.db, siteId: effectiveSiteScopeId)
     }
 
-    /// Completed historical/same-day attendance can use ANY non-deleted equipment regardless of today's live custody.
+    /// Completed historical/same-day attendance can use ANY non-deleted equipment in the selected Site regardless of today's live custody.
     /// Live active check-ins show currently available equipment in deterministic natural ascending order (`IL04, IL09, ...`).
     private var selectableEquipment: [Equipment] {
         let pool: [Equipment] = isActiveEntry
             ? liveAvailability.available
-            : store.db.equipment.filter { !$0.isDeleted && $0.isActive }
+            : store.db.equipment.filter { !$0.isDeleted && $0.isActive && (effectiveSiteScopeId == nil || $0.siteId == effectiveSiteScopeId) }
         return VietnameseSearch.searchEquipment(query: equipmentQuery, in: pool)
     }
 
@@ -248,6 +253,34 @@ struct ShiftCheckInSheet: View {
             } message: {
                 let names = duplicateConfirmWorkers.map(\.displayNameWithBirthYear).joined(separator: ", ")
                 Text("Đã có nhân công trùng tên/năm sinh: \(names). Bạn có chắc muốn tạo hồ sơ mới cho người khác không?")
+            }
+            .alert("Đang thuộc Site khác", isPresented: Binding(
+                get: { crossSiteTransferAlert != nil },
+                set: { if !$0 { crossSiteTransferAlert = nil } }
+            )) {
+                Button("Chuyển sang Site này") {
+                    if let info = crossSiteTransferAlert, let destId = effectiveSiteScopeId {
+                        if info.kind == "equipment" {
+                            if store.transferEquipmentSite(equipmentId: info.id, toSiteId: destId) {
+                                selectedEquipmentId = info.id
+                                newEquipmentCode = ""
+                            }
+                        } else {
+                            if store.transferWorkerSite(workerId: info.id, toSiteId: destId) {
+                                selectedWorkerId = info.id
+                                workerQuery = ""
+                                showInlineNewWorker = false
+                            }
+                        }
+                    }
+                    crossSiteTransferAlert = nil
+                }
+                Button("Hủy", role: .cancel) { crossSiteTransferAlert = nil }
+            } message: {
+                if let info = crossSiteTransferAlert {
+                    let noun = info.kind == "equipment" ? "Mã máy" : "Nhân công"
+                    Text("\(noun) \(info.label) hiện thuộc Site \(info.fromSite). Chuyển sang Site hiện tại thay vì tạo trùng?")
+                }
             }
         }
     }
@@ -475,9 +508,16 @@ struct ShiftCheckInSheet: View {
                         }
                     Button("Thêm") {
                         dismissKeyboard()
-                        if let eq = store.findOrCreateEquipment(code: newEquipmentCode) {
+                        switch store.findOrCreateEquipmentResult(code: newEquipmentCode, siteId: effectiveSiteScopeId) {
+                        case .success(let eq):
                             selectedEquipmentId = eq.id
                             newEquipmentCode = ""
+                        case .failure(let error):
+                            if case let DomainError.equipmentBelongsToOtherSite(eqId, code, _, siteName) = error {
+                                crossSiteTransferAlert = ("equipment", eqId, code, siteName)
+                            } else {
+                                localErrorMessage = error.localizedDescription
+                            }
                         }
                     }
                     .buttonStyle(DSActionButtonStyle(variant: .compactPrimary))
@@ -692,14 +732,19 @@ struct ShiftCheckInSheet: View {
                 return
             }
         }
-        if let created = store.createWorker(fullName: newWorkerName, birthYear: year, cccd: cccd) {
+        switch store.createWorkerResult(fullName: newWorkerName, birthYear: year, cccd: cccd, siteId: effectiveSiteScopeId) {
+        case .success(let created):
             selectedWorkerId = created.worker.id
             workerQuery = ""
             newWorkerName = ""
             newWorkerBirthYear = ""
             showInlineNewWorker = false
-        } else {
-            localErrorMessage = store.errorBanner
+        case .failure(let error):
+            if case let DomainError.workerBelongsToOtherSite(wId, wName, _, siteName) = error {
+                crossSiteTransferAlert = ("worker", wId, wName, siteName)
+            } else {
+                localErrorMessage = error.localizedDescription
+            }
         }
     }
 
@@ -973,6 +1018,7 @@ struct BulkShiftCheckInSheet: View {
     @State private var customEndOverrides: [UUID: Int?] = [:]
     @State private var selectedSiteId: UUID? = nil
     @State private var newEquipmentCode = ""
+    @State private var crossSiteEqTransfer: (equipmentId: UUID, code: String, fromSite: String)? = nil
 
     @State private var sharedStartMinute: Int = 7 * 60 + 30
     @State private var useCurrentTimeForStart = false
@@ -992,6 +1038,10 @@ struct BulkShiftCheckInSheet: View {
         min(MinuteFormatter.suggestedRoundedEndMinute(from: Date()), 23 * 60 + 59)
     }
 
+    private var effectiveSiteScopeId: UUID? {
+        selectedSiteId ?? store.resolvedDefaultSiteId
+    }
+
     private func blockedIntervals(for workerId: UUID) -> [DSBlockedTimeInterval] {
         let sameDay = store.db.sessions.filter {
             !$0.isDeleted && $0.workerId == workerId && $0.workDate == selectedDate
@@ -1008,7 +1058,7 @@ struct BulkShiftCheckInSheet: View {
     }
 
     private var eligibleWorkers: [Worker] {
-        let all = VietnameseSearch.searchWorkers(query: query, in: store.db.workers)
+        let all = VietnameseSearch.searchWorkers(query: query, in: store.db.workers, siteId: effectiveSiteScopeId)
         if isActiveEntry {
             return all.filter { !genuineActiveWorkerIds.contains($0.id) }
         }
@@ -1017,9 +1067,9 @@ struct BulkShiftCheckInSheet: View {
 
     private var selectableEquipmentPool: [Equipment] {
         if isActiveEntry {
-            return AttendanceService.equipmentAvailability(in: store.db).available
+            return AttendanceService.equipmentAvailability(in: store.db, siteId: effectiveSiteScopeId).available
         }
-        return VietnameseSearch.searchEquipment(query: "", in: store.db.equipment)
+        return VietnameseSearch.searchEquipment(query: "", in: store.db.equipment, siteId: effectiveSiteScopeId)
     }
 
     private var missingEquipmentCount: Int {
@@ -1089,232 +1139,10 @@ struct BulkShiftCheckInSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: DSSpacing.md) {
-                    DSCard(padding: DSSpacing.md) {
-                        VStack(alignment: .leading, spacing: DSSpacing.sm) {
-                            DSDateSelectorRow(title: "Ngày", workDate: $selectedDate)
-
-                            Divider()
-
-                            DSTimeMinuteDropdown(
-                                title: "Giờ vào chung",
-                                minute: $sharedStartMinute,
-                                minMinute: 0,
-                                maxMinute: 23 * 60 + 55,
-                                quickCurrentMinute: isToday ? nowMinute : nil,
-                                isCurrentTimeLive: isToday && useCurrentTimeForStart,
-                                onSelectCurrentTime: {
-                                    useCurrentTimeForStart = true
-                                    didManuallyEditStart = true
-                                },
-                                onUserChanged: {
-                                    useCurrentTimeForStart = false
-                                    didManuallyEditStart = true
-                                    if let curEnd = sharedEndMinute, curEnd <= sharedStartMinute {
-                                        sharedEndMinute = nil
-                                    }
-                                }
-                            )
-
-                            DSEndTimeDropdown(
-                                title: "Giờ ra chung",
-                                endMinute: $sharedEndMinute,
-                                startMinute: (isToday && useCurrentTimeForStart) ? nowMinute : sharedStartMinute,
-                                maxMinute: 23 * 60 + 55,
-                                quickCurrentMinute: isToday ? nowMinute : nil,
-                                onUserChanged: {
-                                    didManuallyEditEnd = true
-                                    if sharedEndMinute != nil && useCurrentTimeForStart {
-                                        useCurrentTimeForStart = false
-                                    }
-                                }
-                            )
-                        }
-                    }
-
-                    DSCard(padding: DSSpacing.md) {
-                        VStack(spacing: DSSpacing.sm) {
-                            HStack(spacing: DSSpacing.sm) {
-                                TextField("Thêm nhanh mã máy mới (VD: IL43)", text: $newEquipmentCode)
-                                    .textInputAutocapitalization(.characters)
-                                    .autocorrectionDisabled()
-                                    .padding(9)
-                                    .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 9))
-                                    .onChange(of: newEquipmentCode) { _, newValue in
-                                        let upper = Equipment.uppercaseInput(newValue)
-                                        if upper != newValue { newEquipmentCode = upper }
-                                    }
-                                Button("Thêm") {
-                                    _ = store.findOrCreateEquipment(code: newEquipmentCode)
-                                    newEquipmentCode = ""
-                                }
-                                .buttonStyle(DSActionButtonStyle(variant: .compactPrimary))
-                                .disabled(newEquipmentCode.trimmingCharacters(in: .whitespaces).isEmpty)
-                            }
-
-                            HStack {
-                                Label("Site", systemImage: "building.2")
-                                    .font(.subheadline)
-                                    .foregroundStyle(DSColor.inkSecondary)
-                                Spacer()
-                                Picker("Site", selection: $selectedSiteId) {
-                                    Text("Không chọn").tag(UUID?.none)
-                                    ForEach(VietnameseSearch.searchSites(query: "", in: store.db.sites)) { site in
-                                        Text(site.name).tag(UUID?.some(site.id))
-                                    }
-                                }
-                                .labelsHidden()
-                            }
-                        }
-                    }
-
-                    if let timeErr = timeValidationError {
-                        DSBanner(icon: "exclamationmark.triangle.fill", title: timeErr, tone: .destructive)
-                    }
-
-                    if missingEquipmentCount > 0 {
-                        DSBanner(
-                            icon: "exclamationmark.triangle.fill",
-                            title: "Còn \(missingEquipmentCount) người chưa chọn mã máy",
-                            message: "Mỗi nhân công cần một mã máy riêng.",
-                            tone: .warning
-                        )
-                    }
-
-                    TextField("Tìm nhân công theo tên hoặc năm sinh...", text: $query)
-                        .padding(10)
-                        .background(DSColor.surface, in: RoundedRectangle(cornerRadius: 10))
-                        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(DSColor.border, lineWidth: 1))
-
-                    DSSectionHeader(title: "Chọn nhân công", trailingText: "\(selectedIds.count) đã chọn")
-
-                    VStack(spacing: DSSpacing.sm) {
-                        ForEach(eligibleWorkers) { worker in
-                            let isSelected = selectedIds.contains(worker.id)
-                            let hasOverride = customStartOverrides[worker.id] != nil || customEndOverrides.keys.contains(worker.id)
-                            DSCard(padding: DSSpacing.md, borderColor: isSelected ? DSColor.primary.opacity(0.45) : DSColor.border) {
-                                VStack(alignment: .leading, spacing: DSSpacing.sm) {
-                                    Button {
-                                        DSHaptics.selection()
-                                        if isSelected {
-                                            selectedIds.remove(worker.id)
-                                            equipmentByWorker.removeValue(forKey: worker.id)
-                                            customStartOverrides.removeValue(forKey: worker.id)
-                                            customEndOverrides.removeValue(forKey: worker.id)
-                                        } else {
-                                            selectedIds.insert(worker.id)
-                                        }
-                                    } label: {
-                                        HStack {
-                                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                                                .font(.title3)
-                                                .foregroundStyle(isSelected ? DSColor.primary : DSColor.inkMuted)
-                                            VStack(alignment: .leading, spacing: 1) {
-                                                Text(worker.displayNameWithBirthYear)
-                                                    .font(.subheadline.weight(.semibold))
-                                                    .foregroundStyle(DSColor.inkPrimary)
-                                                if !isActiveEntry && genuineActiveWorkerIds.contains(worker.id) {
-                                                    Text("Đang làm hôm nay")
-                                                        .font(.caption2)
-                                                        .foregroundStyle(DSColor.success)
-                                                }
-                                            }
-                                            Spacer()
-                                            if isSelected && equipmentByWorker[worker.id] == nil {
-                                                DSStatusPill(text: "Chọn máy", tone: .warning)
-                                            }
-                                        }
-                                        .frame(minHeight: 36)
-                                    }
-                                    .buttonStyle(.plain)
-
-                                    if isSelected {
-                                        let usedByOthers = Set(equipmentByWorker.filter { $0.key != worker.id }.values)
-                                        let choices = selectableEquipmentPool.filter { !usedByOthers.contains($0.id) }
-                                        HStack(spacing: DSSpacing.sm) {
-                                            Picker("Mã máy", selection: Binding(
-                                                get: { equipmentByWorker[worker.id] },
-                                                set: { equipmentByWorker[worker.id] = $0 }
-                                            )) {
-                                                Text("— Chọn mã máy —").tag(UUID?.none)
-                                                ForEach(choices) { eq in
-                                                    Text(eq.code).tag(UUID?.some(eq.id))
-                                                }
-                                            }
-                                            .pickerStyle(.menu)
-                                            .padding(.horizontal, 10)
-                                            .padding(.vertical, 6)
-                                            .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 8))
-
-                                            Spacer()
-
-                                            Button {
-                                                if hasOverride {
-                                                    customStartOverrides.removeValue(forKey: worker.id)
-                                                    customEndOverrides.removeValue(forKey: worker.id)
-                                                } else {
-                                                    let baseStart = (isToday && useCurrentTimeForStart)
-                                                        ? MinuteFormatter.suggestedRoundedStartMinute(from: Date())
-                                                        : sharedStartMinute
-                                                    customStartOverrides[worker.id] = baseStart
-                                                    customEndOverrides[worker.id] = sharedEndMinute
-                                                }
-                                            } label: {
-                                                Label(hasOverride ? "Dùng giờ chung" : "Giờ riêng", systemImage: "clock.badge.exclamationmark")
-                                                    .font(.caption.weight(.semibold))
-                                                    .foregroundStyle(hasOverride ? DSColor.warning : DSColor.primaryText)
-                                            }
-                                            .buttonStyle(.plain)
-                                        }
-
-                                        if hasOverride {
-                                            let workerStartBinding = Binding<Int>(
-                                                get: { customStartOverrides[worker.id] ?? sharedStartMinute },
-                                                set: { customStartOverrides[worker.id] = $0 }
-                                            )
-                                            let workerEndBinding = Binding<Int?>(
-                                                get: {
-                                                    if customEndOverrides.keys.contains(worker.id) {
-                                                        return customEndOverrides[worker.id] ?? nil
-                                                    }
-                                                    return sharedEndMinute
-                                                },
-                                                set: { customEndOverrides[worker.id] = $0 }
-                                            )
-                                            let workerBlocked = blockedIntervals(for: worker.id)
-                                            DSTimeMinuteDropdown(
-                                                title: "Giờ vào riêng",
-                                                minute: workerStartBinding,
-                                                minMinute: 0,
-                                                maxMinute: 23 * 60 + 55,
-                                                blockedIntervals: workerBlocked
-                                            )
-                                            DSEndTimeDropdown(
-                                                title: "Giờ ra riêng",
-                                                endMinute: workerEndBinding,
-                                                startMinute: customStartOverrides[worker.id] ?? sharedStartMinute,
-                                                maxMinute: 23 * 60 + 55,
-                                                blockedIntervals: workerBlocked,
-                                                quickCurrentMinute: isToday ? nowMinute : nil
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Button {
-                        submit()
-                    } label: {
-                        Text(
-                            isActiveEntry
-                                ? "Vào ca (\(selectedIds.count) nhân công)"
-                                : "Lưu chấm công (\(selectedIds.count) nhân công)"
-                        )
-                    }
-                    .buttonStyle(DSActionButtonStyle(variant: .primary))
-                    .disabled(!canSubmit)
-                    .padding(.top, DSSpacing.sm)
+                    bulkTimeCard
+                    bulkEquipmentAndSiteCard
+                    bulkBannersSection
+                    bulkWorkerSearchAndList
                 }
                 .padding(DSSpacing.lg)
             }
@@ -1328,6 +1156,29 @@ struct BulkShiftCheckInSheet: View {
                         .fontWeight(.semibold)
                         .disabled(!canSubmit)
                 }
+            }
+            .alert("Mã máy thuộc Site khác", isPresented: Binding(
+                get: { crossSiteEqTransfer != nil },
+                set: { if !$0 { crossSiteEqTransfer = nil } }
+            )) {
+                Button("Chuyển sang Site này") {
+                    if let info = crossSiteEqTransfer, let destId = effectiveSiteScopeId {
+                        _ = store.transferEquipmentSite(equipmentId: info.equipmentId, toSiteId: destId)
+                        newEquipmentCode = ""
+                    }
+                    crossSiteEqTransfer = nil
+                }
+                Button("Hủy", role: .cancel) { crossSiteEqTransfer = nil }
+            } message: {
+                if let info = crossSiteEqTransfer {
+                    Text("Mã máy \(info.code) hiện thuộc Site \(info.fromSite). Chuyển mã máy sang Site này?")
+                }
+            }
+            .onChange(of: selectedSiteId) { _, _ in
+                selectedIds.removeAll()
+                equipmentByWorker.removeAll()
+                customStartOverrides.removeAll()
+                customEndOverrides.removeAll()
             }
             .onAppear {
                 if selectedSiteId == nil {
@@ -1349,6 +1200,269 @@ struct BulkShiftCheckInSheet: View {
                     }
                 }
             }
+        }
+    }
+
+    private var bulkTimeCard: some View {
+        DSCard(padding: DSSpacing.md) {
+            VStack(alignment: .leading, spacing: DSSpacing.sm) {
+                DSDateSelectorRow(title: "Ngày", workDate: $selectedDate)
+                Divider()
+                DSTimeMinuteDropdown(
+                    title: "Giờ vào chung",
+                    minute: $sharedStartMinute,
+                    minMinute: 0,
+                    maxMinute: 23 * 60 + 55,
+                    quickCurrentMinute: isToday ? nowMinute : nil,
+                    isCurrentTimeLive: isToday && useCurrentTimeForStart,
+                    onSelectCurrentTime: {
+                        useCurrentTimeForStart = true
+                        didManuallyEditStart = true
+                    },
+                    onUserChanged: {
+                        useCurrentTimeForStart = false
+                        didManuallyEditStart = true
+                        if let curEnd = sharedEndMinute, curEnd <= sharedStartMinute {
+                            sharedEndMinute = nil
+                        }
+                    }
+                )
+                DSEndTimeDropdown(
+                    title: "Giờ ra chung",
+                    endMinute: $sharedEndMinute,
+                    startMinute: (isToday && useCurrentTimeForStart) ? nowMinute : sharedStartMinute,
+                    maxMinute: 23 * 60 + 55,
+                    quickCurrentMinute: isToday ? nowMinute : nil,
+                    onUserChanged: {
+                        didManuallyEditEnd = true
+                        if sharedEndMinute != nil && useCurrentTimeForStart {
+                            useCurrentTimeForStart = false
+                        }
+                    }
+                )
+            }
+        }
+    }
+
+    private var bulkEquipmentAndSiteCard: some View {
+        DSCard(padding: DSSpacing.md) {
+            VStack(spacing: DSSpacing.sm) {
+                HStack(spacing: DSSpacing.sm) {
+                    TextField("Thêm nhanh mã máy mới (VD: IL43)", text: $newEquipmentCode)
+                        .textInputAutocapitalization(.characters)
+                        .autocorrectionDisabled()
+                        .padding(9)
+                        .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 9))
+                        .onChange(of: newEquipmentCode) { _, newValue in
+                            let upper = Equipment.uppercaseInput(newValue)
+                            if upper != newValue { newEquipmentCode = upper }
+                        }
+                    Button("Thêm") {
+                        switch store.findOrCreateEquipmentResult(code: newEquipmentCode, siteId: effectiveSiteScopeId) {
+                        case .success:
+                            newEquipmentCode = ""
+                        case .failure(let error):
+                            if case let DomainError.equipmentBelongsToOtherSite(eqId, code, _, siteName) = error {
+                                crossSiteEqTransfer = (eqId, code, siteName)
+                            } else {
+                                store.errorBanner = error.localizedDescription
+                            }
+                        }
+                    }
+                    .buttonStyle(DSActionButtonStyle(variant: .compactPrimary))
+                    .disabled(newEquipmentCode.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+
+                HStack {
+                    Label("Site", systemImage: "building.2")
+                        .font(.subheadline)
+                        .foregroundStyle(DSColor.inkSecondary)
+                    Spacer()
+                    Picker("Site", selection: $selectedSiteId) {
+                        Text("Không chọn").tag(UUID?.none)
+                        ForEach(VietnameseSearch.searchSites(query: "", in: store.db.sites)) { site in
+                            Text(site.name).tag(UUID?.some(site.id))
+                        }
+                    }
+                    .labelsHidden()
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var bulkBannersSection: some View {
+        if let timeErr = timeValidationError {
+            DSBanner(icon: "exclamationmark.triangle.fill", title: timeErr, tone: .destructive)
+        }
+        if missingEquipmentCount > 0 {
+            DSBanner(
+                icon: "exclamationmark.triangle.fill",
+                title: "Còn \(missingEquipmentCount) người chưa chọn mã máy",
+                message: "Mỗi nhân công cần một mã máy riêng.",
+                tone: .warning
+            )
+        }
+    }
+
+    @ViewBuilder
+    private var bulkWorkerSearchAndList: some View {
+        TextField("Tìm tên, năm sinh hoặc CCCD...", text: $query)
+            .padding(10)
+            .background(DSColor.surface, in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(DSColor.border, lineWidth: 1))
+
+        DSSectionHeader(title: "Chọn nhân công", trailingText: "\(selectedIds.count) đã chọn")
+
+        VStack(spacing: 8) {
+            ForEach(eligibleWorkers) { worker in
+                bulkWorkerRow(worker)
+            }
+        }
+    }
+
+    private func bulkWorkerRow(_ worker: Worker) -> some View {
+        let isSelected = selectedIds.contains(worker.id)
+        let hasOverride = customStartOverrides[worker.id] != nil || customEndOverrides.keys.contains(worker.id)
+        return DSCard(padding: 10, borderColor: isSelected ? DSColor.primary.opacity(0.45) : DSColor.border) {
+            VStack(alignment: .leading, spacing: 8) {
+                Button {
+                    DSHaptics.selection()
+                    if isSelected {
+                        selectedIds.remove(worker.id)
+                        equipmentByWorker.removeValue(forKey: worker.id)
+                        customStartOverrides.removeValue(forKey: worker.id)
+                        customEndOverrides.removeValue(forKey: worker.id)
+                    } else {
+                        selectedIds.insert(worker.id)
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                            .font(.title3)
+                            .foregroundStyle(isSelected ? DSColor.primary : DSColor.inkMuted)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(worker.displayNameWithBirthYear)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(DSColor.inkPrimary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            if !isActiveEntry && genuineActiveWorkerIds.contains(worker.id) {
+                                Text("Đang làm hôm nay")
+                                    .font(.caption2)
+                                    .foregroundStyle(DSColor.success)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .frame(minHeight: 34)
+                }
+                .buttonStyle(.plain)
+
+                if isSelected {
+                    bulkWorkerSelectedControls(worker: worker, hasOverride: hasOverride)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func bulkWorkerSelectedControls(worker: Worker, hasOverride: Bool) -> some View {
+        let usedByOthers = Set(equipmentByWorker.filter { $0.key != worker.id }.values)
+        let choices = selectableEquipmentPool.filter { !usedByOthers.contains($0.id) }
+        let chosenEqCode = store.equipment(by: equipmentByWorker[worker.id])?.code
+
+        HStack(spacing: 8) {
+            Menu {
+                Button("Chưa chọn máy") {
+                    equipmentByWorker.removeValue(forKey: worker.id)
+                }
+                ForEach(choices) { eq in
+                    Button(eq.code) {
+                        DSHaptics.selection()
+                        equipmentByWorker[worker.id] = eq.id
+                    }
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "camera.fill")
+                        .font(.caption2.weight(.semibold))
+                    Text(chosenEqCode ?? "Chọn máy")
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .lineLimit(1)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                }
+                .foregroundStyle(chosenEqCode != nil ? DSColor.primaryText : DSColor.inkSecondary)
+                .padding(.horizontal, 10)
+                .frame(height: 34)
+                .background(chosenEqCode != nil ? DSColor.primarySoft : DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(chosenEqCode != nil ? DSColor.primary.opacity(0.35) : DSColor.border, lineWidth: 1)
+                )
+            }
+            .fixedSize(horizontal: true, vertical: false)
+
+            Spacer(minLength: 6)
+
+            Button {
+                if hasOverride {
+                    customStartOverrides.removeValue(forKey: worker.id)
+                    customEndOverrides.removeValue(forKey: worker.id)
+                } else {
+                    let baseStart = (isToday && useCurrentTimeForStart)
+                        ? MinuteFormatter.suggestedRoundedStartMinute(from: Date())
+                        : sharedStartMinute
+                    customStartOverrides[worker.id] = baseStart
+                    customEndOverrides[worker.id] = sharedEndMinute
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "clock")
+                        .font(.caption2.weight(.semibold))
+                    Text(hasOverride ? "Giờ chung" : "Giờ riêng")
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(hasOverride ? DSColor.warning : DSColor.primaryText)
+                .padding(.horizontal, 9)
+                .frame(height: 34)
+                .background(hasOverride ? DSColor.warning.opacity(0.14) : DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .fixedSize(horizontal: true, vertical: false)
+        }
+
+        if hasOverride {
+            let workerStartBinding = Binding<Int>(
+                get: { customStartOverrides[worker.id] ?? sharedStartMinute },
+                set: { customStartOverrides[worker.id] = $0 }
+            )
+            let workerEndBinding = Binding<Int?>(
+                get: {
+                    if customEndOverrides.keys.contains(worker.id) {
+                        return customEndOverrides[worker.id] ?? nil
+                    }
+                    return sharedEndMinute
+                },
+                set: { customEndOverrides[worker.id] = $0 }
+            )
+            let workerBlocked = blockedIntervals(for: worker.id)
+            DSTimeMinuteDropdown(
+                title: "Giờ vào riêng",
+                minute: workerStartBinding,
+                minMinute: 0,
+                maxMinute: 23 * 60 + 55,
+                blockedIntervals: workerBlocked
+            )
+            DSEndTimeDropdown(
+                title: "Giờ ra riêng",
+                endMinute: workerEndBinding,
+                startMinute: customStartOverrides[worker.id] ?? sharedStartMinute,
+                maxMinute: 23 * 60 + 55,
+                blockedIntervals: workerBlocked,
+                quickCurrentMinute: isToday ? nowMinute : nil
+            )
         }
     }
 
@@ -1376,7 +1490,7 @@ struct BulkShiftCheckInSheet: View {
     }
 }
 
-// MARK: - 4. Bulk Daily Check-Out Sheet (`Ra hàng loạt`)
+// MARK: - 4. Compact Bulk Daily Check-Out Sheet (`Ra hàng loạt`)
 
 struct BulkShiftCheckOutSheet: View {
     @EnvironmentObject private var store: AppStore
@@ -1388,6 +1502,7 @@ struct BulkShiftCheckOutSheet: View {
     @State private var sharedEndMinute: Int = 17 * 60
     @State private var useCurrentTime = false
     @State private var customEndOverrides: [UUID: Int] = [:]
+    @State private var expandedCustomWorkerId: UUID? = nil
 
     private var isToday: Bool { workDate == .today() }
     private var nowMinute: Int { MinuteFormatter.minuteOfDay(from: Date()) }
@@ -1396,8 +1511,14 @@ struct BulkShiftCheckOutSheet: View {
     }
 
     private var activeItems: [(worker: Worker, session: AttendanceSession)] {
+        let activeSiteId = store.resolvedDefaultSiteId
+        let legacySiteId = store.legacyDefaultSiteId
         let activeSessions = store.db.sessions.filter { session in
-            !session.isDeleted && session.state == .active && session.workDate == workDate
+            guard !session.isDeleted && session.state == .active && session.workDate == workDate else { return false }
+            if let activeSiteId {
+                return AttendanceService.sessionMatchesSite(session, siteId: activeSiteId, legacyDefaultSiteId: legacySiteId)
+            }
+            return true
         }
         return activeSessions.compactMap { s in
             guard let w = store.worker(by: s.workerId), !w.isDeleted else { return nil }
@@ -1454,99 +1575,30 @@ struct BulkShiftCheckOutSheet: View {
                             title: "Đang làm việc",
                             trailingText: "\(selectedIds.count)/\(activeItems.count)"
                         )
-                        Button(selectedIds.count == activeItems.count ? "Bỏ chọn hết" : "Chọn tất cả") {
-                            DSHaptics.selection()
-                            if selectedIds.count == activeItems.count {
-                                selectedIds.removeAll()
-                            } else {
-                                selectedIds = Set(activeItems.map(\.worker.id))
+                        if !activeItems.isEmpty {
+                            Button(selectedIds.count == activeItems.count ? "Bỏ chọn hết" : "Chọn tất cả") {
+                                DSHaptics.selection()
+                                if selectedIds.count == activeItems.count {
+                                    selectedIds.removeAll()
+                                    expandedCustomWorkerId = nil
+                                } else {
+                                    selectedIds = Set(activeItems.map(\.worker.id))
+                                }
                             }
+                            .font(.caption.weight(.semibold))
                         }
-                        .font(.caption.weight(.semibold))
                     }
 
                     if activeItems.isEmpty {
                         DSEmptyState(
                             icon: "checkmark.circle",
                             title: "Không có nhân công đang làm",
-                            message: "Tất cả nhân công ngày \(workDate.displayDDMMYYYY) đã ra ca."
+                            message: "Tất cả nhân công ngày \(workDate.displayDDMMYYYY) tại \(store.activeSiteName) đã ra ca."
                         )
                     } else {
-                        VStack(spacing: DSSpacing.sm) {
+                        VStack(spacing: 8) {
                             ForEach(activeItems, id: \.worker.id) { item in
-                                let isSelected = selectedIds.contains(item.worker.id)
-                                let hasOverride = customEndOverrides[item.worker.id] != nil
-                                let eqCode = store.equipment(by: item.session.equipmentId)?.code
-                                DSCard(padding: DSSpacing.md, borderColor: isSelected ? DSColor.destructive.opacity(0.4) : DSColor.border) {
-                                    VStack(alignment: .leading, spacing: DSSpacing.sm) {
-                                        Button {
-                                            DSHaptics.selection()
-                                            if isSelected {
-                                                selectedIds.remove(item.worker.id)
-                                                customEndOverrides.removeValue(forKey: item.worker.id)
-                                            } else {
-                                                selectedIds.insert(item.worker.id)
-                                            }
-                                        } label: {
-                                            HStack {
-                                                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                                                    .font(.title3)
-                                                    .foregroundStyle(isSelected ? DSColor.destructive : DSColor.inkMuted)
-                                                VStack(alignment: .leading, spacing: 2) {
-                                                    Text(item.worker.displayNameWithBirthYear)
-                                                        .font(.subheadline.weight(.semibold))
-                                                        .foregroundStyle(DSColor.inkPrimary)
-                                                    HStack(spacing: 6) {
-                                                        Text("Vào \(MinuteFormatter.formatClockColon(item.session.startMinute ?? 0))")
-                                                            .font(.caption.monospacedDigit())
-                                                            .foregroundStyle(DSColor.inkSecondary)
-                                                        if let eqCode {
-                                                            DSStatusPill(text: "Trả \(eqCode)", tone: .completed)
-                                                        } else {
-                                                            DSStatusPill(text: "Thiếu mã máy", tone: .warning)
-                                                        }
-                                                    }
-                                                }
-                                                Spacer()
-                                            }
-                                        }
-                                        .buttonStyle(.plain)
-
-                                        if isSelected {
-                                            HStack {
-                                                Spacer()
-                                                Button {
-                                                    if hasOverride {
-                                                        customEndOverrides.removeValue(forKey: item.worker.id)
-                                                    } else {
-                                                        customEndOverrides[item.worker.id] = (isToday && useCurrentTime)
-                                                            ? min(MinuteFormatter.suggestedRoundedEndMinute(from: Date()), 23 * 60 + 55)
-                                                            : sharedEndMinute
-                                                    }
-                                                } label: {
-                                                    Label(hasOverride ? "Dùng giờ chung" : "Đặt giờ ra riêng", systemImage: "clock.badge.checkmark")
-                                                        .font(.caption.weight(.semibold))
-                                                        .foregroundStyle(hasOverride ? DSColor.warning : DSColor.primaryText)
-                                                }
-                                                .buttonStyle(.plain)
-                                            }
-
-                                            if hasOverride {
-                                                let itemStartMin = item.session.startMinute ?? 0
-                                                DSTimeMinuteDropdown(
-                                                    title: "Giờ ra riêng",
-                                                    minute: Binding(
-                                                        get: { customEndOverrides[item.worker.id] ?? sharedEndMinute },
-                                                        set: { customEndOverrides[item.worker.id] = $0 }
-                                                    ),
-                                                    minMinute: min(itemStartMin + 1, 23 * 60 + 55),
-                                                    maxMinute: 23 * 60 + 55,
-                                                    quickCurrentMinute: isToday ? nowMinute : nil
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
+                                bulkCheckoutWorkerRow(worker: item.worker, session: item.session)
                             }
                         }
                     }
@@ -1569,13 +1621,146 @@ struct BulkShiftCheckOutSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Hủy") { dismiss() } }
             }
             .onAppear {
-                selectedIds = Set(activeItems.map(\.worker.id))
+                // ALWAYS open with 0/N selected so operator selects workers as equipment is returned.
+                selectedIds = []
+                customEndOverrides = [:]
+                expandedCustomWorkerId = nil
                 if isToday {
                     useCurrentTime = false
                     sharedEndMinute = min(MinuteFormatter.suggestedRoundedEndMinute(from: Date()), 23 * 60 + 55)
                 } else {
                     useCurrentTime = false
                     sharedEndMinute = 17 * 60
+                }
+            }
+        }
+    }
+
+    private func bulkCheckoutWorkerRow(worker: Worker, session: AttendanceSession) -> some View {
+        let isSelected = selectedIds.contains(worker.id)
+        let customMinute = customEndOverrides[worker.id]
+        let isExpanded = expandedCustomWorkerId == worker.id
+        let eqCode = store.equipment(by: session.equipmentId)?.code
+        return DSCard(
+            padding: 10,
+            borderColor: isSelected ? DSColor.primary.opacity(0.45) : DSColor.border
+        ) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Button {
+                        DSHaptics.selection()
+                        if isSelected {
+                            selectedIds.remove(worker.id)
+                            customEndOverrides.removeValue(forKey: worker.id)
+                            if expandedCustomWorkerId == worker.id {
+                                expandedCustomWorkerId = nil
+                            }
+                        } else {
+                            selectedIds.insert(worker.id)
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                .font(.title3)
+                                .foregroundStyle(isSelected ? DSColor.primary : DSColor.inkMuted)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(worker.displayNameWithBirthYear)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(DSColor.inkPrimary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                HStack(spacing: 6) {
+                                    Text("Vào \(MinuteFormatter.formatClockVietnamese(session.startMinute ?? 0))")
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(DSColor.inkSecondary)
+                                    if let eqCode {
+                                        HStack(spacing: 3) {
+                                            Image(systemName: "camera.fill")
+                                                .font(.system(size: 10, weight: .semibold))
+                                            Text(eqCode)
+                                                .font(.caption.weight(.semibold).monospacedDigit())
+                                        }
+                                        .foregroundStyle(DSColor.primaryText)
+                                    } else {
+                                        Text("Thiếu mã máy")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundStyle(DSColor.warning)
+                                    }
+                                }
+                            }
+                            Spacer(minLength: 4)
+                        }
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        DSHaptics.selection()
+                        if !isSelected {
+                            selectedIds.insert(worker.id)
+                        }
+                        if customMinute == nil {
+                            let seedMin = (isToday && useCurrentTime)
+                                ? min(MinuteFormatter.suggestedRoundedEndMinute(from: Date()), 23 * 60 + 55)
+                                : sharedEndMinute
+                            customEndOverrides[worker.id] = max(seedMin, (session.startMinute ?? 0) + 1)
+                            expandedCustomWorkerId = worker.id
+                        } else if isExpanded {
+                            expandedCustomWorkerId = nil
+                        } else {
+                            expandedCustomWorkerId = worker.id
+                        }
+                    } label: {
+                        if let customMinute {
+                            HStack(spacing: 4) {
+                                Image(systemName: "clock.fill")
+                                    .font(.caption2)
+                                Text(MinuteFormatter.formatClockColon(customMinute))
+                                    .font(.caption.weight(.semibold).monospacedDigit())
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(DSColor.primaryText)
+                            .padding(.horizontal, 8)
+                            .frame(minHeight: 34)
+                            .background(DSColor.primarySoft, in: Capsule())
+                        } else {
+                            Image(systemName: "clock")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(isSelected ? DSColor.primaryText : DSColor.inkMuted)
+                                .frame(width: 36, height: 36)
+                                .background(DSColor.surfaceMuted, in: Circle())
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(
+                        customMinute.map { "Giờ ra riêng \(MinuteFormatter.formatClockColon($0)) cho \(worker.fullName)" }
+                            ?? "Đặt giờ ra riêng cho \(worker.fullName)"
+                    )
+                }
+
+                if isSelected && isExpanded, customMinute != nil {
+                    let itemStartMin = session.startMinute ?? 0
+                    VStack(spacing: 6) {
+                        DSTimeMinuteDropdown(
+                            title: "Giờ ra riêng",
+                            minute: Binding(
+                                get: { customEndOverrides[worker.id] ?? sharedEndMinute },
+                                set: { customEndOverrides[worker.id] = $0 }
+                            ),
+                            minMinute: min(itemStartMin + 1, 23 * 60 + 55),
+                            maxMinute: 23 * 60 + 55,
+                            quickCurrentMinute: isToday ? nowMinute : nil
+                        )
+                        HStack {
+                            Spacer()
+                            Button("Dùng giờ chung") {
+                                customEndOverrides.removeValue(forKey: worker.id)
+                                expandedCustomWorkerId = nil
+                            }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(DSColor.inkSecondary)
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.top, 2)
                 }
             }
         }
@@ -1653,15 +1838,19 @@ struct QuickAddWorkerSessionSheet: View {
         !hasExistingActiveToday && DSTimeMenuCatalog.nextBlockedStart(after: startMin, blocked: blockedIntervals) == nil
     }
 
+    private var effectiveSiteScopeId: UUID? {
+        selectedSiteId ?? defaultSiteId ?? store.resolvedDefaultSiteId
+    }
+
     private var liveAvailability: (available: [Equipment], occupied: [(equipment: Equipment, holder: Worker, session: AttendanceSession, assignment: EquipmentAssignment?)]) {
-        AttendanceService.equipmentAvailability(in: store.db)
+        AttendanceService.equipmentAvailability(in: store.db, siteId: effectiveSiteScopeId)
     }
 
     private var equipmentChoices: [Equipment] {
         if isActiveEntry {
             return liveAvailability.available
         }
-        return VietnameseSearch.searchEquipment(query: "", in: store.db.equipment)
+        return VietnameseSearch.searchEquipment(query: "", in: store.db.equipment, siteId: effectiveSiteScopeId)
     }
 
     private var validationError: String? {
@@ -1819,10 +2008,13 @@ struct QuickAddWorkerSessionSheet: View {
                                         if upper != newValue { newEquipmentCode = upper }
                                     }
                                 Button("Thêm") {
-                                    if let eq = store.findOrCreateEquipment(code: newEquipmentCode) {
+                                    switch store.findOrCreateEquipmentResult(code: newEquipmentCode, siteId: effectiveSiteScopeId) {
+                                    case .success(let eq):
                                         selectedEquipmentId = eq.id
                                         newEquipmentCode = ""
                                         localErrorMessage = nil
+                                    case .failure(let error):
+                                        localErrorMessage = error.localizedDescription
                                     }
                                 }
                                 .buttonStyle(DSActionButtonStyle(variant: .compactPrimary))

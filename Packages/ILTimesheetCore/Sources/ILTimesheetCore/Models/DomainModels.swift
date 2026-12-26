@@ -130,6 +130,8 @@ public struct Worker: Identifiable, Codable, Sendable, Equatable {
     public var birthYear: Int?
     /// Optional 12-digit Vietnamese citizen identification number (CCCD), stored as String to preserve leading zeros.
     public var cccd: String?
+    /// Current operational Site membership (UUID of `WorkSite`). Historical attendance retains each session's recorded `siteId`.
+    public var siteId: UUID?
     public var notes: String
     public var isActive: Bool
     public var lastUsedAt: Date?
@@ -143,6 +145,7 @@ public struct Worker: Identifiable, Codable, Sendable, Equatable {
         fullName: String,
         birthYear: Int? = nil,
         cccd: String? = nil,
+        siteId: UUID? = nil,
         notes: String = "",
         isActive: Bool = true,
         lastUsedAt: Date? = nil,
@@ -155,6 +158,7 @@ public struct Worker: Identifiable, Codable, Sendable, Equatable {
         self.fullName = fullName.trimmingCharacters(in: .whitespacesAndNewlines)
         self.birthYear = birthYear
         self.cccd = Worker.normalizeCCCD(cccd)
+        self.siteId = siteId
         self.notes = notes
         self.isActive = isActive
         self.lastUsedAt = lastUsedAt
@@ -165,7 +169,7 @@ public struct Worker: Identifiable, Codable, Sendable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, fullName, birthYear, cccd, notes, isActive, lastUsedAt, createdAt, updatedAt, deletedAt, revision
+        case id, fullName, birthYear, cccd, siteId, notes, isActive, lastUsedAt, createdAt, updatedAt, deletedAt, revision
     }
 
     public init(from decoder: Decoder) throws {
@@ -174,6 +178,7 @@ public struct Worker: Identifiable, Codable, Sendable, Equatable {
         self.fullName = try c.decode(String.self, forKey: .fullName)
         self.birthYear = try c.decodeIfPresent(Int.self, forKey: .birthYear)
         self.cccd = Worker.normalizeCCCD(try c.decodeIfPresent(String.self, forKey: .cccd))
+        self.siteId = try c.decodeIfPresent(UUID.self, forKey: .siteId)
         self.notes = try c.decodeIfPresent(String.self, forKey: .notes) ?? ""
         self.isActive = try c.decodeIfPresent(Bool.self, forKey: .isActive) ?? true
         self.lastUsedAt = try c.decodeIfPresent(Date.self, forKey: .lastUsedAt)
@@ -188,10 +193,11 @@ public struct Worker: Identifiable, Codable, Sendable, Equatable {
         try c.encode(id, forKey: .id)
         try c.encode(fullName, forKey: .fullName)
         try c.encodeIfPresent(birthYear, forKey: .birthYear)
-        // Always encode `cccd` explicitly (including JSON `null` when absent) so the server
-        // can distinguish older Build <=17 clients (key omitted -> preserve stored CCCD)
-        // from Build 18+ / Web clients intentionally clearing CCCD.
+        // Always encode `cccd` and `siteId` explicitly (including JSON `null` when absent) so the server
+        // can distinguish older Build <=17 / <=19 clients (key omitted -> preserve stored server field)
+        // from newer clients intentionally clearing or updating the field.
         try c.encode(cccd, forKey: .cccd)
+        try c.encode(siteId, forKey: .siteId)
         try c.encode(notes, forKey: .notes)
         try c.encode(isActive, forKey: .isActive)
         try c.encodeIfPresent(lastUsedAt, forKey: .lastUsedAt)
@@ -293,6 +299,8 @@ public struct Equipment: Identifiable, Codable, Sendable, Equatable {
     public let id: UUID
     public var code: String
     public var normalizedCode: String
+    /// Current operational Site membership (UUID of `WorkSite`). Historical sessions/handovers retain their recorded `siteId`.
+    public var siteId: UUID?
     public var notes: String
     public var isActive: Bool
     public var lastUsedAt: Date?
@@ -304,6 +312,7 @@ public struct Equipment: Identifiable, Codable, Sendable, Equatable {
     public init(
         id: UUID = UUID(),
         code: String,
+        siteId: UUID? = nil,
         notes: String = "",
         isActive: Bool = true,
         lastUsedAt: Date? = nil,
@@ -316,6 +325,7 @@ public struct Equipment: Identifiable, Codable, Sendable, Equatable {
         self.id = id
         self.code = canonical
         self.normalizedCode = canonical
+        self.siteId = siteId
         self.notes = notes
         self.isActive = isActive
         self.lastUsedAt = lastUsedAt
@@ -323,6 +333,43 @@ public struct Equipment: Identifiable, Codable, Sendable, Equatable {
         self.updatedAt = updatedAt
         self.deletedAt = deletedAt
         self.revision = revision
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, code, normalizedCode, siteId, notes, isActive, lastUsedAt, createdAt, updatedAt, deletedAt, revision
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(UUID.self, forKey: .id)
+        let rawCode = try c.decode(String.self, forKey: .code)
+        let canonical = Equipment.normalize(rawCode)
+        self.code = canonical
+        self.normalizedCode = Equipment.normalize(try c.decodeIfPresent(String.self, forKey: .normalizedCode) ?? canonical)
+        self.siteId = try c.decodeIfPresent(UUID.self, forKey: .siteId)
+        self.notes = try c.decodeIfPresent(String.self, forKey: .notes) ?? ""
+        self.isActive = try c.decodeIfPresent(Bool.self, forKey: .isActive) ?? true
+        self.lastUsedAt = try c.decodeIfPresent(Date.self, forKey: .lastUsedAt)
+        self.createdAt = try c.decode(Date.self, forKey: .createdAt)
+        self.updatedAt = try c.decode(Date.self, forKey: .updatedAt)
+        self.deletedAt = try c.decodeIfPresent(Date.self, forKey: .deletedAt)
+        self.revision = try c.decodeIfPresent(Int.self, forKey: .revision) ?? 1
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(code, forKey: .code)
+        try c.encode(normalizedCode, forKey: .normalizedCode)
+        // Always encode `siteId` explicitly so server preserves existing Site on legacy Build <=19 clients.
+        try c.encode(siteId, forKey: .siteId)
+        try c.encode(notes, forKey: .notes)
+        try c.encode(isActive, forKey: .isActive)
+        try c.encodeIfPresent(lastUsedAt, forKey: .lastUsedAt)
+        try c.encode(createdAt, forKey: .createdAt)
+        try c.encode(updatedAt, forKey: .updatedAt)
+        try c.encodeIfPresent(deletedAt, forKey: .deletedAt)
+        try c.encode(revision, forKey: .revision)
     }
 
     public static func normalize(_ raw: String) -> String {

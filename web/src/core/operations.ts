@@ -52,17 +52,32 @@ export function isEquipmentAvailable(dataset: AppDataset, equipmentId: string): 
   return !activeSessionForEquipment(dataset, equipmentId);
 }
 
-export function findDefaultSiteId(dataset: AppDataset): string | null {
+export function canonicalLegacyDefaultSiteId(dataset: Pick<AppDataset, 'sites'>): string | null {
   const folded = foldVietnamese('Trịnh Xá');
-  const match = dataset.sites.find((s) => !s.deletedAt && s.isActive && s.normalizedName === folded);
-  if (match) return match.id;
+  const match = dataset.sites.find((s) => !s.deletedAt && foldVietnamese(s.name || s.normalizedName) === folded);
+  return match ? match.id : null;
+}
+
+export function sessionMatchesSite(
+  session: Pick<AttendanceSession, 'siteId'>,
+  siteId: string | null,
+  legacyDefaultSiteId: string | null
+): boolean {
+  if (!siteId) return true;
+  if (session.siteId) return session.siteId === siteId;
+  return Boolean(legacyDefaultSiteId) && siteId === legacyDefaultSiteId;
+}
+
+export function findDefaultSiteId(dataset: AppDataset): string | null {
+  const legacy = canonicalLegacyDefaultSiteId(dataset);
+  if (legacy) return legacy;
   const firstActive = dataset.sites.find((s) => !s.deletedAt && s.isActive);
   return firstActive ? firstActive.id : null;
 }
 
 export function buildCreateWorkerOps(
   dataset: AppDataset,
-  input: { fullName: string; identifierText: string; notes?: string }
+  input: { fullName: string; identifierText: string; notes?: string; siteId?: string | null }
 ): { worker: Worker; ops: SyncPushOperation[] } {
   const fullName = normalizeWorkerNameOnSave(input.fullName);
   if (!fullName) throw new DomainValidationError('Họ và tên không được để trống.');
@@ -72,10 +87,19 @@ export function buildCreateWorkerOps(
 
   const birthYear = parsed.value.kind === 'birthYear' ? parsed.value.birthYear : null;
   const cccd = parsed.value.kind === 'cccd' ? parsed.value.cccd : null;
+  const targetSiteId = input.siteId ?? null;
 
   if (cccd) {
     const existing = dataset.workers.find((w) => w.cccd === cccd);
     if (existing) {
+      if (!existing.deletedAt && existing.siteId && targetSiteId && existing.siteId !== targetSiteId) {
+        const otherSiteName = dataset.sites.find((s) => s.id === existing.siteId)?.name || 'Site khác';
+        throw new DomainValidationError(
+          `Nhân công ${existing.fullName} (cùng CCCD) hiện đang thuộc Site ${otherSiteName}. Hãy dùng Chuyển Site thay vì tạo trùng.`,
+          'worker_in_other_site',
+          { workerId: existing.id, workerName: existing.fullName, siteName: otherSiteName }
+        );
+      }
       const suffix = existing.deletedAt ? ' (trong danh sách đã xóa)' : '';
       throw new DomainValidationError(`Số CCCD ${maskCCCD(cccd)} đã thuộc về nhân công ${existing.fullName}${suffix}.`);
     }
@@ -87,6 +111,7 @@ export function buildCreateWorkerOps(
     fullName,
     birthYear,
     cccd,
+    siteId: targetSiteId,
     notes: (input.notes || '').trim(),
     isActive: true,
     lastUsedAt: nowIso,
@@ -100,6 +125,82 @@ export function buildCreateWorkerOps(
     worker,
     ops: [{ operationId: newUUID(), entity: 'worker', entityId: worker.id, baseRevision: 0, payload: { worker } }]
   };
+}
+
+export function buildTransferWorkerSiteOps(
+  dataset: AppDataset,
+  worker: Worker,
+  toSiteId: string
+): SyncPushOperation[] {
+  if (worker.deletedAt) throw new DomainValidationError('Không thể chuyển Site cho nhân công đã xóa.');
+  const destSite = dataset.sites.find((s) => s.id === toSiteId && !s.deletedAt && s.isActive);
+  if (!destSite) throw new DomainValidationError('Site đích không tồn tại.');
+  if ((worker.siteId ?? null) === toSiteId) return [];
+
+  if (activeSessionForWorker(dataset, worker.id)) {
+    throw new DomainValidationError(
+      `Không thể chuyển Site khi ${worker.fullName} đang có phiên làm việc chưa kết thúc. Hãy kết thúc phiên trước.`
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  const updated: Worker = {
+    ...worker,
+    siteId: toSiteId,
+    updatedAt: nowIso,
+    revision: worker.revision + 1
+  };
+  return [
+    {
+      operationId: newUUID(),
+      entity: 'worker',
+      entityId: updated.id,
+      baseRevision: worker.revision,
+      payload: { worker: updated }
+    }
+  ];
+}
+
+export function buildTransferEquipmentSiteOps(
+  dataset: AppDataset,
+  equipment: Equipment,
+  toSiteId: string
+): SyncPushOperation[] {
+  if (equipment.deletedAt) throw new DomainValidationError('Không thể chuyển Site cho mã máy đã xóa.');
+  const destSite = dataset.sites.find((s) => s.id === toSiteId && !s.deletedAt && s.isActive);
+  if (!destSite) throw new DomainValidationError('Site đích không tồn tại.');
+  if ((equipment.siteId ?? null) === toSiteId) return [];
+
+  const holderSess = activeSessionForEquipment(dataset, equipment.id);
+  if (holderSess) {
+    const holderName = dataset.workers.find((w) => w.id === holderSess.workerId)?.fullName || 'nhân công khác';
+    throw new DomainValidationError(
+      `Không thể chuyển Site khi mã máy ${equipment.code} đang được ${holderName} sử dụng. Hãy trả máy trước.`
+    );
+  }
+  const activeAssign = dataset.equipmentAssignments.find(
+    (a) => !a.deletedAt && !a.returnedAt && a.equipmentId === equipment.id
+  );
+  if (activeAssign) {
+    throw new DomainValidationError(`Không thể chuyển Site khi mã máy ${equipment.code} chưa được trả về kho.`);
+  }
+
+  const nowIso = new Date().toISOString();
+  const updated: Equipment = {
+    ...equipment,
+    siteId: toSiteId,
+    updatedAt: nowIso,
+    revision: equipment.revision + 1
+  };
+  return [
+    {
+      operationId: newUUID(),
+      entity: 'equipment',
+      entityId: updated.id,
+      baseRevision: equipment.revision,
+      payload: { equipment: updated }
+    }
+  ];
 }
 
 export function buildUpdateWorkerOps(
@@ -218,7 +319,8 @@ export function buildRestoreWorkerOps(existing: Worker): SyncPushOperation[] {
 
 export function buildFindOrCreateEquipmentOps(
   dataset: AppDataset,
-  rawCode: string
+  rawCode: string,
+  siteId?: string | null
 ): { equipment: Equipment; ops: SyncPushOperation[]; reused: boolean } {
   const trimmed = rawCode.trim();
   if (trimmed.includes(',') || trimmed.includes(';')) {
@@ -226,9 +328,34 @@ export function buildFindOrCreateEquipmentOps(
   }
   const canonical = normalizeEquipmentCode(trimmed);
   if (!canonical) throw new DomainValidationError('Mã máy không được để trống.');
+  const targetSiteId = siteId ?? null;
 
   const activeExisting = dataset.equipment.find((e) => !e.deletedAt && normalizeEquipmentCode(e.code) === canonical);
   if (activeExisting) {
+    if (activeExisting.siteId && targetSiteId && activeExisting.siteId !== targetSiteId) {
+      const otherSiteName = dataset.sites.find((s) => s.id === activeExisting.siteId)?.name || 'Site khác';
+      throw new DomainValidationError(
+        `Mã máy ${activeExisting.code} hiện đang thuộc Site ${otherSiteName}. Hãy dùng Chuyển Site thay vì tạo trùng.`,
+        'equipment_in_other_site',
+        { equipmentId: activeExisting.id, equipmentCode: activeExisting.code, siteName: otherSiteName }
+      );
+    }
+    if (!activeExisting.siteId && targetSiteId) {
+      const nowIso = new Date().toISOString();
+      const updated: Equipment = {
+        ...activeExisting,
+        code: canonical,
+        normalizedCode: canonical,
+        siteId: targetSiteId,
+        updatedAt: nowIso,
+        revision: activeExisting.revision + 1
+      };
+      return {
+        equipment: updated,
+        ops: [{ operationId: newUUID(), entity: 'equipment', entityId: updated.id, baseRevision: activeExisting.revision, payload: { equipment: updated } }],
+        reused: true
+      };
+    }
     return { equipment: activeExisting, ops: [], reused: true };
   }
 
@@ -239,6 +366,7 @@ export function buildFindOrCreateEquipmentOps(
       ...deletedExisting,
       code: canonical,
       normalizedCode: canonical,
+      siteId: targetSiteId ?? deletedExisting.siteId ?? null,
       deletedAt: null,
       isActive: true,
       lastUsedAt: nowIso,
@@ -256,6 +384,7 @@ export function buildFindOrCreateEquipmentOps(
     id: newUUID(),
     code: canonical,
     normalizedCode: canonical,
+    siteId: targetSiteId,
     notes: '',
     isActive: true,
     lastUsedAt: nowIso,
