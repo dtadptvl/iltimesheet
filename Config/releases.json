@@ -334,6 +334,15 @@
       "gitCommit": "a4d27e329027b9994e4650a1e57414cdaaa21b8e",
       "ipaSha256": "46f68a3e55bb59f4ba5b7438fd06d0f2d0d34f8d3654c6a1f2d6ca4b4e146c1c",
       "notes": "v2.8.1 Build 37: Preserve active state under Thiếu giờ filter (iOS & Web + Web checkout overlap fix), true iOS LazyVStack + DSGroupedLazyRow virtualization (200w/3,010s benchmarked), and restored Web quick-add (+) on incomplete cards + completed-row ChevronRight click."
+    },
+    {
+      "marketingVersion": "2.8.2",
+      "buildNumber": 38,
+      "releaseType": "patch",
+      "date": "2026-12-27",
+      "gitCommit": "5e3e85575ccb16cf777ba4cc1604c86b13cc8217",
+      "ipaSha256": "fd05010c55c7fa35f35eccbb3eef4d6edf053296683f2f8384d215323e7b55bd",
+      "notes": "v2.8.2 Build 38: 3-area completed attendance rows (iOS & Web), vertically centered lightweight worker directory actions, high-density equipment directory with fixed spacing & contextual deletion, Option A compact attendance buttons (+ Vào ca / ■ Ra ca (N)), and DSTopStatusBarShield eliminating status-bar/Dynamic Island scroll overlap."
     }
   ]
 }
