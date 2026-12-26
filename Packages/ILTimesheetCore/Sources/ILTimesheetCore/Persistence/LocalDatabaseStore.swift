@@ -35,7 +35,7 @@ public final class LocalDatabaseStore: Sendable {
             try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         }
 
-        let encoder = SelfHostedJSONCodec.makeEncoder()
+        let encoder = SelfHostedJSONCodec.makeLocalFastEncoder()
         let data = try encoder.encode(snapshot)
 
         if fm.fileExists(atPath: primaryURL.path) {

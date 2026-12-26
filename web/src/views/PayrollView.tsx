@@ -413,39 +413,47 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
         </div>
       </div>
 
-      {/* Summary KPIs */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
-        <div className="bg-white dark:bg-slate-900 p-3 rounded-xl border border-slate-200 dark:border-slate-800">
-          <p className="text-[11px] font-medium text-slate-500">Tổng giờ kỳ</p>
-          <p className="text-lg font-bold tabular-nums">{formatDurationShortVietnamese(totals.minutes)}</p>
+      {/* Unified Architectural Summary Ledger Strip */}
+      <div className="il-card px-4 py-3 grid grid-cols-2 lg:grid-cols-4 gap-y-3 lg:gap-y-0 lg:divide-x divide-[var(--color-border)]">
+        <div className="lg:pr-4">
+          <p className="text-[0.8125rem] font-medium text-[var(--color-ink-muted)]">Tổng giờ kỳ</p>
+          <p className="text-[1.0625rem] font-bold tabular-nums text-[var(--color-ink-primary)] mt-0.5">
+            {formatDurationShortVietnamese(totals.minutes)}
+          </p>
         </div>
-        <div className="bg-white dark:bg-slate-900 p-3 rounded-xl border border-slate-200 dark:border-slate-800">
-          <p className="text-[11px] font-medium text-slate-500">Tổng lương kỳ</p>
-          <p className="text-lg font-bold tabular-nums text-blue-600 dark:text-blue-400">{formatVND(totals.wage)}</p>
+        <div className="lg:px-4">
+          <p className="text-[0.8125rem] font-medium text-[var(--color-ink-muted)]">Tổng lương kỳ</p>
+          <p className="text-[1.0625rem] font-bold tabular-nums text-[var(--color-primary-text)] mt-0.5">
+            {formatVND(totals.wage)}
+          </p>
         </div>
-        <div className="bg-white dark:bg-slate-900 p-3 rounded-xl border border-slate-200 dark:border-slate-800">
-          <p className="text-[11px] font-medium text-slate-500">Đã thanh toán</p>
-          <p className="text-lg font-bold tabular-nums text-emerald-600 dark:text-emerald-400">{formatVND(totals.paid)}</p>
+        <div className="lg:px-4">
+          <p className="text-[0.8125rem] font-medium text-[var(--color-ink-muted)]">Đã thanh toán</p>
+          <p className="text-[1.0625rem] font-bold tabular-nums text-[var(--color-active)] mt-0.5">
+            {formatVND(totals.paid)}
+          </p>
         </div>
-        <div className="bg-white dark:bg-slate-900 p-3 rounded-xl border border-slate-200 dark:border-slate-800">
-          <p className="text-[11px] font-medium text-slate-500">Còn phải trả</p>
-          <p className="text-lg font-bold tabular-nums text-amber-600 dark:text-amber-400">{formatVND(totals.outstanding)}</p>
+        <div className="lg:pl-4">
+          <p className="text-[0.8125rem] font-medium text-[var(--color-ink-muted)]">Còn phải trả</p>
+          <p className="text-[1.0625rem] font-bold tabular-nums text-[var(--color-warning)] mt-0.5">
+            {formatVND(totals.outstanding)}
+          </p>
         </div>
       </div>
 
-      {/* Search & status filter */}
+      {/* Search & Connected Segmented Filter */}
       <div className="flex flex-col sm:flex-row gap-2.5 items-stretch sm:items-center justify-between">
         <div className="relative flex-1 max-w-sm">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <Search className="w-4 h-4 text-[var(--color-ink-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             type="text"
             placeholder="Tìm tên, năm sinh hoặc CCCD..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            className="w-full min-h-10 pl-9 pr-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-sm"
+            className="w-full min-h-10 pl-9 pr-3 rounded-[10px] border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[0.875rem] text-[var(--color-ink-primary)]"
           />
         </div>
-        <div className="flex items-center gap-1.5 overflow-x-auto">
+        <div className="il-segmented w-full sm:w-auto overflow-x-auto">
           {(
             [
               ['all', 'Tất cả'],
@@ -458,10 +466,10 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
               key={k}
               type="button"
               onClick={() => setFilter(k)}
-              className={`min-h-9 px-3 rounded-full text-xs font-semibold whitespace-nowrap cursor-pointer ${
+              className={`flex-1 sm:flex-initial min-h-8 px-3 rounded-[8px] text-[0.8125rem] font-semibold whitespace-nowrap il-transition cursor-pointer ${
                 filter === k
-                  ? 'bg-blue-600 text-white'
-                  : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'
+                  ? 'bg-[var(--color-contrast-fill)] text-[var(--color-contrast-ink)]'
+                  : 'text-[var(--color-ink-secondary)] hover:text-[var(--color-ink-primary)]'
               }`}
             >
               {label}
@@ -471,25 +479,25 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
       </div>
 
       {filtered.length === 0 ? (
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-8 text-center text-sm text-slate-500">
+        <div className="il-card p-8 text-center text-[0.875rem] text-[var(--color-ink-secondary)]">
           Không có bảng lương nào trong kỳ {displayDDMM(cycleStart)} – {displayDDMMYYYY(cycleEnd)}.
         </div>
       ) : (
         <>
-          {/* Desktop Table */}
-          <div className="hidden md:block bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+          {/* Desktop Architectural Ledger Table */}
+          <div className="hidden md:block il-card overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
-                  <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                    <th className="py-2.5 px-4">Nhân công</th>
-                    <th className="py-2.5 px-2 text-center">Ngày công</th>
-                    <th className="py-2.5 px-3 text-right">Tổng giờ</th>
-                    <th className="py-2.5 px-3 text-right">Lương kỳ</th>
-                    <th className="py-2.5 px-3 text-right">Đã trả</th>
-                    <th className="py-2.5 px-3 text-right">Thực nhận</th>
-                    <th className="py-2.5 px-3">Trạng thái</th>
-                    <th className="py-2.5 px-4 text-right">Thanh toán</th>
+                  <tr className="border-b border-[var(--color-border)] il-surface-subtle text-[0.8125rem] font-semibold text-[var(--color-ink-secondary)]">
+                    <th className="py-3 px-4">Nhân công</th>
+                    <th className="py-3 px-2 text-center">Ngày công</th>
+                    <th className="py-3 px-3 text-right">Tổng giờ</th>
+                    <th className="py-3 px-3 text-right">Lương kỳ</th>
+                    <th className="py-3 px-3 text-right">Đã trả</th>
+                    <th className="py-3 px-3 text-right">Thực nhận</th>
+                    <th className="py-3 px-3">Trạng thái</th>
+                    <th className="py-3 px-4 text-right">Thanh toán</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-sm">
@@ -666,7 +674,7 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
 
             {payTarget.payments.length > 0 && (
               <div className="space-y-1.5">
-                <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500">Lịch sử thanh toán liên quan</h4>
+                <h4 className="text-[0.8125rem] font-semibold text-[var(--color-ink-secondary)]">Lịch sử thanh toán liên quan</h4>
                 <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800">
                   {payTarget.payments.map((pm) => (
                     <div key={pm.id} className="p-2.5 flex items-center justify-between gap-2 text-xs">

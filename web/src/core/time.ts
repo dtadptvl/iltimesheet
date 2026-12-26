@@ -175,12 +175,16 @@ export function suggestedRoundedStartMinute(minuteOfDay: number): number {
 }
 
 /**
- * Worker-friendly end-time rounding: round upward to next 15-minute boundary,
+ * Maximum authorized payable checkout minute under the worker-friendly 15-minute ceiling,
  * with explicit rule HH:45 -> (HH+1):00.
- * 11:26 -> 11:30 | 16:42 -> 16:45 | 16:45 -> 17:00 | 16:53 -> 17:00 | 17:00 -> 17:00 | 17:15 -> 17:15
+ * Examples: 11:26 -> 11:30 | 16:42 -> 16:45 | 16:45 -> 17:00 | 16:53 -> 17:00 | 17:00 -> 17:00 | 17:15 -> 17:15.
+ *
+ * Separated from `suggestedCheckoutMinute` (v2.7.4): this defines the maximum permitted manual checkout,
+ * not the automatic 30-minute window suggestion.
  */
-export function suggestedRoundedEndMinute(minuteOfDay: number): number {
-  const clamped = Math.max(0, Math.min(1439, Math.floor(minuteOfDay)));
+export function maxAuthorizedEndMinute(minuteOfDay: number): number {
+  const clamped = Math.max(0, Math.min(1440, Math.floor(minuteOfDay)));
+  if (clamped >= 1440) return 1440;
   const rem = clamped % 15;
   let rounded = rem === 0 ? clamped : clamped + (15 - rem);
   if (rem === 0 && clamped % 60 === 45) {
@@ -189,8 +193,63 @@ export function suggestedRoundedEndMinute(minuteOfDay: number): number {
   return Math.min(1440, rounded);
 }
 
+/** Compatibility alias preserving authorization callers. */
+export function suggestedRoundedEndMinute(minuteOfDay: number): number {
+  return maxAuthorizedEndMinute(minuteOfDay);
+}
+
 export function maxAuthorizedEndMinuteForToday(date: Date = new Date()): number {
-  return Math.min(suggestedRoundedEndMinute(nowMinuteOfDayVN(date)), 1440);
+  return Math.min(maxAuthorizedEndMinute(nowMinuteOfDayVN(date)), 1440);
+}
+
+/**
+ * Revised v2.7.4 automatic checkout suggestion using two exact 30-minute windows per hour:
+ * - `:00–:25` -> current hour `:00`
+ * - `:26–:55` -> current hour `:30`
+ * - `:56–:59` -> next hour `:00` (clamped at 1440)
+ *
+ * Parity-matched 1:1 with Swift `MinuteFormatter.suggestedCheckoutMinute`.
+ */
+export function suggestedCheckoutMinute(minuteOfDay: number): number {
+  const clamped = Math.max(0, Math.min(1440, Math.floor(minuteOfDay)));
+  if (clamped >= 1440) return 1440;
+  const hour = Math.floor(clamped / 60);
+  const minPart = clamped % 60;
+  if (minPart <= 25) return hour * 60;
+  if (minPart <= 55) return hour * 60 + 30;
+  return Math.min((hour + 1) * 60, 1440);
+}
+
+/**
+ * Worker-safe checkout suggestion matching Swift `MinuteFormatter.safeSuggestedCheckoutMinute`:
+ * never suggests `<= startMinute` and never invents future payable time for recently started workers.
+ */
+export function safeSuggestedCheckoutMinute(
+  actualMinute: number,
+  startMinute: number | null = null,
+  maxAllowedMinute: number = 23 * 60 + 55
+): number {
+  const clampedActual = Math.max(0, Math.min(23 * 60 + 59, Math.floor(actualMinute)));
+  const upper = Math.max(1, Math.min(23 * 60 + 59, Math.floor(maxAllowedMinute)));
+  const raw = suggestedCheckoutMinute(clampedActual);
+
+  if (startMinute == null) {
+    if (raw >= 1 && raw <= upper) return raw;
+    const floor5 = Math.floor(clampedActual / 5) * 5;
+    if (floor5 >= 1 && floor5 <= upper) return floor5;
+    return Math.min(Math.max(1, clampedActual), upper);
+  }
+
+  if (raw > startMinute && raw <= upper) return raw;
+
+  const floor5 = Math.floor(clampedActual / 5) * 5;
+  if (floor5 > startMinute && floor5 <= upper) return floor5;
+  if (clampedActual > startMinute && clampedActual <= upper) return clampedActual;
+  if (clampedActual > startMinute && clampedActual <= 23 * 60 + 59) return clampedActual;
+
+  const nextFive = (Math.floor(startMinute / 5) + 1) * 5;
+  if (nextFive <= upper) return nextFive;
+  return Math.min(startMinute + 1, 23 * 60 + 59);
 }
 
 /**

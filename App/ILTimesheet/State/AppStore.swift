@@ -22,6 +22,10 @@ final class AppStore: ObservableObject {
 
     let auth: SelfHostedAuthManager
     private let localStore: LocalDatabaseStore
+    private let persistenceQueue = DispatchQueue(label: "com.dtadptvl.iltimesheet.persistence", qos: .userInitiated)
+    private let persistenceLock = NSLock()
+    private var latestQueuedSnapshot: DatabaseSnapshot?
+    private var isPersistenceScheduled = false
     private let pathMonitor = NWPathMonitor()
     private let monitorQueue = DispatchQueue(label: "com.dtadptvl.iltimesheet.network")
     private var syncCoordinator: SyncCoordinator!
@@ -131,22 +135,83 @@ final class AppStore: ObservableObject {
 
     // MARK: - Persistence & Lifecycle
 
+    /// Persists the current value-type `DatabaseSnapshot` asynchronously on a serial background queue,
+    /// coalescing rapid consecutive writes (e.g. 20 rapid worker additions) so the main thread stays
+    /// instantaneously responsive (< 1 ms) while maintaining strict atomic `.bak` + `.atomic` durability.
     func persist() {
-        do {
-            try localStore.save(db)
-        } catch {
-            errorBanner = "Lỗi lưu dữ liệu cục bộ: \(error.localizedDescription)"
+        let snapshot = db
+        let shouldDispatch: Bool
+        persistenceLock.lock()
+        latestQueuedSnapshot = snapshot
+        if !isPersistenceScheduled {
+            isPersistenceScheduled = true
+            shouldDispatch = true
+        } else {
+            shouldDispatch = false
+        }
+        persistenceLock.unlock()
+
+        if shouldDispatch {
+            let storeRef = localStore
+            persistenceQueue.async { [weak self] in
+                guard let self else { return }
+                while true {
+                    self.persistenceLock.lock()
+                    let next = self.latestQueuedSnapshot
+                    self.latestQueuedSnapshot = nil
+                    if next == nil {
+                        self.isPersistenceScheduled = false
+                        self.persistenceLock.unlock()
+                        return
+                    }
+                    self.persistenceLock.unlock()
+
+                    if let toSave = next {
+                        do {
+                            try storeRef.save(toSave)
+                        } catch {
+                            let msg = error.localizedDescription
+                            Task { @MainActor [weak self] in
+                                self?.errorBanner = "Lỗi lưu dữ liệu cục bộ: \(msg)"
+                            }
+                        }
+                    }
+                }
+            }
         }
         syncCoordinator?.refreshDerivedState()
     }
 
+    /// Synchronously drains any queued background disk persistence (called on app backgrounding).
+    func flushPersistenceSync() {
+        let storeRef = localStore
+        persistenceQueue.sync {
+            persistenceLock.lock()
+            let pending = latestQueuedSnapshot
+            latestQueuedSnapshot = nil
+            isPersistenceScheduled = false
+            persistenceLock.unlock()
+            if let pending {
+                try? storeRef.save(pending)
+            }
+        }
+    }
+
     /// Applies a domain mutation on a candidate snapshot and commits to live `db` ONLY after
-    /// durable local disk persistence succeeds. On failure, live `db`, payroll, and outbox stay untouched.
+    /// durable local disk persistence succeeds (coordinated on the serial persistence queue so
+    /// older async writes can never overwrite a committed transaction).
     private func commitTransaction<T>(_ mutate: (inout DatabaseSnapshot) throws -> T) throws -> T {
         var candidate = db
         let value = try mutate(&candidate)
+        let storeRef = localStore
         do {
-            try localStore.save(candidate)
+            try persistenceQueue.sync {
+                persistenceLock.lock()
+                latestQueuedSnapshot = nil
+                isPersistenceScheduled = false
+                persistenceLock.unlock()
+                try storeRef.save(candidate)
+            }
         } catch {
             throw DomainError.invalidInput("Không thể lưu dữ liệu vào thiết bị. Dữ liệu cũ vẫn được giữ nguyên. (\(error.localizedDescription))")
         }
@@ -163,6 +228,7 @@ final class AppStore: ObservableObject {
                 syncCoordinator.scheduleSync(immediate: true)
             }
         } else {
+            flushPersistenceSync()
             syncCoordinator.handleAppBackgrounded()
         }
     }

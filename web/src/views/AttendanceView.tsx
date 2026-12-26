@@ -180,14 +180,14 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   return (
     <div className="space-y-4 pb-36 md:pb-6">
       {/* Top Toolbar: Date Nav + Primary Actions */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 bg-white dark:bg-slate-900 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs">
-        <div className="flex items-center gap-2 flex-wrap">
-          <div className="inline-flex items-center rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 p-0.5">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5 il-card p-2.5 md:px-3.5 md:py-3">
+        <div className="flex items-center justify-between md:justify-start gap-2 flex-wrap w-full md:w-auto">
+          <div className="flex-1 md:flex-initial inline-flex items-center justify-between rounded-[10px] il-surface-muted p-0.5">
             <button
               type="button"
               onClick={() => onChangeDate(addDaysISO(selectedDate, -1))}
               aria-label="Ngày trước"
-              className="min-h-10 min-w-10 inline-flex items-center justify-center rounded-lg hover:bg-white dark:hover:bg-slate-800 cursor-pointer"
+              className="min-h-10 min-w-10 inline-flex items-center justify-center rounded-[8px] hover:bg-[var(--color-surface)] il-transition cursor-pointer"
             >
               <ChevronLeft className="w-4 h-4" />
             </button>
@@ -197,14 +197,14 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
               value={selectedDate}
               onChange={(e) => e.target.value && onChangeDate(e.target.value)}
               aria-label="Chọn ngày chấm công"
-              className="bg-transparent px-2 py-1.5 text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100 focus:outline-none"
+              className="bg-transparent px-2 py-1.5 text-[0.9375rem] font-semibold tabular-nums text-[var(--color-ink-primary)] focus:outline-none text-center"
             />
             <button
               type="button"
               disabled={selectedDate >= today}
               onClick={() => onChangeDate(addDaysISO(selectedDate, 1))}
               aria-label="Ngày sau"
-              className="min-h-10 min-w-10 inline-flex items-center justify-center rounded-lg hover:bg-white dark:hover:bg-slate-800 disabled:opacity-30 cursor-pointer"
+              className="min-h-10 min-w-10 inline-flex items-center justify-center rounded-[8px] hover:bg-[var(--color-surface)] disabled:opacity-30 il-transition cursor-pointer"
             >
               <ChevronRight className="w-4 h-4" />
             </button>
@@ -213,12 +213,12 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
             <button
               type="button"
               onClick={() => onChangeDate(today)}
-              className="min-h-10 px-3 rounded-xl bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300 text-xs font-semibold hover:bg-blue-100 cursor-pointer"
+              className="min-h-10 px-3 rounded-[10px] il-btn-soft-primary text-[0.8125rem] font-semibold il-transition cursor-pointer"
             >
               Hôm nay
             </button>
           )}
-          <span className="text-xs font-medium text-slate-500 hidden sm:inline">
+          <span className="text-[0.8125rem] font-medium text-[var(--color-ink-muted)] hidden lg:inline">
             {weekdayVietnamese(selectedDate)}, {displayDDMMYYYY(selectedDate)}
           </span>
         </div>
@@ -249,62 +249,64 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
         </div>
       </div>
 
-      {/* Compact Summary Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
-        <div className="bg-white dark:bg-slate-900 p-3 rounded-xl border border-slate-200 dark:border-slate-800">
-          <p className="text-[11px] font-medium text-slate-500">Nhân công trong ngày</p>
-          <p className="text-lg font-bold tabular-nums text-slate-900 dark:text-slate-100">{counts.total}</p>
+      {/* Unified Architectural Summary Ledger Strip */}
+      <div className="il-card px-4 py-3 grid grid-cols-2 lg:grid-cols-4 gap-y-3 lg:gap-y-0 lg:divide-x divide-[var(--color-border)]">
+        <div className="lg:pr-4">
+          <p className="text-[0.8125rem] font-medium text-[var(--color-ink-muted)]">Nhân công</p>
+          <p className="text-[1.0625rem] font-bold tabular-nums text-[var(--color-ink-primary)] mt-0.5">{counts.total}</p>
         </div>
-        <div className="bg-white dark:bg-slate-900 p-3 rounded-xl border border-slate-200 dark:border-slate-800">
-          <p className="text-[11px] font-medium text-slate-500">Đang làm / Hoàn tất</p>
-          <p className="text-lg font-bold tabular-nums">
-            <span className="text-emerald-600 dark:text-emerald-400">{counts.active}</span>
-            <span className="text-slate-400 mx-1">/</span>
-            <span className="text-blue-600 dark:text-blue-400">{counts.completed}</span>
+        <div className="lg:px-4">
+          <p className="text-[0.8125rem] font-medium text-[var(--color-ink-muted)]">Đang làm / Hoàn tất</p>
+          <p className="text-[1.0625rem] font-bold tabular-nums mt-0.5">
+            <span className="text-[var(--color-active)]">{counts.active}</span>
+            <span className="text-[var(--color-ink-muted)] mx-1.5">/</span>
+            <span className="text-[var(--color-primary-text)]">{counts.completed}</span>
           </p>
         </div>
-        <div className="bg-white dark:bg-slate-900 p-3 rounded-xl border border-slate-200 dark:border-slate-800">
-          <p className="text-[11px] font-medium text-slate-500">Tổng giờ đã chốt</p>
-          <p className="text-lg font-bold tabular-nums text-slate-900 dark:text-slate-100">
+        <div className="lg:px-4">
+          <p className="text-[0.8125rem] font-medium text-[var(--color-ink-muted)]">Tổng giờ đã chốt</p>
+          <p className="text-[1.0625rem] font-bold tabular-nums text-[var(--color-ink-primary)] mt-0.5">
             {formatDurationShortVietnamese(counts.totalMinutes)}
           </p>
         </div>
-        <div className="bg-white dark:bg-slate-900 p-3 rounded-xl border border-slate-200 dark:border-slate-800">
-          <p className="text-[11px] font-medium text-slate-500">Tổng tiền công ngày</p>
-          <p className="text-lg font-bold tabular-nums text-blue-600 dark:text-blue-400">{formatVND(counts.totalWage)}</p>
+        <div className="lg:pl-4">
+          <p className="text-[0.8125rem] font-medium text-[var(--color-ink-muted)]">Tổng tiền công ngày</p>
+          <p className="text-[1.0625rem] font-bold tabular-nums text-[var(--color-primary-text)] mt-0.5">
+            {formatVND(counts.totalWage)}
+          </p>
         </div>
       </div>
 
-      {/* Search + Filters */}
+      {/* Search + Connected Segmented Filters */}
       <div className="flex flex-col sm:flex-row gap-2.5 items-stretch sm:items-center justify-between">
         <div className="relative flex-1 max-w-sm">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+          <Search className="w-4 h-4 text-[var(--color-ink-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             type="text"
             placeholder="Tìm tên, năm sinh hoặc CCCD..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            className="w-full min-h-10 pl-9 pr-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-sm"
+            className="w-full min-h-10 pl-9 pr-3 rounded-[10px] border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[0.875rem] text-[var(--color-ink-primary)]"
           />
         </div>
 
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+        <div className="il-segmented w-full sm:w-auto overflow-x-auto">
           {(
             [
               ['all', `Tất cả (${counts.total})`],
               ['active', `Đang làm (${counts.active})`],
               ['completed', `Hoàn tất (${counts.completed})`],
-              ['incomplete', `Chưa chốt (${counts.incomplete})`]
-            ] as const
+              ...(counts.incomplete > 0 ? ([['incomplete', `Chưa chốt (${counts.incomplete})`]] as const) : [])
+            ] as ReadonlyArray<readonly [StatusFilter, string]>
           ).map(([key, label]) => (
             <button
               key={key}
               type="button"
               onClick={() => setStatusFilter(key)}
-              className={`min-h-9 px-3 rounded-full text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+              className={`flex-1 sm:flex-initial min-h-8 px-3 rounded-[8px] text-[0.8125rem] font-semibold whitespace-nowrap il-transition cursor-pointer ${
                 statusFilter === key
-                  ? 'bg-blue-600 text-white'
-                  : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  ? 'bg-[var(--color-contrast-fill)] text-[var(--color-contrast-ink)]'
+                  : 'text-[var(--color-ink-secondary)] hover:text-[var(--color-ink-primary)]'
               }`}
             >
               {label}
@@ -315,23 +317,25 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
 
       {/* Empty State */}
       {visibleRows.length === 0 ? (
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-8 text-center space-y-2">
-          <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">Chưa có dữ liệu chấm công</p>
-          <p className="text-xs text-slate-500">Nhấn Vào ca để bắt đầu ghi nhận chấm công ngày {displayDDMMYYYY(selectedDate)}.</p>
+        <div className="il-card p-8 text-center space-y-1.5">
+          <p className="text-[0.9375rem] font-semibold text-[var(--color-ink-primary)]">Chưa có dữ liệu chấm công</p>
+          <p className="text-[0.8125rem] text-[var(--color-ink-secondary)]">
+            Nhấn Vào ca để bắt đầu ghi nhận chấm công ngày {displayDDMMYYYY(selectedDate)}.
+          </p>
         </div>
       ) : (
         <>
-          {/* DESKTOP: Compact Table (Site scope established at app level; Site shown in DayDetailModal) */}
-          <div className="hidden md:block bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-xs">
+          {/* DESKTOP: Architectural Ledger Table */}
+          <div className="hidden md:block il-card overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
-                  <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                    <th className="py-2.5 px-4">Nhân công</th>
-                    <th className="py-2.5 px-3">Các phiên & Mã máy</th>
-                    <th className="py-2.5 px-3 text-right">Tổng giờ</th>
-                    <th className="py-2.5 px-3 text-right">Tiền công</th>
-                    <th className="py-2.5 px-4 text-right">Thao tác</th>
+                  <tr className="border-b border-[var(--color-border)] il-surface-subtle text-[0.8125rem] font-semibold text-[var(--color-ink-secondary)]">
+                    <th className="py-3 px-4">Nhân công</th>
+                    <th className="py-3 px-3">Phiên làm việc & mã máy</th>
+                    <th className="py-3 px-3 text-right">Tổng giờ</th>
+                    <th className="py-3 px-3 text-right">Tiền công</th>
+                    <th className="py-3 px-4 text-right">Thao tác</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-sm">

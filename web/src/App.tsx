@@ -330,133 +330,119 @@ export const App: React.FC = () => {
   const tabTitle = navItems.find((n) => n.id === activeTab)?.label || 'IL Timesheet';
 
   return (
-    <div className="min-h-[100dvh] flex il-canvas">
-      {/* Desktop Sidebar — Neutral Graphite */}
-      <aside className="hidden md:flex md:flex-col md:w-56 shrink-0 bg-[var(--color-surface)] border-r border-[var(--color-border)] sticky top-0 h-screen">
-        <div className="p-4 flex items-center gap-2.5 border-b border-[var(--color-border)]">
-          <div className="w-9 h-9 rounded-xl bg-[#111318] dark:bg-[#24272D] flex items-center justify-center shrink-0">
-            <svg viewBox="0 0 64 64" className="w-6 h-6" aria-hidden="true">
-              <circle cx="30" cy="32" r="18" fill="none" stroke="#FFFFFF" strokeWidth="5" />
-              <path d="M30 21v11l7 4" fill="none" stroke="#FFFFFF" strokeWidth="5" strokeLinecap="round" strokeLinejoin="round" />
-              <circle cx="47" cy="46" r="10" fill="#2563EB" />
-              <path d="M42.5 46l3 3 6-6.5" fill="none" stroke="#FFFFFF" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
+    <div className="min-h-[100dvh] flex flex-col il-canvas">
+      {/* Desktop Single-Line Architectural Top Navigation Bar */}
+      <header className="hidden md:block sticky top-0 z-30 bg-[var(--color-surface)]/95 backdrop-blur border-b border-[var(--color-border)]">
+        <div className="max-w-7xl mx-auto px-5 h-16 flex items-center justify-between gap-4">
+          {/* Brand Masthead + Site Scope */}
+          <div className="flex items-center gap-4 min-w-0">
+            <div className="flex items-center gap-2.5 shrink-0">
+              <div className="w-8 h-8 rounded-[9px] bg-[#131518] dark:bg-[#232833] flex items-center justify-center shrink-0">
+                <svg viewBox="0 0 64 64" className="w-5 h-5" aria-hidden="true">
+                  <circle cx="30" cy="32" r="18" fill="none" stroke="#FFFFFF" strokeWidth="5" />
+                  <path d="M30 21v11l7 4" fill="none" stroke="#FFFFFF" strokeWidth="5" strokeLinecap="round" strokeLinejoin="round" />
+                  <circle cx="47" cy="46" r="10" fill="#1E4ED8" />
+                  <path d="M42.5 46l3 3 6-6.5" fill="none" stroke="#FFFFFF" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </div>
+              <span className="text-[1.0625rem] font-bold tracking-[-0.02em] text-[var(--color-ink-primary)] whitespace-nowrap">
+                IL Timesheet
+              </span>
+            </div>
+
+            {activeSites.length > 0 && (
+              <div className="flex items-center gap-1.5 pl-4 border-l border-[var(--color-border)] min-w-0">
+                <Building2 className="w-4 h-4 text-[var(--color-ink-muted)] shrink-0" />
+                <select
+                  value={resolvedSiteId || ''}
+                  onChange={(e) => handleSelectSite(e.target.value)}
+                  aria-label="Chọn Site đang làm việc"
+                  className="max-w-[170px] h-9 px-2 rounded-lg bg-transparent hover:bg-[var(--color-surface-muted)] text-[0.875rem] font-semibold text-[var(--color-ink-primary)] truncate cursor-pointer focus:outline-none il-transition"
+                >
+                  {activeSites.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
           </div>
-          <div className="min-w-0">
-            <p className="text-sm font-bold leading-tight truncate text-[var(--color-ink-primary)]">IL Timesheet</p>
-            <p className="text-[11px] text-[var(--color-ink-muted)]">v2.7.3 Web</p>
+
+          {/* Connected Segmented Primary Navigation */}
+          <nav aria-label="Điều hướng chính" className="il-segmented shrink-0">
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    if (item.id === 'workers') setWorkersInitialSubTab('workers');
+                    setActiveTab(item.id);
+                  }}
+                  className={`h-9 px-3.5 rounded-[8px] inline-flex items-center gap-2 text-[0.875rem] font-semibold whitespace-nowrap il-transition cursor-pointer ${
+                    active
+                      ? 'bg-[var(--color-surface)] text-[var(--color-ink-primary)] shadow-xs'
+                      : 'text-[var(--color-ink-secondary)] hover:text-[var(--color-ink-primary)]'
+                  }`}
+                >
+                  <Icon className="w-4 h-4 shrink-0" />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Compact Utility Cluster */}
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => refreshData(false)}
+              title={syncing ? 'Đang đồng bộ...' : 'Làm mới dữ liệu'}
+              aria-label="Làm mới dữ liệu"
+              className="h-9 w-9 rounded-[9px] inline-flex items-center justify-center text-[var(--color-ink-secondary)] hover:bg-[var(--color-surface-muted)] hover:text-[var(--color-ink-primary)] il-transition cursor-pointer"
+            >
+              <RefreshCw className={`w-4 h-4 ${syncing ? 'animate-spin text-[var(--color-primary-text)]' : ''}`} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setDarkMode((v) => !v)}
+              title={darkMode ? 'Giao diện sáng' : 'Giao diện tối'}
+              aria-label="Đổi giao diện sáng tối"
+              className="h-9 w-9 rounded-[9px] inline-flex items-center justify-center text-[var(--color-ink-secondary)] hover:bg-[var(--color-surface-muted)] hover:text-[var(--color-ink-primary)] il-transition cursor-pointer"
+            >
+              {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setConnReport(null);
+                setShowSettingsModal(true);
+              }}
+              aria-label="Cài đặt và kiểm tra kết nối"
+              className="h-9 px-3 rounded-[9px] inline-flex items-center gap-1.5 text-[0.8125rem] font-semibold text-[var(--color-ink-primary)] hover:bg-[var(--color-surface-muted)] il-transition cursor-pointer"
+            >
+              <Settings className="w-4 h-4 text-[var(--color-ink-secondary)]" />
+              <span>Cài đặt</span>
+            </button>
           </div>
         </div>
-
-        {/* Desktop Site Selector (Local Per-Browser Operational Scope) */}
-        {activeSites.length > 0 && (
-          <div className="px-2.5 pt-2.5">
-            <div className="flex items-center justify-between px-1 mb-1">
-              <label className="text-[10px] font-semibold uppercase tracking-wider text-[var(--color-ink-muted)]">
-                Site đang làm việc
-              </label>
-              <button
-                type="button"
-                onClick={openSiteManagement}
-                className="text-[11px] font-semibold text-[var(--color-primary-text)] hover:underline cursor-pointer"
-              >
-                Quản lý
-              </button>
-            </div>
-            <div className="relative flex items-center">
-              <Building2 className="w-3.5 h-3.5 text-[var(--color-ink-secondary)] absolute left-2.5 pointer-events-none" />
-              <select
-                value={resolvedSiteId || ''}
-                onChange={(e) => handleSelectSite(e.target.value)}
-                aria-label="Chọn Site đang làm việc"
-                className="w-full min-h-9 pl-8 pr-2.5 rounded-[10px] border border-[var(--color-border-strong)] bg-[var(--color-surface-muted)] text-xs font-semibold text-[var(--color-ink-primary)] truncate cursor-pointer"
-              >
-                {activeSites.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-        )}
-
-        <nav className="flex-1 p-2.5 space-y-1">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const active = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  if (item.id === 'workers') setWorkersInitialSubTab('workers');
-                  setActiveTab(item.id);
-                }}
-                className={`w-full min-h-10 px-3 rounded-[10px] flex items-center gap-2.5 text-sm font-semibold transition-colors cursor-pointer ${
-                  active
-                    ? 'il-btn-primary'
-                    : 'text-[var(--color-ink-secondary)] hover:bg-[var(--color-surface-muted)] hover:text-[var(--color-ink-primary)]'
-                }`}
-              >
-                <Icon className="w-4 h-4 shrink-0" />
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
-        </nav>
-
-        <div className="p-2.5 border-t border-[var(--color-border)] space-y-1">
-          <button
-            type="button"
-            onClick={() => {
-              setConnReport(null);
-              setShowSettingsModal(true);
-            }}
-            className="w-full min-h-9 px-3 rounded-[10px] text-xs font-semibold text-[var(--color-ink-primary)] hover:bg-[var(--color-surface-muted)] flex items-center gap-2 cursor-pointer"
-          >
-            <Settings className="w-3.5 h-3.5 text-[var(--color-ink-secondary)]" />
-            <span>Cài đặt & Kết nối</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => refreshData(false)}
-            className="w-full min-h-9 px-3 rounded-[10px] text-xs font-medium text-[var(--color-ink-secondary)] hover:bg-[var(--color-surface-muted)] flex items-center gap-2 cursor-pointer"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin text-[var(--color-primary-text)]' : ''}`} />
-            <span>{syncing ? 'Đang đồng bộ...' : 'Làm mới dữ liệu'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setDarkMode((v) => !v)}
-            className="w-full min-h-9 px-3 rounded-[10px] text-xs font-medium text-[var(--color-ink-secondary)] hover:bg-[var(--color-surface-muted)] flex items-center gap-2 cursor-pointer"
-          >
-            {darkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-            <span>{darkMode ? 'Giao diện sáng' : 'Giao diện tối'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={handleLogout}
-            className="w-full min-h-9 px-3 rounded-[10px] text-xs font-medium text-[var(--color-destructive)] hover:bg-[var(--color-destructive-bg)] flex items-center gap-2 cursor-pointer"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            <span>Đăng xuất</span>
-          </button>
-        </div>
-      </aside>
+      </header>
 
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Mobile Top Bar */}
         <header className="md:hidden sticky top-0 z-30 bg-[var(--color-surface)]/95 backdrop-blur border-b border-[var(--color-border)] px-4 py-2.5 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
-            <h1 className="text-base font-bold truncate text-[var(--color-ink-primary)]">{tabTitle}</h1>
+            <h1 className="text-[1.0625rem] font-bold tracking-[-0.015em] truncate text-[var(--color-ink-primary)]">{tabTitle}</h1>
             {activeSites.length > 0 && (
               <select
                 value={resolvedSiteId || ''}
                 onChange={(e) => handleSelectSite(e.target.value)}
                 aria-label="Site đang làm việc"
-                className="max-w-[130px] min-h-8 px-2 rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-surface-muted)] text-xs font-semibold text-[var(--color-ink-primary)] truncate"
+                className="max-w-[136px] min-h-8 px-2 rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-surface-muted)] text-[0.8125rem] font-semibold text-[var(--color-ink-primary)] truncate"
               >
                 {activeSites.map((s) => (
                   <option key={s.id} value={s.id}>
@@ -497,9 +483,9 @@ export const App: React.FC = () => {
           </div>
         </header>
 
-        <main className="flex-1 w-full max-w-7xl mx-auto px-3 sm:px-5 py-4 space-y-3">
+        <main className="flex-1 w-full max-w-7xl mx-auto px-3.5 sm:px-5 py-4 space-y-3.5">
           {bannerError && (
-            <div className="p-3 rounded-[10px] bg-[var(--color-destructive-bg)] border border-[var(--color-destructive-border)] text-xs text-[var(--color-destructive)] flex items-center justify-between gap-2">
+            <div className="p-3 rounded-[10px] bg-[var(--color-destructive-bg)] border border-[var(--color-destructive-border)] text-[0.8125rem] text-[var(--color-destructive)] flex items-center justify-between gap-2">
               <span>{bannerError}</span>
               <button
                 type="button"
@@ -512,7 +498,7 @@ export const App: React.FC = () => {
           )}
 
           {!dataset ? (
-            <div className="il-card p-8 text-center text-sm text-[var(--color-ink-secondary)] animate-pulse">
+            <div className="il-card p-8 text-center text-[0.9375rem] text-[var(--color-ink-secondary)]">
               Đang tải dữ liệu từ máy chủ...
             </div>
           ) : (
@@ -560,7 +546,7 @@ export const App: React.FC = () => {
         </main>
       </div>
 
-      {/* Mobile Bottom Tab Bar — Neutral Graphite */}
+      {/* Mobile Bottom Tab Bar */}
       <nav
         aria-label="Điều hướng chính"
         className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-[var(--color-surface)]/95 backdrop-blur border-t border-[var(--color-border)] pb-safe"
@@ -577,7 +563,7 @@ export const App: React.FC = () => {
                   if (item.id === 'workers') setWorkersInitialSubTab('workers');
                   setActiveTab(item.id);
                 }}
-                className={`min-h-14 flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold cursor-pointer ${
+                className={`min-h-14 flex flex-col items-center justify-center gap-0.5 text-[0.75rem] font-semibold il-transition cursor-pointer ${
                   active ? 'text-[var(--color-primary-text)]' : 'text-[var(--color-ink-secondary)]'
                 }`}
               >
@@ -597,24 +583,24 @@ export const App: React.FC = () => {
         maxWidthClass="max-w-md"
       >
         <div className="space-y-4">
-          <div className="p-3 rounded-[10px] il-surface-subtle border border-[var(--color-border)] flex items-center justify-between gap-2">
+          <div className="flex items-center justify-between gap-3 pb-4 border-b border-[var(--color-border)]">
             <div>
-              <p className="text-sm font-semibold text-[var(--color-ink-primary)]">Quản lý Site</p>
-              <p className="text-xs text-[var(--color-ink-secondary)]">
+              <p className="text-[0.9375rem] font-semibold text-[var(--color-ink-primary)]">Quản lý Site</p>
+              <p className="text-[0.8125rem] text-[var(--color-ink-secondary)]">
                 {activeSites.length} Site đang hoạt động · Tạo, đổi tên, lưu trữ
               </p>
             </div>
             <button
               type="button"
               onClick={openSiteManagement}
-              className="min-h-10 px-3 rounded-[10px] il-btn-secondary text-xs font-semibold cursor-pointer shrink-0"
+              className="min-h-10 px-3.5 rounded-[10px] il-btn-secondary text-[0.8125rem] font-semibold il-transition cursor-pointer shrink-0"
             >
               Mở quản lý
             </button>
           </div>
 
           <div className="space-y-2.5">
-            <p className="text-xs font-semibold uppercase tracking-wider text-[var(--color-ink-muted)]">
+            <p className="text-[0.8125rem] font-semibold text-[var(--color-ink-secondary)]">
               Đồng bộ & Kiểm tra kết nối
             </p>
             <div className="grid grid-cols-2 gap-2">
@@ -622,7 +608,7 @@ export const App: React.FC = () => {
                 type="button"
                 disabled={syncing}
                 onClick={() => refreshData(false)}
-                className="min-h-11 px-3 rounded-[10px] il-btn-primary disabled:opacity-50 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                className="min-h-11 px-3 rounded-[10px] il-btn-primary disabled:opacity-50 text-[0.8125rem] font-semibold inline-flex items-center justify-center gap-1.5 il-transition cursor-pointer"
               >
                 <RefreshCw className={`w-4 h-4 ${syncing ? 'animate-spin' : ''}`} />
                 <span>{syncing ? 'Đang đồng bộ...' : 'Đồng bộ ngay'}</span>
@@ -631,7 +617,7 @@ export const App: React.FC = () => {
                 type="button"
                 disabled={checkingConn}
                 onClick={handleRunConnectionCheck}
-                className="min-h-11 px-3 rounded-[10px] il-btn-contrast disabled:opacity-50 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                className="min-h-11 px-3 rounded-[10px] il-btn-contrast disabled:opacity-50 text-[0.8125rem] font-semibold inline-flex items-center justify-center gap-1.5 il-transition cursor-pointer"
               >
                 <ShieldCheck className="w-4 h-4" />
                 <span>{checkingConn ? 'Đang kiểm tra...' : 'Kiểm tra kết nối'}</span>
@@ -652,27 +638,28 @@ export const App: React.FC = () => {
                 )}
                 <div className="min-w-0">
                   <p
-                    className="text-xs font-bold"
+                    className="text-[0.8125rem] font-bold"
                     style={{
                       color: connReport.isSuccess ? 'var(--color-active)' : 'var(--color-destructive)'
                     }}
                   >
                     {connReport.title}
                   </p>
-                  <p className="text-xs text-[var(--color-ink-secondary)] mt-0.5">{connReport.message}</p>
+                  <p className="text-[0.8125rem] text-[var(--color-ink-secondary)] mt-0.5">{connReport.message}</p>
                 </div>
               </div>
             )}
           </div>
 
-          <div className="pt-2 border-t border-[var(--color-border)] flex items-center justify-between">
-            <span className="text-xs text-[var(--color-ink-muted)]">IL Timesheet v2.7.3 Web</span>
+          <div className="pt-3 border-t border-[var(--color-border)] flex items-center justify-between">
+            <span className="text-[0.8125rem] text-[var(--color-ink-muted)]">IL Timesheet v2.7.4 Web</span>
             <button
               type="button"
               onClick={handleLogout}
-              className="text-xs font-semibold text-[var(--color-destructive)] hover:underline cursor-pointer"
+              className="text-[0.8125rem] font-semibold text-[var(--color-destructive)] hover:underline inline-flex items-center gap-1.5 cursor-pointer"
             >
-              Đăng xuất
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Đăng xuất</span>
             </button>
           </div>
         </div>
@@ -680,7 +667,7 @@ export const App: React.FC = () => {
 
       {/* Toast */}
       {toast && (
-        <div className="fixed top-4 right-4 z-50 px-4 py-2.5 rounded-[10px] il-btn-contrast text-xs font-semibold shadow-lg">
+        <div className="fixed top-4 right-4 z-50 px-4 py-2.5 rounded-[10px] il-btn-contrast text-[0.8125rem] font-semibold shadow-lg">
           {toast}
         </div>
       )}

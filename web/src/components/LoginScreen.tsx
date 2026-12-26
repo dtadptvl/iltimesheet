@@ -32,27 +32,34 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onSuccess }) => {
   };
 
   return (
-    <div className="min-h-[100dvh] flex items-center justify-center px-4 bg-slate-50 dark:bg-slate-950">
-      <div className="w-full max-w-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-lg p-6 space-y-5">
-        <div className="flex flex-col items-center text-center space-y-2.5">
-          <div className="w-14 h-14 rounded-2xl bg-slate-900 dark:bg-blue-600 flex items-center justify-center shadow-sm">
-            <svg viewBox="0 0 64 64" className="w-10 h-10" aria-hidden="true">
+    <div className="min-h-[100dvh] flex items-center justify-center px-4 py-10 il-canvas">
+      <div className="w-full max-w-[380px] il-card p-7 space-y-6 shadow-sm">
+        <div className="flex items-center gap-3.5">
+          <div className="w-12 h-12 rounded-[12px] bg-[#131518] dark:bg-[#232833] flex items-center justify-center shrink-0">
+            <svg viewBox="0 0 64 64" className="w-8 h-8" aria-hidden="true">
               <circle cx="30" cy="32" r="18" fill="none" stroke="#FFFFFF" strokeWidth="4.5" />
               <path d="M30 21v11l7 4" fill="none" stroke="#FFFFFF" strokeWidth="4.5" strokeLinecap="round" strokeLinejoin="round" />
-              <circle cx="47" cy="46" r="10" fill="#2563EB" />
+              <circle cx="47" cy="46" r="10" fill="#1E4ED8" />
               <path d="M42.5 46l3 3 6-6.5" fill="none" stroke="#FFFFFF" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
           </div>
-          <div>
-            <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">IL Timesheet</h1>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Đăng nhập quản lý chấm công & tiền lương</p>
+          <div className="min-w-0">
+            <h1 className="text-[1.25rem] font-bold tracking-[-0.02em] text-[var(--color-ink-primary)]">
+              IL Timesheet
+            </h1>
+            <p className="text-[0.8125rem] text-[var(--color-ink-secondary)] mt-0.5">
+              Chấm công, giao máy và trả lương
+            </p>
           </div>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="space-y-1.5">
-            <label htmlFor="web-passcode" className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-              <Lock className="w-3.5 h-3.5 text-slate-400" />
+            <label
+              htmlFor="web-passcode"
+              className="text-[0.8125rem] font-semibold text-[var(--color-ink-secondary)] flex items-center gap-1.5"
+            >
+              <Lock className="w-3.5 h-3.5 text-[var(--color-ink-muted)]" />
               <span>Mã truy cập</span>
             </label>
             <input
@@ -67,12 +74,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onSuccess }) => {
                 if (error) setError(null);
               }}
               placeholder="Nhập mã truy cập"
-              className="w-full min-h-11 px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-base tracking-widest text-center font-semibold text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-blue-600"
+              className="w-full min-h-12 px-4 py-2.5 rounded-[10px] border border-[var(--color-border-strong)] bg-[var(--color-surface-subtle)] text-[1rem] tracking-[0.22em] text-center font-semibold text-[var(--color-ink-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary)] focus:border-[var(--color-primary)] il-transition"
             />
           </div>
 
           {error && (
-            <div className="flex items-start gap-2 p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300">
+            <div className="flex items-start gap-2 p-3 rounded-[10px] bg-[var(--color-destructive-bg)] border border-[var(--color-destructive-border)] text-[0.8125rem] text-[var(--color-destructive)]">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{error}</span>
             </div>
@@ -81,7 +88,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onSuccess }) => {
           <button
             type="submit"
             disabled={!passcode.trim() || loading}
-            className="w-full min-h-11 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
+            className="w-full min-h-11 rounded-[10px] il-btn-primary disabled:opacity-45 font-semibold text-[0.9375rem] flex items-center justify-center gap-2 il-transition cursor-pointer"
           >
             {loading && <Loader2 className="w-4 h-4 animate-spin" />}
             <span>{loading ? 'Đang xác thực...' : 'Đăng nhập'}</span>

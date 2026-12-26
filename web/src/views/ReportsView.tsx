@@ -285,46 +285,50 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ dataset, selectedSiteI
         </div>
       </div>
 
-      {/* KPI Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
-        <div className="bg-white dark:bg-slate-900 p-3 rounded-xl border border-slate-200 dark:border-slate-800">
-          <p className="text-[11px] text-slate-500">Nhân công / Ngày công</p>
-          <p className="text-lg font-bold tabular-nums">
-            {report.totals.workers} <span className="text-slate-400 font-normal">/</span> {report.totals.days}
+      {/* Unified Architectural Summary Ledger Strip */}
+      <div className="il-card px-4 py-3 grid grid-cols-2 lg:grid-cols-4 gap-y-3 lg:gap-y-0 lg:divide-x divide-[var(--color-border)]">
+        <div className="lg:pr-4">
+          <p className="text-[0.8125rem] font-medium text-[var(--color-ink-muted)]">Nhân công / Ngày công</p>
+          <p className="text-[1.0625rem] font-bold tabular-nums text-[var(--color-ink-primary)] mt-0.5">
+            {report.totals.workers} <span className="text-[var(--color-ink-muted)] font-normal">/</span> {report.totals.days}
           </p>
         </div>
-        <div className="bg-white dark:bg-slate-900 p-3 rounded-xl border border-slate-200 dark:border-slate-800">
-          <p className="text-[11px] text-slate-500">Tổng giờ hoàn tất</p>
-          <p className="text-lg font-bold tabular-nums">{formatDurationShortVietnamese(report.totals.minutes)}</p>
+        <div className="lg:px-4">
+          <p className="text-[0.8125rem] font-medium text-[var(--color-ink-muted)]">Tổng giờ hoàn tất</p>
+          <p className="text-[1.0625rem] font-bold tabular-nums text-[var(--color-ink-primary)] mt-0.5">
+            {formatDurationShortVietnamese(report.totals.minutes)}
+          </p>
         </div>
-        <div className="bg-white dark:bg-slate-900 p-3 rounded-xl border border-slate-200 dark:border-slate-800">
-          <p className="text-[11px] text-slate-500">Tổng chi phí lương</p>
-          <p className="text-lg font-bold tabular-nums text-blue-600 dark:text-blue-400">{formatVND(report.totals.wage)}</p>
+        <div className="lg:px-4">
+          <p className="text-[0.8125rem] font-medium text-[var(--color-ink-muted)]">Tổng chi phí lương</p>
+          <p className="text-[1.0625rem] font-bold tabular-nums text-[var(--color-primary-text)] mt-0.5">
+            {formatVND(report.totals.wage)}
+          </p>
         </div>
-        <div className="bg-white dark:bg-slate-900 p-3 rounded-xl border border-slate-200 dark:border-slate-800">
-          <p className="text-[11px] text-slate-500">Đã trả / Còn lại</p>
-          <p className="text-sm font-bold tabular-nums mt-1">
-            <span className="text-emerald-600">{formatVND(report.totals.paid)}</span>
-            <span className="text-slate-400 mx-1">/</span>
-            <span className="text-amber-600">{formatVND(report.totals.outstanding)}</span>
+        <div className="lg:pl-4">
+          <p className="text-[0.8125rem] font-medium text-[var(--color-ink-muted)]">Đã trả / Còn lại</p>
+          <p className="text-[0.9375rem] font-bold tabular-nums mt-1">
+            <span className="text-[var(--color-active)]">{formatVND(report.totals.paid)}</span>
+            <span className="text-[var(--color-ink-muted)] mx-1">/</span>
+            <span className="text-[var(--color-warning)]">{formatVND(report.totals.outstanding)}</span>
           </p>
         </div>
       </div>
 
       {/* Daily Summary */}
       {report.dailyRows.length > 0 && (
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 space-y-2">
-          <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500">Tổng hợp theo ngày</h3>
+        <div className="il-card p-4 space-y-2.5">
+          <h3 className="text-[0.8125rem] font-semibold text-[var(--color-ink-secondary)]">Tổng hợp theo ngày</h3>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
             {report.dailyRows.map((d) => (
-              <div key={d.date} className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs tabular-nums">
+              <div key={d.date} className="p-2.5 rounded-[10px] il-surface-subtle border border-[var(--color-border)] flex items-center justify-between text-[0.8125rem] tabular-nums">
                 <div>
-                  <p className="font-bold text-slate-900 dark:text-slate-100">{displayDDMM(d.date)}</p>
-                  <p className="text-slate-500">{d.workerCount} người</p>
+                  <p className="font-semibold text-[var(--color-ink-primary)]">{displayDDMM(d.date)}</p>
+                  <p className="text-[var(--color-ink-muted)]">{d.workerCount} người</p>
                 </div>
                 <div className="text-right">
-                  <p className="font-semibold">{formatDurationShortVietnamese(d.minutes)}</p>
-                  <p className="font-bold text-blue-600 dark:text-blue-400">{formatVND(d.wage)}</p>
+                  <p className="font-semibold text-[var(--color-ink-primary)]">{formatDurationShortVietnamese(d.minutes)}</p>
+                  <p className="font-bold text-[var(--color-primary-text)]">{formatVND(d.wage)}</p>
                 </div>
               </div>
             ))}
@@ -333,19 +337,19 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ dataset, selectedSiteI
       )}
 
       {/* Worker Breakdown Table (Desktop) / Cards (Mobile) */}
-      <div className="hidden md:block bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+      <div className="hidden md:block il-card overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                <th className="py-2.5 px-4">Nhân công</th>
-                <th className="py-2.5 px-3">Mã máy</th>
-                <th className="py-2.5 px-3">Site</th>
-                <th className="py-2.5 px-2 text-center">Ngày</th>
-                <th className="py-2.5 px-3 text-right">Tổng giờ</th>
-                <th className="py-2.5 px-3 text-right">Tổng lương</th>
-                <th className="py-2.5 px-3 text-right">Đã trả</th>
-                <th className="py-2.5 px-4 text-right">Còn lại</th>
+              <tr className="border-b border-[var(--color-border)] il-surface-subtle text-[0.8125rem] font-semibold text-[var(--color-ink-secondary)]">
+                <th className="py-3 px-4">Nhân công</th>
+                <th className="py-3 px-3">Mã máy</th>
+                <th className="py-3 px-3">Site</th>
+                <th className="py-3 px-2 text-center">Ngày</th>
+                <th className="py-3 px-3 text-right">Tổng giờ</th>
+                <th className="py-3 px-3 text-right">Tổng lương</th>
+                <th className="py-3 px-3 text-right">Đã trả</th>
+                <th className="py-3 px-4 text-right">Còn lại</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-sm">

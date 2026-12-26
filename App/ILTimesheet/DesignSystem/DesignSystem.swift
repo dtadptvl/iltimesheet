@@ -34,47 +34,47 @@ enum DSColor {
         })
     }
 
-    // Core Graphite / Industrial Surfaces (Zero Navy Cast, WCAG 2.1 AA Verified)
-    static let primary = adaptive(light: 0x2563EB, dark: 0x3B6FD8)
-    static let primaryText = adaptive(light: 0x1E50B8, dark: 0x7CA5E8)
-    static let primarySoft = adaptive(light: 0x2563EB, dark: 0x7CA5E8, lightAlpha: 0.10, darkAlpha: 0.14)
-    static let primaryBorder = adaptive(light: 0x2563EB, dark: 0x7CA5E8, lightAlpha: 0.22, darkAlpha: 0.26)
+    // Core Architectural Ledger Surfaces (Mineral Stone Light / Obsidian Instrument Dark — WCAG 2.1 AA Verified)
+    static let primary = adaptive(light: 0x1E4ED8, dark: 0x3D72DC)
+    static let primaryText = adaptive(light: 0x1943B8, dark: 0x7DB0FF)
+    static let primarySoft = adaptive(light: 0x1E4ED8, dark: 0x7DB0FF, lightAlpha: 0.09, darkAlpha: 0.14)
+    static let primaryBorder = adaptive(light: 0x1E4ED8, dark: 0x7DB0FF, lightAlpha: 0.22, darkAlpha: 0.26)
 
-    // High-Contrast Monochrome Primary-Level Companion CTA (Kiểm tra kết nối, Xuất bảng ký nhận)
-    static let contrastFill = adaptive(light: 0x111318, dark: 0xF1F2F4)
-    static let contrastInk = adaptive(light: 0xFFFFFF, dark: 0x111214)
+    // High-Contrast Monochrome Companion CTA (Kiểm tra kết nối, Xuất bảng ký nhận)
+    static let contrastFill = adaptive(light: 0x131518, dark: 0xF2F4F7)
+    static let contrastInk = adaptive(light: 0xFFFFFF, dark: 0x0D0F12)
 
-    static let canvas = adaptive(light: 0xF4F5F7, dark: 0x111214)
-    static let surface = adaptive(light: 0xFFFFFF, dark: 0x1A1C20)
-    static let surfaceElevated = adaptive(light: 0xFFFFFF, dark: 0x22252A)
-    static let surfaceMuted = adaptive(light: 0xECEEF2, dark: 0x24272D)
-    static let surfaceSubtle = adaptive(light: 0xF7F8FA, dark: 0x16181B)
+    static let canvas = adaptive(light: 0xF2F1EC, dark: 0x0D0F12)
+    static let surface = adaptive(light: 0xFFFFFF, dark: 0x15181D)
+    static let surfaceElevated = adaptive(light: 0xFFFFFF, dark: 0x1C2027)
+    static let surfaceMuted = adaptive(light: 0xE8E6DF, dark: 0x1F242C)
+    static let surfaceSubtle = adaptive(light: 0xF8F7F4, dark: 0x121519)
 
-    static let border = adaptive(light: 0x111318, dark: 0xFFFFFF, lightAlpha: 0.08, darkAlpha: 0.07)
-    static let borderStrong = adaptive(light: 0x111318, dark: 0x32353C, lightAlpha: 0.14, darkAlpha: 1.0)
+    static let border = adaptive(light: 0x131518, dark: 0xFFFFFF, lightAlpha: 0.09, darkAlpha: 0.08)
+    static let borderStrong = adaptive(light: 0x131518, dark: 0x2F3540, lightAlpha: 0.16, darkAlpha: 1.0)
 
     // Neutral Ink Hierarchy (Verified >= 4.5:1 AA on surface, canvas, and surfaceMuted)
-    static let inkPrimary = adaptive(light: 0x111318, dark: 0xF1F2F4)
-    static let inkSecondary = adaptive(light: 0x4A505E, dark: 0xB4BAC6)
-    static let inkMuted = adaptive(light: 0x59606F, dark: 0x98A0AE)
+    static let inkPrimary = adaptive(light: 0x131518, dark: 0xF2F4F7)
+    static let inkSecondary = adaptive(light: 0x474B55, dark: 0xB2B8C4)
+    static let inkMuted = adaptive(light: 0x585D68, dark: 0x9299A8)
 
     // Preserved Operational Semantics (WCAG 2.1 AA Verified)
-    static let success = adaptive(light: 0x0E7A57, dark: 0x53B996)
-    static let successBg = adaptive(light: 0x0E7A57, dark: 0x53B996, lightAlpha: 0.10, darkAlpha: 0.14)
+    static let success = adaptive(light: 0x0A7852, dark: 0x4CC59D)
+    static let successBg = adaptive(light: 0x0A7852, dark: 0x4CC59D, lightAlpha: 0.10, darkAlpha: 0.14)
 
-    static let warning = adaptive(light: 0xA64B00, dark: 0xEAB34B)
-    static let warningBg = adaptive(light: 0xA64B00, dark: 0xEAB34B, lightAlpha: 0.10, darkAlpha: 0.14)
+    static let warning = adaptive(light: 0xA45100, dark: 0xF2B64D)
+    static let warningBg = adaptive(light: 0xA45100, dark: 0xF2B64D, lightAlpha: 0.10, darkAlpha: 0.14)
     /// Static amber/gold accent for completed session durations (`7h–11h • 4h`).
-    static let durationAccent = adaptive(light: 0xA85600, dark: 0xF0B44C)
+    static let durationAccent = adaptive(light: 0xA45100, dark: 0xF2B64D)
 
-    static let destructive = adaptive(light: 0xC43232, dark: 0xE47878)
-    static let destructiveBg = adaptive(light: 0xC43232, dark: 0xE47878, lightAlpha: 0.10, darkAlpha: 0.14)
-    static let destructiveBorder = adaptive(light: 0xC43232, dark: 0xE47878, lightAlpha: 0.22, darkAlpha: 0.26)
+    static let destructive = adaptive(light: 0xC02E2E, dark: 0xEA7878)
+    static let destructiveBg = adaptive(light: 0xC02E2E, dark: 0xEA7878, lightAlpha: 0.10, darkAlpha: 0.14)
+    static let destructiveBorder = adaptive(light: 0xC02E2E, dark: 0xEA7878, lightAlpha: 0.22, darkAlpha: 0.26)
 
     static let evening = adaptive(light: 0x4338CA, dark: 0xA5B4FC)
     static let eveningBg = adaptive(light: 0x4338CA, dark: 0xA5B4FC, lightAlpha: 0.10, darkAlpha: 0.14)
 
-    static let neutralBg = adaptive(light: 0xECEEF2, dark: 0x24272D)
+    static let neutralBg = adaptive(light: 0xE8E6DF, dark: 0x1F242C)
 }
 
 enum DSStatusTone {
@@ -152,9 +152,8 @@ struct DSSectionHeader: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline) {
             Text(title)
-                .font(.footnote.weight(.semibold))
+                .font(.subheadline.weight(.semibold))
                 .foregroundStyle(DSColor.inkSecondary)
-                .textCase(.uppercase)
             Spacer(minLength: DSSpacing.sm)
             if let trailingText {
                 Text(trailingText)
@@ -163,6 +162,44 @@ struct DSSectionHeader: View {
             }
         }
         .padding(.horizontal, DSSpacing.xxs)
+    }
+}
+
+/// Compact architectural ledger metric item for unified horizontal summary strips (zero nested boxes).
+struct DSLedgerMetric: Identifiable {
+    let id: String
+    let label: String
+    let value: String
+    var tone: DSStatusTone = .neutral
+}
+
+struct DSLedgerMetricStrip: View {
+    let items: [DSLedgerMetric]
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                if idx > 0 {
+                    Rectangle()
+                        .fill(DSColor.border)
+                        .frame(width: 1, height: 28)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.label)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(DSColor.inkMuted)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                    Text(item.value)
+                        .font(.subheadline.weight(.bold).monospacedDigit())
+                        .foregroundStyle(item.tone == .neutral ? DSColor.inkPrimary : item.tone.foreground)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, idx == 0 ? 0 : 10)
+            }
+        }
     }
 }
 
@@ -623,14 +660,15 @@ enum DSTimeMenuCatalog {
     }
 }
 
-/// Compact two-column native wheel time picker sheet (Hours 00–23 + Minutes 00..55 or exact 00..59).
-/// Both columns are visible simultaneously and independently selectable, with optional 1-tap `Đang làm`,
-/// `Giờ hiện tại`, and `Gợi ý` (worker-friendly rounded time) pills right above the wheels.
+/// Compact two-column native wheel time picker sheet (Hours 00–23 + Minutes 00..55 or explicit exact 00..59).
+/// Defaults strictly to 5-minute increments (`00, 05, ..., 55`) for all new selections; `Phút lẻ` is ALWAYS
+/// an explicit operator choice (never auto-enabled merely because the clock or current value is non-5-minute).
 private struct DSTwoColumnTimePickerSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     let title: String
     let initialMinute: Int
+    let existingExactMinute: Int?
     let allowActive: Bool
     let isCurrentlyActive: Bool
     let quickCurrentMinute: Int?
@@ -653,6 +691,10 @@ private struct DSTwoColumnTimePickerSheet: View {
         (0...23).filter { !activeProvider($0).isEmpty }
     }
 
+    private var hasExactOnlyFallback: Bool {
+        !useExactMinutes && availableHours.isEmpty && (0...23).contains { !exactMinuteProvider($0).isEmpty }
+    }
+
     private var availableMinutesInSelectedHour: [Int] {
         activeProvider(selectedHour).map { $0 % 60 }
     }
@@ -663,89 +705,107 @@ private struct DSTwoColumnTimePickerSheet: View {
         return valid.min(by: { abs($0 - preferredMinute) < abs($1 - preferredMinute) }) ?? (valid.first ?? 0)
     }
 
+    private func enableExactModeExplicitly(focusMinute: Int? = nil) {
+        useExactMinutes = true
+        let exactHours = (0...23).filter { !exactMinuteProvider($0).isEmpty }
+        let target = focusMinute ?? (selectedHour * 60 + selectedMinuteInHour)
+        let targetH = min(max(target / 60, 0), 23)
+        let targetM = min(max(target % 60, 0), 59)
+        if exactHours.contains(targetH) {
+            selectedHour = targetH
+            selectedMinuteInHour = snapMinuteToNearestValid(in: targetH, preferredMinute: targetM)
+        } else if let nearestH = exactHours.min(by: { abs($0 - targetH) < abs($1 - targetH) }) {
+            selectedHour = nearestH
+            selectedMinuteInHour = snapMinuteToNearestValid(in: nearestH, preferredMinute: targetM)
+        }
+    }
+
     var body: some View {
         NavigationStack {
             VStack(spacing: DSSpacing.sm) {
-                // Compact 1-tap shortcuts bar (Đang làm / Giờ hiện tại / Gợi ý / Phút lẻ)
+                // Connected shortcut rail (Đang làm / Gợi ý / Hiện tại) + explicit Phút lẻ toggle
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
-                        if allowActive, let onSelectActive {
-                            Button {
-                                DSHaptics.selection()
-                                onSelectActive()
-                                dismiss()
-                            } label: {
-                                HStack(spacing: 5) {
-                                    Circle()
-                                        .fill(isCurrentlyActive ? Color.white : DSColor.success)
-                                        .frame(width: 7, height: 7)
-                                    Text("Đang làm")
-                                        .font(.caption.weight(.semibold))
+                        if allowActive || quickSuggestedMinute != nil || quickCurrentMinute != nil {
+                            HStack(spacing: 2) {
+                                if allowActive, let onSelectActive {
+                                    Button {
+                                        DSHaptics.selection()
+                                        onSelectActive()
+                                        dismiss()
+                                    } label: {
+                                        Text("Đang làm")
+                                            .font(.footnote.weight(.semibold))
+                                            .foregroundStyle(isCurrentlyActive ? Color.white : DSColor.success)
+                                            .padding(.horizontal, 11)
+                                            .frame(minHeight: 34)
+                                            .background(isCurrentlyActive ? DSColor.success : Color.clear, in: RoundedRectangle(cornerRadius: 8))
+                                    }
+                                    .buttonStyle(.plain)
                                 }
-                                .foregroundStyle(isCurrentlyActive ? Color.white : DSColor.success)
-                                .padding(.horizontal, 12)
-                                .frame(minHeight: 34)
-                                .background(isCurrentlyActive ? DSColor.success : DSColor.successBg, in: Capsule())
-                            }
-                            .buttonStyle(.plain)
-                        }
 
-                        if let cur = quickCurrentMinute {
-                            Button {
-                                DSHaptics.selection()
-                                if let onSelectCurrentTime {
-                                    onSelectCurrentTime(cur)
-                                } else {
-                                    onCommitMinute(cur)
+                                if let sug = quickSuggestedMinute {
+                                    Button {
+                                        DSHaptics.selection()
+                                        let h = sug / 60
+                                        let m = sug % 60
+                                        if availableHours.contains(h) {
+                                            selectedHour = h
+                                            selectedMinuteInHour = snapMinuteToNearestValid(in: h, preferredMinute: m)
+                                        }
+                                    } label: {
+                                        Text("Gợi ý \(MinuteFormatter.formatClockColon(sug))")
+                                            .font(.footnote.weight(.semibold).monospacedDigit())
+                                            .foregroundStyle(DSColor.inkPrimary)
+                                            .padding(.horizontal, 11)
+                                            .frame(minHeight: 34)
+                                            .background(DSColor.surface, in: RoundedRectangle(cornerRadius: 8))
+                                    }
+                                    .buttonStyle(.plain)
                                 }
-                                dismiss()
-                            } label: {
-                                Label("Hiện tại (\(MinuteFormatter.formatClockColon(cur)))", systemImage: "clock.fill")
-                                    .font(.caption.weight(.semibold).monospacedDigit())
-                                    .foregroundStyle(DSColor.primaryText)
-                                    .padding(.horizontal, 12)
-                                    .frame(minHeight: 34)
-                                    .background(DSColor.primarySoft, in: Capsule())
-                            }
-                            .buttonStyle(.plain)
-                        }
 
-                        if let sug = quickSuggestedMinute, sug != quickCurrentMinute {
-                            Button {
-                                DSHaptics.selection()
-                                let h = sug / 60
-                                let m = sug % 60
-                                if m % 5 != 0 { useExactMinutes = true }
-                                if availableHours.contains(h) {
-                                    selectedHour = h
-                                    selectedMinuteInHour = snapMinuteToNearestValid(in: h, preferredMinute: m)
+                                if let cur = quickCurrentMinute, cur != quickSuggestedMinute {
+                                    Button {
+                                        DSHaptics.selection()
+                                        if let onSelectCurrentTime {
+                                            onSelectCurrentTime(cur)
+                                        } else {
+                                            onCommitMinute(cur)
+                                        }
+                                        dismiss()
+                                    } label: {
+                                        Text("Hiện tại \(MinuteFormatter.formatClockColon(cur))")
+                                            .font(.footnote.weight(.semibold).monospacedDigit())
+                                            .foregroundStyle(DSColor.primaryText)
+                                            .padding(.horizontal, 11)
+                                            .frame(minHeight: 34)
+                                    }
+                                    .buttonStyle(.plain)
                                 }
-                            } label: {
-                                Label("Gợi ý (\(MinuteFormatter.formatClockColon(sug)))", systemImage: "sparkles")
-                                    .font(.caption.weight(.semibold).monospacedDigit())
-                                    .foregroundStyle(DSColor.inkPrimary)
-                                    .padding(.horizontal, 12)
-                                    .frame(minHeight: 34)
-                                    .background(DSColor.surfaceMuted, in: Capsule())
                             }
-                            .buttonStyle(.plain)
+                            .padding(3)
+                            .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 10))
                         }
 
                         Button {
                             DSHaptics.selection()
-                            useExactMinutes.toggle()
-                            let hours = availableHours
-                            if !hours.contains(selectedHour), let firstH = hours.first {
-                                selectedHour = firstH
+                            if useExactMinutes {
+                                useExactMinutes = false
+                                let hours = availableHours
+                                if !hours.contains(selectedHour), let nearest = hours.min(by: { abs($0 - selectedHour) < abs($1 - selectedHour) }) {
+                                    selectedHour = nearest
+                                }
+                                selectedMinuteInHour = snapMinuteToNearestValid(in: selectedHour, preferredMinute: selectedMinuteInHour)
+                            } else {
+                                enableExactModeExplicitly(focusMinute: existingExactMinute)
                             }
-                            selectedMinuteInHour = snapMinuteToNearestValid(in: selectedHour, preferredMinute: selectedMinuteInHour)
                         } label: {
                             Label("Phút lẻ", systemImage: useExactMinutes ? "checkmark.circle.fill" : "dial.low")
-                                .font(.caption.weight(.semibold))
+                                .font(.footnote.weight(.semibold))
                                 .foregroundStyle(useExactMinutes ? Color.white : DSColor.inkSecondary)
                                 .padding(.horizontal, 12)
-                                .frame(minHeight: 34)
-                                .background(useExactMinutes ? DSColor.primary : DSColor.surfaceMuted, in: Capsule())
+                                .frame(minHeight: 36)
+                                .background(useExactMinutes ? DSColor.primary : DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 10))
                         }
                         .buttonStyle(.plain)
                     }
@@ -753,11 +813,40 @@ private struct DSTwoColumnTimePickerSheet: View {
                     .padding(.top, 4)
                 }
 
+                if let preserved = existingExactMinute, preserved % 5 != 0, !useExactMinutes {
+                    HStack(spacing: 8) {
+                        Text("Đang giữ mốc phút lẻ \(MinuteFormatter.formatClockColon(preserved))")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(DSColor.inkSecondary)
+                        Spacer()
+                        Button("Chỉnh phút lẻ") {
+                            DSHaptics.selection()
+                            enableExactModeExplicitly(focusMinute: preserved)
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(DSColor.primaryText)
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, DSSpacing.lg)
+                }
+
                 if availableHours.isEmpty {
-                    Text("Không còn khung giờ trống phù hợp trong ngày.")
-                        .font(.subheadline)
-                        .foregroundStyle(DSColor.inkSecondary)
-                        .padding()
+                    VStack(spacing: DSSpacing.sm) {
+                        Text(hasExactOnlyFallback
+                             ? "Không còn mốc chia hết cho 5 phù hợp trong khung giờ này."
+                             : "Không còn khung giờ trống phù hợp trong ngày.")
+                            .font(.subheadline)
+                            .foregroundStyle(DSColor.inkSecondary)
+                            .multilineTextAlignment(.center)
+                        if hasExactOnlyFallback {
+                            Button("Bật Phút lẻ để chọn chính xác") {
+                                DSHaptics.selection()
+                                enableExactModeExplicitly(focusMinute: initialMinute)
+                            }
+                            .buttonStyle(DSActionButtonStyle(variant: .compactSecondary))
+                        }
+                    }
+                    .padding()
                 } else {
                     HStack(spacing: 0) {
                         Picker("Giờ", selection: $selectedHour) {
@@ -781,7 +870,7 @@ private struct DSTwoColumnTimePickerSheet: View {
                         }
                         .pickerStyle(.wheel)
                     }
-                    .frame(height: 196)
+                    .frame(height: 192)
                     .padding(.horizontal, DSSpacing.md)
                 }
             }
@@ -811,12 +900,11 @@ private struct DSTwoColumnTimePickerSheet: View {
                 }
             }
             .onAppear {
+                // ALWAYS default to 5-minute increments (`00, 05, ..., 55`).
+                // Never auto-enable `Phút lẻ` from clock time or non-5-minute initial value.
+                useExactMinutes = false
                 let initH = min(max(initialMinute / 60, 0), 23)
                 let initM = min(max(initialMinute % 60, 0), 59)
-                // Auto-enable exact minutes if the existing value is an exact non-5-minute timestamp (e.g. 08:03, 11:01)
-                if initM % 5 != 0 || (fiveMinuteProvider(initH).isEmpty && !exactMinuteProvider(initH).isEmpty) {
-                    useExactMinutes = true
-                }
                 let hours = availableHours
                 if hours.contains(initH) {
                     selectedHour = initH
@@ -827,7 +915,7 @@ private struct DSTwoColumnTimePickerSheet: View {
                 }
             }
         }
-        .presentationDetents([.height(320)])
+        .presentationDetents([.height(340)])
     }
 }
 
@@ -905,6 +993,7 @@ struct DSTimeMinuteDropdown: View {
             DSTwoColumnTimePickerSheet(
                 title: title,
                 initialMinute: minute,
+                existingExactMinute: (minute % 5 != 0 && !isCurrentTimeLive) ? minute : nil,
                 allowActive: false,
                 isCurrentlyActive: false,
                 quickCurrentMinute: validQuickCurrent,
@@ -1025,13 +1114,23 @@ struct DSEndTimeDropdown: View {
             .accessibilityLabel("\(title): \(endMinute.map { MinuteFormatter.formatClockColon($0) } ?? "Đang làm")")
         }
         .sheet(isPresented: $showPicker) {
-            let initialConcrete = endMinute
-                ?? validQuickSuggested
-                ?? validQuickCurrent
-                ?? min(startMinute + 60, effectiveUpperBound)
+            let safeFiveFallback: Int = {
+                if let sug = validQuickSuggested { return sug }
+                if let cur = validQuickCurrent {
+                    return MinuteFormatter.safeSuggestedCheckoutMinute(
+                        fromMinute: cur,
+                        startMinute: startMinute,
+                        maxAllowedMinute: min(effectiveUpperBound, 23 * 60 + 55)
+                    )
+                }
+                let target = min(startMinute + 60, min(effectiveUpperBound, 23 * 60 + 55))
+                return (target / 5) * 5
+            }()
+            let initialConcrete = endMinute ?? safeFiveFallback
             DSTwoColumnTimePickerSheet(
                 title: title,
                 initialMinute: initialConcrete,
+                existingExactMinute: (endMinute.map { $0 % 5 != 0 } ?? false) ? endMinute : nil,
                 allowActive: canSelectActive,
                 isCurrentlyActive: isActive,
                 quickCurrentMinute: validQuickCurrent,
@@ -1397,5 +1496,92 @@ struct DSFloatingActionCluster: View {
         }
     }
 }
+
+// MARK: - Searchable Equipment Quick Picker Sheet (Replaces Eager 200-Item Per-Row Menus)
+
+struct DSEquipmentQuickPickerSheet: View {
+    @Environment(\.dismiss) private var dismiss
+
+    let workerName: String
+    let currentEquipmentId: UUID?
+    let availableEquipment: [Equipment]
+    let onSelect: (UUID?) -> Void
+
+    @State private var searchText = ""
+
+    private var filteredEquipment: [Equipment] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return availableEquipment }
+        return availableEquipment.filter { VietnameseSearch.matches(query: q, target: $0.code) }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if currentEquipmentId != nil {
+                    Section {
+                        Button(role: .destructive) {
+                            DSHaptics.selection()
+                            onSelect(nil)
+                            dismiss()
+                        } label: {
+                            Label("Bỏ chọn mã máy", systemImage: "xmark.circle")
+                                .font(.subheadline.weight(.medium))
+                        }
+                    }
+                }
+
+                Section {
+                    if filteredEquipment.isEmpty {
+                        Text(searchText.isEmpty ? "Không còn mã máy trống." : "Không tìm thấy mã máy \"\(searchText)\".")
+                            .font(.subheadline)
+                            .foregroundStyle(DSColor.inkSecondary)
+                    } else {
+                        ForEach(filteredEquipment) { eq in
+                            let isChosen = eq.id == currentEquipmentId
+                            Button {
+                                DSHaptics.selection()
+                                onSelect(eq.id)
+                                dismiss()
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "camera.fill")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(isChosen ? DSColor.primaryText : DSColor.inkSecondary)
+                                    Text(eq.code)
+                                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                                        .foregroundStyle(DSColor.inkPrimary)
+                                    Spacer()
+                                    if isChosen {
+                                        Image(systemName: "checkmark")
+                                            .font(.caption.weight(.bold))
+                                            .foregroundStyle(DSColor.primaryText)
+                                    }
+                                }
+                                .frame(minHeight: 36)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                } header: {
+                    Text("Mã máy sẵn sàng (\(filteredEquipment.count))")
+                        .textCase(nil)
+                }
+            }
+            .listStyle(.insetGrouped)
+            .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "Tìm mã máy (VD: IL43)...")
+            .navigationTitle("Chọn máy · \(workerName)")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Đóng") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+}
+
 
 

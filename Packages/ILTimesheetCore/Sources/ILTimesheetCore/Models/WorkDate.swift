@@ -348,10 +348,13 @@ public enum MinuteFormatter {
         suggestedRoundedStartMinute(fromMinute: minuteOfDay(from: date, calendar: calendar))
     }
 
-    /// Rounds an actual checkout minute upward to the next 15-minute boundary, with the explicitly approved
-    /// worker-friendly rule that an exact `HH:45` checkout rounds up to the following full hour `(HH+1):00`.
+    /// Maximum authorized payable checkout minute for `actualMinute` under the worker-friendly 15-minute
+    /// rounding ceiling, with exact `HH:45` authorizing up to `(HH+1):00`.
     /// Examples: 11:26 -> 11:30, 16:42 -> 16:45, 16:45 -> 17:00, 16:53 -> 17:00, 17:00 -> 17:00, 17:15 -> 17:15.
-    public static func suggestedRoundedEndMinute(fromMinute actualMinute: Int) -> Int {
+    ///
+    /// Note (v2.7.4): This helper defines the **maximum authorized** manual payable checkout time, strictly
+    /// separated from the automatic checkout **suggestion** (`suggestedCheckoutMinute`, two 30-min windows/hour).
+    public static func maxAuthorizedEndMinute(fromMinute actualMinute: Int) -> Int {
         let clamped = max(0, min(actualMinute, 1440))
         if clamped >= 1440 { return 1440 }
         let hour = clamped / 60
@@ -365,15 +368,111 @@ public enum MinuteFormatter {
         return min(((clamped / 15) + 1) * 15, 1440)
     }
 
+    public static func maxAuthorizedEndMinute(from date: Date, calendar: Calendar = .vietnam) -> Int {
+        maxAuthorizedEndMinute(fromMinute: minuteOfDay(from: date, calendar: calendar))
+    }
+
+    /// Compatibility alias for `maxAuthorizedEndMinute(fromMinute:)` (preserves existing authorization callers).
+    public static func suggestedRoundedEndMinute(fromMinute actualMinute: Int) -> Int {
+        maxAuthorizedEndMinute(fromMinute: actualMinute)
+    }
+
     public static func suggestedRoundedEndMinute(from date: Date, calendar: Calendar = .vietnam) -> Int {
-        suggestedRoundedEndMinute(fromMinute: minuteOfDay(from: date, calendar: calendar))
+        maxAuthorizedEndMinute(from: date, calendar: calendar)
+    }
+
+    /// Revised v2.7.4 automatic checkout suggestion using two exact 30-minute windows per hour:
+    /// - `:00–:25` -> current hour `:00`
+    /// - `:26–:55` -> current hour `:30`
+    /// - `:56–:59` -> next hour `:00` (clamped at 1440 / 24:00)
+    ///
+    /// Each boundary (`:00` and `:30`) owns exactly 30 consecutive minutes (`-4 min` to `+25 min` inclusive):
+    /// `16:26–16:55 -> 16:30`, `16:56–17:25 -> 17:00`, `17:26–17:55 -> 17:30`, `17:56–18:25 -> 18:00`.
+    public static func suggestedCheckoutMinute(fromMinute actualMinute: Int) -> Int {
+        let clamped = max(0, min(actualMinute, 1440))
+        if clamped >= 1440 { return 1440 }
+        let hour = clamped / 60
+        let minutePart = clamped % 60
+        if minutePart <= 25 {
+            return hour * 60
+        } else if minutePart <= 55 {
+            return hour * 60 + 30
+        } else {
+            return min((hour + 1) * 60, 1440)
+        }
+    }
+
+    public static func suggestedCheckoutMinute(from date: Date, calendar: Calendar = .vietnam) -> Int {
+        suggestedCheckoutMinute(fromMinute: minuteOfDay(from: date, calendar: calendar))
+    }
+
+    /// Worker-safe checkout suggestion that applies the two-window `:00`/`:30` rule without ever
+    /// suggesting a time `<= startMinute` or inventing future payable time for recently started workers.
+    /// - When the raw suggestion is valid (`> startMinute` and `<= maxAllowedMinute`), returns it directly.
+    /// - When the raw suggestion is `<= startMinute` (e.g. recently started worker) or exceeds `maxAllowedMinute`
+    ///   (e.g. `23:56–23:59` where single-day picker max is `23:55`), falls back to the largest 5-minute
+    ///   boundary `<= actualMinute` that is strictly `> startMinute` (never inventing future payable time),
+    ///   else `actualMinute` itself if `> startMinute`.
+    /// - If `actualMinute <= startMinute` (premature checkout, blocked by Build 28 guard), returns a
+    ///   safe non-exact 5-minute placeholder `> startMinute` for picker display without unlocking confirmation.
+    public static func safeSuggestedCheckoutMinute(
+        fromMinute actualMinute: Int,
+        startMinute: Int? = nil,
+        maxAllowedMinute: Int = 23 * 60 + 55
+    ) -> Int {
+        let clampedActual = max(0, min(actualMinute, 23 * 60 + 59))
+        let upper = max(1, min(maxAllowedMinute, 23 * 60 + 59))
+        let raw = suggestedCheckoutMinute(fromMinute: clampedActual)
+
+        guard let start = startMinute else {
+            if raw >= 1 && raw <= upper { return raw }
+            let floor5 = (clampedActual / 5) * 5
+            if floor5 >= 1 && floor5 <= upper { return floor5 }
+            return min(max(1, clampedActual), upper)
+        }
+
+        if raw > start && raw <= upper {
+            return raw
+        }
+
+        // Fallback without inventing future payable time: prefer 5-min floor <= actualMinute
+        let floor5 = (clampedActual / 5) * 5
+        if floor5 > start && floor5 <= upper {
+            return floor5
+        }
+        if clampedActual > start && clampedActual <= upper {
+            return clampedActual
+        }
+        if clampedActual > start && clampedActual <= 23 * 60 + 59 {
+            return clampedActual
+        }
+
+        // Premature checkout display fallback (confirmation remains blocked by Build 28 premature-checkout guard)
+        let nextFive = ((start / 5) + 1) * 5
+        if nextFive <= upper {
+            return nextFive
+        }
+        return min(start + 1, 23 * 60 + 59)
+    }
+
+    public static func safeSuggestedCheckoutMinute(
+        from date: Date,
+        startMinute: Int? = nil,
+        maxAllowedMinute: Int = 23 * 60 + 55,
+        calendar: Calendar = .vietnam
+    ) -> Int {
+        safeSuggestedCheckoutMinute(
+            fromMinute: minuteOfDay(from: date, calendar: calendar),
+            startMinute: startMinute,
+            maxAllowedMinute: maxAllowedMinute
+        )
     }
 
     /// Returns the maximum authorized payable checkout timestamp for `now` under the worker-friendly rounding rule.
     /// Example: at 16:45, payable checkout through 17:00 is authorized; 17:05 is rejected as future.
     public static func maxAuthorizedPayableEndDate(relativeTo now: Date, calendar: Calendar = .vietnam) -> Date {
         let today = WorkDate(date: now, calendar: calendar)
-        let maxMinute = suggestedRoundedEndMinute(from: now, calendar: calendar)
+        let maxMinute = maxAuthorizedEndMinute(from: now, calendar: calendar)
         return today.toStartOfDayDate(calendar: calendar).addingTimeInterval(TimeInterval(maxMinute * 60))
     }
 }

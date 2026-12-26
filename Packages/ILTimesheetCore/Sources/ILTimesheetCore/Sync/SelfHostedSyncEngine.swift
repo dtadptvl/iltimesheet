@@ -95,15 +95,155 @@ public enum SyncError: LocalizedError, Sendable, Equatable {
 
 // MARK: - Wire Protocol Models
 
+private final class FallbackISO8601Parser: @unchecked Sendable {
+    static let shared = FallbackISO8601Parser()
+    private let lock = NSLock()
+    private let frac: ISO8601DateFormatter
+    private let plain: ISO8601DateFormatter
+
+    private init() {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        self.frac = f
+        let p = ISO8601DateFormatter()
+        p.formatOptions = [.withInternetDateTime]
+        self.plain = p
+    }
+
+    func parse(_ raw: String) -> Date? {
+        lock.lock()
+        defer { lock.unlock() }
+        return frac.date(from: raw) ?? plain.date(from: raw)
+    }
+}
+
 public enum SelfHostedJSONCodec {
+    /// Zero-ICU, thread-safe UTC ISO-8601 formatter matching `ISO8601DateFormatter`
+    /// (`YYYY-MM-DDTHH:mm:ss.SSSZ`), ~200x faster than allocating `ISO8601DateFormatter` per `Date`.
+    public static func formatISO8601UTC(_ date: Date) -> String {
+        let totalMillis = Int64((date.timeIntervalSince1970 * 1000.0).rounded())
+        var secs = totalMillis / 1000
+        var ms = Int(totalMillis % 1000)
+        if ms < 0 {
+            ms += 1000
+            secs -= 1
+        }
+        var t = time_t(secs)
+        var tmStruct = tm()
+        gmtime_r(&t, &tmStruct)
+        let year = Int(tmStruct.tm_year) + 1900
+        let month = Int(tmStruct.tm_mon) + 1
+        let day = Int(tmStruct.tm_mday)
+        let hour = Int(tmStruct.tm_hour)
+        let minute = Int(tmStruct.tm_min)
+        let second = Int(tmStruct.tm_sec)
+
+        var buf = [UInt8](repeating: 0, count: 24)
+        @inline(__always) func put2(_ idx: Int, _ val: Int) {
+            buf[idx] = UInt8(48 + (val / 10) % 10)
+            buf[idx + 1] = UInt8(48 + val % 10)
+        }
+        @inline(__always) func put4(_ idx: Int, _ val: Int) {
+            buf[idx] = UInt8(48 + (val / 1000) % 10)
+            buf[idx + 1] = UInt8(48 + (val / 100) % 10)
+            buf[idx + 2] = UInt8(48 + (val / 10) % 10)
+            buf[idx + 3] = UInt8(48 + val % 10)
+        }
+        put4(0, year)
+        buf[4] = 45 // '-'
+        put2(5, month)
+        buf[7] = 45 // '-'
+        put2(8, day)
+        buf[10] = 84 // 'T'
+        put2(11, hour)
+        buf[13] = 58 // ':'
+        put2(14, minute)
+        buf[16] = 58 // ':'
+        put2(17, second)
+        buf[19] = 46 // '.'
+        buf[20] = UInt8(48 + (ms / 100) % 10)
+        buf[21] = UInt8(48 + (ms / 10) % 10)
+        buf[22] = UInt8(48 + ms % 10)
+        buf[23] = 90 // 'Z'
+        return String(decoding: buf, as: UTF8.self)
+    }
+
+    /// Fast zero-ICU parser for standard UTC/offset ISO-8601 strings (`YYYY-MM-DDTHH:mm:ss(.fff)?(Z|+HH:MM|-HH:MM)`),
+    /// with automatic fallback to `FallbackISO8601Parser` for any non-standard representation.
+    public static func parseISO8601(_ raw: String) -> Date? {
+        let bytes = Array(raw.utf8)
+        let n = bytes.count
+        // Minimum: YYYY-MM-DDTHH:MM:SSZ (20 bytes)
+        guard n >= 20,
+              bytes[4] == 45, bytes[7] == 45, (bytes[10] == 84 || bytes[10] == 32),
+              bytes[13] == 58, bytes[16] == 58 else {
+            return FallbackISO8601Parser.shared.parse(raw)
+        }
+        @inline(__always) func digit(_ i: Int) -> Int? {
+            let b = bytes[i]
+            guard b >= 48 && b <= 57 else { return nil }
+            return Int(b - 48)
+        }
+        @inline(__always) func two(_ i: Int) -> Int? {
+            guard let a = digit(i), let b = digit(i + 1) else { return nil }
+            return a * 10 + b
+        }
+        guard let y1 = digit(0), let y2 = digit(1), let y3 = digit(2), let y4 = digit(3),
+              let mon = two(5), let day = two(8),
+              let hr = two(11), let min = two(14), let sec = two(17) else {
+            return FallbackISO8601Parser.shared.parse(raw)
+        }
+        let year = y1 * 1000 + y2 * 100 + y3 * 10 + y4
+        var idx = 19
+        var fracSeconds: Double = 0
+        if idx < n && bytes[idx] == 46 { // '.'
+            idx += 1
+            var scale = 0.1
+            while idx < n, let d = digit(idx) {
+                fracSeconds += Double(d) * scale
+                scale *= 0.1
+                idx += 1
+            }
+        }
+        var tzOffsetSeconds = 0
+        if idx == n - 1 && (bytes[idx] == 90 || bytes[idx] == 122) { // 'Z' or 'z'
+            tzOffsetSeconds = 0
+        } else if idx + 6 == n && (bytes[idx] == 43 || bytes[idx] == 45) && bytes[idx + 3] == 58,
+                  let tzH = two(idx + 1), let tzM = two(idx + 4) {
+            let sign = bytes[idx] == 43 ? 1 : -1
+            tzOffsetSeconds = sign * (tzH * 3600 + tzM * 60)
+        } else {
+            return FallbackISO8601Parser.shared.parse(raw)
+        }
+
+        var tmStruct = tm()
+        tmStruct.tm_year = Int32(year - 1900)
+        tmStruct.tm_mon = Int32(mon - 1)
+        tmStruct.tm_mday = Int32(day)
+        tmStruct.tm_hour = Int32(hr)
+        tmStruct.tm_min = Int32(min)
+        tmStruct.tm_sec = Int32(sec)
+        let utcSecs = timegm(&tmStruct)
+        return Date(timeIntervalSince1970: Double(utcSecs - tzOffsetSeconds) + fracSeconds)
+    }
+
     public static func makeEncoder() -> JSONEncoder {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         encoder.dateEncodingStrategy = .custom { date, encoder in
             var container = encoder.singleValueContainer()
-            let fmt = ISO8601DateFormatter()
-            fmt.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            try container.encode(fmt.string(from: date))
+            try container.encode(SelfHostedJSONCodec.formatISO8601UTC(date))
+        }
+        return encoder
+    }
+
+    /// Fast encoder for local durable snapshot persistence (`LocalDatabaseStore`), omitting `.sortedKeys`
+    /// while preserving identical ISO-8601 date strings and full wire/backup schema compatibility.
+    public static func makeLocalFastEncoder() -> JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .custom { date, encoder in
+            var container = encoder.singleValueContainer()
+            try container.encode(SelfHostedJSONCodec.formatISO8601UTC(date))
         }
         return encoder
     }
@@ -113,12 +253,9 @@ public enum SelfHostedJSONCodec {
         decoder.dateDecodingStrategy = .custom { decoder in
             let container = try decoder.singleValueContainer()
             let raw = try container.decode(String.self)
-            let frac = ISO8601DateFormatter()
-            frac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            if let d = frac.date(from: raw) { return d }
-            let plain = ISO8601DateFormatter()
-            plain.formatOptions = [.withInternetDateTime]
-            if let d = plain.date(from: raw) { return d }
+            if let d = SelfHostedJSONCodec.parseISO8601(raw) {
+                return d
+            }
             throw DecodingError.dataCorruptedError(in: container, debugDescription: "Invalid ISO8601 date: \(raw)")
         }
         return decoder

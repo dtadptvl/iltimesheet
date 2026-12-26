@@ -29,26 +29,9 @@ struct ReportsTabView: View {
         }
     }
 
-    private var report: ReportSummary {
-        ReportingEngine.generate(query: query, db: store.db)
-    }
-
-    private var periodTitle: String {
-        switch periodKind {
-        case .week:
-            return "Tuần \(query.startDate.displayDDMM) – \(query.endDate.displayDDMMYYYY)"
-        case .month:
-            return "Tháng \(anchorDate.month)/\(anchorDate.year)"
-        case .quarter:
-            return "Quý \(anchorDate.quarter)/\(anchorDate.year)"
-        case .year:
-            return "Năm \(anchorDate.year)"
-        case .custom:
-            return "\(query.startDate.displayDDMMYYYY) – \(query.endDate.displayDDMMYYYY)"
-        }
-    }
-
     var body: some View {
+        let currentQuery = query
+        let currentReport = ReportingEngine.generate(query: currentQuery, db: store.db)
         NavigationStack {
             ScrollView {
                 LazyVStack(spacing: DSSpacing.md) {
@@ -63,24 +46,24 @@ struct ReportsTabView: View {
                         onOpenSettings: onOpenSettings
                     )
 
-                    periodAndFilterCard
-                    headlineKPIGrid
+                    periodAndFilterCard(report: currentReport)
+                    headlineLedgerCard(report: currentReport)
 
-                    if !report.incompleteWarnings.isEmpty {
+                    if !currentReport.incompleteWarnings.isEmpty {
                         DSBanner(
                             icon: "exclamationmark.triangle.fill",
-                            title: "Có \(report.incompleteWarnings.count) cảnh báo thiếu giờ / mã máy",
-                            message: report.incompleteWarnings.prefix(3).map { "\($0.workerDisplayName) (\($0.workDate.displayDDMM)): \($0.message)" }.joined(separator: "\n"),
+                            title: "Có \(currentReport.incompleteWarnings.count) cảnh báo thiếu giờ / mã máy",
+                            message: currentReport.incompleteWarnings.prefix(3).map { "\($0.workerDisplayName) (\($0.workDate.displayDDMM)): \($0.message)" }.joined(separator: "\n"),
                             tone: .warning
                         )
                     }
 
-                    if !report.timeSeries.isEmpty {
-                        timeSeriesCard
+                    if !currentReport.timeSeries.isEmpty {
+                        timeSeriesCard(report: currentReport)
                     }
 
-                    workerBreakdownSection
-                    exportSection
+                    workerBreakdownSection(report: currentReport)
+                    exportSection(report: currentReport, query: currentQuery)
                 }
                 .padding(.horizontal, DSSpacing.lg)
                 .padding(.top, DSSpacing.sm)
@@ -116,7 +99,7 @@ struct ReportsTabView: View {
 
     // MARK: - Period & Filter Card
 
-    private var periodAndFilterCard: some View {
+    private func periodAndFilterCard(report: ReportSummary) -> some View {
         DSCard(padding: DSSpacing.md) {
             VStack(spacing: DSSpacing.md) {
                 HStack(spacing: 4) {
@@ -247,76 +230,42 @@ struct ReportsTabView: View {
         }
     }
 
-    // MARK: - Headline KPI Grid
+    private var periodTitle: String {
+        switch periodKind {
+        case .week:
+            return "Tuần \(query.startDate.displayDDMM) – \(query.endDate.displayDDMMYYYY)"
+        case .month:
+            return "Tháng \(anchorDate.month)/\(anchorDate.year)"
+        case .quarter:
+            return "Quý \(anchorDate.quarter)/\(anchorDate.year)"
+        case .year:
+            return "Năm \(anchorDate.year)"
+        case .custom:
+            return "\(query.startDate.displayDDMMYYYY) – \(query.endDate.displayDDMMYYYY)"
+        }
+    }
 
-    private var headlineKPIGrid: some View {
-        LazyVGrid(columns: [GridItem(.flexible(), spacing: DSSpacing.sm), GridItem(.flexible(), spacing: DSSpacing.sm)], spacing: DSSpacing.sm) {
-            DSCard(padding: DSSpacing.md) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Nhân công tham gia")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(DSColor.inkSecondary)
-                    Text("\(report.uniqueWorkerCount)")
-                        .font(.title2.bold().monospacedDigit())
-                        .foregroundStyle(DSColor.primaryText)
-                    Text("\(report.attendanceDayCount) ngày công")
-                        .font(.caption2)
-                        .foregroundStyle(DSColor.inkMuted)
-                }
-            }
+    // MARK: - Headline Ledger Summary (Architectural Single Card with Hairlines)
 
-            DSCard(padding: DSSpacing.md) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Tổng giờ hoàn tất")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(DSColor.inkSecondary)
-                    Text(MinuteFormatter.formatDurationShortVietnamese(report.totalMinutes))
-                        .font(.title2.bold().monospacedDigit())
-                        .foregroundStyle(DSColor.inkPrimary)
-                    Text(report.isReconciled ? "Đã đối chiếu khớp" : "Cần kiểm tra")
-                        .font(.caption2)
-                        .foregroundStyle(report.isReconciled ? DSColor.success : DSColor.warning)
-                }
-            }
-
-            DSCard(padding: DSSpacing.md) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Tổng chi phí lương")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(DSColor.inkSecondary)
-                    Text(CurrencyFormatter.formatVND(report.totalPayrollVND))
-                        .font(.headline.bold().monospacedDigit())
-                        .foregroundStyle(DSColor.primaryText)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                    Text("Kỳ báo cáo đã chọn")
-                        .font(.caption2)
-                        .foregroundStyle(DSColor.inkMuted)
-                }
-            }
-
-            DSCard(padding: DSSpacing.md) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Còn phải trả")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(DSColor.inkSecondary)
-                    Text(CurrencyFormatter.formatVND(report.outstandingVND))
-                        .font(.headline.bold().monospacedDigit())
-                        .foregroundStyle(report.outstandingVND > 0 ? DSColor.warning : DSColor.success)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                    Text("Đã trả: \(CurrencyFormatter.formatVND(report.totalPaidVND))")
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(DSColor.inkMuted)
-                        .lineLimit(1)
-                }
+    private func headlineLedgerCard(report: ReportSummary) -> some View {
+        DSCard(padding: DSSpacing.md) {
+            VStack(spacing: DSSpacing.sm) {
+                DSLedgerMetricStrip(items: [
+                    DSLedgerMetric(id: "workers", label: "Nhân công (\(report.attendanceDayCount) ngày)", value: "\(report.uniqueWorkerCount)", tone: .completed),
+                    DSLedgerMetric(id: "hours", label: report.isReconciled ? "Tổng giờ · Khớp" : "Tổng giờ · Kiểm tra", value: MinuteFormatter.formatDurationShortVietnamese(report.totalMinutes), tone: .neutral)
+                ])
+                Divider()
+                DSLedgerMetricStrip(items: [
+                    DSLedgerMetric(id: "payroll", label: "Tổng chi phí lương", value: CurrencyFormatter.formatVND(report.totalPayrollVND), tone: .completed),
+                    DSLedgerMetric(id: "outstanding", label: "Đã trả \(CurrencyFormatter.formatVND(report.totalPaidVND))", value: CurrencyFormatter.formatVND(report.outstandingVND), tone: report.outstandingVND > 0 ? .warning : .active)
+                ])
             }
         }
     }
 
     // MARK: - Time Series Card
 
-    private var timeSeriesCard: some View {
+    private func timeSeriesCard(report: ReportSummary) -> some View {
         let maxPayroll = max(1, report.timeSeries.map(\.totalPayrollVND).max() ?? 1)
         return DSCard(padding: DSSpacing.md) {
             VStack(alignment: .leading, spacing: DSSpacing.sm) {
@@ -357,7 +306,7 @@ struct ReportsTabView: View {
     // MARK: - Worker Breakdown
 
     @ViewBuilder
-    private var workerBreakdownSection: some View {
+    private func workerBreakdownSection(report: ReportSummary) -> some View {
         DSSectionHeader(title: "Chi tiết theo nhân công", trailingText: "\(report.workerRows.count) người")
         if report.workerRows.isEmpty {
             DSEmptyState(
@@ -415,7 +364,7 @@ struct ReportsTabView: View {
 
     // MARK: - Export Section
 
-    private var exportSection: some View {
+    private func exportSection(report: ReportSummary, query: ReportQuery) -> some View {
         DSCard(padding: DSSpacing.md) {
             VStack(alignment: .leading, spacing: DSSpacing.md) {
                 Text("Xuất & chia sẻ báo cáo")
@@ -424,7 +373,7 @@ struct ReportsTabView: View {
 
                 HStack(spacing: DSSpacing.sm) {
                     Button {
-                        exportXLSX()
+                        exportXLSX(report: report, query: query)
                     } label: {
                         Label("Xuất Excel (.xlsx)", systemImage: "tablecells.fill")
                             .lineLimit(1)
@@ -433,7 +382,7 @@ struct ReportsTabView: View {
                     .buttonStyle(DSActionButtonStyle(variant: .primary))
 
                     Button {
-                        exportCSV()
+                        exportCSV(report: report, query: query)
                     } label: {
                         Label("Xuất CSV", systemImage: "doc.text.fill")
                             .lineLimit(1)
@@ -472,18 +421,16 @@ struct ReportsTabView: View {
         }
     }
 
-    private func exportXLSX() {
+    private func exportXLSX(report: ReportSummary, query: ReportQuery) {
         let data: Data
         let filename: String
         if periodKind == .week && filterSiteId == nil && filterWorkerId == nil {
             let cycleStart = query.startDate
-            let payrolls = store.db.workers.map {
-                PayrollEngine.weeklyPayroll(
-                    worker: $0, weekStart: cycleStart, sessions: store.db.sessions,
-                    payments: store.db.payments, equipment: store.db.equipment,
-                    sites: store.db.sites, rules: store.db.payrollRules
-                )
-            }.filter { $0.attendanceDayCount > 0 || $0.totalPaidVND > 0 }
+            let payrolls = PayrollEngine.weeklyPayrolls(
+                for: store.db.workers, weekStart: cycleStart, sessions: store.db.sessions,
+                payments: store.db.payments, equipment: store.db.equipment,
+                sites: store.db.sites, rules: store.db.payrollRules
+            ).filter { $0.attendanceDayCount > 0 || $0.totalPaidVND > 0 }
             data = ReportExporter.exportWeeklyXLSX(payrolls: payrolls, weekStart: cycleStart)
             filename = "ILTimesheet_Ky_\(cycleStart.isoString).xlsx"
         } else {
@@ -493,18 +440,16 @@ struct ReportsTabView: View {
         writeAndShare(data: data, filename: filename)
     }
 
-    private func exportCSV() {
+    private func exportCSV(report: ReportSummary, query: ReportQuery) {
         let data: Data
         let filename: String
         if periodKind == .week && filterSiteId == nil && filterWorkerId == nil {
             let cycleStart = query.startDate
-            let payrolls = store.db.workers.map {
-                PayrollEngine.weeklyPayroll(
-                    worker: $0, weekStart: cycleStart, sessions: store.db.sessions,
-                    payments: store.db.payments, equipment: store.db.equipment,
-                    sites: store.db.sites, rules: store.db.payrollRules
-                )
-            }.filter { $0.attendanceDayCount > 0 || $0.totalPaidVND > 0 }
+            let payrolls = PayrollEngine.weeklyPayrolls(
+                for: store.db.workers, weekStart: cycleStart, sessions: store.db.sessions,
+                payments: store.db.payments, equipment: store.db.equipment,
+                sites: store.db.sites, rules: store.db.payrollRules
+            ).filter { $0.attendanceDayCount > 0 || $0.totalPaidVND > 0 }
             data = ReportExporter.exportWeeklyCSV(payrolls: payrolls, weekStart: cycleStart)
             filename = "ILTimesheet_Ky_\(cycleStart.isoString).csv"
         } else {

@@ -23,7 +23,10 @@ import {
   formatDurationShortVietnamese,
   formatLiveElapsed,
   liveElapsedMinutes,
+  maxAuthorizedEndMinute,
   nowMinuteOfDayVN,
+  safeSuggestedCheckoutMinute,
+  suggestedCheckoutMinute,
   suggestedPaydayISO,
   suggestedRoundedEndMinute,
   suggestedRoundedStartMinute,
@@ -931,4 +934,34 @@ test('Web Hotfix: Unresolved grouped retry planners preserve operationIds across
   });
   assert.equal(inEditUncommitted.mode, 'build_fresh');
   assert.equal(inEditUncommitted.clearUnresolved, true);
+});
+
+test('v2.7.4 Checkout suggestions: all 60 minutes per hour follow two 30-min windows & stay separate from maxAuthorizedEndMinute', () => {
+  for (const hour of [0, 7, 16, 17, 22, 23]) {
+    for (let m = 0; m < 60; m++) {
+      const actual = hour * 60 + m;
+      const expected = m <= 25 ? hour * 60 : m <= 55 ? hour * 60 + 30 : Math.min((hour + 1) * 60, 1440);
+      assert.equal(suggestedCheckoutMinute(actual), expected, `hour=${hour} min=${m}`);
+      assert.ok(suggestedCheckoutMinute(actual) <= maxAuthorizedEndMinute(actual), `suggestion <= ceiling at ${hour}:${m}`);
+    }
+  }
+  // Exact boundary table
+  assert.equal(suggestedCheckoutMinute(16 * 60 + 25), 16 * 60);
+  assert.equal(suggestedCheckoutMinute(16 * 60 + 26), 16 * 60 + 30);
+  assert.equal(suggestedCheckoutMinute(16 * 60 + 55), 16 * 60 + 30);
+  assert.equal(suggestedCheckoutMinute(16 * 60 + 56), 17 * 60);
+  assert.equal(suggestedCheckoutMinute(17 * 60 + 25), 17 * 60);
+  assert.equal(suggestedCheckoutMinute(17 * 60 + 26), 17 * 60 + 30);
+  assert.equal(suggestedCheckoutMinute(17 * 60 + 55), 17 * 60 + 30);
+  assert.equal(suggestedCheckoutMinute(17 * 60 + 56), 18 * 60);
+  // 22:54 -> 22:30 (5-minute multiple, never forces Phút lẻ)
+  assert.equal(suggestedCheckoutMinute(22 * 60 + 54), 22 * 60 + 30);
+  // Recently started fallbacks never invent future payable time
+  assert.equal(safeSuggestedCheckoutMinute(17 * 60 + 18, 17 * 60), 17 * 60 + 15);
+  assert.equal(safeSuggestedCheckoutMinute(17 * 60 + 3, 17 * 60), 17 * 60 + 3);
+  assert.equal(safeSuggestedCheckoutMinute(22 * 60 + 54, 22 * 60 + 30), 22 * 60 + 50);
+  assert.equal(safeSuggestedCheckoutMinute(23 * 60 + 57, 20 * 60), 23 * 60 + 55);
+  // Manual checkout after suggestion (e.g. 17:20 at 17:20, 17:45 at 17:45) remains authorized!
+  assert.equal(maxAuthorizedEndMinute(17 * 60 + 20), 17 * 60 + 30);
+  assert.equal(maxAuthorizedEndMinute(17 * 60 + 45), 18 * 60);
 });

@@ -93,34 +93,24 @@ struct AttendanceTabView: View {
             return AttendanceService.sessionMatchesSite(session, siteId: activeSiteId, legacyDefaultSiteId: legacyDefaultSiteId)
         }
 
+        let sessionsByWorker = Dictionary(grouping: siteDaySessions, by: \.workerId)
         let activeWorkerIdsOnDate = Set(siteDaySessions.filter { $0.state == .active }.map(\.workerId))
-        let workersWithSessions = Set(siteDaySessions.map(\.workerId))
-        let candidateWorkers = store.db.workers.filter { workersWithSessions.contains($0.id) }
+        let candidateWorkers = store.db.workers.filter { sessionsByWorker[$0.id] != nil }
         let filteredWorkers = searchText.isEmpty
             ? candidateWorkers
             : candidateWorkers.filter { VietnameseSearch.matches(query: searchText, target: $0.searchableText) }
 
         var allEntries: [(Worker, DailyAttendanceSummary)] = []
+        allEntries.reserveCapacity(filteredWorkers.count)
         for worker in filteredWorkers {
-            let summary: DailyAttendanceSummary
-            if let activeSiteId {
-                // Independent Site Payroll (D031): calculates 8h threshold & wage strictly within the selected Site.
-                summary = PayrollEngine.dailySiteSummary(
-                    workerId: worker.id,
-                    date: targetDate,
-                    siteId: activeSiteId,
-                    legacyDefaultSiteId: legacyDefaultSiteId,
-                    allSessions: allDaySessions,
-                    rules: store.db.payrollRules
-                )
-            } else {
-                summary = PayrollEngine.dailySummary(
-                    workerId: worker.id,
-                    date: targetDate,
-                    sessions: allDaySessions,
-                    rules: store.db.payrollRules
-                )
-            }
+            let workerSessions = sessionsByWorker[worker.id] ?? []
+            guard !workerSessions.isEmpty else { continue }
+            let summary = PayrollEngine.dailySummary(
+                workerId: worker.id,
+                date: targetDate,
+                sessions: workerSessions,
+                rules: store.db.payrollRules
+            )
             guard !summary.sessions.isEmpty else { continue }
             allEntries.append((worker, summary))
         }
@@ -404,26 +394,26 @@ struct AttendanceTabView: View {
                     .accessibilityLabel("Ngày tiếp theo")
                 }
 
-                HStack(spacing: DSSpacing.xs) {
-                    DSMetricTile(title: "Đi làm", value: "\(snapshot.totalParticipatingCount)", tone: .neutral)
-                    DSMetricTile(title: "Đang làm", value: "\(snapshot.activeCount)", tone: snapshot.activeCount > 0 ? .active : .neutral)
-                    DSMetricTile(title: "Hoàn tất", value: "\(snapshot.completedCount)", tone: .neutral)
-                    DSMetricTile(title: "Tổng giờ", value: MinuteFormatter.formatDurationShortVietnamese(snapshot.totalCompletedMinutes), tone: .neutral)
-                }
+                Divider()
+
+                DSLedgerMetricStrip(items: [
+                    DSLedgerMetric(id: "total", label: "Đi làm", value: "\(snapshot.totalParticipatingCount)", tone: .neutral),
+                    DSLedgerMetric(id: "active", label: "Đang làm", value: "\(snapshot.activeCount)", tone: snapshot.activeCount > 0 ? .active : .neutral),
+                    DSLedgerMetric(id: "done", label: "Hoàn tất", value: "\(snapshot.completedCount)", tone: .neutral),
+                    DSLedgerMetric(id: "hours", label: "Tổng giờ", value: MinuteFormatter.formatDurationShortVietnamese(snapshot.totalCompletedMinutes), tone: .neutral)
+                ])
 
                 if snapshot.totalWageVND > 0 {
-                    HStack {
+                    Divider()
+                    HStack(alignment: .firstTextBaseline) {
                         Text("Tổng công ngày")
-                            .font(.caption.weight(.medium))
+                            .font(.footnote.weight(.medium))
                             .foregroundStyle(DSColor.inkSecondary)
                         Spacer()
                         Text(CurrencyFormatter.formatVND(snapshot.totalWageVND))
                             .font(.subheadline.bold().monospacedDigit())
                             .foregroundStyle(DSColor.primaryText)
                     }
-                    .padding(.horizontal, DSSpacing.sm)
-                    .padding(.vertical, 6)
-                    .background(DSColor.surfaceSubtle, in: RoundedRectangle(cornerRadius: DSRadius.sm))
                 }
             }
         }
@@ -466,23 +456,41 @@ struct AttendanceTabView: View {
         }
     }
 
-    // MARK: - Filter Strip
+    // MARK: - Filter Strip (Connected Segmented Control)
 
     private func filterStrip(snapshot: DailyAttendanceSnapshot) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: DSSpacing.sm) {
-                ForEach(snapshot.availableFilterOptions) { option in
-                    DSFilterChip(
-                        title: option.rawValue,
-                        count: snapshot.badgeCount(for: option),
-                        isSelected: snapshot.filter == option
-                    ) {
-                        statusFilter = option
+        HStack(spacing: 2) {
+            ForEach(snapshot.availableFilterOptions) { option in
+                let isSelected = snapshot.filter == option
+                let count = snapshot.badgeCount(for: option)
+                Button {
+                    DSHaptics.selection()
+                    statusFilter = option
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(option.rawValue)
+                            .font(.footnote.weight(.semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                        if let count {
+                            Text("\(count)")
+                                .font(.caption.weight(.semibold).monospacedDigit())
+                                .opacity(isSelected ? 0.8 : 0.72)
+                        }
                     }
+                    .foregroundStyle(isSelected ? DSColor.contrastInk : DSColor.inkSecondary)
+                    .frame(maxWidth: .infinity)
+                    .frame(minHeight: 36)
+                    .background(
+                        isSelected ? DSColor.contrastFill : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 8)
+                    )
                 }
+                .buttonStyle(.plain)
             }
-            .padding(.vertical, 2)
         }
+        .padding(3)
+        .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: DSRadius.sm))
     }
 
     // MARK: - Main Content (Strictly One Compact Card Per Participating Worker on Selected Date)
@@ -490,7 +498,8 @@ struct AttendanceTabView: View {
     @ViewBuilder
     private func contentSection(snapshot: DailyAttendanceSnapshot, liveNow: Date) -> some View {
         let dayRule = PayrollEngine.rule(for: snapshot.workDate, rules: store.db.payrollRules)
-        VStack(spacing: 8) {
+        let eqCodeById = Dictionary(uniqueKeysWithValues: store.db.equipment.map { ($0.id, $0.code) })
+        LazyVStack(spacing: 8) {
             if snapshot.rows.isEmpty {
                 DSEmptyState(
                     icon: "clock",
@@ -507,7 +516,7 @@ struct AttendanceTabView: View {
                         summary: entry.summary,
                         liveNow: liveNow,
                         dayRule: dayRule,
-                        equipmentLookup: { store.equipment(by: $0)?.code },
+                        equipmentLookup: { $0.flatMap { eqCodeById[$0] } },
                         onCheckOut: { session in
                             openCheckoutSafely(worker: entry.worker, session: session, expectedDate: entry.workDate)
                         },

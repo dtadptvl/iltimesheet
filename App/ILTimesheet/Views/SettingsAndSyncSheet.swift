@@ -28,7 +28,7 @@ struct SettingsAndSyncSheet: View {
     @State private var newThresholdHours = "8"
     @State private var newRateBelow = "25000"
     @State private var newRateAbove = "30000"
-    @State private var newRoundingStep = "5000"
+    @State private var newRoundingStep = "1000"
 
     var body: some View {
         NavigationStack {

@@ -43,17 +43,36 @@ function getVietnamNowParts(now = new Date()) {
 }
 
 /**
- * Worker-friendly end-time rounding matching iOS & Web:
- * rounds upward to the next 15-minute boundary, with exact HH:45 rounding to (HH+1):00.
+ * Maximum authorized payable checkout minute matching iOS & Web:
+ * rounds upward to the next 15-minute boundary, with exact HH:45 authorizing up to (HH+1):00.
+ * Kept separate from automatic 30-minute UI suggestions so manual checkouts up to ceiling remain valid.
  */
-export function suggestedRoundedEndMinute(minuteOfDay) {
-  const clamped = Math.max(0, Math.min(1439, Math.floor(minuteOfDay)));
+export function maxAuthorizedEndMinute(minuteOfDay) {
+  const clamped = Math.max(0, Math.min(1440, Math.floor(minuteOfDay)));
+  if (clamped >= 1440) return 1440;
   const rem = clamped % 15;
   let rounded = rem === 0 ? clamped : clamped + (15 - rem);
   if (rem === 0 && clamped % 60 === 45) {
     rounded = clamped + 15;
   }
   return Math.min(1440, rounded);
+}
+
+export function suggestedRoundedEndMinute(minuteOfDay) {
+  return maxAuthorizedEndMinute(minuteOfDay);
+}
+
+/**
+ * Revised v2.7.4 automatic checkout suggestion (two 30-minute windows per hour: :00 and :30).
+ */
+export function suggestedCheckoutMinute(minuteOfDay) {
+  const clamped = Math.max(0, Math.min(1440, Math.floor(minuteOfDay)));
+  if (clamped >= 1440) return 1440;
+  const hour = Math.floor(clamped / 60);
+  const minPart = clamped % 60;
+  if (minPart <= 25) return hour * 60;
+  if (minPart <= 55) return hour * 60 + 30;
+  return Math.min((hour + 1) * 60, 1440);
 }
 
 function formatClockColon(minute) {

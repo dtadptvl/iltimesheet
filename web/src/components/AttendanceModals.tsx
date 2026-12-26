@@ -43,7 +43,7 @@ import {
   formatVND,
   nowMinuteOfDayVN,
   parseQuickSessionsText,
-  suggestedRoundedEndMinute,
+  safeSuggestedCheckoutMinute,
   suggestedRoundedStartMinute,
   todayVN,
   weekdayVietnamese
@@ -236,7 +236,7 @@ export const QuickAddSessionModal: React.FC<{
           setError(null);
         }}
         allowActive={isToday && !hasActiveAlready}
-        quickSuggestedMinute={isToday ? suggestedRoundedEndMinute(nowMin) : null}
+        quickSuggestedMinute={isToday ? safeSuggestedCheckoutMinute(nowMin, startMinute) : null}
         quickCurrentMinute={isToday ? nowMin : null}
       />
 
@@ -348,8 +348,10 @@ export const CheckoutModal: React.FC<{
     isBeforeStart && session.startMinute != null
       ? `Chưa đến giờ vào ca (${formatClockColon(session.startMinute)}). Không thể ra ca trước giờ vào.`
       : null;
-  const suggested = isToday ? suggestedRoundedEndMinute(nowMin) : Math.min((session.startMinute ?? 450) + 240, 23 * 60 + 55);
-  const [endMinute, setEndMinute] = useState<number>(Math.max(suggested, (session.startMinute ?? 0) + 5));
+  const suggested = isToday
+    ? safeSuggestedCheckoutMinute(nowMin, session.startMinute ?? null)
+    : Math.min((session.startMinute ?? 450) + 240, 23 * 60 + 55);
+  const [endMinute, setEndMinute] = useState<number>(suggested);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -681,7 +683,7 @@ export const DayDetailModal: React.FC<{
       {/* Existing Sessions */}
       <div className="space-y-2">
         <div className="flex items-center justify-between">
-          <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500">Các phiên trong ngày ({sessions.length})</h3>
+          <h3 className="text-[0.8125rem] font-semibold text-[var(--color-ink-secondary)]">Các phiên trong ngày ({sessions.length})</h3>
         </div>
 
         {sessions.length === 0 ? (
@@ -863,7 +865,7 @@ export const DayDetailModal: React.FC<{
               value={addEnd}
               onChange={setAddEnd}
               allowActive={isToday && !sessions.some((s) => s.state === 'active')}
-              quickSuggestedMinute={isToday ? suggestedRoundedEndMinute(nowMin) : null}
+              quickSuggestedMinute={isToday ? safeSuggestedCheckoutMinute(nowMin, addStart) : null}
               quickCurrentMinute={isToday ? nowMin : null}
             />
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -1079,6 +1081,8 @@ export const BulkCheckInModal: React.FC<{
   const [customEndMap, setCustomEndMap] = useState<Record<string, number | null>>({});
   const [newEqCode, setNewEqCode] = useState('');
   const [showAddWorker, setShowAddWorker] = useState(false);
+  const [recentlyCreatedIds, setRecentlyCreatedIds] = useState<string[]>([]);
+  const workerListRef = useRef<HTMLDivElement | null>(null);
   const [newWorkerName, setNewWorkerName] = useState('');
   const [newWorkerIdent, setNewWorkerIdent] = useState('');
   const [newWorkerNotes, setNewWorkerNotes] = useState('');
@@ -1109,7 +1113,33 @@ export const BulkCheckInModal: React.FC<{
 
   const effectiveSiteId = selectedSiteId || findDefaultSiteId(dataset) || null;
 
-  const workers = useMemo(() => {
+  // Precompute active worker & equipment sets once per dataset change (O(S) instead of O(W*S))
+  const activeTodayWorkerIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const s of dataset.sessions) {
+      if (!s.deletedAt && s.state === 'active' && s.workDate === today) {
+        set.add(s.workerId);
+      }
+    }
+    return set;
+  }, [dataset.sessions, today]);
+
+  const activeSessionByEqId = useMemo(() => {
+    const map = new Map<string, AttendanceSession>();
+    for (const s of dataset.sessions) {
+      if (!s.deletedAt && s.state === 'active' && s.equipmentId) {
+        map.set(s.equipmentId, s);
+      }
+    }
+    return map;
+  }, [dataset.sessions]);
+
+  const equipmentById = useMemo(
+    () => new Map(dataset.equipment.map((e) => [e.id, e])),
+    [dataset.equipment]
+  );
+
+  const { recentlyCreatedWorkers, regularWorkers } = useMemo(() => {
     const filtered = dataset.workers
       .filter((w) => !w.deletedAt && w.isActive && (!effectiveSiteId || w.siteId === effectiveSiteId))
       .filter(
@@ -1117,21 +1147,32 @@ export const BulkCheckInModal: React.FC<{
           w.id in selectedMap ||
           !isToday ||
           endMinute !== null ||
-          activeSessionForWorker(dataset, w.id)?.workDate !== today
+          !activeTodayWorkerIds.has(w.id)
       )
       .filter((w) => !query.trim() || matchesSearch(query, workerSearchableText(w)))
       .sort(compareWorkers);
-    if (!query.trim() && preselectedWorkerId) {
-      const idx = filtered.findIndex((w) => w.id === preselectedWorkerId);
-      if (idx > 0) {
-        const copy = [...filtered];
-        const [item] = copy.splice(idx, 1);
-        copy.unshift(item);
-        return copy;
+
+    const byId = new Map(filtered.map((w) => [w.id, w]));
+    const recent: Worker[] = [];
+    const recentSet = new Set<string>();
+    for (const id of recentlyCreatedIds) {
+      const w = byId.get(id);
+      if (w && !recentSet.has(w.id)) {
+        recent.push(w);
+        recentSet.add(w.id);
       }
     }
-    return filtered;
-  }, [dataset, isToday, endMinute, today, query, effectiveSiteId, preselectedWorkerId, selectedMap]);
+
+    const regular = filtered.filter((w) => !recentSet.has(w.id));
+    if (!query.trim() && preselectedWorkerId) {
+      const idx = regular.findIndex((w) => w.id === preselectedWorkerId);
+      if (idx > 0) {
+        const [item] = regular.splice(idx, 1);
+        regular.unshift(item);
+      }
+    }
+    return { recentlyCreatedWorkers: recent, regularWorkers: regular };
+  }, [dataset.workers, isToday, endMinute, query, effectiveSiteId, preselectedWorkerId, selectedMap, activeTodayWorkerIds, recentlyCreatedIds]);
 
   const availableEquipment = useMemo(
     () =>
@@ -1141,10 +1182,10 @@ export const BulkCheckInModal: React.FC<{
             !e.deletedAt &&
             e.isActive &&
             (!effectiveSiteId || e.siteId === effectiveSiteId) &&
-            (!isToday || endMinute !== null || !activeSessionForEquipment(dataset, e.id))
+            (!isToday || endMinute !== null || !activeSessionByEqId.has(e.id))
         )
         .sort(compareEquipment),
-    [dataset, isToday, endMinute, effectiveSiteId]
+    [dataset.equipment, isToday, endMinute, effectiveSiteId, activeSessionByEqId]
   );
 
   const occupiedEquipment = useMemo(() => {
@@ -1153,13 +1194,13 @@ export const BulkCheckInModal: React.FC<{
     return dataset.equipment
       .filter((e) => !e.deletedAt && e.isActive && (!effectiveSiteId || e.siteId === effectiveSiteId))
       .map((e) => {
-        const active = activeSessionForEquipment(dataset, e.id);
+        const active = activeSessionByEqId.get(e.id);
         if (!active) return null;
         return { equipment: e, holder: workerById.get(active.workerId) || null };
       })
       .filter((x): x is { equipment: Equipment; holder: Worker | null } => Boolean(x))
       .sort((a, b) => compareEquipment(a.equipment, b.equipment));
-  }, [dataset, isToday, endMinute, effectiveSiteId]);
+  }, [dataset.equipment, dataset.workers, isToday, endMinute, effectiveSiteId, activeSessionByEqId]);
 
   const selectedIds = Object.keys(selectedMap);
   const transferTargetWorker = useMemo(() => {
@@ -1267,12 +1308,18 @@ export const BulkCheckInModal: React.FC<{
       setSaving(true);
       const ok = await onCommit(ops, `Đã thêm ${worker.fullName}`);
       if (ok) {
+        setRecentlyCreatedIds((prev) => [worker.id, ...prev.filter((id) => id !== worker.id)]);
         setSelectedMap((prev) => ({ ...prev, [worker.id]: '' }));
         setQuery('');
         setNewWorkerName('');
         setNewWorkerIdent('');
         setNewWorkerNotes('');
         setShowAddWorker(false);
+        window.requestAnimationFrame(() => {
+          if (workerListRef.current) {
+            workerListRef.current.scrollTop = 0;
+          }
+        });
       }
     } catch (e) {
       setAddWorkerError(e instanceof Error ? e.message : 'Không thể thêm nhân công.');
@@ -1589,19 +1636,19 @@ export const BulkCheckInModal: React.FC<{
         value={endMinute}
         onChange={setEndMinute}
         allowActive={isToday}
-        quickSuggestedMinute={isToday ? suggestedRoundedEndMinute(nowMin) : null}
+        quickSuggestedMinute={isToday ? safeSuggestedCheckoutMinute(nowMin, startMinute) : null}
         quickCurrentMinute={isToday ? nowMin : null}
       />
 
       {/* Quick equipment creation + optional busy equipment disclosure */}
-      <div className="space-y-2 rounded-xl border border-slate-200 dark:border-slate-800 p-2.5 bg-slate-50/70 dark:bg-slate-900/50">
+      <div className="space-y-2 rounded-[10px] border border-[var(--color-border)] p-2.5 il-surface-subtle">
         <div className="flex gap-2">
           <input
             type="text"
             placeholder="Thêm nhanh mã máy mới (VD: IL43)"
             value={newEqCode}
             onChange={(e) => setNewEqCode(e.target.value.toUpperCase())}
-            className="flex-1 min-h-9 px-3 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono uppercase"
+            className="flex-1 min-h-9 px-3 rounded-[9px] border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[0.8125rem] tabular-nums text-[var(--color-ink-primary)]"
           />
           <button
             type="button"
@@ -1625,7 +1672,7 @@ export const BulkCheckInModal: React.FC<{
               <div className="mt-1.5 space-y-1">
                 {occupiedEquipment.map(({ equipment, holder }) => (
                   <div key={equipment.id} className="flex items-center justify-between gap-2 text-xs py-1 px-2 rounded-lg bg-white dark:bg-slate-950/70">
-                    <span className="font-mono font-semibold text-slate-700 dark:text-slate-300 inline-flex items-center gap-1">
+                    <span className="font-semibold tabular-nums text-[var(--color-ink-primary)] inline-flex items-center gap-1">
                       <Camera className="w-3 h-3" /> {equipment.code}
                     </span>
                     <span className="text-slate-500 truncate flex-1 text-right">{holder?.fullName || 'Đang bận'}</span>
@@ -1728,14 +1775,14 @@ export const BulkCheckInModal: React.FC<{
         />
       )}
 
-      <div className="space-y-1.5">
+      <div className="space-y-2">
         <div className="flex items-center gap-2">
           <input
             type="text"
             placeholder="Tìm tên, năm sinh hoặc CCCD..."
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            className="flex-1 min-h-10 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+            className="flex-1 min-h-10 px-3 rounded-[10px] border border-[var(--color-border-strong)] bg-[var(--color-surface-subtle)] text-[0.875rem] text-[var(--color-ink-primary)]"
           />
           <button
             type="button"
@@ -1744,115 +1791,251 @@ export const BulkCheckInModal: React.FC<{
               setDupWorkerConfirm(null);
               setShowAddWorker(true);
             }}
-            className="min-h-10 px-3 rounded-xl il-btn-soft-primary text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+            className="min-h-10 px-3.5 rounded-[10px] il-btn-primary text-[0.8125rem] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 il-transition cursor-pointer"
           >
             <UserPlus className="w-3.5 h-3.5" />
             <span>Thêm người</span>
           </button>
         </div>
-        <div className="max-h-60 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800">
-          {workers.length === 0 ? (
-            <p className="text-xs text-slate-500 p-4 text-center">Không có nhân công khả dụng tại Site này.</p>
+        <div
+          ref={workerListRef}
+          className="max-h-72 overflow-y-auto rounded-[10px] border border-[var(--color-border)] bg-[var(--color-surface)] divide-y divide-[var(--color-border)]"
+        >
+          {recentlyCreatedWorkers.length === 0 && regularWorkers.length === 0 ? (
+            <p className="text-[0.8125rem] text-[var(--color-ink-muted)] p-4 text-center">
+              Không có nhân công khả dụng tại Site này.
+            </p>
           ) : (
-            workers.map((w) => {
-              const checked = w.id in selectedMap;
-              const hasOverride = w.id in customStartMap;
-              const usedByOthers = new Set(
-                Object.entries(selectedMap)
-                  .filter(([k, v]) => k !== w.id && Boolean(v))
-                  .map(([, v]) => v)
-              );
-              const eqChoices = availableEquipment.filter((eq) => !usedByOthers.has(eq.id));
-              const selectedEqId = selectedMap[w.id] || '';
-              const retainedUnavailableEq =
-                selectedEqId && !eqChoices.some((eq) => eq.id === selectedEqId)
-                  ? dataset.equipment.find((eq) => eq.id === selectedEqId) || null
-                  : null;
-              const isUnresolved = w.id in unresolvedMap;
-              const isConcurrentlyActive =
-                !isUnresolved && isToday && endMinute === null && activeSessionForWorker(dataset, w.id)?.workDate === today;
-              return (
-                <div
-                  key={w.id}
-                  className={`p-2.5 space-y-2 ${checked ? 'bg-blue-50/40 dark:bg-blue-950/20' : ''}`}
-                >
-                  <label className="flex items-center gap-2.5 text-sm font-medium cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      onChange={() => toggleWorker(w.id)}
-                      className="w-4 h-4 rounded accent-blue-600 shrink-0"
-                    />
-                    <span className="break-words leading-snug">
-                      {workerDisplayName(w)}
-                      {isUnresolved && (
-                        <span className="ml-1.5 text-[11px] font-semibold text-amber-600 dark:text-amber-400">(Chưa rõ kết quả)</span>
-                      )}
-                      {isConcurrentlyActive && (
-                        <span className="ml-1.5 text-[11px] font-semibold text-amber-600 dark:text-amber-400">(Đang làm)</span>
-                      )}
-                    </span>
-                  </label>
-                  {checked && (
-                    <div className="pl-6 space-y-2">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="relative inline-flex items-center min-w-0">
-                          <Camera className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 absolute left-2.5 pointer-events-none" />
-                          <select
-                            value={selectedMap[w.id]}
-                            onChange={(e) => {
-                              const nextEq = e.target.value;
-                              setSelectedMap((p) => ({ ...p, [w.id]: nextEq }));
-                            }}
-                            aria-label={`Chọn mã máy cho ${w.fullName}`}
-                            className="h-9 pl-7 pr-6 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-semibold whitespace-nowrap max-w-[175px]"
-                          >
-                            <option value="">Chọn máy</option>
-                            {retainedUnavailableEq && (
-                              <option value={retainedUnavailableEq.id}>
-                                {isUnresolved ? retainedUnavailableEq.code : `${retainedUnavailableEq.code} (Đang bận)`}
-                              </option>
+            <>
+              {recentlyCreatedWorkers.length > 0 && (
+                <div data-testid="recently-created-section" className="divide-y divide-[var(--color-border)]">
+                  <div className="px-3 py-1.5 bg-[var(--color-primary-soft)] flex items-center justify-between text-[0.75rem] font-semibold text-[var(--color-primary-text)]">
+                    <span>Vừa thêm</span>
+                    <span className="tabular-nums">{recentlyCreatedWorkers.length} mới</span>
+                  </div>
+                  {recentlyCreatedWorkers.map((w) => {
+                    const checked = w.id in selectedMap;
+                    const hasOverride = w.id in customStartMap;
+                    const usedByOthers = new Set(
+                      Object.entries(selectedMap)
+                        .filter(([k, v]) => k !== w.id && Boolean(v))
+                        .map(([, v]) => v)
+                    );
+                    const eqChoices = availableEquipment.filter((eq) => !usedByOthers.has(eq.id));
+                    const selectedEqId = selectedMap[w.id] || '';
+                    const retainedUnavailableEq =
+                      selectedEqId && !eqChoices.some((eq) => eq.id === selectedEqId)
+                        ? equipmentById.get(selectedEqId) || null
+                        : null;
+                    const isUnresolved = w.id in unresolvedMap;
+                    const rowStart = customStartMap[w.id] ?? startMinute;
+                    return (
+                      <div
+                        key={w.id}
+                        data-testid={`recent-worker-${w.id}`}
+                        className="p-2.5 pl-3 space-y-2 border-l-3 border-l-[var(--color-primary)] bg-[var(--color-primary-soft)]/50"
+                      >
+                        <label className="flex items-center gap-2.5 text-[0.875rem] font-semibold cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleWorker(w.id)}
+                            className="w-4 h-4 rounded accent-[var(--color-primary)] shrink-0"
+                          />
+                          <span className="break-words leading-snug text-[var(--color-ink-primary)]">
+                            {workerDisplayName(w)}
+                            <span className="ml-2 text-[0.75rem] font-medium text-[var(--color-primary-text)]">
+                              Mới tạo
+                            </span>
+                            {isUnresolved && (
+                              <span className="ml-1.5 text-[0.75rem] font-semibold text-[var(--color-warning)]">
+                                (Chưa rõ kết quả)
+                              </span>
                             )}
-                            {eqChoices.map((eq) => (
-                              <option key={eq.id} value={eq.id}>
-                                {eq.code}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => toggleCustomTime(w.id)}
-                          className={`h-9 px-2.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer ${
-                            hasOverride
-                              ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
-                              : 'bg-slate-100 dark:bg-slate-800 text-blue-700 dark:text-blue-300'
-                          }`}
-                        >
-                          <Clock className="w-3.5 h-3.5" />
-                          <span>{hasOverride ? 'Giờ chung' : 'Giờ riêng'}</span>
-                        </button>
+                          </span>
+                        </label>
+                        {checked && (
+                          <div className="pl-6 space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="relative inline-flex items-center min-w-0">
+                                <Camera className="w-3.5 h-3.5 text-[var(--color-primary-text)] absolute left-2.5 pointer-events-none" />
+                                <select
+                                  value={selectedMap[w.id]}
+                                  onChange={(e) => {
+                                    const nextEq = e.target.value;
+                                    setSelectedMap((p) => ({ ...p, [w.id]: nextEq }));
+                                  }}
+                                  aria-label={`Chọn mã máy cho ${w.fullName}`}
+                                  className="h-9 pl-7 pr-6 rounded-[8px] border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[0.8125rem] font-semibold tabular-nums whitespace-nowrap max-w-[175px]"
+                                >
+                                  <option value="">Chọn máy</option>
+                                  {retainedUnavailableEq && (
+                                    <option value={retainedUnavailableEq.id}>
+                                      {isUnresolved ? retainedUnavailableEq.code : `${retainedUnavailableEq.code} (Đang bận)`}
+                                    </option>
+                                  )}
+                                  {eqChoices.map((eq) => (
+                                    <option key={eq.id} value={eq.id}>
+                                      {eq.code}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => toggleCustomTime(w.id)}
+                                className={`h-9 px-2.5 rounded-[8px] text-[0.8125rem] font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 il-transition cursor-pointer ${
+                                  hasOverride
+                                    ? 'bg-[var(--color-warning-bg)] text-[var(--color-warning)]'
+                                    : 'il-surface-muted text-[var(--color-primary-text)]'
+                                }`}
+                              >
+                                <Clock className="w-3.5 h-3.5" />
+                                <span>{hasOverride ? 'Giờ chung' : 'Giờ riêng'}</span>
+                              </button>
+                            </div>
+                            {hasOverride && (
+                              <div className="space-y-2 pt-1">
+                                <TimePickerControl
+                                  label="Giờ vào riêng"
+                                  value={rowStart}
+                                  onChange={(m) => m !== null && setCustomStartMap((p) => ({ ...p, [w.id]: m }))}
+                                  quickSuggestedMinute={isToday ? suggestedRoundedStartMinute(nowMin) : null}
+                                  quickCurrentMinute={isToday ? nowMin : null}
+                                />
+                                <TimePickerControl
+                                  label="Giờ ra riêng"
+                                  value={w.id in customEndMap ? customEndMap[w.id] : endMinute}
+                                  onChange={(m) => setCustomEndMap((p) => ({ ...p, [w.id]: m }))}
+                                  allowActive={isToday}
+                                  quickSuggestedMinute={isToday ? safeSuggestedCheckoutMinute(nowMin, rowStart) : null}
+                                  quickCurrentMinute={isToday ? nowMin : null}
+                                />
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </div>
-                      {hasOverride && (
-                        <div className="space-y-2 pt-1">
-                          <TimePickerControl
-                            label="Giờ vào riêng"
-                            value={customStartMap[w.id] ?? startMinute}
-                            onChange={(m) => m !== null && setCustomStartMap((p) => ({ ...p, [w.id]: m }))}
-                          />
-                          <TimePickerControl
-                            label="Giờ ra riêng"
-                            value={w.id in customEndMap ? customEndMap[w.id] : endMinute}
-                            onChange={(m) => setCustomEndMap((p) => ({ ...p, [w.id]: m }))}
-                            allowActive={isToday}
-                          />
-                        </div>
-                      )}
-                    </div>
-                  )}
+                    );
+                  })}
                 </div>
-              );
-            })
+              )}
+
+              {recentlyCreatedWorkers.length > 0 && regularWorkers.length > 0 && (
+                <div className="px-3 py-1.5 bg-[var(--color-surface-subtle)] text-[0.75rem] font-semibold text-[var(--color-ink-muted)]">
+                  Danh sách nhân công ({regularWorkers.length})
+                </div>
+              )}
+
+              {regularWorkers.map((w) => {
+                const checked = w.id in selectedMap;
+                const hasOverride = w.id in customStartMap;
+                const usedByOthers = new Set(
+                  Object.entries(selectedMap)
+                    .filter(([k, v]) => k !== w.id && Boolean(v))
+                    .map(([, v]) => v)
+                );
+                const eqChoices = availableEquipment.filter((eq) => !usedByOthers.has(eq.id));
+                const selectedEqId = selectedMap[w.id] || '';
+                const retainedUnavailableEq =
+                  selectedEqId && !eqChoices.some((eq) => eq.id === selectedEqId)
+                    ? equipmentById.get(selectedEqId) || null
+                    : null;
+                const isUnresolved = w.id in unresolvedMap;
+                const isConcurrentlyActive =
+                  !isUnresolved && isToday && endMinute === null && activeTodayWorkerIds.has(w.id);
+                const rowStart = customStartMap[w.id] ?? startMinute;
+                return (
+                  <div
+                    key={w.id}
+                    className={`p-2.5 space-y-2 ${checked ? 'bg-[var(--color-primary-soft)]/40' : ''}`}
+                  >
+                    <label className="flex items-center gap-2.5 text-[0.875rem] font-medium cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleWorker(w.id)}
+                        className="w-4 h-4 rounded accent-[var(--color-primary)] shrink-0"
+                      />
+                      <span className="break-words leading-snug text-[var(--color-ink-primary)]">
+                        {workerDisplayName(w)}
+                        {isUnresolved && (
+                          <span className="ml-1.5 text-[0.75rem] font-semibold text-[var(--color-warning)]">
+                            (Chưa rõ kết quả)
+                          </span>
+                        )}
+                        {isConcurrentlyActive && (
+                          <span className="ml-1.5 text-[0.75rem] font-semibold text-[var(--color-warning)]">
+                            (Đang làm)
+                          </span>
+                        )}
+                      </span>
+                    </label>
+                    {checked && (
+                      <div className="pl-6 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="relative inline-flex items-center min-w-0">
+                            <Camera className="w-3.5 h-3.5 text-[var(--color-primary-text)] absolute left-2.5 pointer-events-none" />
+                            <select
+                              value={selectedMap[w.id]}
+                              onChange={(e) => {
+                                const nextEq = e.target.value;
+                                setSelectedMap((p) => ({ ...p, [w.id]: nextEq }));
+                              }}
+                              aria-label={`Chọn mã máy cho ${w.fullName}`}
+                              className="h-9 pl-7 pr-6 rounded-[8px] border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[0.8125rem] font-semibold tabular-nums whitespace-nowrap max-w-[175px]"
+                            >
+                              <option value="">Chọn máy</option>
+                              {retainedUnavailableEq && (
+                                <option value={retainedUnavailableEq.id}>
+                                  {isUnresolved ? retainedUnavailableEq.code : `${retainedUnavailableEq.code} (Đang bận)`}
+                                </option>
+                              )}
+                              {eqChoices.map((eq) => (
+                                <option key={eq.id} value={eq.id}>
+                                  {eq.code}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => toggleCustomTime(w.id)}
+                            className={`h-9 px-2.5 rounded-[8px] text-[0.8125rem] font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 il-transition cursor-pointer ${
+                              hasOverride
+                                ? 'bg-[var(--color-warning-bg)] text-[var(--color-warning)]'
+                                : 'il-surface-muted text-[var(--color-primary-text)]'
+                            }`}
+                          >
+                            <Clock className="w-3.5 h-3.5" />
+                            <span>{hasOverride ? 'Giờ chung' : 'Giờ riêng'}</span>
+                          </button>
+                        </div>
+                        {hasOverride && (
+                          <div className="space-y-2 pt-1">
+                            <TimePickerControl
+                              label="Giờ vào riêng"
+                              value={rowStart}
+                              onChange={(m) => m !== null && setCustomStartMap((p) => ({ ...p, [w.id]: m }))}
+                              quickSuggestedMinute={isToday ? suggestedRoundedStartMinute(nowMin) : null}
+                              quickCurrentMinute={isToday ? nowMin : null}
+                            />
+                            <TimePickerControl
+                              label="Giờ ra riêng"
+                              value={w.id in customEndMap ? customEndMap[w.id] : endMinute}
+                              onChange={(m) => setCustomEndMap((p) => ({ ...p, [w.id]: m }))}
+                              allowActive={isToday}
+                              quickSuggestedMinute={isToday ? safeSuggestedCheckoutMinute(nowMin, rowStart) : null}
+                              quickCurrentMinute={isToday ? nowMin : null}
+                            />
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </>
           )}
         </div>
       </div>
@@ -1969,7 +2152,7 @@ export const BulkCheckoutModal: React.FC<{
 }> = ({ open, dataset, workDate, selectedSiteId, onClose, onCommit, onRefresh }) => {
   const isToday = workDate === todayVN();
   const nowMin = nowMinuteOfDayVN();
-  const suggested = isToday ? suggestedRoundedEndMinute(nowMin) : 17 * 60;
+  const suggested = isToday ? safeSuggestedCheckoutMinute(nowMin, null) : 17 * 60;
   const legacyDefaultSiteId = useMemo(() => canonicalLegacyDefaultSiteId(dataset), [dataset]);
 
   const activeItems = useMemo(() => {

@@ -136,6 +136,30 @@ public enum VietnameseSearch {
         return lhs < rhs
     }
 
+    /// Sorts workers in Vietnamese personal-name collation order (`Tên -> Tên đệm -> Họ -> fullName -> birthYear -> UUID`)
+    /// using pre-extracted name components to avoid O(N log N) repeated whitespace splitting.
+    public static func sortWorkers(_ workers: [Worker]) -> [Worker] {
+        guard workers.count > 1 else { return workers }
+        let decorated = workers.map { worker -> (worker: Worker, given: String, middle: String, family: String) in
+            let parts = vietnameseNameParts(worker.fullName)
+            return (worker, parts.given, parts.middle, parts.family)
+        }
+        return decorated.sorted { lhs, rhs in
+            let c1 = lhs.given.compare(rhs.given, options: [.caseInsensitive, .numeric], range: nil, locale: vietnameseLocale)
+            if c1 != .orderedSame { return c1 == .orderedAscending }
+            let c2 = lhs.middle.compare(rhs.middle, options: [.caseInsensitive, .numeric], range: nil, locale: vietnameseLocale)
+            if c2 != .orderedSame { return c2 == .orderedAscending }
+            let c3 = lhs.family.compare(rhs.family, options: [.caseInsensitive, .numeric], range: nil, locale: vietnameseLocale)
+            if c3 != .orderedSame { return c3 == .orderedAscending }
+            let c4 = lhs.worker.fullName.compare(rhs.worker.fullName, options: [.caseInsensitive, .numeric], range: nil, locale: vietnameseLocale)
+            if c4 != .orderedSame { return c4 == .orderedAscending }
+            let ly = lhs.worker.birthYear ?? Int.max
+            let ry = rhs.worker.birthYear ?? Int.max
+            if ly != ry { return ly < ry }
+            return lhs.worker.id.uuidString < rhs.worker.id.uuidString
+        }.map(\.worker)
+    }
+
     public static func searchWorkers(
         query: String,
         in workers: [Worker],
@@ -153,12 +177,15 @@ public enum VietnameseSearch {
         if q.isEmpty {
             filtered = active
         } else {
+            let tokens = q.split(separator: " ")
             filtered = active.filter { worker in
-                matches(query: q, target: worker.searchableText)
+                let t = fold(worker.searchableText)
+                if t.contains(q) { return true }
+                return tokens.allSatisfy { t.contains($0) }
             }
         }
 
-        return filtered.sorted(by: compareWorkers)
+        return sortWorkers(filtered)
     }
 
     /// Finds potential duplicate workers within the target Site (or globally when `siteId == nil`)

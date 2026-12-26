@@ -416,15 +416,18 @@ struct WorkersTabView: View {
 
     @ViewBuilder
     private var equipmentSection: some View {
-        let filteredOccupied = equipmentStatus.occupied.filter {
+        let eqStatus = equipmentStatus
+        let filteredOccupied = eqStatus.occupied.filter {
             searchText.isEmpty ||
             VietnameseSearch.matches(query: searchText, target: "\($0.equipment.code) \($0.holder.fullName)")
         }
-        let filteredAvailable = VietnameseSearch.searchEquipment(query: searchText, in: equipmentStatus.available)
+        let filteredAvailable = VietnameseSearch.searchEquipment(query: searchText, in: eqStatus.available)
 
-        HStack(spacing: DSSpacing.sm) {
-            DSMetricTile(title: "Sẵn sàng", value: "\(equipmentStatus.available.count)", tone: .active)
-            DSMetricTile(title: "Đang sử dụng", value: "\(equipmentStatus.occupied.count)", tone: equipmentStatus.occupied.isEmpty ? .neutral : .completed)
+        DSCard(padding: DSSpacing.md) {
+            DSLedgerMetricStrip(items: [
+                DSLedgerMetric(id: "avail", label: "Sẵn sàng", value: "\(eqStatus.available.count)", tone: .active),
+                DSLedgerMetric(id: "busy", label: "Đang sử dụng", value: "\(eqStatus.occupied.count)", tone: eqStatus.occupied.isEmpty ? .neutral : .completed)
+            ])
         }
 
         DSSectionHeader(title: "Đang sử dụng trong ca", trailingText: "\(filteredOccupied.count)")

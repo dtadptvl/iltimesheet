@@ -462,11 +462,11 @@ public enum PayrollEngine {
         return (result, outstanding)
     }
 
-    /// Calculates 7-day payroll for a single worker starting on exact `weekStart` (NO Monday normalization —
-    /// supports Sunday–Saturday default cycles and any custom 7-day cycle) under Independent Site Payroll (`D031`)
-    /// and overlap-safe day-obligation payment accounting (`D034`).
-    public static func weeklyPayroll(
-        worker: Worker,
+    /// Batch O(S + P + W) 7-day payroll calculation across many workers, pre-grouping sessions and payments
+    /// by `workerId` once and sharing equipment/site lookup maps across all workers.
+    /// Produces bit-for-bit identical `WeeklyWorkerPayroll` results to calling `weeklyPayroll(...)` per worker.
+    public static func weeklyPayrolls(
+        for workers: [Worker],
         weekStart: WorkDate,
         sessions: [AttendanceSession],
         payments: [PaymentRecord],
@@ -475,13 +475,45 @@ public enum PayrollEngine {
         rules: [PayrollRule] = PayrollRule.defaultRules,
         siteId: UUID? = nil,
         legacyDefaultSiteId: UUID? = nil
+    ) -> [WeeklyWorkerPayroll] {
+        let sessionsByWorker = Dictionary(grouping: sessions.filter { !$0.isDeleted }, by: \.workerId)
+        let paymentsByWorker = Dictionary(grouping: payments, by: \.workerId)
+        let equipmentById = Dictionary(uniqueKeysWithValues: equipment.map { ($0.id, $0.code) })
+        let sitesById = Dictionary(uniqueKeysWithValues: sites.map { ($0.id, $0.name) })
+        let normalizedRules = PayrollRule.ensuringCurrentDefaults(in: rules)
+
+        return workers.map { worker in
+            weeklyPayrollPreindexed(
+                worker: worker,
+                weekStart: weekStart,
+                workerSessions: sessionsByWorker[worker.id] ?? [],
+                workerPayments: paymentsByWorker[worker.id] ?? [],
+                equipmentById: equipmentById,
+                sitesById: sitesById,
+                rules: normalizedRules,
+                siteId: siteId,
+                legacyDefaultSiteId: legacyDefaultSiteId
+            )
+        }
+    }
+
+    private static func weeklyPayrollPreindexed(
+        worker: Worker,
+        weekStart: WorkDate,
+        workerSessions: [AttendanceSession],
+        workerPayments: [PaymentRecord],
+        equipmentById: [UUID: String],
+        sitesById: [UUID: String],
+        rules: [PayrollRule],
+        siteId: UUID?,
+        legacyDefaultSiteId: UUID?
     ) -> WeeklyWorkerPayroll {
         let cycleStart = weekStart
         let days = cycleStart.cycleDays()
         let cycleEnd = days[6]
 
-        let workerWeekSessions = sessions.filter {
-            !$0.isDeleted && $0.workerId == worker.id && $0.workDate >= cycleStart && $0.workDate <= cycleEnd
+        let workerWeekSessions = workerSessions.filter {
+            $0.workDate >= cycleStart && $0.workDate <= cycleEnd
         }
 
         let scopedSessions: [AttendanceSession]
@@ -490,25 +522,24 @@ public enum PayrollEngine {
             scopedSessions = workerWeekSessions.filter {
                 AttendanceService.sessionMatchesSite($0, siteId: siteId, legacyDefaultSiteId: legacyDefaultSiteId)
             }
+            let scopedByDay = Dictionary(grouping: scopedSessions, by: \.workDate)
             displaySummaries = days.map { day in
-                dailySiteSummary(
+                dailySummary(
                     workerId: worker.id,
                     date: day,
-                    siteId: siteId,
-                    legacyDefaultSiteId: legacyDefaultSiteId,
-                    allSessions: workerWeekSessions,
+                    sessions: scopedByDay[day] ?? [],
                     rules: rules
                 )
             }
         } else {
             scopedSessions = workerWeekSessions
+            let weekByDay = Dictionary(grouping: workerWeekSessions, by: \.workDate)
             displaySummaries = days.map { day in
-                let daySessions = workerWeekSessions.filter { $0.workDate == day }
+                let daySessions = weekByDay[day] ?? []
                 let distinctSiteBuckets = Set(daySessions.map { $0.siteId ?? legacyDefaultSiteId })
                 if distinctSiteBuckets.count <= 1 {
                     return dailySummary(workerId: worker.id, date: day, sessions: daySessions, rules: rules)
                 }
-                // Sum independent per-Site daily wages without combining hours across Sites
                 let base = dailySummary(workerId: worker.id, date: day, sessions: daySessions, rules: rules)
                 let independentWageSum = distinctSiteBuckets.reduce(0) { acc, bucketSiteId in
                     let bucketSessions = daySessions.filter { ($0.siteId ?? legacyDefaultSiteId) == bucketSiteId }
@@ -538,8 +569,8 @@ public enum PayrollEngine {
             workerId: worker.id,
             startDate: cycleStart,
             endDate: cycleEnd,
-            sessions: sessions,
-            payments: payments,
+            sessions: workerSessions,
+            payments: workerPayments,
             rules: rules,
             siteId: siteId,
             legacyDefaultSiteId: legacyDefaultSiteId
@@ -578,9 +609,6 @@ public enum PayrollEngine {
             hasPostPaymentAdjustment = false
         }
 
-        let equipmentById = Dictionary(uniqueKeysWithValues: equipment.map { ($0.id, $0.code) })
-        let sitesById = Dictionary(uniqueKeysWithValues: sites.map { ($0.id, $0.name) })
-
         let eqCodes = Array(Set(scopedSessions.compactMap { $0.equipmentId.flatMap { equipmentById[$0] } })).sorted(by: VietnameseSearch.compareEquipmentCodes)
         let siteNames = Array(Set(scopedSessions.compactMap { $0.siteId.flatMap { sitesById[$0] } })).sorted()
 
@@ -608,6 +636,37 @@ public enum PayrollEngine {
             scopedAttendanceDayCount: attendanceDayCount,
             scopedWageVND: totalWageVND,
             isMultiSiteWeek: false
+        )
+    }
+
+    /// Calculates 7-day payroll for a single worker starting on exact `weekStart` (NO Monday normalization —
+    /// supports Sunday–Saturday default cycles and any custom 7-day cycle) under Independent Site Payroll (`D031`)
+    /// and overlap-safe day-obligation payment accounting (`D034`).
+    public static func weeklyPayroll(
+        worker: Worker,
+        weekStart: WorkDate,
+        sessions: [AttendanceSession],
+        payments: [PaymentRecord],
+        equipment: [Equipment] = [],
+        sites: [WorkSite] = [],
+        rules: [PayrollRule] = PayrollRule.defaultRules,
+        siteId: UUID? = nil,
+        legacyDefaultSiteId: UUID? = nil
+    ) -> WeeklyWorkerPayroll {
+        let equipmentById = Dictionary(uniqueKeysWithValues: equipment.map { ($0.id, $0.code) })
+        let sitesById = Dictionary(uniqueKeysWithValues: sites.map { ($0.id, $0.name) })
+        let workerSessions = sessions.filter { !$0.isDeleted && $0.workerId == worker.id }
+        let workerPayments = payments.filter { $0.workerId == worker.id }
+        return weeklyPayrollPreindexed(
+            worker: worker,
+            weekStart: weekStart,
+            workerSessions: workerSessions,
+            workerPayments: workerPayments,
+            equipmentById: equipmentById,
+            sitesById: sitesById,
+            rules: PayrollRule.ensuringCurrentDefaults(in: rules),
+            siteId: siteId,
+            legacyDefaultSiteId: legacyDefaultSiteId
         )
     }
 }

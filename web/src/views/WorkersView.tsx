@@ -498,7 +498,7 @@ export const WorkersView: React.FC<WorkersViewProps> = ({
           <div className="hidden md:block bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                <tr className="border-b border-[var(--color-border)] il-surface-subtle text-[0.8125rem] font-semibold text-[var(--color-ink-secondary)]">
                   <th className="py-2.5 px-4">Họ và tên</th>
                   <th className="py-2.5 px-3">Năm sinh / CCCD</th>
                   <th className="py-2.5 px-3">Ghi chú</th>
@@ -848,7 +848,7 @@ export const WorkersView: React.FC<WorkersViewProps> = ({
         <div className="space-y-4">
           <div className="space-y-2">
             <div className="flex items-center justify-between px-1">
-              <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--color-ink-muted)]">
+              <h3 className="text-[0.8125rem] font-semibold text-[var(--color-ink-secondary)]">
                 Site đang hoạt động ({visibleActiveSites.length})
               </h3>
             </div>
@@ -965,7 +965,7 @@ export const WorkersView: React.FC<WorkersViewProps> = ({
           {visibleArchivedSites.length > 0 && (
             <div className="space-y-2">
               <div className="px-1">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--color-ink-muted)]">
+                <h3 className="text-[0.8125rem] font-semibold text-[var(--color-ink-secondary)]">
                   Site đã lưu trữ ({visibleArchivedSites.length})
                 </h3>
                 <p className="text-xs text-[var(--color-ink-muted)] mt-0.5">
@@ -1233,7 +1233,7 @@ export const WorkersView: React.FC<WorkersViewProps> = ({
                 <span className="text-xs text-[var(--color-ink-muted)]">Số CCCD</span>
                 {viewingWorker.cccd ? (
                   <div className="flex items-center gap-2">
-                    <span className="font-semibold font-mono tabular-nums">
+                    <span className="font-semibold tabular-nums">
                       {revealCCCD ? viewingWorker.cccd : maskCCCD(viewingWorker.cccd)}
                     </span>
                     <button
@@ -1369,7 +1369,7 @@ export const WorkersView: React.FC<WorkersViewProps> = ({
             </div>
 
             <div className="space-y-1.5">
-              <p className="text-xs font-semibold uppercase tracking-wider text-[var(--color-ink-muted)]">
+              <p className="text-[0.8125rem] font-semibold text-[var(--color-ink-secondary)]">
                 Bảng lương kỳ ({archivedSiteHistory.payrolls.length} người)
               </p>
               {archivedSiteHistory.payrolls.length === 0 ? (
@@ -1395,7 +1395,7 @@ export const WorkersView: React.FC<WorkersViewProps> = ({
             </div>
 
             <div className="space-y-1.5">
-              <p className="text-xs font-semibold uppercase tracking-wider text-[var(--color-ink-muted)]">
+              <p className="text-[0.8125rem] font-semibold text-[var(--color-ink-secondary)]">
                 Các ngày có chấm công ({archivedSiteHistory.recentDates.length})
               </p>
               {archivedSiteHistory.recentDates.length === 0 ? (

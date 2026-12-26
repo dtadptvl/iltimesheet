@@ -10,7 +10,7 @@ import { buildApp } from '../src/app.mjs';
 import { generatePairingCode } from '../src/auth.mjs';
 import { openDatabase, SCHEMA_VERSION } from '../src/db.mjs';
 import { hashWebPasscode } from '../src/webAuth.mjs';
-import { applyPushOperations, pullSince } from '../src/sync.mjs';
+import { applyPushOperations, maxAuthorizedEndMinute, pullSince, suggestedCheckoutMinute } from '../src/sync.mjs';
 import { dailyWageVND, hourlyRateVND, weeklyWageVND } from '../src/payroll.mjs';
 
 function makeTempDir() {
@@ -2588,7 +2588,7 @@ test('v2.6.3 Build 27: Authoritative same-day future-start override, strict bool
   });
   try {
     const health = (await app.inject({ method: 'GET', url: '/health/ready' })).json();
-    assert.equal(health.version, '2.7.3');
+    assert.equal(health.version, '2.7.4');
 
     const loginRes = await app.inject({ method: 'POST', url: '/api/web/auth/login', payload: { passcode: '272727' } });
     const cookiePair = String(loginRes.headers['set-cookie']).split(';')[0];
@@ -2892,7 +2892,7 @@ test('v2.7.0 Build 29: Authoritative Site management (create, rename, empty-only
     assert.equal(health.statusCode, 200);
     assert.equal(health.json().ok, true);
     assert.equal(health.json().db, 'ok');
-    assert.equal(health.json().version, '2.7.3');
+    assert.equal(health.json().version, '2.7.4');
 
     const badAuth = await app.inject({ method: 'GET', url: '/api/v1/auth/me', headers: { authorization: 'Bearer invalid-token' } });
     assert.equal(badAuth.statusCode, 401);
@@ -3703,6 +3703,50 @@ test('22. v2.7.3 Build 32: Payment Sheet Năm sinh / CCCD column (XLSX + PDF, or
     const activeCustody = app.db.prepare('SELECT COUNT(*) c FROM equipment_assignments WHERE returned_at IS NULL AND deleted_at IS NULL').get().c;
     assert.equal(activeToday, 6); // 5 target workers + wExtra
     assert.equal(activeCustody, 6);
+  } finally {
+    await app.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('v2.7.4 Checkout suggestion windows (:00/:30) and separated manual checkout ceiling', async () => {
+  for (const hour of [0, 7, 16, 17, 22, 23]) {
+    for (let m = 0; m < 60; m++) {
+      const actual = hour * 60 + m;
+      const expected = m <= 25 ? hour * 60 : m <= 55 ? hour * 60 + 30 : Math.min((hour + 1) * 60, 1440);
+      assert.equal(suggestedCheckoutMinute(actual), expected);
+      assert.ok(suggestedCheckoutMinute(actual) <= maxAuthorizedEndMinute(actual));
+    }
+  }
+
+  const dir = makeTempDir();
+  const dbPath = path.join(dir, 'timing-v274.db');
+  const app = buildApp({ dbPath, logger: false });
+  const id = () => crypto.randomUUID();
+  const now1720 = new Date('2026-12-26T17:20:00+07:00');
+  const nowIso = now1720.toISOString();
+  try {
+    const siteId = id(), wId = id(), eqId = id(), sId = id(), aId = id();
+    applyPushOperations(app.db, 'dev-timing', [
+      { operationId: id(), entity: 'workSite', entityId: siteId, baseRevision: 0, payload: { workSite: { id: siteId, name: 'Trịnh Xá', isActive: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+      { operationId: id(), entity: 'worker', entityId: wId, baseRevision: 0, payload: { worker: { id: wId, fullName: 'Trần Văn A', birthYear: 1985, siteId, isActive: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+      { operationId: id(), entity: 'equipment', entityId: eqId, baseRevision: 0, payload: { equipment: { id: eqId, code: 'IL01', siteId, isActive: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+      { operationId: id(), entity: 'session', entityId: sId, baseRevision: 0, payload: { session: { id: sId, workerId: wId, workDate: '2026-12-26', startMinute: 780, endMinute: null, state: 'active', equipmentId: eqId, siteId, notes: '', source: 'ios_app', createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+      { operationId: id(), entity: 'equipmentAssignment', entityId: aId, baseRevision: 0, payload: { equipmentAssignment: { id: aId, equipmentId: eqId, workerId: wId, sessionId: sId, workDate: '2026-12-26', siteId, assignedAt: nowIso, returnedAt: null, notes: '', createdAt: nowIso, updatedAt: nowIso, revision: 1 } } }
+    ], { now: now1720 });
+
+    // At 17:20, suggestion is 17:00, but manual checkout at 17:20 MUST succeed!
+    const manual1720 = applyPushOperations(app.db, 'dev-timing', [
+      { operationId: id(), entity: 'session', entityId: sId, baseRevision: 1, payload: { session: { id: sId, workerId: wId, workDate: '2026-12-26', startMinute: 780, endMinute: 1040, state: 'completed', equipmentId: eqId, siteId, notes: '', source: 'ios_app', createdAt: nowIso, updatedAt: nowIso, revision: 2 } } },
+      { operationId: id(), entity: 'equipmentAssignment', entityId: aId, baseRevision: 1, payload: { equipmentAssignment: { id: aId, equipmentId: eqId, workerId: wId, sessionId: sId, workDate: '2026-12-26', siteId, assignedAt: nowIso, returnedAt: nowIso, notes: '', createdAt: nowIso, updatedAt: nowIso, revision: 2 } } }
+    ], { now: now1720 });
+    assert.equal(manual1720.results[0].status, 'applied');
+
+    // Beyond ceiling (17:35 at 17:20, maxAuthorized = 17:30) MUST be rejected!
+    const beyondCeiling = applyPushOperations(app.db, 'dev-timing', [
+      { operationId: id(), entity: 'session', entityId: sId, baseRevision: 2, payload: { session: { id: sId, workerId: wId, workDate: '2026-12-26', startMinute: 780, endMinute: 1055, state: 'completed', equipmentId: eqId, siteId, notes: '', source: 'ios_app', createdAt: nowIso, updatedAt: nowIso, revision: 3 } } }
+    ], { now: now1720 });
+    assert.equal(beyondCeiling.results[0].status, 'conflict');
   } finally {
     await app.close();
     fs.rmSync(dir, { recursive: true, force: true });

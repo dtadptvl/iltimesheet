@@ -131,7 +131,7 @@ struct ShiftCheckOutSheet: View {
                             minMinute: min(startMinute + 1, 23 * 60 + 55),
                             maxMinute: 23 * 60 + 55,
                             quickCurrentMinute: isToday ? nowMinute : nil,
-                            quickSuggestedMinute: isToday ? min(MinuteFormatter.suggestedRoundedEndMinute(from: Date()), 23 * 60 + 55) : nil,
+                            quickSuggestedMinute: isToday ? MinuteFormatter.safeSuggestedCheckoutMinute(fromMinute: nowMinute, startMinute: startMinute, maxAllowedMinute: 23 * 60 + 55) : nil,
                             isCurrentTimeLive: isToday && useCurrentTime,
                             onSelectCurrentTime: {
                                 useCurrentTime = true
@@ -150,20 +150,20 @@ struct ShiftCheckOutSheet: View {
                                 DSBanner(icon: "exclamationmark.triangle.fill", title: msg, tone: .destructive)
                             } else {
                                 let projected = projectedDailySummary
-                                HStack(spacing: DSSpacing.sm) {
-                                    DSMetricTile(
-                                        title: "Phiên này",
+                                DSLedgerMetricStrip(items: [
+                                    DSLedgerMetric(
+                                        id: "session",
+                                        label: "Phiên này (\(MinuteFormatter.formatClockColon(preview.startMinute))–\(MinuteFormatter.formatClockColon(preview.endMinute)))",
                                         value: MinuteFormatter.formatDurationShortVietnamese(preview.sessionDurationMinutes),
-                                        subtitle: "\(MinuteFormatter.formatClockColon(preview.startMinute))–\(MinuteFormatter.formatClockColon(preview.endMinute))",
                                         tone: .completed
-                                    )
-                                    DSMetricTile(
-                                        title: "Tổng ngày",
-                                        value: MinuteFormatter.formatDurationShortVietnamese(projected.totalMinutes),
-                                        subtitle: CurrencyFormatter.formatVND(projected.dailyWageVND),
+                                    ),
+                                    DSLedgerMetric(
+                                        id: "day",
+                                        label: "Tổng ngày · \(MinuteFormatter.formatDurationShortVietnamese(projected.totalMinutes))",
+                                        value: CurrencyFormatter.formatVND(projected.dailyWageVND),
                                         tone: .active
                                     )
-                                }
+                                ])
 
                                 if let code = equipmentCode {
                                     HStack(spacing: 8) {
@@ -204,9 +204,11 @@ struct ShiftCheckOutSheet: View {
             .onAppear {
                 if isToday {
                     useCurrentTime = false
-                    let rounded = MinuteFormatter.suggestedRoundedEndMinute(from: Date())
-                    let clamped = min(rounded, 23 * 60 + 55)
-                    endMinute = clamped > startMinute ? clamped : min(max(nowMinute, startMinute + 1), 23 * 60 + 55)
+                    endMinute = MinuteFormatter.safeSuggestedCheckoutMinute(
+                        fromMinute: nowMinute,
+                        startMinute: startMinute,
+                        maxAllowedMinute: 23 * 60 + 55
+                    )
                 } else {
                     useCurrentTime = false
                     let suggested = min(startMinute + 240, 23 * 60 + 55)
@@ -256,6 +258,9 @@ struct BulkShiftCheckInSheet: View {
     @State private var didInitializeDefaults = false
 
     @State private var showAddWorkerSheet = false
+    @State private var recentlyCreatedWorkerIds: [UUID] = []
+    @State private var equipmentPickerWorker: Worker? = nil
+    @State private var scrollToRecentToken = 0
     @State private var localErrorMessage: String? = nil
     @State private var checkoutTargetFromSheet: (worker: Worker, session: AttendanceSession)? = nil
     @State private var transferAlertInfo: (equipmentId: UUID, code: String, holder: String, targetWorkerId: UUID, targetWorkerName: String)? = nil
@@ -456,16 +461,91 @@ struct BulkShiftCheckInSheet: View {
         }
     }
 
+    /// Single-pass render snapshot computed once per `body` evaluation to eliminate O(N*M) repeated
+    /// equipment-availability scans and Vietnamese sorting during rapid 20+ worker registration.
+    private struct BulkCheckInRenderData {
+        let genuineActiveSessionByWorker: [UUID: AttendanceSession]
+        let genuineActiveWorkerIds: Set<UUID>
+        let occupiedEquipment: [(equipment: Equipment, holder: Worker, session: AttendanceSession, assignment: EquipmentAssignment?)]
+        let selectableEquipmentPool: [Equipment]
+        let equipmentCodeById: [UUID: String]
+        let recentlyCreatedWorkers: [Worker]
+        let regularEligibleWorkers: [Worker]
+        let searchedActiveWorkers: [(worker: Worker, session: AttendanceSession)]
+    }
+
+    private func buildRenderData() -> BulkCheckInRenderData {
+        var activeMap: [UUID: AttendanceSession] = [:]
+        for s in store.db.sessions where !s.isDeleted && s.state == .active {
+            if !ShiftEngine.isStalePreviousDayActive(s, schedules: store.db.shiftSchedules) {
+                activeMap[s.workerId] = s
+            }
+        }
+        let activeIds = Set(activeMap.keys)
+
+        let avail = AttendanceService.equipmentAvailability(in: store.db, siteId: effectiveSiteScopeId)
+        let pool: [Equipment] = isActiveEntry
+            ? avail.available
+            : VietnameseSearch.searchEquipment(query: "", in: store.db.equipment, siteId: effectiveSiteScopeId)
+        let eqCodeMap = Dictionary(uniqueKeysWithValues: store.db.equipment.map { ($0.id, $0.code) })
+
+        let allMatched = VietnameseSearch.searchWorkers(query: query, in: store.db.workers, siteId: effectiveSiteScopeId)
+        let eligibleAll = isActiveEntry ? allMatched.filter { !activeIds.contains($0.id) } : allMatched
+        let eligibleById = Dictionary(uniqueKeysWithValues: eligibleAll.map { ($0.id, $0) })
+
+        // Pin newly created workers at the top in newest-first order (modal-scoped, zero duplicates across sections)
+        let recentOrdered: [Worker] = recentlyCreatedWorkerIds.compactMap { eligibleById[$0] }
+        let recentSet = Set(recentOrdered.map(\.id))
+
+        var regular = eligibleAll.filter { !recentSet.contains($0.id) }
+        if query.trimmingCharacters(in: .whitespaces).isEmpty,
+           let preId = preselectedWorker?.id,
+           let idx = regular.firstIndex(where: { $0.id == preId }),
+           idx > 0 {
+            let item = regular.remove(at: idx)
+            regular.insert(item, at: 0)
+        }
+
+        let searchedActive: [(worker: Worker, session: AttendanceSession)]
+        if isActiveEntry && !query.trimmingCharacters(in: .whitespaces).isEmpty {
+            searchedActive = allMatched.compactMap { w in
+                guard let active = activeMap[w.id] else { return nil }
+                return (w, active)
+            }
+        } else {
+            searchedActive = []
+        }
+
+        return BulkCheckInRenderData(
+            genuineActiveSessionByWorker: activeMap,
+            genuineActiveWorkerIds: activeIds,
+            occupiedEquipment: avail.occupied,
+            selectableEquipmentPool: pool,
+            equipmentCodeById: eqCodeMap,
+            recentlyCreatedWorkers: recentOrdered,
+            regularEligibleWorkers: regular,
+            searchedActiveWorkers: searchedActive
+        )
+    }
+
     var body: some View {
+        let render = buildRenderData()
         NavigationStack {
-            ScrollView {
-                VStack(spacing: DSSpacing.md) {
-                    bulkTimeCard
-                    bulkEquipmentAndSiteCard
-                    bulkBannersSection
-                    bulkWorkerSearchAndList
+            ScrollViewReader { scrollProxy in
+                ScrollView {
+                    VStack(spacing: DSSpacing.md) {
+                        bulkTimeCard
+                        bulkEquipmentAndSiteCard(render: render)
+                        bulkBannersSection
+                        bulkWorkerSearchAndList(render: render)
+                    }
+                    .padding(DSSpacing.lg)
                 }
-                .padding(DSSpacing.lg)
+                .onChange(of: scrollToRecentToken) { _, _ in
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        scrollProxy.scrollTo("bulk-worker-search-anchor", anchor: .top)
+                    }
+                }
             }
             .scrollDismissesKeyboard(.interactively)
             .background(DSColor.canvas)
@@ -514,12 +594,31 @@ struct BulkShiftCheckInSheet: View {
                     onCreatedWorker: { created in
                         localErrorMessage = nil
                         query = ""
+                        recentlyCreatedWorkerIds.removeAll { $0 == created.id }
+                        recentlyCreatedWorkerIds.insert(created.id, at: 0)
                         if !isActiveEntry || !genuineActiveWorkerIds.contains(created.id) {
                             selectedIds.insert(created.id)
                         }
+                        scrollToRecentToken += 1
                     }
                 )
                 .environmentObject(store)
+            }
+            .sheet(item: $equipmentPickerWorker) { targetWorker in
+                let usedByOthers = Set(equipmentByWorker.filter { $0.key != targetWorker.id }.values)
+                let choices = render.selectableEquipmentPool.filter { !usedByOthers.contains($0.id) || $0.id == equipmentByWorker[targetWorker.id] }
+                DSEquipmentQuickPickerSheet(
+                    workerName: targetWorker.fullName,
+                    currentEquipmentId: equipmentByWorker[targetWorker.id],
+                    availableEquipment: choices,
+                    onSelect: { chosenId in
+                        if let chosenId {
+                            equipmentByWorker[targetWorker.id] = chosenId
+                        } else {
+                            equipmentByWorker.removeValue(forKey: targetWorker.id)
+                        }
+                    }
+                )
             }
             .sheet(item: Binding(
                 get: { checkoutTargetFromSheet?.session },
@@ -552,7 +651,8 @@ struct BulkShiftCheckInSheet: View {
     }
 
     private var bulkTimeCard: some View {
-        DSCard(padding: DSSpacing.md) {
+        let effSharedStart = (isToday && useCurrentTimeForStart) ? nowMinute : sharedStartMinute
+        return DSCard(padding: DSSpacing.md) {
             VStack(alignment: .leading, spacing: DSSpacing.sm) {
                 DSDateSelectorRow(title: "Ngày", workDate: $selectedDate)
                 Divider()
@@ -562,6 +662,7 @@ struct BulkShiftCheckInSheet: View {
                     minMinute: 0,
                     maxMinute: 23 * 60 + 55,
                     quickCurrentMinute: isToday ? nowMinute : nil,
+                    quickSuggestedMinute: isToday ? MinuteFormatter.suggestedRoundedStartMinute(fromMinute: nowMinute) : nil,
                     isCurrentTimeLive: isToday && useCurrentTimeForStart,
                     onSelectCurrentTime: {
                         useCurrentTimeForStart = true
@@ -580,9 +681,10 @@ struct BulkShiftCheckInSheet: View {
                 DSEndTimeDropdown(
                     title: "Giờ ra chung",
                     endMinute: $sharedEndMinute,
-                    startMinute: (isToday && useCurrentTimeForStart) ? nowMinute : sharedStartMinute,
+                    startMinute: effSharedStart,
                     maxMinute: 23 * 60 + 55,
                     quickCurrentMinute: isToday ? nowMinute : nil,
+                    quickSuggestedMinute: isToday ? MinuteFormatter.safeSuggestedCheckoutMinute(fromMinute: nowMinute, startMinute: effSharedStart, maxAllowedMinute: 23 * 60 + 55) : nil,
                     onUserChanged: {
                         didManuallyEditEnd = true
                         localErrorMessage = nil
@@ -595,7 +697,7 @@ struct BulkShiftCheckInSheet: View {
         }
     }
 
-    private var bulkEquipmentAndSiteCard: some View {
+    private func bulkEquipmentAndSiteCard(render: BulkCheckInRenderData) -> some View {
         DSCard(padding: DSSpacing.md) {
             VStack(alignment: .leading, spacing: DSSpacing.sm) {
                 HStack(spacing: DSSpacing.sm) {
@@ -626,10 +728,10 @@ struct BulkShiftCheckInSheet: View {
                     .disabled(newEquipmentCode.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
 
-                if isActiveEntry && !liveAvailability.occupied.isEmpty {
-                    DisclosureGroup("Máy đang bận (\(liveAvailability.occupied.count))") {
+                if isActiveEntry && !render.occupiedEquipment.isEmpty {
+                    DisclosureGroup("Máy đang bận (\(render.occupiedEquipment.count))") {
                         VStack(spacing: 6) {
-                            ForEach(liveAvailability.occupied, id: \.equipment.id) { item in
+                            ForEach(render.occupiedEquipment, id: \.equipment.id) { item in
                                 HStack(spacing: 8) {
                                     Label(item.equipment.code, systemImage: "camera.fill")
                                         .font(.caption.weight(.bold).monospacedDigit())
@@ -698,7 +800,7 @@ struct BulkShiftCheckInSheet: View {
     }
 
     @ViewBuilder
-    private var bulkWorkerSearchAndList: some View {
+    private func bulkWorkerSearchAndList(render: BulkCheckInRenderData) -> some View {
         HStack(spacing: 8) {
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
@@ -719,56 +821,71 @@ struct BulkShiftCheckInSheet: View {
             }
             .padding(10)
             .background(DSColor.surface, in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(DSColor.border, lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(DSColor.border, lineWidth: 0.5))
 
             Button {
                 DSHaptics.selection()
                 showAddWorkerSheet = true
             } label: {
                 Label("Thêm người", systemImage: "person.badge.plus")
-                    .font(.caption.weight(.semibold))
+                    .font(.footnote.weight(.semibold))
                     .lineLimit(1)
-                    .foregroundStyle(DSColor.primaryText)
-                    .padding(.horizontal, 11)
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
                     .frame(minHeight: 42)
-                    .background(DSColor.primarySoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(DSColor.primary.opacity(0.28), lineWidth: 1)
-                    )
+                    .background(DSColor.primary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
             .buttonStyle(.plain)
             .fixedSize(horizontal: true, vertical: false)
             .accessibilityLabel("Thêm nhân công mới")
         }
+        .id("bulk-worker-search-anchor")
 
-        DSSectionHeader(title: "Chọn nhân công", trailingText: "\(selectedIds.count) đã chọn")
+        if !render.recentlyCreatedWorkers.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                DSSectionHeader(
+                    title: "Vừa thêm",
+                    trailingText: "\(render.recentlyCreatedWorkers.count) mới"
+                )
 
-        if eligibleWorkers.isEmpty && searchedActiveWorkers.isEmpty {
+                LazyVStack(spacing: 8) {
+                    ForEach(render.recentlyCreatedWorkers) { worker in
+                        bulkWorkerRow(worker, render: render, isRecentlyCreated: true)
+                    }
+                }
+            }
+        }
+
+        DSSectionHeader(
+            title: render.recentlyCreatedWorkers.isEmpty ? "Chọn nhân công" : "Danh sách nhân công",
+            trailingText: "\(selectedIds.count) đã chọn"
+        )
+
+        if render.recentlyCreatedWorkers.isEmpty && render.regularEligibleWorkers.isEmpty && render.searchedActiveWorkers.isEmpty {
             DSCard(padding: DSSpacing.md) {
                 VStack(spacing: 8) {
                     Text(query.trimmingCharacters(in: .whitespaces).isEmpty
                          ? "Chưa có nhân công sẵn sàng tại Site này."
                          : "Không tìm thấy \"\(query.trimmingCharacters(in: .whitespaces))\"")
-                        .font(.caption)
+                        .font(.footnote)
                         .foregroundStyle(DSColor.inkSecondary)
                     Button {
                         DSHaptics.selection()
                         showAddWorkerSheet = true
                     } label: {
                         Label("Thêm người mới", systemImage: "person.badge.plus")
-                            .font(.caption.weight(.semibold))
+                            .font(.footnote.weight(.semibold))
                     }
                     .buttonStyle(DSActionButtonStyle(variant: .compactPrimary))
                 }
                 .frame(maxWidth: .infinity)
             }
         } else {
-            VStack(spacing: 8) {
-                ForEach(eligibleWorkers) { worker in
-                    bulkWorkerRow(worker)
+            LazyVStack(spacing: 8) {
+                ForEach(render.regularEligibleWorkers) { worker in
+                    bulkWorkerRow(worker, render: render, isRecentlyCreated: false)
                 }
-                ForEach(searchedActiveWorkers, id: \.worker.id) { item in
+                ForEach(render.searchedActiveWorkers, id: \.worker.id) { item in
                     DSCard(padding: 10, borderColor: DSColor.border) {
                         HStack(spacing: 8) {
                             VStack(alignment: .leading, spacing: 2) {
@@ -776,7 +893,7 @@ struct BulkShiftCheckInSheet: View {
                                     .font(.subheadline.weight(.medium))
                                     .foregroundStyle(DSColor.inkMuted)
                                 Text("Đang làm từ \(MinuteFormatter.formatClockVietnamese(item.session.startMinute ?? 0))")
-                                    .font(.caption2)
+                                    .font(.caption)
                                     .foregroundStyle(DSColor.success)
                             }
                             Spacer()
@@ -792,10 +909,14 @@ struct BulkShiftCheckInSheet: View {
         }
     }
 
-    private func bulkWorkerRow(_ worker: Worker) -> some View {
+    private func bulkWorkerRow(_ worker: Worker, render: BulkCheckInRenderData, isRecentlyCreated: Bool) -> some View {
         let isSelected = selectedIds.contains(worker.id)
         let hasOverride = customStartOverrides[worker.id] != nil || customEndOverrides.keys.contains(worker.id)
-        return DSCard(padding: 10, borderColor: isSelected ? DSColor.primary.opacity(0.45) : DSColor.border) {
+        let chosenEqCode = equipmentByWorker[worker.id].flatMap { render.equipmentCodeById[$0] }
+        return DSCard(
+            padding: 10,
+            borderColor: isRecentlyCreated ? DSColor.primaryBorder : (isSelected ? DSColor.primary.opacity(0.45) : DSColor.border)
+        ) {
             VStack(alignment: .leading, spacing: 8) {
                 Button {
                     DSHaptics.selection()
@@ -809,6 +930,12 @@ struct BulkShiftCheckInSheet: View {
                     }
                 } label: {
                     HStack(spacing: 8) {
+                        if isRecentlyCreated {
+                            RoundedRectangle(cornerRadius: 2)
+                                .fill(DSColor.primary)
+                                .frame(width: 3, height: 22)
+                                .accessibilityHidden(true)
+                        }
                         Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                             .font(.title3)
                             .foregroundStyle(isSelected ? DSColor.primary : DSColor.inkMuted)
@@ -817,9 +944,13 @@ struct BulkShiftCheckInSheet: View {
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(DSColor.inkPrimary)
                                 .fixedSize(horizontal: false, vertical: true)
-                            if !isActiveEntry && genuineActiveWorkerIds.contains(worker.id) {
+                            if isRecentlyCreated {
+                                Text("Mới tạo · Chọn mã máy bên dưới")
+                                    .font(.caption)
+                                    .foregroundStyle(DSColor.primaryText)
+                            } else if !isActiveEntry && render.genuineActiveWorkerIds.contains(worker.id) {
                                 Text("Đang làm hôm nay")
-                                    .font(.caption2)
+                                    .font(.caption)
                                     .foregroundStyle(DSColor.success)
                             }
                         }
@@ -830,49 +961,40 @@ struct BulkShiftCheckInSheet: View {
                 .buttonStyle(.plain)
 
                 if isSelected {
-                    bulkWorkerSelectedControls(worker: worker, hasOverride: hasOverride)
+                    bulkWorkerSelectedControls(worker: worker, chosenEqCode: chosenEqCode, hasOverride: hasOverride)
                 }
             }
         }
     }
 
     @ViewBuilder
-    private func bulkWorkerSelectedControls(worker: Worker, hasOverride: Bool) -> some View {
-        let usedByOthers = Set(equipmentByWorker.filter { $0.key != worker.id }.values)
-        let choices = selectableEquipmentPool.filter { !usedByOthers.contains($0.id) }
-        let chosenEqCode = store.equipment(by: equipmentByWorker[worker.id])?.code
-
+    private func bulkWorkerSelectedControls(worker: Worker, chosenEqCode: String?, hasOverride: Bool) -> some View {
         HStack(spacing: 8) {
-            Menu {
-                Button("Chưa chọn máy") {
-                    equipmentByWorker.removeValue(forKey: worker.id)
-                }
-                ForEach(choices) { eq in
-                    Button(eq.code) {
-                        DSHaptics.selection()
-                        equipmentByWorker[worker.id] = eq.id
-                    }
-                }
+            Button {
+                DSHaptics.selection()
+                equipmentPickerWorker = worker
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: "camera.fill")
                         .font(.caption2.weight(.semibold))
                     Text(chosenEqCode ?? "Chọn máy")
-                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .font(.footnote.weight(.semibold).monospacedDigit())
                         .lineLimit(1)
                     Image(systemName: "chevron.up.chevron.down")
                         .font(.system(size: 10, weight: .semibold))
                 }
                 .foregroundStyle(chosenEqCode != nil ? DSColor.primaryText : DSColor.inkSecondary)
                 .padding(.horizontal, 10)
-                .frame(height: 34)
+                .frame(height: 36)
                 .background(chosenEqCode != nil ? DSColor.primarySoft : DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(chosenEqCode != nil ? DSColor.primary.opacity(0.35) : DSColor.border, lineWidth: 1)
+                        .strokeBorder(chosenEqCode != nil ? DSColor.primaryBorder : DSColor.border, lineWidth: 0.5)
                 )
             }
+            .buttonStyle(.plain)
             .fixedSize(horizontal: true, vertical: false)
+            .accessibilityLabel("Chọn mã máy cho \(worker.fullName)")
 
             Spacer(minLength: 6)
 
@@ -892,13 +1014,13 @@ struct BulkShiftCheckInSheet: View {
                     Image(systemName: "clock")
                         .font(.caption2.weight(.semibold))
                     Text(hasOverride ? "Giờ chung" : "Giờ riêng")
-                        .font(.caption.weight(.semibold))
+                        .font(.footnote.weight(.semibold))
                         .lineLimit(1)
                 }
                 .foregroundStyle(hasOverride ? DSColor.warning : DSColor.primaryText)
-                .padding(.horizontal, 9)
-                .frame(height: 34)
-                .background(hasOverride ? DSColor.warning.opacity(0.14) : DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .padding(.horizontal, 10)
+                .frame(height: 36)
+                .background(hasOverride ? DSColor.warningBg : DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
             .buttonStyle(.plain)
             .fixedSize(horizontal: true, vertical: false)
@@ -918,21 +1040,25 @@ struct BulkShiftCheckInSheet: View {
                 },
                 set: { customEndOverrides[worker.id] = $0 }
             )
+            let wStartVal = customStartOverrides[worker.id] ?? sharedStartMinute
             let workerBlocked = blockedIntervals(for: worker.id)
             DSTimeMinuteDropdown(
                 title: "Giờ vào riêng",
                 minute: workerStartBinding,
                 minMinute: 0,
                 maxMinute: 23 * 60 + 55,
-                blockedIntervals: workerBlocked
+                blockedIntervals: workerBlocked,
+                quickCurrentMinute: isToday ? nowMinute : nil,
+                quickSuggestedMinute: isToday ? MinuteFormatter.suggestedRoundedStartMinute(fromMinute: nowMinute) : nil
             )
             DSEndTimeDropdown(
                 title: "Giờ ra riêng",
                 endMinute: workerEndBinding,
-                startMinute: customStartOverrides[worker.id] ?? sharedStartMinute,
+                startMinute: wStartVal,
                 maxMinute: 23 * 60 + 55,
                 blockedIntervals: workerBlocked,
-                quickCurrentMinute: isToday ? nowMinute : nil
+                quickCurrentMinute: isToday ? nowMinute : nil,
+                quickSuggestedMinute: isToday ? MinuteFormatter.safeSuggestedCheckoutMinute(fromMinute: nowMinute, startMinute: wStartVal, maxAllowedMinute: 23 * 60 + 55) : nil
             )
         }
     }
@@ -1063,6 +1189,7 @@ struct BulkShiftCheckOutSheet: View {
                                 minMinute: 1,
                                 maxMinute: 23 * 60 + 55,
                                 quickCurrentMinute: isToday ? nowMinute : nil,
+                                quickSuggestedMinute: isToday ? MinuteFormatter.safeSuggestedCheckoutMinute(fromMinute: nowMinute, startMinute: nil, maxAllowedMinute: 23 * 60 + 55) : nil,
                                 isCurrentTimeLive: isToday && useCurrentTime,
                                 onSelectCurrentTime: {
                                     useCurrentTime = true
@@ -1108,7 +1235,7 @@ struct BulkShiftCheckOutSheet: View {
                             message: "Tất cả nhân công ngày \(workDate.displayDDMMYYYY) tại \(store.activeSiteName) đã ra ca."
                         )
                     } else {
-                        VStack(spacing: 8) {
+                        LazyVStack(spacing: 8) {
                             ForEach(activeItems, id: \.worker.id) { item in
                                 bulkCheckoutWorkerRow(worker: item.worker, session: item.session)
                             }
@@ -1139,7 +1266,11 @@ struct BulkShiftCheckOutSheet: View {
                 expandedCustomWorkerId = nil
                 if isToday {
                     useCurrentTime = false
-                    sharedEndMinute = min(MinuteFormatter.suggestedRoundedEndMinute(from: Date()), 23 * 60 + 55)
+                    sharedEndMinute = MinuteFormatter.safeSuggestedCheckoutMinute(
+                        fromMinute: nowMinute,
+                        startMinute: nil,
+                        maxAllowedMinute: 23 * 60 + 55
+                    )
                 } else {
                     useCurrentTime = false
                     sharedEndMinute = 17 * 60
@@ -1216,10 +1347,17 @@ struct BulkShiftCheckOutSheet: View {
                             selectedIds.insert(worker.id)
                         }
                         if customMinute == nil {
-                            let seedMin = (isToday && useCurrentTime)
-                                ? min(MinuteFormatter.suggestedRoundedEndMinute(from: Date()), 23 * 60 + 55)
-                                : sharedEndMinute
-                            customEndOverrides[worker.id] = max(seedMin, (session.startMinute ?? 0) + 1)
+                            let seedMin: Int
+                            if isToday {
+                                seedMin = MinuteFormatter.safeSuggestedCheckoutMinute(
+                                    fromMinute: nowMinute,
+                                    startMinute: session.startMinute,
+                                    maxAllowedMinute: 23 * 60 + 55
+                                )
+                            } else {
+                                seedMin = max(sharedEndMinute, (session.startMinute ?? 0) + 5)
+                            }
+                            customEndOverrides[worker.id] = seedMin
                             expandedCustomWorkerId = worker.id
                         } else if isExpanded {
                             expandedCustomWorkerId = nil
@@ -1265,7 +1403,8 @@ struct BulkShiftCheckOutSheet: View {
                             ),
                             minMinute: min(itemStartMin + 1, 23 * 60 + 55),
                             maxMinute: 23 * 60 + 55,
-                            quickCurrentMinute: isToday ? nowMinute : nil
+                            quickCurrentMinute: isToday ? nowMinute : nil,
+                            quickSuggestedMinute: isToday ? MinuteFormatter.safeSuggestedCheckoutMinute(fromMinute: nowMinute, startMinute: itemStartMin, maxAllowedMinute: 23 * 60 + 55) : nil
                         )
                         HStack {
                             Spacer()
@@ -1528,6 +1667,7 @@ struct QuickAddWorkerSessionSheet: View {
                                 blockedIntervals: blockedIntervals,
                                 allowActiveOption: canBeActive(at: (isToday && useCurrentTimeForStart) ? nowMinute : startMinute),
                                 quickCurrentMinute: isToday ? nowMinute : nil,
+                                quickSuggestedMinute: isToday ? MinuteFormatter.safeSuggestedCheckoutMinute(fromMinute: nowMinute, startMinute: (isToday && useCurrentTimeForStart) ? nowMinute : startMinute, maxAllowedMinute: 23 * 60 + 55) : nil,
                                 onUserChanged: {
                                     localErrorMessage = nil
                                     if endMinute != nil && useCurrentTimeForStart {
@@ -1991,20 +2131,25 @@ struct EditDayAttendanceSheet: View {
                                 statusPill
                             }
 
-                            HStack(spacing: DSSpacing.sm) {
-                                DSMetricTile(
-                                    title: "Tổng giờ ngày",
+                            let dayRule = PayrollEngine.rule(for: workDate, rules: store.db.payrollRules)
+                            let rateLabel = summary.totalCompletedMinutes >= dayRule.thresholdMinutes
+                                ? "Mức ≥\(dayRule.thresholdMinutes / 60)h (\(CurrencyFormatter.formatVND(dayRule.rateAtOrAboveThresholdVND, includeSymbol: false))đ/h)"
+                                : "Mức <\(dayRule.thresholdMinutes / 60)h (\(CurrencyFormatter.formatVND(dayRule.rateBelowThresholdVND, includeSymbol: false))đ/h)"
+                            Divider()
+                            DSLedgerMetricStrip(items: [
+                                DSLedgerMetric(
+                                    id: "hours",
+                                    label: "Tổng giờ · \(rateLabel)",
                                     value: MinuteFormatter.formatDurationShortVietnamese(summary.totalCompletedMinutes),
-                                    subtitle: summary.totalCompletedMinutes >= 480 ? "Mức ≥8h (30.000đ/h)" : "Mức <8h (25.000đ/h)",
                                     tone: .completed
-                                )
-                                DSMetricTile(
-                                    title: "Tiền công ngày",
+                                ),
+                                DSLedgerMetric(
+                                    id: "wage",
+                                    label: "Làm tròn lên \(CurrencyFormatter.formatVND(dayRule.roundingStepVND))",
                                     value: CurrencyFormatter.formatVND(summary.dailyWageVND),
-                                    subtitle: "Làm tròn lên 5.000 đ",
                                     tone: .active
                                 )
-                            }
+                            ])
                         }
                     }
 
@@ -2171,6 +2316,7 @@ struct EditDayAttendanceSheet: View {
                                     blockedIntervals: blockedIntervals,
                                     allowActiveOption: canNewSessionBeActive(at: structStartMinute),
                                     quickCurrentMinute: isToday ? nowMinute : nil,
+                                    quickSuggestedMinute: isToday ? MinuteFormatter.safeSuggestedCheckoutMinute(fromMinute: nowMinute, startMinute: structStartMinute, maxAllowedMinute: 23 * 60 + 55) : nil,
                                     onUserChanged: {
                                         addErrorMessage = nil
                                     }
@@ -2688,6 +2834,7 @@ struct EditSingleSessionSheet: View {
                         blockedIntervals: effectiveBlockedIntervals,
                         allowActiveOption: !effectiveBlockedIntervals.contains(where: { $0.isActive }),
                         quickCurrentMinute: isToday ? nowMinute : nil,
+                        quickSuggestedMinute: isToday ? MinuteFormatter.safeSuggestedCheckoutMinute(fromMinute: nowMinute, startMinute: startMinute, maxAllowedMinute: 23 * 60 + 55) : nil,
                         onUserChanged: {
                             localErrorMessage = nil
                         }
@@ -2740,7 +2887,11 @@ struct EditSingleSessionSheet: View {
                     if let existingEnd = session.endMinute {
                         endMinute = existingEnd
                     } else if isToday {
-                        endMinute = max(startMinute + 5, min(MinuteFormatter.suggestedRoundedEndMinute(from: Date()), 23 * 60 + 55))
+                        endMinute = MinuteFormatter.safeSuggestedCheckoutMinute(
+                            fromMinute: nowMinute,
+                            startMinute: startMinute,
+                            maxAllowedMinute: 23 * 60 + 55
+                        )
                     } else {
                         endMinute = min(startMinute + 60, 23 * 60 + 55)
                     }

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Clock } from 'lucide-react';
 import { formatClockColon } from '../core/time';
 
@@ -17,8 +17,11 @@ interface TimePickerControlProps {
 }
 
 /**
- * Compact two-column Hour (00–23) + Minute (00..55 or exact minute) selector
- * with optional "Đang làm", "Gợi ý", and "Hiện tại" shortcuts matching iOS Build 16/17.
+ * Compact two-column Hour (00–23) + Minute (00..55 by default, explicit `Phút lẻ` for 00..59) selector.
+ * - NEVER auto-enables `Phút lẻ` merely because the clock or value is not divisible by 5 (resolves 22:54 defect).
+ * - Preserves existing historical exact-minute timestamps (e.g. 08:03) verbatim in the select without silent rounding.
+ * - Switching from `Đang làm` (`null`) initializes strictly from the valid 5-minute suggestion (`quickSuggestedMinute`),
+ *   never from an arbitrary non-5-minute current clock reading.
  */
 export const TimePickerControl: React.FC<TimePickerControlProps> = ({
   label,
@@ -29,83 +32,103 @@ export const TimePickerControl: React.FC<TimePickerControlProps> = ({
   quickCurrentMinute = null,
   suggestedLabel = 'Gợi ý'
 }) => {
-  const isNonFive = value !== null && value % 5 !== 0;
-  const [exactMode, setExactMode] = useState(isNonFive);
+  // Exact-minute mode is strictly an explicit operator choice — always OFF by default.
+  const [exactMode, setExactMode] = useState(false);
 
   const activeMode = allowActive && value === null;
-  const currentMinute = value ?? quickSuggestedMinute ?? 7 * 60 + 30;
+  const fallbackFiveMinute = useMemo(() => {
+    if (quickSuggestedMinute != null) return quickSuggestedMinute;
+    if (quickCurrentMinute != null) return Math.floor(quickCurrentMinute / 5) * 5;
+    return 7 * 60 + 30;
+  }, [quickSuggestedMinute, quickCurrentMinute]);
+
+  const currentMinute = value ?? fallbackFiveMinute;
   const selectedHour = Math.floor(Math.max(0, Math.min(1439, currentMinute)) / 60);
   const selectedMin = Math.max(0, Math.min(1439, currentMinute)) % 60;
-  const minuteOptions = exactMode || selectedMin % 5 !== 0 ? MINUTES_EXACT : MINUTES_FIVE;
+
+  // In default 5-minute mode, show 00..55; if an existing historical exact minute or deliberate
+  // `Hiện tại` value is currently selected, include only that single preserved minute so it is never silently rounded.
+  const minuteOptions = useMemo(() => {
+    if (exactMode) return MINUTES_EXACT;
+    if (value !== null && selectedMin % 5 !== 0) {
+      return [...MINUTES_FIVE, selectedMin].sort((a, b) => a - b);
+    }
+    return MINUTES_FIVE;
+  }, [exactMode, value, selectedMin]);
 
   const setHour = (h: number) => {
-    onChange(h * 60 + selectedMin);
+    const nextMin = !exactMode && selectedMin % 5 !== 0 ? Math.floor(selectedMin / 5) * 5 : selectedMin;
+    onChange(h * 60 + nextMin);
   };
 
   const setMinute = (m: number) => {
     onChange(selectedHour * 60 + m);
   };
 
+  const hasShortcuts = allowActive || quickSuggestedMinute != null || quickCurrentMinute != null;
+
   return (
-    <div className="space-y-1.5">
+    <div className="space-y-2">
       <div className="flex items-center justify-between gap-2 flex-wrap">
-        <label className="text-xs font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
-          <Clock className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+        <label className="text-[0.8125rem] font-semibold text-[var(--color-ink-secondary)] flex items-center gap-1.5">
+          <Clock className="w-3.5 h-3.5 text-[var(--color-primary-text)]" />
           <span>{label}</span>
         </label>
-        <div className="flex items-center gap-1 flex-wrap">
-          {allowActive && (
-            <button
-              type="button"
-              onClick={() => onChange(null)}
-              className={`px-2 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-                activeMode
-                  ? 'bg-emerald-600 text-white'
-                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300'
-              }`}
-            >
-              Đang làm
-            </button>
-          )}
-          {quickSuggestedMinute != null && (
-            <button
-              type="button"
-              onClick={() => onChange(quickSuggestedMinute)}
-              className={`px-2 py-1 rounded-md text-xs font-medium tabular-nums transition-colors cursor-pointer ${
-                value === quickSuggestedMinute
-                  ? 'bg-blue-600 text-white'
-                  : 'bg-blue-50 text-blue-700 hover:bg-blue-100 dark:bg-blue-950/60 dark:text-blue-300'
-              }`}
-            >
-              {suggestedLabel} {formatClockColon(quickSuggestedMinute)}
-            </button>
-          )}
-          {quickCurrentMinute != null && quickCurrentMinute !== quickSuggestedMinute && (
-            <button
-              type="button"
-              onClick={() => {
-                if (quickCurrentMinute % 5 !== 0) setExactMode(true);
-                onChange(quickCurrentMinute);
-              }}
-              className={`px-2 py-1 rounded-md text-xs font-medium tabular-nums transition-colors cursor-pointer ${
-                value === quickCurrentMinute
-                  ? 'bg-blue-600 text-white'
-                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300'
-              }`}
-            >
-              Hiện tại {formatClockColon(quickCurrentMinute)}
-            </button>
-          )}
-        </div>
+
+        {hasShortcuts && (
+          <div className="il-segmented">
+            {allowActive && (
+              <button
+                type="button"
+                onClick={() => onChange(null)}
+                className={`px-2.5 h-7 rounded-[7px] text-[0.75rem] font-semibold il-transition cursor-pointer ${
+                  activeMode
+                    ? 'bg-[var(--color-active)] text-white'
+                    : 'text-[var(--color-ink-secondary)] hover:text-[var(--color-ink-primary)]'
+                }`}
+              >
+                Đang làm
+              </button>
+            )}
+            {quickSuggestedMinute != null && (
+              <button
+                type="button"
+                onClick={() => onChange(quickSuggestedMinute)}
+                className={`px-2.5 h-7 rounded-[7px] text-[0.75rem] font-semibold tabular-nums il-transition cursor-pointer ${
+                  value === quickSuggestedMinute
+                    ? 'bg-[var(--color-surface)] text-[var(--color-ink-primary)] shadow-xs'
+                    : 'text-[var(--color-ink-secondary)] hover:text-[var(--color-ink-primary)]'
+                }`}
+              >
+                {suggestedLabel} {formatClockColon(quickSuggestedMinute)}
+              </button>
+            )}
+            {quickCurrentMinute != null && quickCurrentMinute !== quickSuggestedMinute && (
+              <button
+                type="button"
+                onClick={() => onChange(quickCurrentMinute)}
+                className={`px-2.5 h-7 rounded-[7px] text-[0.75rem] font-semibold tabular-nums il-transition cursor-pointer ${
+                  value === quickCurrentMinute
+                    ? 'bg-[var(--color-surface)] text-[var(--color-primary-text)] shadow-xs'
+                    : 'text-[var(--color-ink-secondary)] hover:text-[var(--color-ink-primary)]'
+                }`}
+              >
+                Hiện tại {formatClockColon(quickCurrentMinute)}
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {activeMode ? (
-        <div className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/40">
-          <span className="text-sm font-semibold text-emerald-700 dark:text-emerald-300">Đang làm (chưa kết thúc)</span>
+        <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-[10px] border border-[var(--color-border)] bg-[var(--color-active-bg)]">
+          <span className="text-[0.875rem] font-semibold text-[var(--color-active)]">
+            Đang làm (chưa kết thúc)
+          </span>
           <button
             type="button"
-            onClick={() => onChange(quickSuggestedMinute ?? quickCurrentMinute ?? 17 * 60)}
-            className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+            onClick={() => onChange(quickSuggestedMinute ?? fallbackFiveMinute)}
+            className="text-[0.8125rem] font-semibold text-[var(--color-primary-text)] hover:underline cursor-pointer"
           >
             Chọn giờ ra
           </button>
@@ -113,43 +136,40 @@ export const TimePickerControl: React.FC<TimePickerControlProps> = ({
       ) : (
         <div className="flex items-center gap-2">
           <div className="grid grid-cols-2 gap-2 flex-1">
-            <div className="relative">
-              <select
-                aria-label={`${label} - Giờ`}
-                value={selectedHour}
-                onChange={(e) => setHour(Number(e.target.value))}
-                className="w-full min-h-11 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
-              >
-                {HOURS.map((h) => (
-                  <option key={h} value={h}>
-                    {String(h).padStart(2, '0')} giờ
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="relative">
-              <select
-                aria-label={`${label} - Phút`}
-                value={selectedMin}
-                onChange={(e) => setMinute(Number(e.target.value))}
-                className="w-full min-h-11 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
-              >
-                {minuteOptions.map((m) => (
-                  <option key={m} value={m}>
-                    {String(m).padStart(2, '0')} phút
-                  </option>
-                ))}
-              </select>
-            </div>
+            <select
+              aria-label={`${label} - Giờ`}
+              value={selectedHour}
+              onChange={(e) => setHour(Number(e.target.value))}
+              className="w-full min-h-11 px-3 py-2 rounded-[10px] border border-[var(--color-border-strong)] bg-[var(--color-surface-subtle)] text-[0.875rem] font-semibold tabular-nums text-[var(--color-ink-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary)]"
+            >
+              {HOURS.map((h) => (
+                <option key={h} value={h}>
+                  {String(h).padStart(2, '0')} giờ
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label={`${label} - Phút`}
+              value={selectedMin}
+              onChange={(e) => setMinute(Number(e.target.value))}
+              className="w-full min-h-11 px-3 py-2 rounded-[10px] border border-[var(--color-border-strong)] bg-[var(--color-surface-subtle)] text-[0.875rem] font-semibold tabular-nums text-[var(--color-ink-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary)]"
+            >
+              {minuteOptions.map((m) => (
+                <option key={m} value={m}>
+                  {String(m).padStart(2, '0')} phút
+                </option>
+              ))}
+            </select>
           </div>
           <button
             type="button"
+            aria-pressed={exactMode}
             onClick={() => setExactMode((v) => !v)}
-            title="Bật/tắt chọn từng phút lẻ"
-            className={`min-h-11 px-2.5 rounded-xl border text-xs font-medium shrink-0 transition-colors cursor-pointer ${
+            title="Bật/tắt chọn từng phút lẻ (00–59)"
+            className={`min-h-11 px-3 rounded-[10px] border text-[0.8125rem] font-semibold shrink-0 il-transition cursor-pointer ${
               exactMode
-                ? 'border-blue-600 bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
-                : 'border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                ? 'border-[var(--color-primary)] bg-[var(--color-primary-soft)] text-[var(--color-primary-text)]'
+                : 'border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[var(--color-ink-secondary)] hover:bg-[var(--color-surface-muted)]'
             }`}
           >
             Phút lẻ
