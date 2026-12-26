@@ -3,7 +3,10 @@
 Last updated: 2026-12-26 (Asia/Ho_Chi_Minh)
 
 ## 1. Current Implementation Status
-- **Phase**: M36 — IL Timesheet **v2.7.3 — Build 32**: Payment Sheet Identity & Bulk Sync Polish (`D042`) — **COMPLETED, VERIFIED ACROSS SWIFT CORE / BACKEND / WEB + RENDERED MULTI-PAGE A4 LANDSCAPE PDF/XLSX INSPECTIONS + ACTUAL LIVE BROWSER PARTIAL-SUCCESS & RETRY VERIFICATION, DEPLOYED LIVE AT `https://il.esma.eu.org` BEHIND ENCRYPTED R2 BACKUPS WITH EXACT DEC 20–26 PAYROLL PARITY, PACKAGED LOCALLY WITH XCODE 26.3 & DELIVERED VIA TELEGRAM**.
+- **Phase**: M36 — IL Timesheet **v2.7.3 — Build 32** (`D042`) + **Web-Only Hotfix: Reliable Grouped Attendance Retry (`D043`)** — **COMPLETED, VERIFIED ACROSS WEB UNIT TESTS / BACKEND REGRESSION / REAL POST-COMMIT RESPONSE-LOSS PROXY + LIVE BROWSER E2E (CHECKOUT & FUTURE-START CHECK-IN), DEPLOYED LIVE AT `https://il.esma.eu.org` WITH EXACT DEC 20–26 PAYROLL PARITY; NATIVE iOS v2.7.3 — BUILD 32 UNCHANGED**.
+- **Completed & Verified in Web-Only Hotfix (`D043`, post-Build 32)**:
+  - **P1 Checkout Retry After Ambiguous Network Failure (`Ra ca`)**: Preserved exact submitted checkout operations (`UnresolvedCheckoutGroup` with original `operationId`s, `sessionId`, `workerId`, `targetEnd`, `baseRevision`) independently of `activeItems` (`planBulkCheckoutGroupRetry` in `web/src/core/operations.ts`, `BulkCheckoutModal` in `web/src/components/AttendanceModals.tsx`). Even when best-effort refresh removes committed sessions from `activeItems`, unresolved items remain visible with `(Chưa rõ kết quả)` and `Thử lại / Đối soát (N)`, replay exact original `operationId`s to confirm `duplicate` (`ok: true`) vs genuine `conflict` (preserving concurrent edits by other devices without overwriting), and close cleanly once all entries are confirmed.
+  - **Future-Start Check-In Retry Across Approved Start Time (`Vào ca`)**: Excluded `allowFutureStartToday` and clock time from `buildCheckInIntentFingerprint`, stored `UnresolvedCheckInGroup` preserving original `operationId`s and `approvedFutureStartToday`, allowed retrying an unchanged approved submission both before and after the approved start time without redundant `Vẫn thêm` prompts, guarded material edits on unresolved entries behind an authoritative `onRefresh()` pull (`App.tsx` `refreshData` returning `Promise<AppDataset | null>`), and hardened `pushWebOperations` (`web/src/core/api.ts`) against truncated HTTP 200 bodies.
 - **Completed & Verified in M36 (v2.7.3 — Build 32)**:
   - **Dedicated `Năm sinh / CCCD` Column Across All 4 Exporters (`CashPaymentSheet.swift`, `CashPaymentSheetPDFRenderer.swift`, `backend/server/src/paymentSheet.mjs`)**:
     - Replaced conditional duplicate-name suffixes inside `Họ và tên` with a dedicated **`Năm sinh / CCCD`** column immediately beside `Họ và tên` across native iOS PDF, native iOS XLSX, Backend/Web PDF, and Backend/Web XLSX (`STT | Họ và tên | Năm sinh / CCCD | 7 daily columns | Tổng giờ | [Tổng lương | Đã trả] | Thực nhận | Ký nhận`).
@@ -17,7 +20,8 @@ Last updated: 2026-12-26 (Asia/Ho_Chi_Minh)
 ## 2. Repositories, Commits & Release Provenance
 - **Application & Backend Repo (`dtadptvl/iltimesheet`, `main`)**:
   - Previous delivered release (`v2.7.2`, Build `31`): `88cfca28a1418e536a8d7204ad9fd546b3e9288c` (provenance `a1d110c47987a9e37c222395938426bd4e5915e8`)
-  - **Current delivered release (`v2.7.3`, Build `32`) implementation commit**: `e95c65da55334ae8058cd71bf625a9a9333c6b97`
+  - **Current delivered native iOS release (`v2.7.3`, Build `32`) implementation commit**: `e95c65da55334ae8058cd71bf625a9a9333c6b97` (provenance `48afb23a1479e8604b87d7c816910f3632152094` — unchanged)
+  - **Web-only hotfix (`D043` Reliable Grouped Attendance Retry) commit**: `3438e2975659f8bf5bb5c0ecb4624a9fcae06d6f`
 - **Telegram Delivery**:
   - **v2.7.3 — Build 32 Unsigned IPA (`sendDocument`)**: **SUCCESS** (`ok: true`, `message_id: 114`, `file_name: ILTimesheet-unsigned.ipa`, `file_size: 2667539`).
 - **Local Xcode 26.3 v2.7.3 (Build 32) Unsigned ARM64 IPA**:
@@ -32,7 +36,8 @@ Last updated: 2026-12-26 (Asia/Ho_Chi_Minh)
 - **Production Audit, Deployment, Backups & Rollback (`minipc-il-timesheet`, `https://il.esma.eu.org`)**:
   - Original legacy Site UUID: `E0CD4645-529A-401D-BFDF-9CCDD06A0CF3` (`Trịnh Xá`, `isLegacyDefault: true`, `rev: 2`, `meta.legacy_default_site_id` anchored).
   - Pre- and post-deploy Dec 20–26 payroll parity (`2026-12-20..2026-12-26`, Site `E0CD4645...`): **`24` workers**, **`26,865` completed minutes**, **`12,793,000 VND`** total wage, **`0 VND`** paid, **`12,793,000 VND`** net payable (`integrity_check = ok`, `foreign_key_check = []`, `latestSeq = 737`, `payments = 0` — 100% bit-for-bit identical pre/post and unchanged by live PDF/XLSX export).
-  - Live URL verified: `GET https://il.esma.eu.org/health/ready` → `{"ok":true,"db":"ok","service":"il-timesheet","version":"2.7.3","schemaVersion":3}`; Web serves `assets/index-B-3AJy3e.js` + `assets/index-B1VtmiaD.css` (`v2.7.3 Web`).
+  - Live URL verified: `GET https://il.esma.eu.org/health/ready` → `{"ok":true,"db":"ok","service":"il-timesheet","version":"2.7.3","schemaVersion":3}`; Web serves `assets/index-DlT4Hq3k.js` + `assets/index-B1VtmiaD.css` (`v2.7.3 Web` + grouped-retry hotfix `D043`).
+  - Web hotfix rollback path: pre-hotfix `v2.7.3` Web bundle preserved on MiniPC at `/home/home/il-timesheet-rollback-web-v2.7.3-prehotfix/public`.
   - Live read-only PDF & XLSX export checks on production DB: PDF (`32,632 bytes`, `%PDF-`), XLSX (`5,547 bytes`, `Năm sinh / CCCD`, `<f>SUM(D6:J6)</f>`, `_xlnm.Print_Area`, `_xlnm.Print_Titles`, zero CCCD leakage, `seq 737 -> 737`, `payments 0 -> 0`).
   - Pre-deployment encrypted R2 backup: `runId: 20261226T110138Z`, `r2ObjectKey: hourly/il-timesheet-20261226T110138Z.tar.gz.enc`, `encryptedSha256: 4940a83bda4443e0bfeceecc41571a403d3bd28139a1bca2ac596e1bb8f99b60` (`167,760 bytes`).
   - Post-deployment encrypted R2 backup: `runId: 20261226T110256Z`, `r2ObjectKey: hourly/il-timesheet-20261226T110256Z.tar.gz.enc`, `encryptedSha256: 03509dd447dac1cf38104ec055f29ea2b84c43b5f29093ef9c830ba76b5abc48` (`167,760 bytes`).
