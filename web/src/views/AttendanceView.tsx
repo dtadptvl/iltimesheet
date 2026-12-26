@@ -349,7 +349,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                                     {formatSessionRangeVietnamese(s)}
                                   </span>
                                   <span className="text-slate-400 dark:text-slate-500">•</span>
-                                  <span className="font-semibold text-slate-500 dark:text-slate-400">
+                                  <span className="font-semibold text-[#C26A00] dark:text-amber-400">
                                     {formatLiveElapsed(sessionCompletedMinutes(s))}
                                   </span>
                                 </span>
@@ -375,18 +375,9 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                       <td className="py-2.5 px-3 text-right font-semibold tabular-nums text-slate-900 dark:text-slate-100">
                         <div className="inline-flex items-center justify-end gap-1">
                           {activeSession ? (
-                            summary.totalCompletedMinutes > 0 ? (
-                              <span>
-                                {formatDurationShortVietnamese(summary.totalCompletedMinutes)}{' '}
-                                <span className="text-emerald-600 dark:text-emerald-400 text-xs">
-                                  (~{formatLiveElapsed(cumulativeMinutes)})
-                                </span>
-                              </span>
-                            ) : (
-                              <span className="text-emerald-600 dark:text-emerald-400">
-                                {formatLiveElapsed(activeElapsed)}
-                              </span>
-                            )
+                            <span className="text-emerald-600 dark:text-emerald-400 animate-live-pulse">
+                              {formatLiveElapsed(cumulativeMinutes)}
+                            </span>
                           ) : (
                             <span>{formatDurationShortVietnamese(summary.totalCompletedMinutes)}</span>
                           )}
@@ -488,7 +479,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                               {formatSessionRangeVietnamese(s)}
                             </span>
                             <span className="text-slate-400 dark:text-slate-500">•</span>
-                            <span className="font-semibold text-slate-500 dark:text-slate-400">
+                            <span className="font-semibold text-[#C26A00] dark:text-amber-400">
                               {formatLiveElapsed(sessionCompletedMinutes(s))}
                             </span>
                           </span>
@@ -510,11 +501,15 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                   </div>
 
                   {activeSession ? (
-                    summary.totalCompletedMinutes > 0 ? (
+                    summary.totalCompletedMinutes > 0 || reachedEightHours ? (
                       <div className="pl-4 pt-0.5 flex items-center gap-1.5 text-xs tabular-nums flex-wrap">
-                        <span className="font-semibold text-slate-600 dark:text-slate-400">
-                          Đã chốt {formatDurationShortVietnamese(summary.totalCompletedMinutes)}
+                        <span className="font-semibold text-slate-600 dark:text-slate-400">Tổng</span>
+                        <span className="font-semibold text-emerald-600 dark:text-emerald-400 animate-live-pulse">
+                          {formatLiveElapsed(cumulativeMinutes)}
                         </span>
+                        {reachedEightHours && (
+                          <Zap className="w-3.5 h-3.5 text-amber-500 fill-amber-500 shrink-0" aria-label="Đã đạt 8 giờ" />
+                        )}
                         {summary.dailyWageVND > 0 && (
                           <>
                             <span className="text-slate-300 dark:text-slate-700">·</span>
@@ -523,20 +518,6 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                             </span>
                           </>
                         )}
-                        <span className="text-slate-300 dark:text-slate-700">·</span>
-                        <span className="font-semibold text-emerald-600 dark:text-emerald-400">
-                          ~{formatLiveElapsed(cumulativeMinutes)}
-                        </span>
-                        {reachedEightHours && (
-                          <Zap className="w-3.5 h-3.5 text-amber-500 fill-amber-500 shrink-0" aria-label="Đã đạt 8 giờ" />
-                        )}
-                      </div>
-                    ) : reachedEightHours ? (
-                      <div className="pl-4 pt-0.5 flex items-center gap-1 text-xs tabular-nums">
-                        <span className="font-semibold text-emerald-600 dark:text-emerald-400">
-                          Tích lũy {formatLiveElapsed(activeElapsed)}
-                        </span>
-                        <Zap className="w-3.5 h-3.5 text-amber-500 fill-amber-500 shrink-0" aria-label="Đã đạt 8 giờ" />
                       </div>
                     ) : null
                   ) : (

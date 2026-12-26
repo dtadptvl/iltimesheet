@@ -39,12 +39,12 @@ body {
     opacity: 1;
   }
   50% {
-    opacity: 0.42;
+    opacity: 0.45;
   }
 }
 
 .animate-live-pulse {
-  animation: il-live-pulse 2.4s ease-in-out infinite;
+  animation: il-live-pulse 2.2s ease-in-out infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {

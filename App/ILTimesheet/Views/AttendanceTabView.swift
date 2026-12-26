@@ -305,7 +305,7 @@ struct AttendanceTabView: View {
                         filterStrip(snapshot: snapshot)
                         contentSection(snapshot: snapshot, liveNow: liveNow)
                             .id(snapshot.listIdentity)
-                            .transaction { $0.animation = nil }
+                            .animation(nil, value: snapshot.listIdentity)
                     }
                     .padding(.horizontal, DSSpacing.lg)
                     .padding(.top, DSSpacing.xs)
@@ -680,7 +680,7 @@ private struct DailyWorkerCard: View {
                                     .foregroundStyle(DSColor.inkMuted)
                                 Text(durationText)
                                     .font(.footnote.weight(.semibold).monospacedDigit())
-                                    .foregroundStyle(DSColor.inkSecondary)
+                                    .foregroundStyle(DSColor.durationAccent)
                                     .lineLimit(1)
                             }
                         } else {
@@ -722,11 +722,21 @@ private struct DailyWorkerCard: View {
     @ViewBuilder
     private var totalsLine: some View {
         if summary.hasActiveSession {
-            if summary.totalCompletedMinutes > 0 {
-                HStack(spacing: 4) {
-                    Text("Đã chốt \(MinuteFormatter.formatDurationShortVietnamese(summary.totalCompletedMinutes))")
-                        .font(.caption.weight(.semibold).monospacedDigit())
+            if summary.totalCompletedMinutes > 0 || reachedEightHours {
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Text("Tổng")
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(DSColor.inkSecondary)
+                    PulsingLiveDurationText(
+                        text: MinuteFormatter.formatLiveElapsed(cumulativeDailyMinutes),
+                        font: .caption.weight(.semibold).monospacedDigit()
+                    )
+                    if reachedEightHours {
+                        Image(systemName: "bolt.fill")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(DSColor.warning)
+                            .accessibilityLabel("Đã đạt 8 giờ")
+                    }
                     if summary.dailyWageVND > 0 {
                         Text("·")
                             .font(.caption)
@@ -735,29 +745,10 @@ private struct DailyWorkerCard: View {
                             .font(.caption.bold().monospacedDigit())
                             .foregroundStyle(DSColor.primaryText)
                     }
-                    Text("· ~\(MinuteFormatter.formatLiveElapsed(cumulativeDailyMinutes))")
-                        .font(.caption.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(DSColor.success)
-                    if reachedEightHours {
-                        Image(systemName: "bolt.fill")
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(DSColor.warning)
-                            .accessibilityLabel("Đã đạt 8 giờ")
-                    }
-                }
-            } else if reachedEightHours {
-                HStack(spacing: 4) {
-                    Text("Tích lũy \(MinuteFormatter.formatLiveElapsed(activeElapsedMinutes))")
-                        .font(.caption.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(DSColor.success)
-                    Image(systemName: "bolt.fill")
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(DSColor.warning)
-                        .accessibilityLabel("Đã đạt 8 giờ")
                 }
             }
-            // When 1 active session with 0 completed minutes and <8h, the live active row `● 07:00 · 3h05p`
-            // already displays the exact running duration cleanly without a misleading `Tổng 0h`!
+            // When 1 active session with 0 completed minutes and <8h, the live active row `17h • 1h`
+            // already displays the running cumulative duration cleanly without a redundant second line.
         } else {
             HStack(spacing: 5) {
                 Text("Tổng \(MinuteFormatter.formatDurationShortVietnamese(summary.totalCompletedMinutes))")
@@ -811,35 +802,34 @@ private struct DailyWorkerCard: View {
     }
 }
 
-/// Subtle opacity-only pulsing green duration for currently active sessions.
-/// Respects Reduce Motion and introduces zero layout shift or background polling.
+/// Subtle opacity-only pulsing green duration for currently active sessions & live cumulative totals.
+/// Driven directly by a leaf `TimelineView(.animation)` cosine wave so it is completely immune to
+/// parent transaction suppression (`disablesAnimations`), synchronizes across active rows/totals,
+/// respects Reduce Motion (zero timeline ticks when enabled), and causes zero layout shift or DB/API calls.
 private struct PulsingLiveDurationText: View {
     let text: String
+    var font: Font = .footnote.weight(.semibold).monospacedDigit()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isDimmed = false
 
     var body: some View {
-        Text(text)
-            .font(.footnote.weight(.semibold).monospacedDigit())
-            .foregroundStyle(DSColor.success)
-            .lineLimit(1)
-            .opacity(reduceMotion ? 1.0 : (isDimmed ? 0.42 : 1.0))
-            .onAppear {
-                guard !reduceMotion else { return }
-                isDimmed = false
-                withAnimation(.easeInOut(duration: 1.4).repeatForever(autoreverses: true)) {
-                    isDimmed = true
-                }
+        if reduceMotion {
+            Text(text)
+                .font(font)
+                .foregroundStyle(DSColor.success)
+                .lineLimit(1)
+        } else {
+            TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: false)) { context in
+                let period: TimeInterval = 2.2
+                let phase = context.date.timeIntervalSinceReferenceDate
+                    .truncatingRemainder(dividingBy: period) / period
+                let wave = 0.5 + 0.5 * cos(phase * 2.0 * .pi)
+                let opacity = 0.45 + 0.55 * wave
+                Text(text)
+                    .font(font)
+                    .foregroundStyle(DSColor.success)
+                    .lineLimit(1)
+                    .opacity(opacity)
             }
-            .onChange(of: reduceMotion) { _, reduced in
-                if reduced {
-                    withAnimation(.none) { isDimmed = false }
-                } else {
-                    isDimmed = false
-                    withAnimation(.easeInOut(duration: 1.4).repeatForever(autoreverses: true)) {
-                        isDimmed = true
-                    }
-                }
-            }
+        }
     }
 }

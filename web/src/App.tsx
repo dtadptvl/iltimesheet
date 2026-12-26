@@ -252,7 +252,7 @@ export const App: React.FC = () => {
           </div>
           <div className="min-w-0">
             <p className="text-sm font-bold leading-tight truncate">IL Timesheet</p>
-            <p className="text-[11px] text-slate-500">v2.5.1 Web</p>
+            <p className="text-[11px] text-slate-500">v2.5.2 Web</p>
           </div>
         </div>
 

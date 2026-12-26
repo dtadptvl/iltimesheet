@@ -53,6 +53,8 @@ enum DSColor {
 
     static let warning = adaptive(light: 0xB45309, dark: 0xFBBF24)
     static let warningBg = adaptive(light: 0xFFFBEB, dark: 0x78350F, lightAlpha: 1.0, darkAlpha: 0.48)
+    /// Bright amber/gold accent for static completed session durations (high readability in Light & Dark Mode).
+    static let durationAccent = adaptive(light: 0xC26A00, dark: 0xFBBF24)
 
     static let destructive = adaptive(light: 0xDC2626, dark: 0xF87171)
     static let destructiveBg = adaptive(light: 0xFEF2F2, dark: 0x7F1D1D, lightAlpha: 1.0, darkAlpha: 0.52)
