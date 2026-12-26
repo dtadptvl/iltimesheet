@@ -93,9 +93,10 @@ struct WorkersTabView: View {
                         .environmentObject(store)
                 }
                 .sheet(item: $quickCheckInWorker) { worker in
-                    ShiftCheckInSheet(
+                    BulkShiftCheckInSheet(
                         workDate: .today(),
-                        preselectedWorker: worker
+                        preselectedWorker: worker,
+                        defaultSiteId: store.resolvedDefaultSiteId
                     )
                     .environmentObject(store)
                 }
@@ -553,6 +554,8 @@ struct WorkerEditorSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     let existing: Worker?
+    let targetSiteId: UUID?
+    let onCreatedWorker: ((Worker) -> Void)?
     @State private var fullName: String
     @State private var identifierText: String
     @State private var notes: String
@@ -561,8 +564,14 @@ struct WorkerEditorSheet: View {
     @State private var showDuplicateAlert = false
     @State private var validationError: String? = nil
 
-    init(existing: Worker?) {
+    init(
+        existing: Worker?,
+        siteId: UUID? = nil,
+        onCreatedWorker: ((Worker) -> Void)? = nil
+    ) {
         self.existing = existing
+        self.targetSiteId = siteId
+        self.onCreatedWorker = onCreatedWorker
         _fullName = State(initialValue: existing?.fullName ?? "")
         _identifierText = State(initialValue: existing?.editableIdentifierText ?? "")
         _notes = State(initialValue: existing?.notes ?? "")
@@ -648,7 +657,7 @@ struct WorkerEditorSheet: View {
                 birthYear: resolvedYear,
                 cccd: resolvedCCCD,
                 excludingId: existing?.id,
-                siteId: existing?.siteId ?? store.resolvedDefaultSiteId,
+                siteId: existing?.siteId ?? targetSiteId ?? store.resolvedDefaultSiteId,
                 in: store.db.workers
             )
             if !dups.isEmpty {
@@ -674,10 +683,12 @@ struct WorkerEditorSheet: View {
                 validationError = store.errorBanner
             }
         } else {
-            switch store.createWorkerResult(fullName: fullName, birthYear: resolvedYear, cccd: resolvedCCCD, siteId: store.resolvedDefaultSiteId, notes: notes) {
-            case .success:
+            let effectiveSite = targetSiteId ?? store.resolvedDefaultSiteId
+            switch store.createWorkerResult(fullName: fullName, birthYear: resolvedYear, cccd: resolvedCCCD, siteId: effectiveSite, notes: notes) {
+            case .success(let created):
                 DSHaptics.success()
                 store.showToast("Đã thêm nhân công")
+                onCreatedWorker?(created.worker)
                 dismiss()
             case .failure(let error):
                 validationError = error.localizedDescription
@@ -924,9 +935,10 @@ struct WorkerDetailView: View {
         }
         .sheet(isPresented: $showQuickCheckIn) {
             if let worker {
-                ShiftCheckInSheet(
+                BulkShiftCheckInSheet(
                     workDate: .today(),
-                    preselectedWorker: worker
+                    preselectedWorker: worker,
+                    defaultSiteId: store.resolvedDefaultSiteId
                 )
                 .environmentObject(store)
             }

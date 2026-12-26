@@ -59,7 +59,6 @@ struct AttendanceTabView: View {
     @State private var statusFilter: DailyStatusFilter = .all
     @State private var showDatePickerSheet = false
     @State private var showCheckInSheet = false
-    @State private var showBulkCheckIn = false
     @State private var showBulkCheckOut = false
     @State private var foregroundTick = Date()
 
@@ -237,7 +236,7 @@ struct AttendanceTabView: View {
                     datePickerSheetContent
                 }
                 .sheet(isPresented: $showCheckInSheet) {
-                    ShiftCheckInSheet(
+                    BulkShiftCheckInSheet(
                         workDate: store.selectedDate,
                         preselectedWorker: nil,
                         defaultSiteId: store.resolvedDefaultSiteId
@@ -251,10 +250,6 @@ struct AttendanceTabView: View {
                         defaultSiteId: store.resolvedDefaultSiteId
                     )
                     .environmentObject(store)
-                }
-                .sheet(isPresented: $showBulkCheckIn) {
-                    BulkShiftCheckInSheet(workDate: store.selectedDate)
-                        .environmentObject(store)
                 }
                 .sheet(isPresented: $showBulkCheckOut) {
                     BulkShiftCheckOutSheet(workDate: store.selectedDate)
@@ -319,9 +314,8 @@ struct AttendanceTabView: View {
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 DSDockedAttendanceActionBar(
                     bulkCheckOutCount: snapshot.activeCountForCheckoutButton,
-                    onSingleCheckIn: { showCheckInSheet = true },
-                    onBulkCheckIn: { showBulkCheckIn = true },
-                    onBulkCheckOut: { showBulkCheckOut = true }
+                    onCheckIn: { showCheckInSheet = true },
+                    onCheckOut: { showBulkCheckOut = true }
                 )
             }
         }

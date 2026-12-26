@@ -1060,6 +1060,13 @@ export function applyPushOperations(
       const startMin = startParsed.value;
       const endMin = endParsed.value;
 
+      const rawExplicitSite = normalizeOptionalSiteId(record.siteId);
+      if (rawExplicitSite === '__INVALID__') {
+        return rejectSession('Mã Site của phiên chấm công không hợp lệ');
+      }
+      const rawExistingSite = normalizeOptionalSiteId(existingPayload?.siteId);
+      const existingSessionSiteId = rawExistingSite === '__INVALID__' ? null : rawExistingSite;
+
       // Transient operator authorization for same-day future-start active sessions (v2.6.3):
       // require strict boolean `true` and strip before persisting to SQLite & change_log.
       const allowFutureStartToday = record.allowFutureStartToday === true;
@@ -1070,21 +1077,18 @@ export function applyPushOperations(
         workDate,
         startMinute: startMin,
         endMinute: endMin,
+        // Preserve existing immutable Site ownership even on soft-delete if update omitted/nulled siteId
+        siteId: existingPayload && existingSessionSiteId !== null ? existingSessionSiteId : rawExplicitSite,
         source: normalizeSessionSource(record.source)
       };
 
       if (!record.deletedAt) {
         // Authoritative Site resolution & lifecycle enforcement (unconditional — independent of optional `record.siteId`!):
         // Resolves effective Site from explicit `record.siteId`, existing session ownership, linked worker & equipment
-        // ownership, and immutable legacy Site identity; rejects inconsistent cross-Site references and blocks any
-        // new, restored, or active attendance targeting an archived or deleted Site even when `siteId` is omitted or null.
-        const rawExplicitSite = normalizeOptionalSiteId(record.siteId);
-        if (rawExplicitSite === '__INVALID__') {
-          return rejectSession('Mã Site của phiên chấm công không hợp lệ');
-        }
-        const rawExistingSite = normalizeOptionalSiteId(existingPayload?.siteId);
-        const existingSessionSiteId = rawExistingSite === '__INVALID__' ? null : rawExistingSite;
-
+        // ownership, and immutable legacy Site identity; rejects inconsistent cross-Site references, blocks any
+        // new, restored, or active attendance targeting an archived or deleted Site even when `siteId` is omitted or null,
+        // AND persists the resolved authoritative `siteId` into `effectiveRecord` for new operational records while
+        // preserving existing immutable Site ownership (and leaving genuine legacy unscoped records untouched).
         const workerRow = db.prepare('SELECT id, revision, site_id, deleted_at, payload_json FROM workers WHERE id = ?').get(record.workerId);
         if (!workerRow) {
           return rejectSession('Nhân công của phiên chấm công không tồn tại trên máy chủ');
@@ -1179,6 +1183,16 @@ export function applyPushOperations(
             };
           }
         }
+
+        // Persist authoritative resolved Site ownership:
+        // - Brand-new operational sessions ALWAYS persist `effectiveSessionSiteId` (never silently `null` for Site B!).
+        // - Existing explicitly scoped sessions ALWAYS preserve their immutable `existingSessionSiteId`.
+        // - Genuine legacy unscoped historical sessions (`existingSessionSiteId === null`) keep `rawExplicitSite ?? null`
+        //   without forcing an unnecessary historical backfill.
+        const persistedSessionSiteId = !existingPayload
+          ? (effectiveSessionSiteId ?? null)
+          : (existingSessionSiteId !== null ? existingSessionSiteId : rawExplicitSite);
+        effectiveRecord.siteId = persistedSessionSiteId;
 
         if (record.state === 'completed') {
           if (startMin === null || endMin === null || endMin <= startMin) {
@@ -1279,9 +1293,9 @@ export function applyPushOperations(
       // Prevent concurrent transfer + check-in races from creating inconsistent ownership:
       // when starting a new active session at a specific Site, confirm both worker & equipment
       // (if assigned to a Site on the server) still belong to that Site.
-      if (isStartingActive && record.siteId) {
+      if (isStartingActive && effectiveRecord.siteId) {
         const workerRow = db.prepare('SELECT id, revision, site_id, payload_json FROM workers WHERE id = ?').get(record.workerId);
-        if (workerRow && workerRow.site_id && workerRow.site_id !== record.siteId) {
+        if (workerRow && workerRow.site_id && workerRow.site_id !== effectiveRecord.siteId) {
           const curSiteName = getSiteNameById(db, workerRow.site_id) || 'Site khác';
           return {
             operationId,
@@ -1299,7 +1313,7 @@ export function applyPushOperations(
         }
         if (record.equipmentId) {
           const eqRow = db.prepare('SELECT id, revision, site_id, payload_json FROM equipment WHERE id = ?').get(record.equipmentId);
-          if (eqRow && eqRow.site_id && eqRow.site_id !== record.siteId) {
+          if (eqRow && eqRow.site_id && eqRow.site_id !== effectiveRecord.siteId) {
             const curSiteName = getSiteNameById(db, eqRow.site_id) || 'Site khác';
             return {
               operationId,
@@ -1436,27 +1450,54 @@ export function applyPushOperations(
         };
       }
 
+      const existingAssignPayload = existing ? JSON.parse(existing.payload_json) : null;
+      const rawExistingAssignSite = normalizeOptionalSiteId(existingAssignPayload?.siteId);
+      const existingAssignSiteId = rawExistingAssignSite === '__INVALID__' ? null : rawExistingAssignSite;
+      const rawAssignSite = normalizeOptionalSiteId(record.siteId);
+      if (rawAssignSite === '__INVALID__') {
+        return {
+          operationId,
+          entity,
+          entityId,
+          status: 'conflict',
+          conflictKind: existing ? 'same_record_revision' : 'rejected_local_creation',
+          conflictingEntityId: existing ? entityId : null,
+          serverRevision: currentRev,
+          conflictingServerRevision: existing ? currentRev : null,
+          seq: null,
+          reason: 'Mã Site trong bản ghi giao/trả máy không hợp lệ',
+          serverPayload: existingAssignPayload ? wrapPayload('equipmentAssignment', existingAssignPayload) : null
+        };
+      }
+      if (existingAssignPayload && existingAssignSiteId && rawAssignSite && rawAssignSite !== existingAssignSiteId) {
+        return {
+          operationId,
+          entity,
+          entityId,
+          status: 'conflict',
+          conflictKind: 'same_record_revision',
+          conflictingEntityId: entityId,
+          serverRevision: currentRev,
+          conflictingServerRevision: currentRev,
+          seq: null,
+          reason: 'Không thể thay đổi Site của bản ghi giao/trả máy đã thuộc một Site cố định',
+          serverPayload: wrapPayload('equipmentAssignment', existingAssignPayload)
+        };
+      }
+      if (record.deletedAt && existingAssignPayload && existingAssignSiteId !== null) {
+        effectiveRecord.siteId = existingAssignSiteId;
+      }
+
       if (!record.deletedAt) {
-        const existingAssignPayload = existing ? JSON.parse(existing.payload_json) : null;
-        const rawAssignSite = normalizeOptionalSiteId(record.siteId);
-        if (rawAssignSite === '__INVALID__') {
-          return {
-            operationId,
-            entity,
-            entityId,
-            status: 'conflict',
-            conflictKind: existing ? 'same_record_revision' : 'rejected_local_creation',
-            conflictingEntityId: existing ? entityId : null,
-            serverRevision: currentRev,
-            conflictingServerRevision: existing ? currentRev : null,
-            seq: null,
-            reason: 'Mã Site trong bản ghi giao/trả máy không hợp lệ',
-            serverPayload: existingAssignPayload ? wrapPayload('equipmentAssignment', existingAssignPayload) : null
-          };
-        }
         const assignWorkerRow = db.prepare('SELECT id, site_id FROM workers WHERE id = ?').get(record.workerId);
         const assignEqRow = db.prepare('SELECT id, site_id FROM equipment WHERE id = ?').get(record.equipmentId);
-        const linkedSites = [rawAssignSite, parentSession.site_id || null, assignWorkerRow?.site_id || null, assignEqRow?.site_id || null].filter(Boolean);
+        const linkedSites = [
+          rawAssignSite,
+          existingAssignSiteId,
+          parentSession.site_id || null,
+          assignWorkerRow?.site_id || null,
+          assignEqRow?.site_id || null
+        ].filter(Boolean);
         if (new Set(linkedSites).size > 1) {
           return {
             operationId,
@@ -1507,6 +1548,14 @@ export function applyPushOperations(
             };
           }
         }
+
+        // Persist authoritative Site ownership on equipment assignments matching parent session / worker / equipment:
+        const persistedAssignSiteId = !existingAssignPayload
+          ? (parentSession.site_id === null && !rawAssignSite && !assignWorkerRow?.site_id && !assignEqRow?.site_id
+              ? null
+              : (effectiveAssignSiteId ?? null))
+          : (existingAssignSiteId !== null ? existingAssignSiteId : (rawAssignSite ?? parentSession.site_id ?? null));
+        effectiveRecord.siteId = persistedAssignSiteId;
 
         if (parentSession.deleted_at !== null) {
           return {

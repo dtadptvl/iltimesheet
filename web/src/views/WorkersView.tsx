@@ -67,7 +67,7 @@ import {
   weekdayVietnamese
 } from '../core/time';
 import { Modal } from '../components/Modal';
-import { CheckInModal, CheckoutModal, DayDetailModal } from '../components/AttendanceModals';
+import { BulkCheckInModal, CheckoutModal, DayDetailModal } from '../components/AttendanceModals';
 
 interface WorkersViewProps {
   dataset: AppDataset;
@@ -1415,7 +1415,7 @@ export const WorkersView: React.FC<WorkersViewProps> = ({
 
       {/* Quick Attendance Modals triggered directly from compact worker cards & detail actions */}
       {quickCheckInWorker && (
-        <CheckInModal
+        <BulkCheckInModal
           open={Boolean(quickCheckInWorker)}
           dataset={dataset}
           initialDate={todayVN()}

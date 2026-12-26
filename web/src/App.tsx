@@ -302,7 +302,7 @@ export const App: React.FC = () => {
           </div>
           <div className="min-w-0">
             <p className="text-sm font-bold leading-tight truncate text-[var(--color-ink-primary)]">IL Timesheet</p>
-            <p className="text-[11px] text-[var(--color-ink-muted)]">v2.7.1 Web</p>
+            <p className="text-[11px] text-[var(--color-ink-muted)]">v2.7.2 Web</p>
           </div>
         </div>
 
@@ -622,7 +622,7 @@ export const App: React.FC = () => {
           </div>
 
           <div className="pt-2 border-t border-[var(--color-border)] flex items-center justify-between">
-            <span className="text-xs text-[var(--color-ink-muted)]">IL Timesheet v2.7.1 Web</span>
+            <span className="text-xs text-[var(--color-ink-muted)]">IL Timesheet v2.7.2 Web</span>
             <button
               type="button"
               onClick={handleLogout}

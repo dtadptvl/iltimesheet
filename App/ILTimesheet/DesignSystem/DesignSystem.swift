@@ -1206,73 +1206,52 @@ struct DSActiveSiteBar: View {
     }
 }
 
-/// Equal-sized compact floating attendance action bar (`Vào ca`, `Vào loạt`, `Ra loạt (N)`).
+/// Equal-sized compact 2-button floating attendance action bar (`Vào ca`, `Ra ca (N)`).
 /// Attached via `.safeAreaInset(edge: .bottom)` with horizontal margins and subtle elevation
 /// so it floats cleanly above the native tab bar without ever obscuring the final worker card.
 struct DSDockedAttendanceActionBar: View {
     let bulkCheckOutCount: Int
-    let onSingleCheckIn: () -> Void
-    let onBulkCheckIn: () -> Void
-    let onBulkCheckOut: () -> Void
+    let onCheckIn: () -> Void
+    let onCheckOut: () -> Void
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 8) {
             Button {
                 DSHaptics.impactLight()
-                onSingleCheckIn()
+                onCheckIn()
             } label: {
-                HStack(spacing: 4) {
+                HStack(spacing: 6) {
                     Image(systemName: "plus")
-                        .font(.footnote.weight(.bold))
+                        .font(.subheadline.weight(.bold))
                     Text("Vào ca")
-                        .font(.footnote.weight(.semibold))
+                        .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
                         .minimumScaleFactor(0.85)
                 }
                 .foregroundStyle(.white)
                 .frame(maxWidth: .infinity)
-                .frame(minHeight: 44)
+                .frame(minHeight: 46)
                 .background(DSColor.primary, in: RoundedRectangle(cornerRadius: DSRadius.sm))
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Vào ca mới")
-
-            Button {
-                DSHaptics.selection()
-                onBulkCheckIn()
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "person.2.badge.plus")
-                        .font(.footnote.weight(.semibold))
-                    Text("Vào loạt")
-                        .font(.footnote.weight(.semibold))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                }
-                .foregroundStyle(DSColor.inkPrimary)
-                .frame(maxWidth: .infinity)
-                .frame(minHeight: 44)
-                .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: DSRadius.sm))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Vào hàng loạt")
+            .accessibilityLabel("Vào ca")
 
             Button {
                 guard bulkCheckOutCount > 0 else { return }
                 DSHaptics.selection()
-                onBulkCheckOut()
+                onCheckOut()
             } label: {
-                HStack(spacing: 4) {
+                HStack(spacing: 6) {
                     Image(systemName: "stop.circle.fill")
-                        .font(.footnote.weight(.semibold))
-                    Text("Ra loạt (\(bulkCheckOutCount))")
-                        .font(.footnote.weight(.semibold).monospacedDigit())
+                        .font(.subheadline.weight(.semibold))
+                    Text("Ra ca (\(bulkCheckOutCount))")
+                        .font(.subheadline.weight(.semibold).monospacedDigit())
                         .lineLimit(1)
-                        .minimumScaleFactor(0.82)
+                        .minimumScaleFactor(0.85)
                 }
                 .foregroundStyle(bulkCheckOutCount > 0 ? DSColor.destructive : DSColor.inkMuted)
                 .frame(maxWidth: .infinity)
-                .frame(minHeight: 44)
+                .frame(minHeight: 46)
                 .background(
                     bulkCheckOutCount > 0 ? DSColor.destructiveBg : DSColor.surfaceMuted,
                     in: RoundedRectangle(cornerRadius: DSRadius.sm)
@@ -1284,7 +1263,7 @@ struct DSDockedAttendanceActionBar: View {
             }
             .buttonStyle(.plain)
             .disabled(bulkCheckOutCount == 0)
-            .accessibilityLabel("Ra hàng loạt (\(bulkCheckOutCount) người đang làm)")
+            .accessibilityLabel("Ra ca (\(bulkCheckOutCount) người đang làm)")
         }
         .padding(6)
         .background(

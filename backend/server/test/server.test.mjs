@@ -2588,7 +2588,7 @@ test('v2.6.3 Build 27: Authoritative same-day future-start override, strict bool
   });
   try {
     const health = (await app.inject({ method: 'GET', url: '/health/ready' })).json();
-    assert.equal(health.version, '2.7.1');
+    assert.equal(health.version, '2.7.2');
 
     const loginRes = await app.inject({ method: 'POST', url: '/api/web/auth/login', payload: { passcode: '272727' } });
     const cookiePair = String(loginRes.headers['set-cookie']).split(';')[0];
@@ -2892,7 +2892,7 @@ test('v2.7.0 Build 29: Authoritative Site management (create, rename, empty-only
     assert.equal(health.statusCode, 200);
     assert.equal(health.json().ok, true);
     assert.equal(health.json().db, 'ok');
-    assert.equal(health.json().version, '2.7.1');
+    assert.equal(health.json().version, '2.7.2');
 
     const badAuth = await app.inject({ method: 'GET', url: '/api/v1/auth/me', headers: { authorization: 'Bearer invalid-token' } });
     assert.equal(badAuth.statusCode, 401);
@@ -3367,6 +3367,149 @@ test('v2.7.1 Build 30 P1-2: Authoritative archived-Site enforcement blocks omitt
       { operationId: id(), entity: 'session', entityId: sAfterRestore, baseRevision: 0, payload: { session: { id: sAfterRestore, workerId: wA, workDate: '2026-12-26', startMinute: 480, endMinute: null, state: 'active', equipmentId: eqA, siteId: siteA, notes: '', source: 'ios_app', createdAt: nowIso, updatedAt: nowIso, revision: 1 } } }
     ], { now: checkNow });
     assert.equal(resAfterRestore.results[0].status, 'applied');
+  } finally {
+    await app.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('v2.7.2 Build 31 P1: Persist authoritative Site ownership across SQLite columns, JSON payloads, change_log, sync pulls, equipment assignments & Site-scoped payroll (all 9 cases)', async () => {
+  const dir = makeTempDir();
+  const dbPath = path.join(dir, 'b31-site-ownership.db');
+  const app = buildApp({ dbPath, webPasscodeHashFile: '', webLoginFailureDelayMs: 0, forceSecureCookie: false });
+  await app.ready();
+  try {
+    const { buildCashPaymentSheetData } = await import('../src/paymentSheet.mjs');
+    const { pairingCode } = generatePairingCode(app.db, { label: 'iPhone B31', ttlMinutes: 10 });
+    const pair = (await app.inject({ method: 'POST', url: '/api/v1/auth/pair', payload: { pairingCode, deviceName: 'iPhone B31' } })).json();
+    const iosHeaders = {
+      authorization: `Bearer ${pair.token}`,
+      'x-il-capabilities': 'shift_schedules,independent_sites,flexible_payroll'
+    };
+
+    const id = () => crypto.randomUUID().toUpperCase();
+    const nowIso = '2026-12-26T08:00:00.000Z';
+    const checkNow = new Date('2026-12-26T15:00:00+07:00');
+
+    const siteA = id();
+    const siteB = id();
+    const wA = id();
+    const eqA = id();
+    const wB = id();
+    const eqB = id();
+    const eqB2 = id();
+
+    const seed = applyPushOperations(app.db, 'dev-b31', [
+      { operationId: id(), entity: 'workSite', entityId: siteA, baseRevision: 0, payload: { workSite: { id: siteA, name: 'Trịnh Xá', normalizedName: 'trinh xa', isActive: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+      { operationId: id(), entity: 'workSite', entityId: siteB, baseRevision: 0, payload: { workSite: { id: siteB, name: 'Khu B', normalizedName: 'khu b', isActive: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+      { operationId: id(), entity: 'worker', entityId: wA, baseRevision: 0, payload: { worker: { id: wA, fullName: 'Nguyễn Văn A', birthYear: 1990, cccd: null, siteId: siteA, notes: '', isActive: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+      { operationId: id(), entity: 'equipment', entityId: eqA, baseRevision: 0, payload: { equipment: { id: eqA, code: 'IL01', normalizedCode: 'IL01', siteId: siteA, notes: '', isActive: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+      { operationId: id(), entity: 'worker', entityId: wB, baseRevision: 0, payload: { worker: { id: wB, fullName: 'Trần Thị B', birthYear: 1992, cccd: null, siteId: siteB, notes: '', isActive: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+      { operationId: id(), entity: 'equipment', entityId: eqB, baseRevision: 0, payload: { equipment: { id: eqB, code: 'IL01', normalizedCode: 'IL01', siteId: siteB, notes: '', isActive: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+      { operationId: id(), entity: 'equipment', entityId: eqB2, baseRevision: 0, payload: { equipment: { id: eqB2, code: 'IL02', normalizedCode: 'IL02', siteId: siteB, notes: '', isActive: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } } }
+    ], { now: checkNow });
+    assert.ok(seed.results.every((r) => r.status === 'applied'));
+
+    // Insert a genuine pre-existing legacy unscoped session directly into SQLite (site_id IS NULL)
+    const sLegacyA = id();
+    const legacyPayload = {
+      id: sLegacyA, workerId: wA, workDate: '2026-12-23', startMinute: 480, endMinute: 720,
+      state: 'completed', equipmentId: eqA, siteId: null, notes: 'Lịch sử cũ', source: 'xlsx_import',
+      createdAt: nowIso, updatedAt: nowIso, revision: 1
+    };
+    app.db.prepare(
+      'INSERT INTO attendance_sessions (id, worker_id, work_date, state, equipment_id, site_id, revision, deleted_at, updated_at, payload_json) VALUES (?, ?, ?, ?, ?, NULL, 1, NULL, ?, ?)'
+    ).run(sLegacyA, wA, '2026-12-23', 'completed', eqA, nowIso, JSON.stringify(legacyPayload));
+
+    const seqBefore = Number(app.db.prepare('SELECT MAX(seq) s FROM change_log').get().s);
+
+    // 1. New Site B session with OMITTED `siteId` -> MUST persist Site B in SQLite, JSON, change_log & sync pulls!
+    const sBOmit = id();
+    const aBOmit = id();
+    const resOmit = applyPushOperations(app.db, 'dev-b31', [
+      { operationId: id(), entity: 'session', entityId: sBOmit, baseRevision: 0, payload: { session: { id: sBOmit, workerId: wB, workDate: '2026-12-24', startMinute: 450, endMinute: 690, state: 'completed', equipmentId: eqB, notes: '', source: 'ios_app', createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+      { operationId: id(), entity: 'equipmentAssignment', entityId: aBOmit, baseRevision: 0, payload: { equipmentAssignment: { id: aBOmit, equipmentId: eqB, workerId: wB, workDate: '2026-12-24', sessionId: sBOmit, assignedAt: nowIso, returnedAt: nowIso, notes: '', updatedAt: nowIso, revision: 1 } } }
+    ], { now: checkNow });
+    assert.ok(resOmit.results.every((r) => r.status === 'applied'), JSON.stringify(resOmit.results));
+
+    const rowOmit = app.db.prepare('SELECT site_id, payload_json FROM attendance_sessions WHERE id = ?').get(sBOmit);
+    assert.equal(rowOmit.site_id, siteB, 'SQLite site_id column must persist Site B');
+    assert.equal(JSON.parse(rowOmit.payload_json).siteId, siteB, 'Stored JSON payload must persist Site B');
+    const clOmit = app.db.prepare("SELECT payload_json FROM change_log WHERE entity = 'session' AND entity_id = ? ORDER BY seq DESC LIMIT 1").get(sBOmit);
+    assert.equal(JSON.parse(clOmit.payload_json).session.siteId, siteB, 'change_log session payload must persist Site B');
+
+    const rowAssignOmit = app.db.prepare('SELECT payload_json FROM equipment_assignments WHERE id = ?').get(aBOmit);
+    assert.equal(JSON.parse(rowAssignOmit.payload_json).siteId, siteB, 'Linked equipmentAssignment must persist Site B');
+
+    // 2. New Site B active session with EXPLICIT `siteId: null` + active custody with `siteId: null` -> MUST persist Site B!
+    const sBNull = id();
+    const aBNull = id();
+    const resNull = applyPushOperations(app.db, 'dev-b31', [
+      { operationId: id(), entity: 'session', entityId: sBNull, baseRevision: 0, payload: { session: { id: sBNull, workerId: wB, workDate: '2026-12-26', startMinute: 480, endMinute: null, state: 'active', equipmentId: eqB2, siteId: null, notes: '', source: 'ios_app', createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+      { operationId: id(), entity: 'equipmentAssignment', entityId: aBNull, baseRevision: 0, payload: { equipmentAssignment: { id: aBNull, equipmentId: eqB2, workerId: wB, workDate: '2026-12-26', sessionId: sBNull, assignedAt: nowIso, returnedAt: null, siteId: null, notes: '', updatedAt: nowIso, revision: 1 } } }
+    ], { now: checkNow });
+    assert.ok(resNull.results.every((r) => r.status === 'applied'), JSON.stringify(resNull.results));
+    assert.equal(app.db.prepare('SELECT site_id FROM attendance_sessions WHERE id = ?').get(sBNull).site_id, siteB);
+    assert.equal(JSON.parse(app.db.prepare('SELECT payload_json FROM attendance_sessions WHERE id = ?').get(sBNull).payload_json).siteId, siteB);
+    assert.equal(JSON.parse(app.db.prepare('SELECT payload_json FROM equipment_assignments WHERE id = ?').get(aBNull).payload_json).siteId, siteB);
+
+    // 3. Existing Site B session updated with OMITTED `siteId` and EXPLICIT `siteId: null` -> MUST keep Site B!
+    const updOmit = applyPushOperations(app.db, 'dev-b31', [
+      { operationId: id(), entity: 'session', entityId: sBOmit, baseRevision: 1, payload: { session: { id: sBOmit, workerId: wB, workDate: '2026-12-24', startMinute: 450, endMinute: 690, state: 'completed', equipmentId: eqB, notes: 'Sửa ghi chú 1', source: 'ios_app', createdAt: nowIso, updatedAt: nowIso, revision: 2 } } }
+    ], { now: checkNow });
+    assert.equal(updOmit.results[0].status, 'applied');
+    assert.equal(app.db.prepare('SELECT site_id FROM attendance_sessions WHERE id = ?').get(sBOmit).site_id, siteB);
+    assert.equal(JSON.parse(app.db.prepare('SELECT payload_json FROM attendance_sessions WHERE id = ?').get(sBOmit).payload_json).siteId, siteB);
+
+    const updNull = applyPushOperations(app.db, 'dev-b31', [
+      { operationId: id(), entity: 'session', entityId: sBOmit, baseRevision: 2, payload: { session: { id: sBOmit, workerId: wB, workDate: '2026-12-24', startMinute: 450, endMinute: 690, state: 'completed', equipmentId: eqB, siteId: null, notes: 'Sửa ghi chú 2', source: 'ios_app', createdAt: nowIso, updatedAt: nowIso, revision: 3 } } }
+    ], { now: checkNow });
+    assert.equal(updNull.results[0].status, 'applied');
+    assert.equal(app.db.prepare('SELECT site_id FROM attendance_sessions WHERE id = ?').get(sBOmit).site_id, siteB);
+    assert.equal(JSON.parse(app.db.prepare('SELECT payload_json FROM attendance_sessions WHERE id = ?').get(sBOmit).payload_json).siteId, siteB);
+
+    // 4. Incremental AND full-snapshot sync pulls agree on Site B ownership
+    const pullDelta = (await app.inject({ method: 'GET', url: `/api/v1/sync/pull?since=${seqBefore}&capabilities=shift_schedules,independent_sites,flexible_payroll`, headers: iosHeaders })).json();
+    const pulledOmitChanges = pullDelta.changes.filter((c) => c.entity === 'session' && c.entityId === sBOmit);
+    assert.ok(pulledOmitChanges.length >= 3);
+    assert.ok(pulledOmitChanges.every((c) => c.payload.session.siteId === siteB));
+    const pullFull = (await app.inject({ method: 'GET', url: '/api/v1/sync/pull?since=0&capabilities=shift_schedules,independent_sites,flexible_payroll', headers: iosHeaders })).json();
+    assert.equal(pullFull.snapshot.sessions.find((s) => s.id === sBOmit).siteId, siteB);
+    assert.equal(pullFull.snapshot.sessions.find((s) => s.id === sBNull).siteId, siteB);
+    assert.equal(pullFull.snapshot.equipmentAssignments.find((a) => a.id === aBNull).siteId, siteB);
+
+    // 5 & 6. Site-scoped attendance minutes, wages, and outstanding balances: Site A does NOT inherit Site B!
+    const sheetA = buildCashPaymentSheetData(app.db, { cycleStart: '2026-12-20', siteId: siteA });
+    const sheetB = buildCashPaymentSheetData(app.db, { cycleStart: '2026-12-20', siteId: siteB });
+    assert.equal(sheetA.totalMinutes, 240, 'Site A only has its 4h legacy session');
+    assert.equal(sheetA.totalWageVND, 100000);
+    assert.equal(sheetA.totalNetPayableVND, 100000);
+    assert.equal(sheetB.totalMinutes, 240, 'Site B strictly owns its 4h session');
+    assert.equal(sheetB.totalWageVND, 100000);
+    assert.equal(sheetB.totalNetPayableVND, 100000);
+
+    // 7. Moving existing Site B session to Site A is REJECTED
+    const moveAttempt = applyPushOperations(app.db, 'dev-b31', [
+      { operationId: id(), entity: 'session', entityId: sBOmit, baseRevision: 3, payload: { session: { id: sBOmit, workerId: wB, workDate: '2026-12-24', startMinute: 450, endMinute: 690, state: 'completed', equipmentId: eqB, siteId: siteA, notes: '', source: 'ios_app', createdAt: nowIso, updatedAt: nowIso, revision: 4 } } }
+    ], { now: checkNow });
+    assert.equal(moveAttempt.results[0].status, 'conflict');
+
+    // 8 & 9. Genuine legacy unscoped historical session retains site_id IS NULL and survives rename + former-name reuse
+    const legacyRow = app.db.prepare('SELECT site_id FROM attendance_sessions WHERE id = ?').get(sLegacyA);
+    assert.equal(legacyRow.site_id, null, 'Genuine legacy historical session must NOT be backfilled unnecessarily');
+
+    const renameA = applyPushOperations(app.db, 'dev-b31', [
+      { operationId: id(), entity: 'workSite', entityId: siteA, baseRevision: 1, payload: { workSite: { id: siteA, name: 'Trịnh Xá 1', normalizedName: 'trinh xa 1', isActive: true, createdAt: nowIso, updatedAt: nowIso, revision: 2 } } }
+    ]);
+    assert.equal(renameA.results[0].status, 'applied');
+    const siteC = id();
+    const createC = applyPushOperations(app.db, 'dev-b31', [
+      { operationId: id(), entity: 'workSite', entityId: siteC, baseRevision: 0, payload: { workSite: { id: siteC, name: 'Trịnh Xá', normalizedName: 'trinh xa', isActive: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } } }
+    ]);
+    assert.equal(createC.results[0].status, 'applied');
+    assert.equal(buildCashPaymentSheetData(app.db, { cycleStart: '2026-12-20', siteId: siteA }).totalWageVND, 100000);
+    assert.equal(buildCashPaymentSheetData(app.db, { cycleStart: '2026-12-20', siteId: siteB }).totalWageVND, 100000);
+    assert.equal(buildCashPaymentSheetData(app.db, { cycleStart: '2026-12-20', siteId: siteC }).totalWageVND, 0);
   } finally {
     await app.close();
     fs.rmSync(dir, { recursive: true, force: true });

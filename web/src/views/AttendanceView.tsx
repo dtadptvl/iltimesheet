@@ -7,7 +7,6 @@ import {
   Plus,
   Search,
   Square,
-  Users,
   Zap
 } from 'lucide-react';
 import type { AppDataset, AttendanceSession, SyncOperationGroup, SyncPushOperation, Worker, WorkerDayBaseline } from '../core/types';
@@ -39,7 +38,6 @@ import { canonicalLegacyDefaultSiteId, sessionMatchesSite } from '../core/operat
 import {
   BulkCheckInModal,
   BulkCheckoutModal,
-  CheckInModal,
   CheckoutModal,
   DayDetailModal,
   QuickAddSessionModal
@@ -96,7 +94,6 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
 
   const [showCheckIn, setShowCheckIn] = useState(false);
-  const [showBulkIn, setShowBulkIn] = useState(false);
   const [showBulkOut, setShowBulkOut] = useState(false);
   const [quickAddWorker, setQuickAddWorker] = useState<Worker | null>(null);
   const [checkoutTarget, setCheckoutTarget] = useState<{ worker: Worker; session: AttendanceSession } | null>(null);
@@ -228,30 +225,25 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           </span>
         </div>
 
-        {/* Desktop primary actions */}
+        {/* Desktop primary actions — unified Vào ca & Ra ca (N) */}
         <div className="hidden md:flex items-center gap-2 flex-wrap">
           <button
             type="button"
-            onClick={() => setShowBulkIn(true)}
-            className="min-h-10 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+            disabled={counts.active === 0}
+            onClick={() => setShowBulkOut(true)}
+            className={`min-h-10 px-3.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 tabular-nums cursor-pointer disabled:opacity-45 ${
+              counts.active > 0
+                ? 'il-btn-destructive-soft'
+                : 'il-surface-muted text-[var(--color-ink-muted)]'
+            }`}
           >
-            <Users className="w-4 h-4 text-blue-600" />
-            Vào hàng loạt
+            <Square className="w-3.5 h-3.5 fill-current" />
+            Ra ca ({counts.active})
           </button>
-          {counts.active > 0 && (
-            <button
-              type="button"
-              onClick={() => setShowBulkOut(true)}
-              className="min-h-10 px-3 rounded-xl border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-950/40 hover:bg-red-100 text-red-700 dark:text-red-300 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <Square className="w-3.5 h-3.5 fill-current" />
-              Ra hàng loạt ({counts.active})
-            </button>
-          )}
           <button
             type="button"
             onClick={() => setShowCheckIn(true)}
-            className="min-h-10 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-xs cursor-pointer"
+            className="min-h-10 px-4 rounded-xl il-btn-primary text-xs font-semibold inline-flex items-center gap-1.5 shadow-xs cursor-pointer"
           >
             <Plus className="w-4 h-4" />
             Vào ca
@@ -618,62 +610,43 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
         </>
       )}
 
-      {/* Equal-Sized Floating Mobile Attendance Action Bar (3 equal buttons floating cleanly above mobile nav; zero card obstruction) */}
+      {/* Equal-Sized 2-Button Floating Mobile Attendance Action Bar (Vào ca + Ra ca (N); zero card obstruction) */}
       <div className="md:hidden fixed inset-x-3.5 bottom-[72px] z-30 pointer-events-none">
-        <div className="pointer-events-auto il-surface-elevated rounded-2xl p-1.5 shadow-xl grid grid-cols-3 gap-1.5 backdrop-blur-md">
+        <div className="pointer-events-auto il-surface-elevated rounded-2xl p-1.5 shadow-xl grid grid-cols-2 gap-2 backdrop-blur-md">
           <button
             type="button"
             onClick={() => setShowCheckIn(true)}
             aria-label="Vào ca"
-            className="min-h-11 px-2 rounded-[10px] il-btn-primary text-xs font-semibold inline-flex items-center justify-center gap-1 cursor-pointer"
+            className="min-h-11 px-3 rounded-[10px] il-btn-primary text-sm font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
           >
             <Plus className="w-4 h-4 shrink-0" />
             <span className="truncate">Vào ca</span>
           </button>
           <button
             type="button"
-            onClick={() => setShowBulkIn(true)}
-            aria-label="Vào hàng loạt"
-            className="min-h-11 px-2 rounded-[10px] il-surface-muted text-[var(--color-ink-primary)] text-xs font-semibold inline-flex items-center justify-center gap-1 cursor-pointer"
-          >
-            <Users className="w-4 h-4 shrink-0" />
-            <span className="truncate">Vào loạt</span>
-          </button>
-          <button
-            type="button"
             disabled={counts.active === 0}
             onClick={() => setShowBulkOut(true)}
-            aria-label="Ra hàng loạt"
-            className={`min-h-11 px-2 rounded-[10px] disabled:opacity-45 text-xs font-semibold inline-flex items-center justify-center gap-1 tabular-nums cursor-pointer ${
+            aria-label="Ra ca"
+            className={`min-h-11 px-3 rounded-[10px] disabled:opacity-45 text-sm font-semibold inline-flex items-center justify-center gap-1.5 tabular-nums cursor-pointer ${
               counts.active > 0
                 ? 'il-btn-destructive-soft'
                 : 'il-surface-muted text-[var(--color-ink-muted)]'
             }`}
           >
             <Square className="w-3.5 h-3.5 fill-current shrink-0" />
-            <span className="truncate">Ra loạt ({counts.active})</span>
+            <span className="truncate">Ra ca ({counts.active})</span>
           </button>
         </div>
       </div>
 
       {/* Modals */}
       {showCheckIn && (
-        <CheckInModal
+        <BulkCheckInModal
           open={showCheckIn}
           dataset={dataset}
           initialDate={selectedDate}
           selectedSiteId={selectedSiteId}
           onClose={() => setShowCheckIn(false)}
-          onCommit={onCommit}
-        />
-      )}
-      {showBulkIn && (
-        <BulkCheckInModal
-          open={showBulkIn}
-          dataset={dataset}
-          initialDate={selectedDate}
-          selectedSiteId={selectedSiteId}
-          onClose={() => setShowBulkIn(false)}
           onCommit={onCommit}
         />
       )}

@@ -2278,6 +2278,73 @@ struct SyncAndConflictTests {
         #expect(db.pendingMutations.isEmpty)
     }
 
+    @Test("v2.7.2 Build 31: Unified Vào ca workflow (1-worker, multi-worker, nested worker profile creation without premature attendance, mixed normal + future-start, partial failure isolation & Ra ca checkout)")
+    func build31UnifiedCheckInAndCheckOutWorkflow() throws {
+        let day = WorkDate(year: 2026, month: 12, day: 26)
+        let t1555 = makeVNDate(2026, 12, 26, 15, 55)
+        let t1630 = makeVNDate(2026, 12, 26, 16, 30)
+
+        var db = DatabaseSnapshot()
+        let site = AttendanceService.ensureDefaultSite(in: &db, preferredName: "Trịnh Xá", now: t1555)
+        let w1 = try AttendanceService.createWorker(in: &db, fullName: "Nguyễn Văn An", birthYear: 1990, siteId: site.id, now: t1555).worker
+        let w2 = try AttendanceService.createWorker(in: &db, fullName: "Trần Thị Bình", birthYear: 1992, siteId: site.id, now: t1555).worker
+        let eq1 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL01", siteId: site.id, now: t1555)
+        let eq2 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL02", siteId: site.id, now: t1555)
+        let eq3 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL03", siteId: site.id, now: t1555)
+
+        // 1. Nested worker creation ("Thêm người"): creates profile ONLY in selected operational Site, zero premature sessions!
+        let createdNew = try AttendanceService.createWorker(
+            in: &db, fullName: "Lê Văn Mới", birthYear: 1995, siteId: site.id, now: t1555
+        ).worker
+        #expect(createdNew.siteId == site.id)
+        #expect(db.sessions.isEmpty)
+
+        // 2. Single-worker check-in via unified bulkRecordAttendance (1 selected worker)
+        let oneRes = AttendanceService.bulkRecordAttendance(
+            in: &db, workerIds: [w1.id], workDate: day,
+            equipmentByWorker: [w1.id: eq1.id], siteId: site.id,
+            startMinute: 930, endMinute: nil, allowFutureStartToday: false, now: t1555
+        )
+        #expect(oneRes.succeededWorkerIds == [w1.id])
+        #expect(oneRes.failures.isEmpty)
+
+        // 3. Multi-worker mixed normal + future-start check-in (w2 at 15:45 normal, createdNew at 16:00 future override) + partial failure isolation
+        //    First verify duplicate equipment fails ONLY the second worker without duplicating the first!
+        let dupEqRes = AttendanceService.bulkRecordAttendance(
+            in: &db, workerIds: [w2.id, createdNew.id], workDate: day,
+            equipmentByWorker: [w2.id: eq2.id, createdNew.id: eq2.id], siteId: site.id,
+            startMinute: 945, endMinute: nil,
+            startMinuteByWorker: [createdNew.id: 960],
+            allowFutureStartToday: true, now: t1555
+        )
+        #expect(dupEqRes.succeededWorkerIds == [w2.id])
+        #expect(dupEqRes.failures.count == 1)
+        #expect(dupEqRes.failures[0].0 == createdNew.id)
+
+        // 4. Retry ONLY failed worker (createdNew) with free eq3 & 16:00 future override -> succeeds with bound approval & 0 duplicates!
+        let retryNew = AttendanceService.bulkRecordAttendance(
+            in: &db, workerIds: [createdNew.id], workDate: day,
+            equipmentByWorker: [createdNew.id: eq3.id], siteId: site.id,
+            startMinute: 945, endMinute: nil,
+            startMinuteByWorker: [createdNew.id: 960],
+            allowFutureStartToday: true, now: t1555
+        )
+        #expect(retryNew.succeededWorkerIds == [createdNew.id])
+        #expect(db.sessions.filter { !$0.isDeleted && $0.state == .active }.count == 3)
+        let sNew = try #require(db.sessions.first(where: { $0.workerId == createdNew.id && !$0.isDeleted }))
+        let mNew = try #require(db.pendingMutations.first(where: { $0.entity == .session && $0.entityId == sNew.id }))
+        #expect(mNew.isFutureStartApproved(for: sNew) == true)
+
+        // 5. Unified Ra ca checkout supports single OR multiple selected workers & returns equipment immediately
+        let outRes = AttendanceService.bulkCheckOut(
+            in: &db, workerIds: [w1.id, createdNew.id], operationalDate: day,
+            endTime: t1630, now: t1630
+        )
+        #expect(Set(outRes.succeededWorkerIds) == Set([w1.id, createdNew.id]))
+        #expect(db.sessions.filter { !$0.isDeleted && $0.state == .active }.count == 1)
+        #expect(db.equipmentAssignments.filter { $0.isActiveCustody }.count == 1)
+    }
+
     private func makeVNDate(_ y: Int, _ m: Int, _ d: Int, _ h: Int, _ min: Int, _ sec: Int = 0) -> Date {
         var c = DateComponents()
         c.year = y; c.month = m; c.day = d; c.hour = h; c.minute = min; c.second = sec
