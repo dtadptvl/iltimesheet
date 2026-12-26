@@ -3,6 +3,7 @@ import type {
   AttendanceSession,
   Equipment,
   EquipmentAssignment,
+  GroupedCommitOutcome,
   PaymentRecord,
   SyncOperationGroup,
   SyncPushOperation,
@@ -1468,4 +1469,200 @@ export function buildVoidPaymentOps(payment: PaymentRecord, reason: string): Syn
     revision: payment.revision + 1
   };
   return [{ operationId: newUUID(), entity: 'payment', entityId: payment.id, baseRevision: payment.revision, payload: { payment: updated } }];
+}
+
+// ============================================================
+// Authoritative Grouped Draft Reconciliation (Bulk Check-In / Check-Out)
+// ============================================================
+
+export interface BulkCheckInDraftState {
+  selectedMap: Record<string, string>;
+  customStartMap: Record<string, number>;
+  customEndMap: Record<string, number | null>;
+}
+
+export interface BulkGroupFailureItem {
+  key: string;
+  label: string;
+  reason: string;
+}
+
+export interface BulkDraftReconciliation<TDraft> {
+  nextDraft: TDraft;
+  succeededKeys: string[];
+  failedItems: BulkGroupFailureItem[];
+  succeededCount: number;
+  failedCount: number;
+  totalCount: number;
+  shouldClose: boolean;
+  summaryMessage: string | null;
+}
+
+/**
+ * Reconciles the unified `Vào ca` multi-worker draft strictly from authoritative server
+ * `groupResults` (never inferred merely from whether a worker disappears from the available list).
+ * - Committed groups (`ok === true`): removed from selection, equipment map, and time overrides.
+ * - Failed groups (`ok === false`): retained with their exact equipment & individual time overrides.
+ * - Network / transport errors (`networkError` or empty `groupResults`): entire draft preserved safely.
+ */
+export function reconcileBulkCheckInDraft(
+  draft: BulkCheckInDraftState,
+  submittedGroups: Array<{ workerId: string; label: string }>,
+  outcome: GroupedCommitOutcome
+): BulkDraftReconciliation<BulkCheckInDraftState> {
+  const totalCount = submittedGroups.length;
+  if (outcome.networkError || outcome.groupResults.length === 0) {
+    return {
+      nextDraft: {
+        selectedMap: { ...draft.selectedMap },
+        customStartMap: { ...draft.customStartMap },
+        customEndMap: { ...draft.customEndMap }
+      },
+      succeededKeys: [],
+      failedItems: [],
+      succeededCount: 0,
+      failedCount: totalCount,
+      totalCount,
+      shouldClose: false,
+      summaryMessage:
+        outcome.networkError || 'Mất kết nối mạng. Danh sách đã chọn vẫn được giữ nguyên — bạn có thể thử lại an toàn.'
+    };
+  }
+
+  const nextSelected: Record<string, string> = { ...draft.selectedMap };
+  const nextCustomStart: Record<string, number> = { ...draft.customStartMap };
+  const nextCustomEnd: Record<string, number | null> = { ...draft.customEndMap };
+  const succeededKeys: string[] = [];
+  const failedItems: BulkGroupFailureItem[] = [];
+
+  submittedGroups.forEach((grp, idx) => {
+    const res =
+      outcome.groupResults[idx]?.workerId === grp.workerId
+        ? outcome.groupResults[idx]
+        : outcome.groupResults.find((r) => r.workerId === grp.workerId) || outcome.groupResults[idx];
+
+    if (res?.ok) {
+      succeededKeys.push(grp.workerId);
+      delete nextSelected[grp.workerId];
+      delete nextCustomStart[grp.workerId];
+      delete nextCustomEnd[grp.workerId];
+    } else {
+      failedItems.push({
+        key: grp.workerId,
+        label: res?.label || grp.label,
+        reason: res?.reason || 'Không thể lưu do xung đột dữ liệu trên máy chủ.'
+      });
+    }
+  });
+
+  const succeededCount = succeededKeys.length;
+  const failedCount = failedItems.length;
+  const shouldClose = failedCount === 0 && succeededCount === totalCount && totalCount > 0;
+
+  let summaryMessage: string | null = null;
+  if (failedCount > 0 && succeededCount > 0) {
+    summaryMessage = `Đã lưu ${succeededCount}/${totalCount} nhân công. Còn ${failedCount} nhân công cần xử lý.`;
+  } else if (failedCount > 0) {
+    summaryMessage = `Chưa lưu được nhân công nào (0/${totalCount}). Vui lòng kiểm tra và thử lại.`;
+  }
+
+  return {
+    nextDraft: {
+      selectedMap: nextSelected,
+      customStartMap: nextCustomStart,
+      customEndMap: nextCustomEnd
+    },
+    succeededKeys,
+    failedItems,
+    succeededCount,
+    failedCount,
+    totalCount,
+    shouldClose,
+    summaryMessage
+  };
+}
+
+export interface BulkCheckoutDraftState {
+  selectedIds: string[];
+  customEndMap: Record<string, number>;
+}
+
+/**
+ * Reconciles the `Ra ca` grouped checkout draft strictly from authoritative server `groupResults`.
+ */
+export function reconcileBulkCheckoutDraft(
+  draft: BulkCheckoutDraftState,
+  submittedGroups: Array<{ sessionId: string; workerId: string; label: string }>,
+  outcome: GroupedCommitOutcome
+): BulkDraftReconciliation<BulkCheckoutDraftState> {
+  const totalCount = submittedGroups.length;
+  if (outcome.networkError || outcome.groupResults.length === 0) {
+    return {
+      nextDraft: {
+        selectedIds: [...draft.selectedIds],
+        customEndMap: { ...draft.customEndMap }
+      },
+      succeededKeys: [],
+      failedItems: [],
+      succeededCount: 0,
+      failedCount: totalCount,
+      totalCount,
+      shouldClose: false,
+      summaryMessage:
+        outcome.networkError || 'Mất kết nối mạng. Danh sách ra ca vẫn được giữ nguyên — bạn có thể thử lại an toàn.'
+    };
+  }
+
+  const succeededSet = new Set<string>();
+  const succeededKeys: string[] = [];
+  const failedItems: BulkGroupFailureItem[] = [];
+
+  submittedGroups.forEach((grp, idx) => {
+    const res =
+      outcome.groupResults[idx]?.workerId === grp.workerId
+        ? outcome.groupResults[idx]
+        : outcome.groupResults.find((r) => r.workerId === grp.workerId) || outcome.groupResults[idx];
+
+    if (res?.ok) {
+      succeededSet.add(grp.sessionId);
+      succeededKeys.push(grp.sessionId);
+    } else {
+      failedItems.push({
+        key: grp.sessionId,
+        label: res?.label || grp.label,
+        reason: res?.reason || 'Không thể ra ca do xung đột dữ liệu trên máy chủ.'
+      });
+    }
+  });
+
+  const nextSelectedIds = draft.selectedIds.filter((sid) => !succeededSet.has(sid));
+  const nextCustomEnd: Record<string, number> = { ...draft.customEndMap };
+  for (const sid of succeededKeys) {
+    delete nextCustomEnd[sid];
+  }
+
+  const succeededCount = succeededKeys.length;
+  const failedCount = failedItems.length;
+  const shouldClose = failedCount === 0 && succeededCount === totalCount && totalCount > 0;
+
+  let summaryMessage: string | null = null;
+  if (failedCount > 0 && succeededCount > 0) {
+    summaryMessage = `Đã lưu ${succeededCount}/${totalCount} nhân công. Còn ${failedCount} nhân công cần xử lý.`;
+  } else if (failedCount > 0) {
+    summaryMessage = `Chưa ra ca được nhân công nào (0/${totalCount}). Vui lòng kiểm tra và thử lại.`;
+  }
+
+  return {
+    nextDraft: {
+      selectedIds: nextSelectedIds,
+      customEndMap: nextCustomEnd
+    },
+    succeededKeys,
+    failedItems,
+    succeededCount,
+    failedCount,
+    totalCount,
+    shouldClose,
+    summaryMessage
+  };
 }

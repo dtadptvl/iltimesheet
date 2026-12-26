@@ -20,7 +20,7 @@ import {
   Trash2,
   UserPlus
 } from 'lucide-react';
-import type { AppDataset, SyncPushOperation, Worker, WorkSite } from '../core/types';
+import type { AppDataset, CommitFn, Worker, WorkSite } from '../core/types';
 import {
   compareEquipment,
   compareSites,
@@ -74,7 +74,7 @@ interface WorkersViewProps {
   selectedSiteId: string | null;
   initialSubTab?: SubTab;
   onSelectSite: (siteId: string) => void;
-  onCommit: (ops: SyncPushOperation[], toastMessage?: string) => Promise<boolean>;
+  onCommit: CommitFn;
 }
 
 type SubTab = 'workers' | 'equipment' | 'sites';

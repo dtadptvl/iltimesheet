@@ -24,11 +24,11 @@ function maskCCCD(cccd) {
   return `••••••••${t.slice(-4)}`;
 }
 
-function workerDisambiguator(worker) {
+function formatWorkerIdentity(worker) {
   const year = worker.birthYear != null ? String(worker.birthYear) : '';
-  const cccd = worker.cccd ? `CCCD ${maskCCCD(worker.cccd)}` : '';
-  if (year && cccd) return `${year} · ${cccd}`;
-  return year || cccd || '';
+  const masked = worker.cccd ? maskCCCD(worker.cccd) : '';
+  if (year && masked) return `${year} · ${masked}`;
+  return year || masked || '—';
 }
 
 function parseISO(iso) {
@@ -92,20 +92,9 @@ export function buildCashPaymentSheetData(db, { cycleStart, siteId = null }) {
     ? (period.siteById.get(siteId)?.name || 'Site')
     : 'Tất cả Site';
 
-  const nameCounts = new Map();
-  for (const r of period.workerRows) {
-    const key = foldVietnamese(r.worker.fullName);
-    nameCounts.set(key, (nameCounts.get(key) || 0) + 1);
-  }
-
   const hasPriorPayments = period.workerRows.some((r) => r.totalPaidVND > 0);
 
   const rows = period.workerRows.map((r, idx) => {
-    const key = foldVietnamese(r.worker.fullName);
-    const needsDisambig = (nameCounts.get(key) || 0) > 1;
-    const idLabel = workerDisambiguator(r.worker);
-    const displayName = needsDisambig && idLabel ? `${r.worker.fullName} (${idLabel})` : r.worker.fullName;
-
     const dailyCompletedMinutes = days.map((d) => {
       const list = r.sessionsByDate.get(d) || [];
       return list.reduce((acc, s) => acc + sessionCompletedMinutes(s), 0);
@@ -116,7 +105,8 @@ export function buildCashPaymentSheetData(db, { cycleStart, siteId = null }) {
     return {
       index: idx + 1,
       workerId: r.worker.id,
-      displayName,
+      displayName: r.worker.fullName,
+      identityDisplay: formatWorkerIdentity(r.worker),
       dailyCompletedMinutes,
       totalMinutes,
       totalWageVND: r.totalWageVND,
@@ -225,7 +215,7 @@ function buildStylesXml() {
     <xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
     <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
     <xf numFmtId="0" fontId="2" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
-    <xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
     <xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>
     <xf numFmtId="165" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
     <xf numFmtId="166" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
@@ -249,22 +239,26 @@ export function generateCashPaymentSheetXLSX(db, { cycleStart, siteId = null }) 
 }
 
 export function buildCashPaymentSheetXLSXBuffer(sheet) {
-  const colCount = sheet.hasPriorPayments ? 14 : 12;
+  const colCount = sheet.hasPriorPayments ? 15 : 13;
   const lastCol = colRef(colCount - 1);
   const hdrRow = 5;
   const dataStart = 6;
   const dataEnd = dataStart + Math.max(0, sheet.rows.length - 1);
   const totRow = sheet.rows.length === 0 ? dataStart : dataEnd + 1;
 
-  const widths = [5.5, 27.0];
-  for (let i = 0; i < 7; i++) widths.push(sheet.hasPriorPayments ? 7.8 : 8.8);
-  widths.push(10.0);
+  const widths = [
+    sheet.hasPriorPayments ? 4.8 : 5.0,
+    sheet.hasPriorPayments ? 22.0 : 24.0,
+    sheet.hasPriorPayments ? 16.5 : 17.5
+  ];
+  for (let i = 0; i < 7; i++) widths.push(sheet.hasPriorPayments ? 7.2 : 8.0);
+  widths.push(sheet.hasPriorPayments ? 9.0 : 9.5);
   if (sheet.hasPriorPayments) {
-    widths.push(13.0, 12.5, 13.5);
+    widths.push(12.5, 12.0, 13.0);
   } else {
-    widths.push(14.5);
+    widths.push(14.0);
   }
-  widths.push(sheet.hasPriorPayments ? 19.0 : 23.0);
+  widths.push(sheet.hasPriorPayments ? 18.0 : 21.0);
 
   const colsXml = widths
     .map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w.toFixed(1)}" customWidth="1"/>`)
@@ -292,12 +286,12 @@ export function buildCashPaymentSheetXLSXBuffer(sheet) {
 
   rowsXml += `<row r="4" ht="8" customHeight="1"/>`;
 
-  const headers = ['STT', 'Họ và tên', ...sheet.days.map((d) => `${shortWeekdayVN(d)}\n${displayDDMM(d)}`), 'Tổng giờ'];
+  const headers = ['STT', 'Họ và tên', 'Năm sinh / CCCD', ...sheet.days.map((d) => `${shortWeekdayVN(d)}\n${displayDDMM(d)}`), 'Tổng giờ'];
   if (sheet.hasPriorPayments) headers.push('Tổng lương', 'Đã trả', 'Thực nhận');
   else headers.push('Thực nhận');
   headers.push('Ký nhận');
 
-  rowsXml += `<row r="${hdrRow}" ht="28" customHeight="1">`;
+  rowsXml += `<row r="${hdrRow}" ht="30" customHeight="1">`;
   headers.forEach((h, cIdx) => {
     rowsXml += inlineStrCell(`${colRef(cIdx)}${hdrRow}`, 3, h);
   });
@@ -305,14 +299,16 @@ export function buildCashPaymentSheetXLSXBuffer(sheet) {
 
   sheet.rows.forEach((row, idx) => {
     const r = dataStart + idx;
-    const rowHt = row.displayName.length > 26 ? 32 : 26;
+    const idText = row.identityDisplay || '—';
+    const rowHt = row.displayName.length > 24 || idText.length > 16 ? 32 : 26;
     rowsXml += `<row r="${r}" ht="${rowHt}" customHeight="1">`;
     rowsXml += numberCell(`A${r}`, 4, row.index);
     rowsXml += inlineStrCell(`B${r}`, 5, row.displayName);
+    rowsXml += inlineStrCell(`C${r}`, 4, idText);
 
     for (let dIdx = 0; dIdx < 7; dIdx++) {
       const mins = row.dailyCompletedMinutes[dIdx];
-      const ref = `${colRef(2 + dIdx)}${r}`;
+      const ref = `${colRef(3 + dIdx)}${r}`;
       if (mins > 0) {
         rowsXml += numberCell(ref, durationStyle(mins, false), excelTimeSerial(mins));
       } else {
@@ -320,14 +316,14 @@ export function buildCashPaymentSheetXLSXBuffer(sheet) {
       }
     }
 
-    const totHourRef = `${colRef(9)}${r}`;
+    const totHourRef = `${colRef(10)}${r}`;
     if (row.totalMinutes > 0) {
-      rowsXml += formulaCell(totHourRef, durationStyle(row.totalMinutes, false), `SUM(C${r}:I${r})`, excelTimeSerial(row.totalMinutes));
+      rowsXml += formulaCell(totHourRef, durationStyle(row.totalMinutes, false), `SUM(D${r}:J${r})`, excelTimeSerial(row.totalMinutes));
     } else {
       rowsXml += inlineStrCell(totHourRef, 4, '—');
     }
 
-    let c = 10;
+    let c = 11;
     if (sheet.hasPriorPayments) {
       rowsXml += numberCell(`${colRef(c++)}${r}`, 9, row.totalWageVND);
       rowsXml += numberCell(`${colRef(c++)}${r}`, 9, row.paidVND);
@@ -340,12 +336,12 @@ export function buildCashPaymentSheetXLSXBuffer(sheet) {
   // Totals row
   rowsXml += `<row r="${totRow}" ht="25" customHeight="1">`;
   rowsXml += inlineStrCell(`A${totRow}`, 11, `Tổng cộng (${sheet.totalWorkers} người)`);
-  for (let cIdx = 1; cIdx < 9; cIdx++) {
+  for (let cIdx = 1; cIdx < 10; cIdx++) {
     rowsXml += `<c r="${colRef(cIdx)}${totRow}" s="11"/>`;
   }
-  merges.push(`A${totRow}:I${totRow}`);
+  merges.push(`A${totRow}:J${totRow}`);
 
-  const totalHrsCol = colRef(9);
+  const totalHrsCol = colRef(10);
   if (sheet.rows.length > 0 && sheet.totalMinutes > 0) {
     rowsXml += formulaCell(
       `${totalHrsCol}${totRow}`,
@@ -357,7 +353,7 @@ export function buildCashPaymentSheetXLSXBuffer(sheet) {
     rowsXml += inlineStrCell(`${totalHrsCol}${totRow}`, 11, '0h');
   }
 
-  let tc = 10;
+  let tc = 11;
   if (sheet.hasPriorPayments) {
     const wCol = colRef(tc++);
     rowsXml += sheet.rows.length === 0
@@ -432,6 +428,7 @@ export function buildCashPaymentSheetXLSXBuffer(sheet) {
     <sheet name="BangKyNhan" sheetId="1" r:id="rId1"/>
   </sheets>
   <definedNames>
+    <definedName name="_xlnm.Print_Area" localSheetId="0">'BangKyNhan'!$A$1:$${lastCol}$${sigSubRow + 3}</definedName>
     <definedName name="_xlnm.Print_Titles" localSheetId="0">'BangKyNhan'!$${hdrRow}:$${hdrRow}</definedName>
   </definedNames>
 </workbook>`
@@ -483,33 +480,35 @@ function resolveVietnameseFontPaths() {
 function buildPdfColumns(sheet, contentWidth) {
   if (sheet.hasPriorPayments) {
     const cols = [
-      { title: 'STT', width: 26 },
-      { title: 'Họ và tên', width: 132 }
+      { title: 'STT', width: 22 },
+      { title: 'Họ và tên', width: 114 },
+      { title: 'Năm sinh /\nCCCD', width: 78 }
     ];
     for (const d of sheet.days) {
-      cols.push({ title: `${shortWeekdayVN(d)}\n${displayDDMM(d)}`, width: 42 });
+      cols.push({ title: `${shortWeekdayVN(d)}\n${displayDDMM(d)}`, width: 38 });
     }
     cols.push(
-      { title: 'Tổng giờ', width: 48 },
-      { title: 'Tổng lương', width: 62 },
-      { title: 'Đã trả', width: 58 },
-      { title: 'Thực nhận', width: 64 },
-      { title: 'Ký nhận', width: contentWidth - 684 }
+      { title: 'Tổng giờ', width: 44 },
+      { title: 'Tổng lương', width: 56 },
+      { title: 'Đã trả', width: 54 },
+      { title: 'Thực nhận', width: 58 },
+      { title: 'Ký nhận', width: contentWidth - 692 }
     );
     return cols;
   }
 
   const cols = [
-    { title: 'STT', width: 28 },
-    { title: 'Họ và tên', width: 154 }
+    { title: 'STT', width: 26 },
+    { title: 'Họ và tên', width: 134 },
+    { title: 'Năm sinh /\nCCCD', width: 88 }
   ];
   for (const d of sheet.days) {
-    cols.push({ title: `${shortWeekdayVN(d)}\n${displayDDMM(d)}`, width: 48 });
+    cols.push({ title: `${shortWeekdayVN(d)}\n${displayDDMM(d)}`, width: 44 });
   }
   cols.push(
-    { title: 'Tổng giờ', width: 54 },
-    { title: 'Thực nhận', width: 78 },
-    { title: 'Ký nhận', width: contentWidth - 650 }
+    { title: 'Tổng giờ', width: 50 },
+    { title: 'Thực nhận', width: 72 },
+    { title: 'Ký nhận', width: contentWidth - 678 }
   );
   return cols;
 }
@@ -525,11 +524,13 @@ export function buildCashPaymentSheetPDFBuffer(sheet) {
       const fonts = resolveVietnameseFontPaths();
       const pageWidth = 841.89; // A4 landscape
       const pageHeight = 595.28;
-      const marginX = 28;
-      const marginTop = 26;
-      const marginBottom = 30;
+      const marginX = 24;
+      const marginTop = 24;
+      const marginBottom = 28;
       const contentWidth = pageWidth - marginX * 2;
       const maxY = pageHeight - marginBottom - 12;
+      const headerFontSize = sheet.hasPriorPayments ? 7.8 : 8.4;
+      const cellFontSize = sheet.hasPriorPayments ? 8.2 : 8.8;
 
       const doc = new PDFDocument({
         size: [pageWidth, pageHeight],
@@ -554,16 +555,18 @@ export function buildCashPaymentSheetPDFBuffer(sheet) {
       const columns = buildPdfColumns(sheet, contentWidth);
       const firstPageHeaderH = 58;
       const contHeaderH = 24;
-      const tableHeaderH = 28;
+      const tableHeaderH = 30;
       const totalRowH = 25;
       const footerBlockH = 104;
 
-      // Measure dynamic row heights so long Vietnamese names never clip or split across pages
-      doc.font('VN').fontSize(9);
-      const nameInnerW = columns[1].width - 8;
+      // Measure dynamic row heights so long Vietnamese names and combined identities never clip or split across pages
+      doc.font('VN').fontSize(cellFontSize);
+      const nameInnerW = columns[1].width - 6;
+      const idInnerW = columns[2].width - 6;
       const rowHeights = sheet.rows.map((r) => {
-        const textH = doc.heightOfString(r.displayName, { width: nameInnerW });
-        return Math.max(26, Math.ceil(textH) + 10);
+        const nameH = doc.heightOfString(r.displayName, { width: nameInnerW });
+        const idH = doc.heightOfString(r.identityDisplay || '—', { width: idInnerW });
+        return Math.max(26, Math.ceil(Math.max(nameH, idH)) + 10);
       });
 
       // Pre-paginate cleanly
@@ -647,7 +650,7 @@ export function buildCashPaymentSheetPDFBuffer(sheet) {
             doc.save();
             doc.rect(x, y, col.width, tableHeaderH).fillAndStroke('#EFF6FF', '#64748B');
             doc.restore();
-            drawCellText(col.title, x, y, col.width, tableHeaderH, { font: 'VN-Bold', size: 8.5, align: 'center' });
+            drawCellText(col.title, x, y, col.width, tableHeaderH, { font: 'VN-Bold', size: headerFontSize, align: 'center' });
             x += col.width;
           }
           y += tableHeaderH;
@@ -660,6 +663,7 @@ export function buildCashPaymentSheetPDFBuffer(sheet) {
           const cells = [
             { text: String(row.index), align: 'center', font: 'VN' },
             { text: row.displayName, align: 'left', font: 'VN' },
+            { text: row.identityDisplay || '—', align: 'center', font: 'VN' },
             ...row.dailyCompletedMinutes.map((m) => ({ text: formatCompactDuration(m), align: 'center', font: 'VN' })),
             { text: formatCompactDuration(row.totalMinutes), align: 'center', font: 'VN-Bold' }
           ];
@@ -681,7 +685,7 @@ export function buildCashPaymentSheetPDFBuffer(sheet) {
             doc.restore();
             drawCellText(cells[cIdx].text, x, y, col.width, rh, {
               font: cells[cIdx].font,
-              size: 9,
+              size: cellFontSize,
               align: cells[cIdx].align
             });
             x += col.width;
@@ -690,13 +694,13 @@ export function buildCashPaymentSheetPDFBuffer(sheet) {
         });
 
         if (plan.includeTotalRow) {
-          const leftW = columns.slice(0, 9).reduce((a, c) => a + c.width, 0);
+          const leftW = columns.slice(0, 10).reduce((a, c) => a + c.width, 0);
           doc.save();
           doc.lineWidth(0.75).rect(marginX, y, leftW, totalRowH).fillAndStroke('#F1F5F9', '#64748B');
           doc.restore();
           drawCellText(`Tổng cộng (${sheet.totalWorkers} nhân công)`, marginX + 2, y, leftW - 4, totalRowH, {
             font: 'VN-Bold',
-            size: 9,
+            size: cellFontSize,
             align: 'left'
           });
 
@@ -716,13 +720,13 @@ export function buildCashPaymentSheetPDFBuffer(sheet) {
 
           let x = marginX + leftW;
           rightCells.forEach((cell, offset) => {
-            const col = columns[9 + offset];
+            const col = columns[10 + offset];
             doc.save();
             doc.lineWidth(0.75).rect(x, y, col.width, totalRowH).fillAndStroke('#F1F5F9', '#64748B');
             doc.restore();
             drawCellText(cell.text, x, y, col.width, totalRowH, {
               font: 'VN-Bold',
-              size: 9,
+              size: cellFontSize,
               align: cell.align
             });
             x += col.width;

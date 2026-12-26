@@ -9,7 +9,7 @@ import {
   Square,
   Zap
 } from 'lucide-react';
-import type { AppDataset, AttendanceSession, SyncOperationGroup, SyncPushOperation, Worker, WorkerDayBaseline } from '../core/types';
+import type { AppDataset, AttendanceSession, CommitFn, Worker } from '../core/types';
 import {
   compareWorkers,
   matchesSearch,
@@ -48,11 +48,7 @@ interface AttendanceViewProps {
   selectedDate: string;
   selectedSiteId: string | null;
   onChangeDate: (iso: string) => void;
-  onCommit: (
-    ops: SyncPushOperation[],
-    toastMessage?: string,
-    options?: { workerDayBaseline?: WorkerDayBaseline; groups?: SyncOperationGroup[] }
-  ) => Promise<boolean>;
+  onCommit: CommitFn;
 }
 
 type StatusFilter = 'all' | 'active' | 'completed' | 'incomplete';

@@ -15,7 +15,7 @@ import {
   XCircle
 } from 'lucide-react';
 import { downloadPaymentSheet } from '../core/api';
-import type { AppDataset, SyncOperationGroup, SyncPushOperation } from '../core/types';
+import type { AppDataset, CommitFn } from '../core/types';
 import { compareWorkers, matchesSearch, workerDisplayName, workerSearchableText } from '../core/vietnamese';
 import {
   addDaysISO,
@@ -42,11 +42,7 @@ import { Modal } from '../components/Modal';
 interface PayrollViewProps {
   dataset: AppDataset;
   selectedSiteId: string | null;
-  onCommit: (
-    ops: SyncPushOperation[],
-    toastMessage?: string,
-    options?: { groups?: SyncOperationGroup[] }
-  ) => Promise<boolean>;
+  onCommit: CommitFn;
   onToast?: (msg: string) => void;
 }
 

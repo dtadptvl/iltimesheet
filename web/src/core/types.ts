@@ -179,6 +179,27 @@ export interface SyncGroupResult {
   results: SyncPushOperationResult[];
 }
 
+export interface GroupedCommitOutcome {
+  allSucceeded: boolean;
+  groupResults: SyncGroupResult[];
+  succeededCount: number;
+  failedCount: number;
+  totalCount: number;
+  networkError?: string | null;
+}
+
+export interface CommitOptions {
+  workerDayBaseline?: WorkerDayBaseline;
+  groups?: SyncOperationGroup[];
+  onGroupOutcome?: (outcome: GroupedCommitOutcome) => void;
+}
+
+export type CommitFn = (
+  ops: SyncPushOperation[],
+  toastMessage?: string,
+  options?: CommitOptions
+) => Promise<boolean>;
+
 export interface SyncPushResponse {
   results: SyncPushOperationResult[];
   rolledBack?: boolean;

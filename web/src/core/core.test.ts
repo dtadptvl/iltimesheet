@@ -54,7 +54,9 @@ import {
   buildRestoreSiteOps,
   buildUpdateSessionOps,
   DomainValidationError,
-  getSiteUsageStats
+  getSiteUsageStats,
+  reconcileBulkCheckInDraft,
+  reconcileBulkCheckoutDraft
 } from './operations.ts';
 import type { AppDataset, Worker } from './types.ts';
 
@@ -653,4 +655,114 @@ test('v2.7.1 Build 30: Immutable historical Site identity across rename/former-n
     () => buildRecordSessionOps(dsArchivedLegacy, { workerId: 'W-A', workDate: '2026-12-25', startMinute: 450, endMinute: 690, equipmentId: 'E-A', siteId: null }),
     /đã được lưu trữ/
   );
+});
+
+test('v2.7.3 Build 32: Web grouped partial-success reconciliation for Vào ca & Ra ca (5->4+1, retry->close, complete failure, network interruption)', () => {
+  const submitted5 = [
+    { workerId: 'W1', label: 'Nguyễn Văn A' },
+    { workerId: 'W2', label: 'Trần Thị B' },
+    { workerId: 'W3', label: 'Lê Văn C' },
+    { workerId: 'W4', label: 'Phạm Thị D' },
+    { workerId: 'W5', label: 'Hoàng Văn E' }
+  ];
+  const initialDraft = {
+    selectedMap: { W1: 'EQ1', W2: 'EQ2', W3: 'EQ3', W4: 'EQ4', W5: 'EQ5' },
+    customStartMap: { W2: 465, W5: 480 },
+    customEndMap: { W2: null, W5: null }
+  };
+
+  // 1. Partial success: 4 commit, W5 fails -> remove W1..W4, keep ONLY W5 with its equipment & custom hours
+  const partial = reconcileBulkCheckInDraft(initialDraft, submitted5, {
+    allSucceeded: false,
+    succeededCount: 4,
+    failedCount: 1,
+    totalCount: 5,
+    networkError: null,
+    groupResults: [
+      { workerId: 'W1', label: 'Nguyễn Văn A', ok: true, rolledBack: false, reason: null, results: [] },
+      { workerId: 'W2', label: 'Trần Thị B', ok: true, rolledBack: false, reason: null, results: [] },
+      { workerId: 'W3', label: 'Lê Văn C', ok: true, rolledBack: false, reason: null, results: [] },
+      { workerId: 'W4', label: 'Phạm Thị D', ok: true, rolledBack: false, reason: null, results: [] },
+      { workerId: 'W5', label: 'Hoàng Văn E', ok: false, rolledBack: true, reason: 'Máy EQ5 đang bận', results: [] }
+    ]
+  });
+  assert.equal(partial.shouldClose, false);
+  assert.equal(partial.succeededCount, 4);
+  assert.equal(partial.failedCount, 1);
+  assert.equal(partial.summaryMessage, 'Đã lưu 4/5 nhân công. Còn 1 nhân công cần xử lý.');
+  assert.deepEqual(Object.keys(partial.nextDraft.selectedMap), ['W5']);
+  assert.equal(partial.nextDraft.selectedMap.W5, 'EQ5');
+  assert.deepEqual(partial.nextDraft.customStartMap, { W5: 480 });
+  assert.deepEqual(partial.nextDraft.customEndMap, { W5: null });
+  assert.equal(partial.failedItems[0].reason, 'Máy EQ5 đang bận');
+
+  // 2. Retry remaining W5 with corrected EQ6 -> complete success closes modal
+  const retryDraft = {
+    selectedMap: { W5: 'EQ6' },
+    customStartMap: { W5: 480 },
+    customEndMap: { W5: null }
+  };
+  const retryDone = reconcileBulkCheckInDraft(retryDraft, [{ workerId: 'W5', label: 'Hoàng Văn E' }], {
+    allSucceeded: true,
+    succeededCount: 1,
+    failedCount: 0,
+    totalCount: 1,
+    networkError: null,
+    groupResults: [{ workerId: 'W5', label: 'Hoàng Văn E', ok: true, rolledBack: false, reason: null, results: [] }]
+  });
+  assert.equal(retryDone.shouldClose, true);
+  assert.deepEqual(retryDone.nextDraft.selectedMap, {});
+  assert.deepEqual(retryDone.nextDraft.customStartMap, {});
+
+  // 3. Complete failure preserves entire draft
+  const allFailed = reconcileBulkCheckInDraft(initialDraft, submitted5, {
+    allSucceeded: false,
+    succeededCount: 0,
+    failedCount: 5,
+    totalCount: 5,
+    networkError: null,
+    groupResults: submitted5.map((g) => ({ workerId: g.workerId, label: g.label, ok: false, rolledBack: true, reason: 'Site đã lưu trữ', results: [] }))
+  });
+  assert.equal(allFailed.shouldClose, false);
+  assert.deepEqual(Object.keys(allFailed.nextDraft.selectedMap), ['W1', 'W2', 'W3', 'W4', 'W5']);
+  assert.equal(allFailed.nextDraft.customStartMap.W5, 480);
+
+  // 4. Network interruption preserves entire draft cleanly
+  const netErr = reconcileBulkCheckInDraft(initialDraft, submitted5, {
+    allSucceeded: false,
+    succeededCount: 0,
+    failedCount: 5,
+    totalCount: 5,
+    networkError: 'Failed to fetch',
+    groupResults: []
+  });
+  assert.equal(netErr.shouldClose, false);
+  assert.deepEqual(netErr.nextDraft.selectedMap, initialDraft.selectedMap);
+  assert.match(netErr.summaryMessage || '', /Failed to fetch/);
+
+  // 5. Grouped checkout (`Ra ca`) partial success retains only failed session & custom end override
+  const outPartial = reconcileBulkCheckoutDraft(
+    { selectedIds: ['S1', 'S2', 'S3'], customEndMap: { S2: 1010, S3: 1020 } },
+    [
+      { sessionId: 'S1', workerId: 'W1', label: 'Nguyễn Văn A' },
+      { sessionId: 'S2', workerId: 'W2', label: 'Trần Thị B' },
+      { sessionId: 'S3', workerId: 'W3', label: 'Lê Văn C' }
+    ],
+    {
+      allSucceeded: false,
+      succeededCount: 2,
+      failedCount: 1,
+      totalCount: 3,
+      networkError: null,
+      groupResults: [
+        { workerId: 'W1', label: 'Nguyễn Văn A', ok: true, rolledBack: false, reason: null, results: [] },
+        { workerId: 'W2', label: 'Trần Thị B', ok: true, rolledBack: false, reason: null, results: [] },
+        { workerId: 'W3', label: 'Lê Văn C', ok: false, rolledBack: true, reason: 'Chưa đến giờ vào ca', results: [] }
+      ]
+    }
+  );
+  assert.equal(outPartial.shouldClose, false);
+  assert.equal(outPartial.summaryMessage, 'Đã lưu 2/3 nhân công. Còn 1 nhân công cần xử lý.');
+  assert.deepEqual(outPartial.nextDraft.selectedIds, ['S3']);
+  assert.deepEqual(outPartial.nextDraft.customEndMap, { S3: 1020 });
 });

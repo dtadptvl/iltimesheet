@@ -2588,7 +2588,7 @@ test('v2.6.3 Build 27: Authoritative same-day future-start override, strict bool
   });
   try {
     const health = (await app.inject({ method: 'GET', url: '/health/ready' })).json();
-    assert.equal(health.version, '2.7.2');
+    assert.equal(health.version, '2.7.3');
 
     const loginRes = await app.inject({ method: 'POST', url: '/api/web/auth/login', payload: { passcode: '272727' } });
     const cookiePair = String(loginRes.headers['set-cookie']).split(';')[0];
@@ -2892,7 +2892,7 @@ test('v2.7.0 Build 29: Authoritative Site management (create, rename, empty-only
     assert.equal(health.statusCode, 200);
     assert.equal(health.json().ok, true);
     assert.equal(health.json().db, 'ok');
-    assert.equal(health.json().version, '2.7.2');
+    assert.equal(health.json().version, '2.7.3');
 
     const badAuth = await app.inject({ method: 'GET', url: '/api/v1/auth/me', headers: { authorization: 'Bearer invalid-token' } });
     assert.equal(badAuth.statusCode, 401);
@@ -3510,6 +3510,199 @@ test('v2.7.2 Build 31 P1: Persist authoritative Site ownership across SQLite col
     assert.equal(buildCashPaymentSheetData(app.db, { cycleStart: '2026-12-20', siteId: siteA }).totalWageVND, 100000);
     assert.equal(buildCashPaymentSheetData(app.db, { cycleStart: '2026-12-20', siteId: siteB }).totalWageVND, 100000);
     assert.equal(buildCashPaymentSheetData(app.db, { cycleStart: '2026-12-20', siteId: siteC }).totalWageVND, 0);
+  } finally {
+    await app.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('22. v2.7.3 Build 32: Payment Sheet Năm sinh / CCCD column (XLSX + PDF, ordinary & prior-payment, privacy) and grouped partial-success + idempotent network retry', async () => {
+  const dir = makeTempDir();
+  const dbPath = path.join(dir, 'test.db');
+  const nowFixed = new Date('2026-12-26T09:00:00.000Z'); // 16:00 ICT
+  const app = buildApp({ dbPath, nowProvider: () => nowFixed });
+  try {
+    const {
+      buildCashPaymentSheetData,
+      generateCashPaymentSheetXLSX,
+      generateCashPaymentSheetPDF
+    } = await import('../src/paymentSheet.mjs');
+    const { applyPushOperations, applyPushOperationGroups } = await import('../src/sync.mjs');
+    const id = () => crypto.randomUUID();
+    const nowIso = nowFixed.toISOString();
+
+    const siteId = id();
+    const eqIds = Array.from({ length: 6 }, () => id());
+    const wYear = id();
+    const wCccd = id();
+    const wBoth = id();
+    const wNone = id();
+    const wLong = id();
+    const wExtra = id();
+
+    const setupOps = [
+      { operationId: id(), entity: 'workSite', entityId: siteId, baseRevision: 0, payload: { workSite: { id: siteId, name: 'Trịnh Xá', normalizedName: 'trinh xa', isActive: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+      { operationId: id(), entity: 'worker', entityId: wYear, baseRevision: 0, payload: { worker: { id: wYear, siteId, fullName: 'Nguyễn Văn An', birthYear: 1958, cccd: null, isActive: true, notes: '', createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+      { operationId: id(), entity: 'worker', entityId: wCccd, baseRevision: 0, payload: { worker: { id: wCccd, siteId, fullName: 'Nguyễn Văn An', birthYear: null, cccd: '001092011234', isActive: true, notes: '', createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+      { operationId: id(), entity: 'worker', entityId: wBoth, baseRevision: 0, payload: { worker: { id: wBoth, siteId, fullName: 'Lê Văn Dũng', birthYear: 1985, cccd: '001085005678', isActive: true, notes: '', createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+      { operationId: id(), entity: 'worker', entityId: wNone, baseRevision: 0, payload: { worker: { id: wNone, siteId, fullName: 'Phạm Văn Em', birthYear: null, cccd: null, isActive: true, notes: '', createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+      { operationId: id(), entity: 'worker', entityId: wLong, baseRevision: 0, payload: { worker: { id: wLong, siteId, fullName: 'Nguyễn Thị Phương Thanh Huyền', birthYear: 1990, cccd: null, isActive: true, notes: '', createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+      { operationId: id(), entity: 'worker', entityId: wExtra, baseRevision: 0, payload: { worker: { id: wExtra, siteId, fullName: 'Trần Văn Khánh', birthYear: 1979, cccd: null, isActive: true, notes: '', createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+      ...eqIds.map((eid, i) => ({
+        operationId: id(),
+        entity: 'equipment',
+        entityId: eid,
+        baseRevision: 0,
+        payload: { equipment: { id: eid, siteId, code: `IL${10 + i}`, normalizedCode: `IL${10 + i}`, isActive: true, notes: '', createdAt: nowIso, updatedAt: nowIso, revision: 1 } }
+      }))
+    ];
+    const setupRes = applyPushOperations(app.db, 'dev-b32', setupOps, { now: nowFixed });
+    assert.ok(setupRes.results.every((r) => r.status === 'applied'));
+
+    // Record completed sessions on Dec 21..25 for all 5 identity cases
+    const sessSpecs = [
+      { wid: wYear, date: '2026-12-21', s: 450, e: 690, eq: eqIds[0] }, // 4h = 100k
+      { wid: wCccd, date: '2026-12-22', s: 450, e: 720, eq: eqIds[1] }, // 4h30p = 113k
+      { wid: wBoth, date: '2026-12-23', s: 450, e: 690, eq: eqIds[2] }, // 4h = 100k
+      { wid: wNone, date: '2026-12-24', s: 450, e: 690, eq: eqIds[3] }, // 4h = 100k
+      { wid: wLong, date: '2026-12-25', s: 450, e: 935, eq: eqIds[4] }  // 8h05p = 243k
+    ];
+    for (const sp of sessSpecs) {
+      const sid = id();
+      const aid = id();
+      const r = applyPushOperations(app.db, 'dev-b32', [
+        { operationId: id(), entity: 'session', entityId: sid, baseRevision: 0, payload: { session: { id: sid, workerId: sp.wid, workDate: sp.date, startMinute: sp.s, endMinute: sp.e, state: 'completed', equipmentId: sp.eq, siteId, notes: '', source: 'ios_app', createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+        { operationId: id(), entity: 'equipmentAssignment', entityId: aid, baseRevision: 0, payload: { equipmentAssignment: { id: aid, equipmentId: sp.eq, workerId: sp.wid, sessionId: sid, workDate: sp.date, siteId, assignedAt: nowIso, returnedAt: nowIso, notes: '', createdAt: nowIso, updatedAt: nowIso, revision: 1 } } }
+      ], { now: nowFixed });
+      assert.ok(r.results.every((x) => x.status === 'applied'));
+    }
+
+    // 1. Ordinary payment sheet (no prior payments -> 13 columns A..M)
+    const sheetClean = buildCashPaymentSheetData(app.db, { cycleStart: '2026-12-20', siteId });
+    assert.equal(sheetClean.hasPriorPayments, false);
+    assert.equal(sheetClean.rows.length, 5);
+    assert.equal(sheetClean.rows[0].displayName, 'Nguyễn Văn An');
+    assert.equal(sheetClean.rows[0].identityDisplay, '1958');
+    assert.equal(sheetClean.rows[1].displayName, 'Nguyễn Văn An');
+    assert.equal(sheetClean.rows[1].identityDisplay, '••••••••1234');
+    assert.equal(sheetClean.rows[2].displayName, 'Lê Văn Dũng');
+    assert.equal(sheetClean.rows[2].identityDisplay, '1985 · ••••••••5678');
+    assert.equal(sheetClean.rows[3].displayName, 'Phạm Văn Em');
+    assert.equal(sheetClean.rows[3].identityDisplay, '—');
+    assert.equal(sheetClean.rows[4].displayName, 'Nguyễn Thị Phương Thanh Huyền');
+    assert.equal(sheetClean.rows[4].identityDisplay, '1990');
+    assert.equal(sheetClean.totalWageVND, 656000);
+    assert.equal(sheetClean.totalNetPayableVND, 656000);
+
+    const { execFileSync } = await import('node:child_process');
+    const xlsxClean = generateCashPaymentSheetXLSX(app.db, { cycleStart: '2026-12-20', siteId });
+    const cleanXlsxPath = path.join(dir, 'clean.xlsx');
+    fs.writeFileSync(cleanXlsxPath, xlsxClean);
+    const cleanText = execFileSync('unzip', ['-p', cleanXlsxPath], { encoding: 'utf8', maxBuffer: 5 * 1024 * 1024 });
+    assert.ok(cleanText.includes('Năm sinh / CCCD'));
+    assert.ok(cleanText.includes('r="C5"'));
+    assert.ok(cleanText.includes('<f>SUM(D6:J6)</f>'));
+    assert.ok(cleanText.includes('<f>SUM(K6:K10)</f>'));
+    assert.ok(cleanText.includes('<f>SUM(L6:L10)</f>'));
+    assert.ok(cleanText.includes('ref="A11:J11"'));
+    assert.ok(cleanText.includes('_xlnm.Print_Area') && cleanText.includes('$M$'));
+    assert.ok(cleanText.includes('_xlnm.Print_Titles'));
+    assert.ok(cleanText.includes('orientation="landscape"'));
+    assert.ok(!cleanText.includes('001092011234') && !cleanText.includes('001085005678'));
+
+    const pdfClean = await generateCashPaymentSheetPDF(app.db, { cycleStart: '2026-12-20', siteId });
+    assert.equal(pdfClean.subarray(0, 5).toString('utf8'), '%PDF-');
+    assert.ok(!pdfClean.toString('latin1').includes('001092011234'));
+    assert.ok(!pdfClean.toString('latin1').includes('001085005678'));
+
+    // 2. Prior-payment sheet (15 columns A..O) + read-only guarantee
+    const payId = id();
+    const payRes = applyPushOperations(app.db, 'dev-b32', [{
+      operationId: id(),
+      entity: 'payment',
+      entityId: payId,
+      baseRevision: 0,
+      payload: {
+        payment: {
+          id: payId, workerId: wLong, siteId, weekStart: '2026-12-20', cycleEnd: '2026-12-26',
+          amountVND: 100000, paidAt: nowIso, note: 'Tạm ứng', idempotencyKey: `k-${payId}`,
+          allocations: [{ workDate: '2026-12-25', amountVND: 100000 }],
+          expectedOutstandingVND: 243000, isVoided: false, voidedAt: null, voidReason: null,
+          createdAt: nowIso, updatedAt: nowIso, revision: 1
+        }
+      }
+    }], { now: nowFixed });
+    assert.equal(payRes.results[0].status, 'applied');
+
+    const paymentsBefore = app.db.prepare('SELECT COUNT(*) c FROM payments').get().c;
+    const xlsxPartial = generateCashPaymentSheetXLSX(app.db, { cycleStart: '2026-12-20', siteId });
+    const pdfPartial = await generateCashPaymentSheetPDF(app.db, { cycleStart: '2026-12-20', siteId });
+    assert.equal(app.db.prepare('SELECT COUNT(*) c FROM payments').get().c, paymentsBefore);
+
+    const partialXlsxPath = path.join(dir, 'partial.xlsx');
+    fs.writeFileSync(partialXlsxPath, xlsxPartial);
+    const partialText = execFileSync('unzip', ['-p', partialXlsxPath], { encoding: 'utf8', maxBuffer: 5 * 1024 * 1024 });
+    assert.ok(partialText.includes('Tổng lương') && partialText.includes('Đã trả') && partialText.includes('Thực nhận'));
+    assert.ok(partialText.includes('<f>SUM(K6:K10)</f>'));
+    assert.ok(partialText.includes('<f>SUM(L6:L10)</f>'));
+    assert.ok(partialText.includes('<f>SUM(M6:M10)</f>'));
+    assert.ok(partialText.includes('<f>SUM(N6:N10)</f>'));
+    assert.ok(partialText.includes('_xlnm.Print_Area') && partialText.includes('$O$'));
+    assert.ok(!partialText.includes('001092011234') && !partialText.includes('001085005678'));
+    assert.equal(pdfPartial.subarray(0, 5).toString('utf8'), '%PDF-');
+
+    // 3. Real grouped partial-success (5 workers: 4 succeed, 1 fails with concurrent equipment conflict -> retry + idempotency)
+    // Concurrently occupy eqIds[4] on wExtra so worker 5 (wLong) fails on eqIds[4]
+    const sBlock = id();
+    const aBlock = id();
+    const blockRes = applyPushOperations(app.db, 'dev-other', [
+      { operationId: id(), entity: 'session', entityId: sBlock, baseRevision: 0, payload: { session: { id: sBlock, workerId: wExtra, workDate: '2026-12-26', startMinute: 900, endMinute: null, state: 'active', equipmentId: eqIds[4], siteId, notes: '', source: 'ios_app', createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+      { operationId: id(), entity: 'equipmentAssignment', entityId: aBlock, baseRevision: 0, payload: { equipmentAssignment: { id: aBlock, equipmentId: eqIds[4], workerId: wExtra, sessionId: sBlock, workDate: '2026-12-26', siteId, assignedAt: nowIso, returnedAt: null, notes: '', createdAt: nowIso, updatedAt: nowIso, revision: 1 } } }
+    ], { now: nowFixed });
+    assert.ok(blockRes.results.every((r) => r.status === 'applied'));
+
+    const targetWorkers = [wYear, wCccd, wBoth, wNone, wLong];
+    const groups5 = targetWorkers.map((wid, idx) => {
+      const sid = id();
+      const aid = id();
+      return {
+        workerId: wid,
+        label: `Worker ${idx + 1}`,
+        operations: [
+          { operationId: id(), entity: 'session', entityId: sid, baseRevision: 0, payload: { session: { id: sid, workerId: wid, workDate: '2026-12-26', startMinute: 915, endMinute: null, state: 'active', equipmentId: eqIds[idx], siteId, notes: '', source: 'ios_app', createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+          { operationId: id(), entity: 'equipmentAssignment', entityId: aid, baseRevision: 0, payload: { equipmentAssignment: { id: aid, equipmentId: eqIds[idx], workerId: wid, sessionId: sid, workDate: '2026-12-26', siteId, assignedAt: nowIso, returnedAt: null, notes: '', createdAt: nowIso, updatedAt: nowIso, revision: 1 } } }
+        ]
+      };
+    });
+
+    const partialPush = applyPushOperationGroups(app.db, 'web-session', groups5, { now: nowFixed });
+    assert.equal(partialPush.groupResults.filter((g) => g.ok).length, 4);
+    assert.equal(partialPush.groupResults.filter((g) => !g.ok).length, 1);
+    assert.equal(partialPush.groupResults[4].workerId, wLong);
+    assert.equal(partialPush.groupResults[4].ok, false);
+
+    // Network-retry idempotency: replaying exact same groups5 produces duplicate=ok for the 4 already committed, zero duplicate sessions/custody
+    const replayPush = applyPushOperationGroups(app.db, 'web-session', groups5, { now: nowFixed });
+    assert.equal(replayPush.groupResults.filter((g) => g.ok).length, 4);
+    assert.equal(replayPush.groupResults[0].results[0].status, 'duplicate');
+
+    // Fix worker 5 to free eqIds[5] and retry ONLY worker 5 -> all 5 now have exactly 1 active session & 1 active custody
+    const sFix = id();
+    const aFix = id();
+    const retry5 = applyPushOperationGroups(app.db, 'web-session', [{
+      workerId: wLong,
+      label: 'Worker 5',
+      operations: [
+        { operationId: id(), entity: 'session', entityId: sFix, baseRevision: 0, payload: { session: { id: sFix, workerId: wLong, workDate: '2026-12-26', startMinute: 915, endMinute: null, state: 'active', equipmentId: eqIds[5], siteId, notes: '', source: 'ios_app', createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+        { operationId: id(), entity: 'equipmentAssignment', entityId: aFix, baseRevision: 0, payload: { equipmentAssignment: { id: aFix, equipmentId: eqIds[5], workerId: wLong, sessionId: sFix, workDate: '2026-12-26', siteId, assignedAt: nowIso, returnedAt: null, notes: '', createdAt: nowIso, updatedAt: nowIso, revision: 1 } } }
+      ]
+    }], { now: nowFixed });
+    assert.equal(retry5.groupResults[0].ok, true);
+
+    const activeToday = app.db.prepare("SELECT COUNT(*) c FROM attendance_sessions WHERE work_date = '2026-12-26' AND state = 'active' AND deleted_at IS NULL").get().c;
+    const activeCustody = app.db.prepare('SELECT COUNT(*) c FROM equipment_assignments WHERE returned_at IS NULL AND deleted_at IS NULL').get().c;
+    assert.equal(activeToday, 6); // 5 target workers + wExtra
+    assert.equal(activeCustody, 6);
   } finally {
     await app.close();
     fs.rmSync(dir, { recursive: true, force: true });

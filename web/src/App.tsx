@@ -14,7 +14,7 @@ import {
   Wallet,
   XCircle
 } from 'lucide-react';
-import type { AppDataset, SyncOperationGroup, SyncPushOperation, WorkerDayBaseline } from './core/types';
+import type { AppDataset, CommitOptions, GroupedCommitOutcome, SyncPushOperation } from './core/types';
 import {
   ApiError,
   applyPullToDataset,
@@ -194,7 +194,7 @@ export const App: React.FC = () => {
     async (
       ops: SyncPushOperation[],
       toastMessage?: string,
-      options?: { workerDayBaseline?: WorkerDayBaseline; groups?: SyncOperationGroup[] }
+      options?: CommitOptions
     ): Promise<boolean> => {
       if (!options?.groups && ops.length === 0) return true;
       if (options?.groups && options.groups.length === 0) return true;
@@ -209,17 +209,35 @@ export const App: React.FC = () => {
         await refreshData(false);
 
         if (resp.groupResults) {
-          const okCount = resp.groupResults.filter((g) => g.ok).length;
+          const totalCount = resp.groupResults.length;
+          const succeededCount = resp.groupResults.filter((g) => g.ok).length;
           const failedGroups = resp.groupResults.filter((g) => !g.ok);
-          if (failedGroups.length > 0) {
-            const detail = failedGroups
-              .map((g) => `${g.label ? `${g.label}: ` : ''}${g.reason || 'Xung đột dữ liệu'}`)
-              .join(' | ');
-            setBannerError(
-              okCount > 0
-                ? `Đã lưu ${okCount}/${resp.groupResults.length} người. Lỗi: ${detail}`
-                : detail
-            );
+          const failedCount = failedGroups.length;
+          const outcome: GroupedCommitOutcome = {
+            allSucceeded: failedCount === 0,
+            groupResults: resp.groupResults,
+            succeededCount,
+            failedCount,
+            totalCount,
+            networkError: null
+          };
+          options?.onGroupOutcome?.(outcome);
+
+          if (failedCount > 0) {
+            if (options?.onGroupOutcome) {
+              if (succeededCount > 0) {
+                showToast(`Đã lưu ${succeededCount}/${totalCount} nhân công. Còn ${failedCount} nhân công cần xử lý.`);
+              }
+            } else {
+              const detail = failedGroups
+                .map((g) => `${g.label ? `${g.label}: ` : ''}${g.reason || 'Xung đột dữ liệu'}`)
+                .join(' | ');
+              setBannerError(
+                succeededCount > 0
+                  ? `Đã lưu ${succeededCount}/${totalCount} nhân công. Còn ${failedCount} nhân công cần xử lý. ${detail}`
+                  : detail
+              );
+            }
             return false;
           }
           if (toastMessage) showToast(toastMessage);
@@ -241,7 +259,21 @@ export const App: React.FC = () => {
           setDataset(null);
           return false;
         }
-        setBannerError(err instanceof Error ? err.message : 'Không thể lưu thay đổi.');
+        const errMsg = err instanceof Error ? err.message : 'Không thể lưu thay đổi.';
+        // Best-effort refresh in case the server committed before the response dropped
+        refreshData(false).catch(() => {});
+        if (options?.groups && options?.onGroupOutcome) {
+          options.onGroupOutcome({
+            allSucceeded: false,
+            groupResults: [],
+            succeededCount: 0,
+            failedCount: options.groups.length,
+            totalCount: options.groups.length,
+            networkError: `${errMsg} Dữ liệu đã chọn vẫn được giữ nguyên — bạn có thể thử lại an toàn.`
+          });
+        } else {
+          setBannerError(errMsg);
+        }
         return false;
       }
     },
@@ -302,7 +334,7 @@ export const App: React.FC = () => {
           </div>
           <div className="min-w-0">
             <p className="text-sm font-bold leading-tight truncate text-[var(--color-ink-primary)]">IL Timesheet</p>
-            <p className="text-[11px] text-[var(--color-ink-muted)]">v2.7.2 Web</p>
+            <p className="text-[11px] text-[var(--color-ink-muted)]">v2.7.3 Web</p>
           </div>
         </div>
 
@@ -622,7 +654,7 @@ export const App: React.FC = () => {
           </div>
 
           <div className="pt-2 border-t border-[var(--color-border)] flex items-center justify-between">
-            <span className="text-xs text-[var(--color-ink-muted)]">IL Timesheet v2.7.2 Web</span>
+            <span className="text-xs text-[var(--color-ink-muted)]">IL Timesheet v2.7.3 Web</span>
             <button
               type="button"
               onClick={handleLogout}

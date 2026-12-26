@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Camera,
@@ -17,11 +17,12 @@ import {
 import type {
   AppDataset,
   AttendanceSession,
+  CommitFn,
   Equipment,
+  GroupedCommitOutcome,
   SyncOperationGroup,
   SyncPushOperation,
-  Worker,
-  WorkerDayBaseline
+  Worker
 } from '../core/types';
 import {
   compareEquipment,
@@ -61,16 +62,13 @@ import {
   canonicalLegacyDefaultSiteId,
   DomainValidationError,
   findDefaultSiteId,
-  sessionMatchesSite
+  reconcileBulkCheckInDraft,
+  reconcileBulkCheckoutDraft,
+  sessionMatchesSite,
+  type BulkGroupFailureItem
 } from '../core/operations';
 import { Modal } from './Modal';
 import { TimePickerControl } from './TimePickerControl';
-
-type CommitFn = (
-  ops: SyncPushOperation[],
-  toastMessage?: string,
-  options?: { workerDayBaseline?: WorkerDayBaseline; groups?: SyncOperationGroup[] }
-) => Promise<boolean>;
 
 const FutureStartWarningCard: React.FC<{
   message: string;
@@ -1089,14 +1087,27 @@ export const BulkCheckInModal: React.FC<{
     targetWorkerName: string;
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [groupFeedback, setGroupFeedback] = useState<{
+    summary: string;
+    succeededCount: number;
+    failures: BulkGroupFailureItem[];
+  } | null>(null);
   const [saving, setSaving] = useState(false);
+  // Per-worker idempotency cache: preserves operationIds/UUIDs across network retries for unchanged drafts
+  const cachedOpsRef = useRef<Record<string, { fingerprint: string; ops: SyncPushOperation[] }>>({});
 
   const effectiveSiteId = selectedSiteId || findDefaultSiteId(dataset) || null;
 
   const workers = useMemo(() => {
     const filtered = dataset.workers
       .filter((w) => !w.deletedAt && w.isActive && (!effectiveSiteId || w.siteId === effectiveSiteId))
-      .filter((w) => !isToday || endMinute !== null || activeSessionForWorker(dataset, w.id)?.workDate !== today)
+      .filter(
+        (w) =>
+          w.id in selectedMap ||
+          !isToday ||
+          endMinute !== null ||
+          activeSessionForWorker(dataset, w.id)?.workDate !== today
+      )
       .filter((w) => !query.trim() || matchesSearch(query, workerSearchableText(w)))
       .sort(compareWorkers);
     if (!query.trim() && preselectedWorkerId) {
@@ -1109,7 +1120,7 @@ export const BulkCheckInModal: React.FC<{
       }
     }
     return filtered;
-  }, [dataset, isToday, endMinute, today, query, effectiveSiteId, preselectedWorkerId]);
+  }, [dataset, isToday, endMinute, today, query, effectiveSiteId, preselectedWorkerId, selectedMap]);
 
   const availableEquipment = useMemo(
     () =>
@@ -1294,6 +1305,7 @@ export const BulkCheckInModal: React.FC<{
     setSelectedMap((prev) => {
       const next = { ...prev };
       if (id in next) {
+        delete cachedOpsRef.current[id];
         delete next[id];
         setCustomStartMap((p) => {
           const c = { ...p };
@@ -1337,6 +1349,7 @@ export const BulkCheckInModal: React.FC<{
       return;
     }
     const groups: SyncOperationGroup[] = [];
+    const submittedMeta: Array<{ workerId: string; label: string }> = [];
     const usedEq = new Set<string>();
     try {
       for (const wid of selectedIds) {
@@ -1348,21 +1361,69 @@ export const BulkCheckInModal: React.FC<{
           if (usedEq.has(eqId)) throw new DomainValidationError('Không thể giao cùng một mã máy cho hai người đang làm cùng lúc.');
           usedEq.add(eqId);
         }
-        const ops = buildRecordSessionOps(dataset, {
-          workerId: wid,
-          workDate,
-          startMinute: wStart,
-          endMinute: wEnd,
-          equipmentId: eqId,
-          siteId: effectiveSiteId,
-          allowFutureStartToday
-        });
+        const fingerprint = `${workDate}|${wStart}|${wEnd ?? 'active'}|${eqId ?? ''}|${effectiveSiteId ?? ''}|${allowFutureStartToday ? 1 : 0}`;
+        const cached = cachedOpsRef.current[wid];
+        let ops: SyncPushOperation[];
+        if (cached && cached.fingerprint === fingerprint) {
+          ops = cached.ops;
+        } else {
+          ops = buildRecordSessionOps(dataset, {
+            workerId: wid,
+            workDate,
+            startMinute: wStart,
+            endMinute: wEnd,
+            equipmentId: eqId,
+            siteId: effectiveSiteId,
+            allowFutureStartToday
+          });
+          cachedOpsRef.current[wid] = { fingerprint, ops };
+        }
         const w = dataset.workers.find((x) => x.id === wid);
-        groups.push({ workerId: wid, label: w?.fullName || wid, operations: ops });
+        const label = w?.fullName || wid;
+        groups.push({ workerId: wid, label, operations: ops });
+        submittedMeta.push({ workerId: wid, label });
       }
       setSaving(true);
-      const ok = await onCommit([], `Đã ghi nhận cho ${selectedIds.length} nhân công`, { groups });
-      if (ok) onClose();
+      let capturedOutcome: GroupedCommitOutcome | null = null;
+      const ok = await onCommit([], `Đã ghi nhận cho ${selectedIds.length} nhân công`, {
+        groups,
+        onGroupOutcome: (outcome) => {
+          capturedOutcome = outcome;
+        }
+      });
+      const resolvedOutcome = capturedOutcome as GroupedCommitOutcome | null;
+      if (resolvedOutcome) {
+        const reconciled = reconcileBulkCheckInDraft(
+          { selectedMap, customStartMap, customEndMap },
+          submittedMeta,
+          resolvedOutcome
+        );
+        for (const wid of reconciled.succeededKeys) {
+          delete cachedOpsRef.current[wid];
+        }
+        if (!resolvedOutcome.networkError && resolvedOutcome.groupResults.length > 0) {
+          for (const item of reconciled.failedItems) {
+            delete cachedOpsRef.current[item.key];
+          }
+        }
+        setSelectedMap(reconciled.nextDraft.selectedMap);
+        setCustomStartMap(reconciled.nextDraft.customStartMap);
+        setCustomEndMap(reconciled.nextDraft.customEndMap);
+        if (reconciled.shouldClose) {
+          setGroupFeedback(null);
+          onClose();
+        } else if (reconciled.summaryMessage) {
+          setGroupFeedback({
+            summary: reconciled.summaryMessage,
+            succeededCount: reconciled.succeededCount,
+            failures: reconciled.failedItems
+          });
+        }
+      } else if (ok) {
+        cachedOpsRef.current = {};
+        setGroupFeedback(null);
+        onClose();
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Không thể lưu hàng loạt.');
     } finally {
@@ -1516,6 +1577,28 @@ export const BulkCheckInModal: React.FC<{
         )}
       </div>
 
+      {groupFeedback && (
+        <div
+          data-testid="bulk-checkin-feedback"
+          className={`p-3 rounded-xl border text-xs space-y-1.5 ${
+            groupFeedback.succeededCount > 0
+              ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-100'
+              : 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-900 text-red-700 dark:text-red-300'
+          }`}
+        >
+          <p className="font-semibold">{groupFeedback.summary}</p>
+          {groupFeedback.failures.length > 0 && (
+            <ul className="space-y-0.5 pl-3 list-disc">
+              {groupFeedback.failures.map((item) => (
+                <li key={item.key}>
+                  <strong>{item.label}:</strong> {item.reason}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
       {bulkBlockingError && (
         <div className="p-2.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300">
           {bulkBlockingError}
@@ -1579,6 +1662,12 @@ export const BulkCheckInModal: React.FC<{
                   .map(([, v]) => v)
               );
               const eqChoices = availableEquipment.filter((eq) => !usedByOthers.has(eq.id));
+              const selectedEqId = selectedMap[w.id] || '';
+              const retainedUnavailableEq =
+                selectedEqId && !eqChoices.some((eq) => eq.id === selectedEqId)
+                  ? dataset.equipment.find((eq) => eq.id === selectedEqId) || null
+                  : null;
+              const isConcurrentlyActive = isToday && endMinute === null && activeSessionForWorker(dataset, w.id)?.workDate === today;
               return (
                 <div
                   key={w.id}
@@ -1591,7 +1680,12 @@ export const BulkCheckInModal: React.FC<{
                       onChange={() => toggleWorker(w.id)}
                       className="w-4 h-4 rounded accent-blue-600 shrink-0"
                     />
-                    <span className="break-words leading-snug">{workerDisplayName(w)}</span>
+                    <span className="break-words leading-snug">
+                      {workerDisplayName(w)}
+                      {isConcurrentlyActive && (
+                        <span className="ml-1.5 text-[11px] font-semibold text-amber-600 dark:text-amber-400">(Đang làm)</span>
+                      )}
+                    </span>
                   </label>
                   {checked && (
                     <div className="pl-6 space-y-2">
@@ -1600,11 +1694,20 @@ export const BulkCheckInModal: React.FC<{
                           <Camera className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 absolute left-2.5 pointer-events-none" />
                           <select
                             value={selectedMap[w.id]}
-                            onChange={(e) => setSelectedMap((p) => ({ ...p, [w.id]: e.target.value }))}
+                            onChange={(e) => {
+                              const nextEq = e.target.value;
+                              delete cachedOpsRef.current[w.id];
+                              setSelectedMap((p) => ({ ...p, [w.id]: nextEq }));
+                            }}
                             aria-label={`Chọn mã máy cho ${w.fullName}`}
-                            className="h-9 pl-7 pr-6 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-semibold whitespace-nowrap max-w-[155px]"
+                            className="h-9 pl-7 pr-6 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-semibold whitespace-nowrap max-w-[175px]"
                           >
                             <option value="">Chọn máy</option>
+                            {retainedUnavailableEq && (
+                              <option value={retainedUnavailableEq.id}>
+                                {retainedUnavailableEq.code} (Đang bận)
+                              </option>
+                            )}
                             {eqChoices.map((eq) => (
                               <option key={eq.id} value={eq.id}>
                                 {eq.code}
@@ -1784,13 +1887,20 @@ export const BulkCheckoutModal: React.FC<{
   const [customEndMap, setCustomEndMap] = useState<Record<string, number>>({});
   const [expandedCustomId, setExpandedCustomId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [groupFeedback, setGroupFeedback] = useState<{
+    summary: string;
+    succeededCount: number;
+    failures: BulkGroupFailureItem[];
+  } | null>(null);
   const [saving, setSaving] = useState(false);
+  const cachedOpsRef = useRef<Record<string, { fingerprint: string; ops: SyncPushOperation[] }>>({});
 
   const allSelected = activeItems.length > 0 && selectedIds.length === activeItems.length;
 
   const toggle = (sid: string) => {
     setSelectedIds((prev) => {
       if (prev.includes(sid)) {
+        delete cachedOpsRef.current[sid];
         setCustomEndMap((p) => {
           const c = { ...p };
           delete c[sid];
@@ -1811,18 +1921,71 @@ export const BulkCheckoutModal: React.FC<{
       return;
     }
     const groups: SyncOperationGroup[] = [];
+    const submittedMeta: Array<{ sessionId: string; workerId: string; label: string }> = [];
     try {
       for (const item of chosen) {
         const targetEnd = item.session.id in customEndMap ? customEndMap[item.session.id] : endMinute;
+        const fingerprint = `${item.session.id}|${item.session.revision}|${targetEnd}`;
+        const cached = cachedOpsRef.current[item.session.id];
+        let ops: SyncPushOperation[];
+        if (cached && cached.fingerprint === fingerprint) {
+          ops = cached.ops;
+        } else {
+          ops = buildCheckoutSessionOps(dataset, item.session, targetEnd);
+          cachedOpsRef.current[item.session.id] = { fingerprint, ops };
+        }
         groups.push({
           workerId: item.worker.id,
           label: item.worker.fullName,
-          operations: buildCheckoutSessionOps(dataset, item.session, targetEnd)
+          operations: ops
+        });
+        submittedMeta.push({
+          sessionId: item.session.id,
+          workerId: item.worker.id,
+          label: item.worker.fullName
         });
       }
       setSaving(true);
-      const ok = await onCommit([], `Đã trả máy & ra cho ${chosen.length} nhân công`, { groups });
-      if (ok) onClose();
+      let capturedOutcome: GroupedCommitOutcome | null = null;
+      const ok = await onCommit([], `Đã trả máy & ra cho ${chosen.length} nhân công`, {
+        groups,
+        onGroupOutcome: (outcome) => {
+          capturedOutcome = outcome;
+        }
+      });
+      const resolvedOutcome = capturedOutcome as GroupedCommitOutcome | null;
+      if (resolvedOutcome) {
+        const reconciled = reconcileBulkCheckoutDraft(
+          { selectedIds, customEndMap },
+          submittedMeta,
+          resolvedOutcome
+        );
+        for (const sid of reconciled.succeededKeys) {
+          delete cachedOpsRef.current[sid];
+          if (expandedCustomId === sid) setExpandedCustomId(null);
+        }
+        if (!resolvedOutcome.networkError && resolvedOutcome.groupResults.length > 0) {
+          for (const item of reconciled.failedItems) {
+            delete cachedOpsRef.current[item.key];
+          }
+        }
+        setSelectedIds(reconciled.nextDraft.selectedIds);
+        setCustomEndMap(reconciled.nextDraft.customEndMap);
+        if (reconciled.shouldClose) {
+          setGroupFeedback(null);
+          onClose();
+        } else if (reconciled.summaryMessage) {
+          setGroupFeedback({
+            summary: reconciled.summaryMessage,
+            succeededCount: reconciled.succeededCount,
+            failures: reconciled.failedItems
+          });
+        }
+      } else if (ok) {
+        cachedOpsRef.current = {};
+        setGroupFeedback(null);
+        onClose();
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Không thể ra hàng loạt.');
     } finally {
@@ -1864,6 +2027,28 @@ export const BulkCheckoutModal: React.FC<{
         quickSuggestedMinute={isToday ? suggested : null}
         quickCurrentMinute={isToday ? nowMin : null}
       />
+
+      {groupFeedback && (
+        <div
+          data-testid="bulk-checkout-feedback"
+          className={`p-3 rounded-xl border text-xs space-y-1.5 ${
+            groupFeedback.succeededCount > 0
+              ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-100'
+              : 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-900 text-red-700 dark:text-red-300'
+          }`}
+        >
+          <p className="font-semibold">{groupFeedback.summary}</p>
+          {groupFeedback.failures.length > 0 && (
+            <ul className="space-y-0.5 pl-3 list-disc">
+              {groupFeedback.failures.map((item) => (
+                <li key={item.key}>
+                  <strong>{item.label}:</strong> {item.reason}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
 
       {activeItems.length > 0 && (
         <div className="flex items-center justify-between text-xs">

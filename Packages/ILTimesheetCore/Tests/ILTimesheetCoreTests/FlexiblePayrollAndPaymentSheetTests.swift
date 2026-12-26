@@ -161,45 +161,77 @@ struct FlexiblePayrollAndPaymentSheetTests {
         #expect(histSummary.outstandingVND == 0)
     }
 
-    @Test("Cash Payment Sheet builder & XLSX exporter: Vietnamese sort, duplicate disambiguation, conditional columns, print setup, formulas & zero privacy leakage")
+    @Test("Cash Payment Sheet builder & XLSX exporter: dedicated Năm sinh / CCCD column, Vietnamese sort, ordinary & prior-payment layouts, print setup, shifted formulas & zero privacy leakage")
     func cashPaymentSheetBuilderAndXLSXPrintReadyVerification() throws {
         var db = DatabaseSnapshot()
         let site = AttendanceService.ensureDefaultSite(in: &db, preferredName: "Trịnh Xá", now: makeVNDate(2026, 12, 20, 7, 0))
-        let wDup1 = try AttendanceService.createWorker(in: &db, fullName: "Nguyễn Văn An", birthYear: 1985, siteId: site.id).worker
-        let wDup2 = try AttendanceService.createWorker(in: &db, fullName: "Nguyễn Văn An", birthYear: nil, cccd: "001092012345", siteId: site.id).worker
+        // Cover all 5 identity variants + duplicate full names + long Vietnamese name
+        let wYearOnly = try AttendanceService.createWorker(in: &db, fullName: "Nguyễn Văn An", birthYear: 1985, siteId: site.id).worker
+        let wCccdOnly = try AttendanceService.createWorker(in: &db, fullName: "Nguyễn Văn An", birthYear: nil, cccd: "001092012345", siteId: site.id).worker
+        let wBoth = try AttendanceService.createWorker(in: &db, fullName: "Lê Văn Dũng", birthYear: 1985, cccd: "001085005678", siteId: site.id).worker
+        let wNone = try AttendanceService.createWorker(in: &db, fullName: "Phạm Văn Em", birthYear: nil, cccd: nil, siteId: site.id).worker
         let wLong = try AttendanceService.createWorker(in: &db, fullName: "Nguyễn Thị Phương Thanh Huyền", birthYear: 1990, siteId: site.id).worker
         let eq = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL88", siteId: site.id)
 
         let cycleStart = WorkDate(year: 2026, month: 12, day: 20)
         let nowLate = makeVNDate(2026, 12, 26, 20, 0)
-        _ = try AttendanceService.upsertStructuredSession(in: &db, workerId: wDup1.id, workDate: WorkDate(year: 2026, month: 12, day: 21), startMinute: 450, endMinute: 690, equipmentId: eq.id, siteId: site.id, now: nowLate) // 4h = 100k
-        _ = try AttendanceService.upsertStructuredSession(in: &db, workerId: wDup2.id, workDate: WorkDate(year: 2026, month: 12, day: 22), startMinute: 450, endMinute: 720, equipmentId: eq.id, siteId: site.id, now: nowLate) // 4h30p = 113k
-        _ = try AttendanceService.upsertStructuredSession(in: &db, workerId: wLong.id, workDate: WorkDate(year: 2026, month: 12, day: 23), startMinute: 450, endMinute: 935, equipmentId: eq.id, siteId: site.id, now: nowLate) // 8h05p = 243k
+        _ = try AttendanceService.upsertStructuredSession(in: &db, workerId: wYearOnly.id, workDate: WorkDate(year: 2026, month: 12, day: 21), startMinute: 450, endMinute: 690, equipmentId: eq.id, siteId: site.id, now: nowLate) // 4h = 100k
+        _ = try AttendanceService.upsertStructuredSession(in: &db, workerId: wCccdOnly.id, workDate: WorkDate(year: 2026, month: 12, day: 22), startMinute: 450, endMinute: 720, equipmentId: eq.id, siteId: site.id, now: nowLate) // 4h30p = 113k
+        _ = try AttendanceService.upsertStructuredSession(in: &db, workerId: wBoth.id, workDate: WorkDate(year: 2026, month: 12, day: 23), startMinute: 450, endMinute: 690, equipmentId: eq.id, siteId: site.id, now: nowLate) // 4h = 100k
+        _ = try AttendanceService.upsertStructuredSession(in: &db, workerId: wNone.id, workDate: WorkDate(year: 2026, month: 12, day: 24), startMinute: 450, endMinute: 690, equipmentId: eq.id, siteId: site.id, now: nowLate) // 4h = 100k
+        _ = try AttendanceService.upsertStructuredSession(in: &db, workerId: wLong.id, workDate: WorkDate(year: 2026, month: 12, day: 25), startMinute: 450, endMinute: 935, equipmentId: eq.id, siteId: site.id, now: nowLate) // 8h05p = 243k
 
         let payrollsClean = db.workers.map {
             PayrollEngine.weeklyPayroll(worker: $0, weekStart: cycleStart, sessions: db.sessions, payments: db.payments, rules: db.payrollRules, siteId: site.id)
         }
-        // Without prior payments -> hasPriorPayments = false (no Tổng lương / Đã trả columns)
+        // Without prior payments -> hasPriorPayments = false (13 columns A..M)
         let sheetClean = CashPaymentSheetBuilder.build(payrolls: payrollsClean, siteName: site.name, cycleStart: cycleStart)
         #expect(sheetClean.hasPriorPayments == false)
-        #expect(sheetClean.rows.count == 3)
-        // Vietnamese personal-name sort: An (1985), An (CCCD), Huyền
-        #expect(sheetClean.rows[0].displayName == "Nguyễn Văn An (1985)")
-        #expect(sheetClean.rows[1].displayName == "Nguyễn Văn An (CCCD ••••••••2345)")
-        #expect(sheetClean.rows[2].displayName == "Nguyễn Thị Phương Thanh Huyền") // Unique name -> NO disambiguation suffix!
-        #expect(sheetClean.totalWageVND == 456_000)
-        #expect(sheetClean.totalNetPayableVND == 456_000)
+        #expect(sheetClean.rows.count == 5)
+        // Vietnamese personal-name sort: An (1985), An (CCCD), Dũng (both), Em (none), Huyền (long)
+        // Full names MUST NEVER append conditional "(1985)" or "(CCCD ...)"
+        #expect(sheetClean.rows[0].displayName == "Nguyễn Văn An")
+        #expect(sheetClean.rows[0].identityDisplay == "1985")
+        #expect(sheetClean.rows[1].displayName == "Nguyễn Văn An")
+        #expect(sheetClean.rows[1].identityDisplay == "••••••••2345")
+        #expect(sheetClean.rows[2].displayName == "Lê Văn Dũng")
+        #expect(sheetClean.rows[2].identityDisplay == "1985 · ••••••••5678")
+        #expect(sheetClean.rows[3].displayName == "Phạm Văn Em")
+        #expect(sheetClean.rows[3].identityDisplay == "—")
+        #expect(sheetClean.rows[4].displayName == "Nguyễn Thị Phương Thanh Huyền")
+        #expect(sheetClean.rows[4].identityDisplay == "1990")
+        #expect(sheetClean.totalWageVND == 656_000)
+        #expect(sheetClean.totalNetPayableVND == 656_000)
 
-        // Add partial payment -> hasPriorPayments = true, totals reconcile
+        // Verify ordinary 13-col XLSX structure, shifted formulas & Print_Area
+        let xlsxClean = CashPaymentSheetXLSXExporter.export(sheet: sheetClean)
+        let cleanEntries = try SimpleZIPReader.extractAll(from: xlsxClean)
+        let cleanSheetXML = String(decoding: cleanEntries["xl/worksheets/sheet1.xml"]!, as: UTF8.self)
+        let cleanWorkbookXML = String(decoding: cleanEntries["xl/workbook.xml"]!, as: UTF8.self)
+        #expect(cleanSheetXML.contains("r=\"A5\"") && cleanSheetXML.contains(">STT<"))
+        #expect(cleanSheetXML.contains("r=\"B5\"") && cleanSheetXML.contains(">Họ và tên<"))
+        #expect(cleanSheetXML.contains("r=\"C5\"") && cleanSheetXML.contains(">Năm sinh / CCCD<"))
+        #expect(cleanSheetXML.contains("r=\"K5\"") && cleanSheetXML.contains(">Tổng giờ<"))
+        #expect(cleanSheetXML.contains("r=\"L5\"") && cleanSheetXML.contains(">Thực nhận<"))
+        #expect(cleanSheetXML.contains("r=\"M5\"") && cleanSheetXML.contains(">Ký nhận<"))
+        #expect(cleanSheetXML.contains("<f>SUM(D6:J6)</f>"))
+        #expect(cleanSheetXML.contains("<f>SUM(K6:K10)</f>"))
+        #expect(cleanSheetXML.contains("<f>SUM(L6:L10)</f>"))
+        #expect(cleanSheetXML.contains("ref=\"A11:J11\""))
+        #expect(cleanWorkbookXML.contains("_xlnm.Print_Area") && cleanWorkbookXML.contains("$M$"))
+        #expect(cleanWorkbookXML.contains("_xlnm.Print_Titles"))
+        #expect(!cleanSheetXML.contains("001092012345") && !cleanSheetXML.contains("001085005678"))
+
+        // Add partial payment -> hasPriorPayments = true (15 columns A..O), totals reconcile
         _ = try AttendanceService.recordPayment(in: &db, workerId: wLong.id, weekStart: cycleStart, amountVND: 100_000, siteId: site.id, now: nowLate)
         let payrollsPartial = db.workers.map {
             PayrollEngine.weeklyPayroll(worker: $0, weekStart: cycleStart, sessions: db.sessions, payments: db.payments, rules: db.payrollRules, siteId: site.id)
         }
         let sheetPartial = CashPaymentSheetBuilder.build(payrolls: payrollsPartial, siteName: site.name, cycleStart: cycleStart)
         #expect(sheetPartial.hasPriorPayments == true)
-        #expect(sheetPartial.totalWageVND == 456_000)
+        #expect(sheetPartial.totalWageVND == 656_000)
         #expect(sheetPartial.totalPaidVND == 100_000)
-        #expect(sheetPartial.totalNetPayableVND == 356_000)
+        #expect(sheetPartial.totalNetPayableVND == 556_000)
 
         // Exporting XLSX NEVER creates a payment & produces valid styled A4 landscape workbook without full CCCD or equipment!
         let paymentsBefore = db.payments.count
@@ -211,14 +243,25 @@ struct FlexiblePayrollAndPaymentSheetTests {
         let entries = try SimpleZIPReader.extractAll(from: xlsx)
         let rawText = entries.values.map { String(decoding: $0, as: UTF8.self) }.joined(separator: "\n")
         #expect(rawText.contains("BẢNG THANH TOÁN TIỀN CÔNG"))
+        #expect(rawText.contains("Năm sinh / CCCD"))
+        #expect(rawText.contains("r=\"L5\"") && rawText.contains(">Tổng lương<"))
+        #expect(rawText.contains("r=\"M5\"") && rawText.contains(">Đã trả<"))
+        #expect(rawText.contains("r=\"N5\"") && rawText.contains(">Thực nhận<"))
+        #expect(rawText.contains("r=\"O5\"") && rawText.contains(">Ký nhận<"))
+        #expect(rawText.contains("<f>SUM(D6:J6)</f>"))
+        #expect(rawText.contains("<f>SUM(K6:K10)</f>"))
+        #expect(rawText.contains("<f>SUM(L6:L10)</f>"))
+        #expect(rawText.contains("<f>SUM(M6:M10)</f>"))
+        #expect(rawText.contains("<f>SUM(N6:N10)</f>"))
         #expect(rawText.contains("paperSize=\"9\""))
         #expect(rawText.contains("orientation=\"landscape\""))
+        #expect(rawText.contains("_xlnm.Print_Area") && rawText.contains("$O$"))
         #expect(rawText.contains("_xlnm.Print_Titles"))
         #expect(rawText.contains("Ký nhận"))
         #expect(rawText.contains("Người lập bảng"))
         #expect(rawText.contains("Người chi tiền"))
-        #expect(rawText.contains("<f>SUM("))
         #expect(!rawText.contains("001092012345")) // Full CCCD NEVER leaked!
+        #expect(!rawText.contains("001085005678")) // Full CCCD NEVER leaked!
         #expect(!rawText.contains("IL88")) // Equipment code NEVER on cash payment sheet!
     }
 

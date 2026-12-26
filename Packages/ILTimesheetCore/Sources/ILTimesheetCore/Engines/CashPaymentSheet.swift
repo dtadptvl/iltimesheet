@@ -7,6 +7,8 @@ public struct CashPaymentSheetRow: Identifiable, Sendable, Equatable {
     public let index: Int
     public let workerId: UUID
     public let displayName: String
+    /// Dedicated `Năm sinh / CCCD` cell value (`1958`, `••••••••1234`, `1985 · ••••••••5678`, or `—`).
+    public let identityDisplay: String
     /// Exact completed minutes for each of the 7 cycle days (index 0...6).
     public let dailyCompletedMinutes: [Int]
     public let totalMinutes: Int
@@ -34,10 +36,28 @@ public struct CashPaymentSheetDocument: Sendable, Equatable {
 }
 
 public enum CashPaymentSheetBuilder {
+    /// Formats a worker's privacy-safe identity for the dedicated `Năm sinh / CCCD` column:
+    /// - Birth year only: `1958`
+    /// - CCCD only: `••••••••1234` (masked, never full 12-digit CCCD)
+    /// - Both: `1985 · ••••••••5678`
+    /// - Neither: `—`
+    public static func formatWorkerIdentity(_ worker: Worker) -> String {
+        switch (worker.birthYear, worker.maskedCCCD) {
+        case (let year?, let masked?):
+            return "\(year) · \(masked)"
+        case (let year?, nil):
+            return String(year)
+        case (nil, let masked?):
+            return masked
+        case (nil, nil):
+            return "—"
+        }
+    }
+
     /// Builds an authoritative Cash Payment Sheet directly from calculated `WeeklyWorkerPayroll` rows
     /// for the selected Site & 7-day cycle.
     /// - Preserves Vietnamese worker-name sorting (`Tên -> Tên đệm -> Họ -> birthYear -> UUID`).
-    /// - Disambiguates identical full names using birth year or masked CCCD (`••••••••XXXX`) ONLY where needed.
+    /// - Places full name cleanly in `Họ và tên` and privacy-safe identity in the dedicated `Năm sinh / CCCD` column.
     /// - Excludes full CCCD numbers, equipment codes, and individual session intervals.
     /// - Includes `Tổng lương` and `Đã trả` columns ONLY when at least one worker has prior/partial payments.
     public static func build(
@@ -51,27 +71,11 @@ public enum CashPaymentSheetBuilder {
 
         let sortedPayrolls = payrolls.sorted { VietnameseSearch.compareWorkers($0.worker, $1.worker) }
 
-        // Detect duplicate full names on this sheet to disambiguate only where needed
-        var nameCounts: [String: Int] = [:]
-        for p in sortedPayrolls {
-            let key = VietnameseSearch.fold(p.worker.fullName)
-            nameCounts[key, default: 0] += 1
-        }
-
         let hasPriorPayments = sortedPayrolls.contains { $0.totalPaidVND > 0 }
 
         var rows: [CashPaymentSheetRow] = []
         rows.reserveCapacity(sortedPayrolls.count)
         for (idx, p) in sortedPayrolls.enumerated() {
-            let key = VietnameseSearch.fold(p.worker.fullName)
-            let needsDisambiguation = (nameCounts[key] ?? 0) > 1
-            let displayName: String
-            if needsDisambiguation, let idLabel = p.worker.displayIdentifier, !idLabel.isEmpty {
-                displayName = "\(p.worker.fullName) (\(idLabel))"
-            } else {
-                displayName = p.worker.fullName
-            }
-
             let dailyMins: [Int] = days.map { day in
                 p.dailySummaries.first(where: { $0.workDate == day })?.totalCompletedMinutes ?? 0
             }
@@ -81,7 +85,8 @@ public enum CashPaymentSheetBuilder {
             rows.append(CashPaymentSheetRow(
                 index: idx + 1,
                 workerId: p.worker.id,
-                displayName: displayName,
+                displayName: p.worker.fullName,
+                identityDisplay: formatWorkerIdentity(p.worker),
                 dailyCompletedMinutes: dailyMins,
                 totalMinutes: totalMins,
                 totalWageVND: p.totalWageVND,
@@ -120,7 +125,7 @@ public enum CashPaymentSheetBuilder {
 /// - Wide `Ký nhận` signature column and comfortable row heights for physical handwriting
 public enum CashPaymentSheetXLSXExporter {
     public static func export(sheet: CashPaymentSheetDocument) -> Data {
-        let colCount = sheet.hasPriorPayments ? 14 : 12
+        let colCount = sheet.hasPriorPayments ? 15 : 13
         let lastCol = colLetter(colCount - 1)
 
         // Style indices matching `buildStylesXML()`:
@@ -154,15 +159,19 @@ public enum CashPaymentSheetXLSXExporter {
         }
 
         // Column widths (A4 landscape fits cleanly on 1 page wide)
-        var widths: [Double] = [5.5, 27.0] // STT, Họ và tên
-        for _ in 0..<7 { widths.append(sheet.hasPriorPayments ? 7.8 : 8.8) } // 7 dates
-        widths.append(10.0) // Tổng giờ
+        var widths: [Double] = [
+            sheet.hasPriorPayments ? 4.8 : 5.0,   // STT
+            sheet.hasPriorPayments ? 22.0 : 24.0, // Họ và tên
+            sheet.hasPriorPayments ? 16.5 : 17.5  // Năm sinh / CCCD
+        ]
+        for _ in 0..<7 { widths.append(sheet.hasPriorPayments ? 7.2 : 8.0) } // 7 dates
+        widths.append(sheet.hasPriorPayments ? 9.0 : 9.5) // Tổng giờ
         if sheet.hasPriorPayments {
-            widths.append(contentsOf: [13.0, 12.5, 13.5]) // Tổng lương, Đã trả, Thực nhận
+            widths.append(contentsOf: [12.5, 12.0, 13.0]) // Tổng lương, Đã trả, Thực nhận
         } else {
-            widths.append(14.5) // Thực nhận
+            widths.append(14.0) // Thực nhận
         }
-        widths.append(sheet.hasPriorPayments ? 19.0 : 23.0) // Ký nhận
+        widths.append(sheet.hasPriorPayments ? 18.0 : 21.0) // Ký nhận
 
         let colsXML = widths.enumerated().map { idx, w in
             "<col min=\"\(idx + 1)\" max=\"\(idx + 1)\" width=\"\(String(format: "%.1f", w))\" customWidth=\"1\"/>"
@@ -200,7 +209,7 @@ public enum CashPaymentSheetXLSXExporter {
         let dataEnd = dataStart + max(0, sheet.rows.count - 1)
         let totRow = sheet.rows.isEmpty ? dataStart : (dataEnd + 1)
 
-        var headers: [String] = ["STT", "Họ và tên"]
+        var headers: [String] = ["STT", "Họ và tên", "Năm sinh / CCCD"]
         for d in sheet.days {
             headers.append("\(d.shortWeekdayVietnamese)\n\(d.displayDDMM)")
         }
@@ -212,7 +221,7 @@ public enum CashPaymentSheetXLSXExporter {
         }
         headers.append("Ký nhận")
 
-        rowsXML += "<row r=\"\(hdrRow)\" ht=\"28\" customHeight=\"1\">"
+        rowsXML += "<row r=\"\(hdrRow)\" ht=\"30\" customHeight=\"1\">"
         for (cIdx, h) in headers.enumerated() {
             rowsXML += inlineStrCell(ref: "\(colLetter(cIdx))\(hdrRow)", style: 3, text: h)
         }
@@ -221,14 +230,15 @@ public enum CashPaymentSheetXLSXExporter {
         // Data rows
         for (i, row) in sheet.rows.enumerated() {
             let r = dataStart + i
-            let rowHeight: Double = row.displayName.count > 26 ? 32.0 : 26.0
+            let rowHeight: Double = (row.displayName.count > 24 || row.identityDisplay.count > 16) ? 32.0 : 26.0
             rowsXML += "<row r=\"\(r)\" ht=\"\(String(format: "%.0f", rowHeight))\" customHeight=\"1\">"
             rowsXML += numberCell(ref: "A\(r)", style: 4, value: "\(row.index)")
             rowsXML += inlineStrCell(ref: "B\(r)", style: 5, text: row.displayName)
+            rowsXML += inlineStrCell(ref: "C\(r)", style: 4, text: row.identityDisplay)
 
             for dIdx in 0..<7 {
                 let mins = row.dailyCompletedMinutes[dIdx]
-                let ref = "\(colLetter(2 + dIdx))\(r)"
+                let ref = "\(colLetter(3 + dIdx))\(r)"
                 if mins > 0 {
                     rowsXML += numberCell(ref: ref, style: durationStyle(mins, isTotal: false), value: excelTimeSerial(mins))
                 } else {
@@ -236,20 +246,20 @@ public enum CashPaymentSheetXLSXExporter {
                 }
             }
 
-            // Tổng giờ (col J = index 9) as live formula `=SUM(C{r}:I{r})` with precomputed numeric cached value
-            let totalHourRef = "\(colLetter(9))\(r)"
+            // Tổng giờ (col K = index 10) as live formula `=SUM(D{r}:J{r})` with precomputed numeric cached value
+            let totalHourRef = "\(colLetter(10))\(r)"
             if row.totalMinutes > 0 {
                 rowsXML += formulaCell(
                     ref: totalHourRef,
                     style: durationStyle(row.totalMinutes, isTotal: false),
-                    formula: "SUM(C\(r):I\(r))",
+                    formula: "SUM(D\(r):J\(r))",
                     cachedValue: excelTimeSerial(row.totalMinutes)
                 )
             } else {
                 rowsXML += inlineStrCell(ref: totalHourRef, style: 4, text: "—")
             }
 
-            var c = 10
+            var c = 11
             if sheet.hasPriorPayments {
                 rowsXML += numberCell(ref: "\(colLetter(c))\(r)", style: 9, value: "\(row.totalWageVND)")
                 c += 1
@@ -266,12 +276,12 @@ public enum CashPaymentSheetXLSXExporter {
         // Totals Row
         rowsXML += "<row r=\"\(totRow)\" ht=\"25\" customHeight=\"1\">"
         rowsXML += inlineStrCell(ref: "A\(totRow)", style: 11, text: "Tổng cộng (\(sheet.totalWorkers) người)")
-        for cIdx in 1..<9 {
+        for cIdx in 1..<10 {
             rowsXML += "<c r=\"\(colLetter(cIdx))\(totRow)\" s=\"11\"/>"
         }
-        merges.append("A\(totRow):I\(totRow)")
+        merges.append("A\(totRow):J\(totRow)")
 
-        let totalHrsCol = colLetter(9)
+        let totalHrsCol = colLetter(10)
         if !sheet.rows.isEmpty && sheet.totalMinutes > 0 {
             rowsXML += formulaCell(
                 ref: "\(totalHrsCol)\(totRow)",
@@ -283,7 +293,7 @@ public enum CashPaymentSheetXLSXExporter {
             rowsXML += inlineStrCell(ref: "\(totalHrsCol)\(totRow)", style: 11, text: "0h")
         }
 
-        var tc = 10
+        var tc = 11
         if sheet.hasPriorPayments {
             let wageCol = colLetter(tc)
             rowsXML += sheet.rows.isEmpty
@@ -370,6 +380,7 @@ public enum CashPaymentSheetXLSXExporter {
             <sheet name="BangKyNhan" sheetId="1" r:id="rId1"/>
           </sheets>
           <definedNames>
+            <definedName name="_xlnm.Print_Area" localSheetId="0">'BangKyNhan'!$A$1:$\(lastCol)$\(sigSubRow + 3)</definedName>
             <definedName name="_xlnm.Print_Titles" localSheetId="0">'BangKyNhan'!$\(hdrRow):$\(hdrRow)</definedName>
           </definedNames>
         </workbook>
@@ -433,7 +444,7 @@ public enum CashPaymentSheetXLSXExporter {
             <xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
             <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
             <xf numFmtId="0" fontId="2" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
-            <xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+            <xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
             <xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>
             <xf numFmtId="165" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
             <xf numFmtId="166" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>

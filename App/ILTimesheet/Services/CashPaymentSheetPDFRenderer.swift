@@ -9,9 +9,9 @@ import ILTimesheetCore
 enum CashPaymentSheetPDFRenderer {
     // A4 Landscape in points (297mm x 210mm at 72 dpi)
     private static let pageRect = CGRect(x: 0, y: 0, width: 841.89, height: 595.28)
-    private static let marginX: CGFloat = 28
-    private static let marginTop: CGFloat = 26
-    private static let marginBottom: CGFloat = 30
+    private static let marginX: CGFloat = 24
+    private static let marginTop: CGFloat = 24
+    private static let marginBottom: CGFloat = 28
     private static var contentWidth: CGFloat { pageRect.width - marginX * 2 }
 
     static func render(sheet: CashPaymentSheetDocument) -> Data {
@@ -19,9 +19,9 @@ enum CashPaymentSheetPDFRenderer {
         let titleFont = UIFont.systemFont(ofSize: 15, weight: .bold)
         let metaFont = UIFont.systemFont(ofSize: 9.5, weight: .regular)
         let metaBoldFont = UIFont.systemFont(ofSize: 9.5, weight: .semibold)
-        let headerFont = UIFont.systemFont(ofSize: 8.5, weight: .bold)
-        let cellFont = UIFont.systemFont(ofSize: 9.0, weight: .regular)
-        let cellBoldFont = UIFont.systemFont(ofSize: 9.0, weight: .bold)
+        let headerFont = UIFont.systemFont(ofSize: sheet.hasPriorPayments ? 7.8 : 8.4, weight: .bold)
+        let cellFont = UIFont.systemFont(ofSize: sheet.hasPriorPayments ? 8.2 : 8.8, weight: .regular)
+        let cellBoldFont = UIFont.systemFont(ofSize: sheet.hasPriorPayments ? 8.2 : 8.8, weight: .bold)
         let italicFont = UIFont.italicSystemFont(ofSize: 9.0)
         let sigTitleFont = UIFont.systemFont(ofSize: 9.5, weight: .bold)
         let sigSubFont = UIFont.italicSystemFont(ofSize: 8.5)
@@ -37,20 +37,27 @@ enum CashPaymentSheetPDFRenderer {
         // Pre-paginate rows so we know exact total page count (`Trang X / Y`)
         let firstPageHeaderHeight: CGFloat = 58
         let continuationHeaderHeight: CGFloat = 24
-        let tableHeaderHeight: CGFloat = 28
+        let tableHeaderHeight: CGFloat = 30
         let totalRowHeight: CGFloat = 25
         let footerBlockHeight: CGFloat = 104
         let maxY = pageRect.height - marginBottom - 12
 
-        let nameColWidth = columns[1].width - 8
+        let nameColWidth = columns[1].width - 6
+        let idColWidth = columns[2].width - 6
         let rowHeights: [CGFloat] = sheet.rows.map { row in
-            let rect = (row.displayName as NSString).boundingRect(
+            let nameRect = (row.displayName as NSString).boundingRect(
                 with: CGSize(width: nameColWidth, height: 100),
                 options: [.usesLineFragmentOrigin, .usesFontLeading],
                 attributes: [.font: cellFont],
                 context: nil
             )
-            return max(26, ceil(rect.height) + 10)
+            let idRect = (row.identityDisplay as NSString).boundingRect(
+                with: CGSize(width: idColWidth, height: 100),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                attributes: [.font: cellFont],
+                context: nil
+            )
+            return max(26, ceil(max(nameRect.height, idRect.height)) + 10)
         }
 
         struct PagePlan {
@@ -147,7 +154,8 @@ enum CashPaymentSheetPDFRenderer {
 
                     var values: [(String, NSTextAlignment, UIFont)] = [
                         ("\(row.index)", .center, cellFont),
-                        (row.displayName, .left, cellFont)
+                        (row.displayName, .left, cellFont),
+                        (row.identityDisplay, .center, cellFont)
                     ]
                     for mins in row.dailyCompletedMinutes {
                         values.append((CashPaymentSheetBuilder.formatCompactDuration(mins), .center, cellFont))
@@ -169,7 +177,7 @@ enum CashPaymentSheetPDFRenderer {
                         cg.stroke(rect)
                         let (txt, align, fnt) = values[cIdx]
                         if !txt.isEmpty {
-                            drawText(txt, in: rect.insetBy(dx: 4, dy: 2), font: fnt, color: inkPrimary, alignment: align, verticalCenter: true)
+                            drawText(txt, in: rect.insetBy(dx: 3, dy: 2), font: fnt, color: inkPrimary, alignment: align, verticalCenter: true)
                         }
                         x += col.width
                     }
@@ -178,7 +186,7 @@ enum CashPaymentSheetPDFRenderer {
 
                 // Draw Totals Row
                 if plan.includeTotalRow {
-                    let mergedLeftWidth = columns[0..<9].reduce(CGFloat(0)) { $0 + $1.width }
+                    let mergedLeftWidth = columns[0..<10].reduce(CGFloat(0)) { $0 + $1.width }
                     let labelRect = CGRect(x: marginX, y: y, width: mergedLeftWidth, height: totalRowHeight)
                     cg.setFillColor(totalFill.cgColor)
                     cg.fill(labelRect)
@@ -199,7 +207,7 @@ enum CashPaymentSheetPDFRenderer {
                     totalCells.append(("", .center))
 
                     for (offset, cell) in totalCells.enumerated() {
-                        let col = columns[9 + offset]
+                        let col = columns[10 + offset]
                         let rect = CGRect(x: x, y: y, width: col.width, height: totalRowHeight)
                         cg.setFillColor(totalFill.cgColor)
                         cg.fill(rect)
@@ -207,7 +215,7 @@ enum CashPaymentSheetPDFRenderer {
                         cg.setLineWidth(0.75)
                         cg.stroke(rect)
                         if !cell.0.isEmpty {
-                            drawText(cell.0, in: rect.insetBy(dx: 4, dy: 2), font: cellBoldFont, color: inkPrimary, alignment: cell.1, verticalCenter: true)
+                            drawText(cell.0, in: rect.insetBy(dx: 3, dy: 2), font: cellBoldFont, color: inkPrimary, alignment: cell.1, verticalCenter: true)
                         }
                         x += col.width
                     }
@@ -247,34 +255,36 @@ enum CashPaymentSheetPDFRenderer {
     }
 
     private static func buildColumns(for sheet: CashPaymentSheetDocument) -> [ColumnSpec] {
-        // Total contentWidth = 785.89 pt
+        // Total contentWidth = 793.89 pt
         if sheet.hasPriorPayments {
-            // 14 columns: STT(26) + Name(132) + 7*Days(42=294) + TotalHrs(48) + Wage(62) + Paid(58) + Net(64) + Sign(101.89) = 785.89
+            // 15 columns: STT(22) + Name(114) + Identity(78) + 7*Days(38=266) + TotalHrs(44) + Wage(56) + Paid(54) + Net(58) + Sign(101.89) = 793.89
             var cols: [ColumnSpec] = [
-                ColumnSpec(title: "STT", width: 26),
-                ColumnSpec(title: "Họ và tên", width: 132)
+                ColumnSpec(title: "STT", width: 22),
+                ColumnSpec(title: "Họ và tên", width: 114),
+                ColumnSpec(title: "Năm sinh /\nCCCD", width: 78)
             ]
             for d in sheet.days {
-                cols.append(ColumnSpec(title: "\(d.shortWeekdayVietnamese)\n\(d.displayDDMM)", width: 42))
+                cols.append(ColumnSpec(title: "\(d.shortWeekdayVietnamese)\n\(d.displayDDMM)", width: 38))
             }
-            cols.append(ColumnSpec(title: "Tổng giờ", width: 48))
-            cols.append(ColumnSpec(title: "Tổng lương", width: 62))
-            cols.append(ColumnSpec(title: "Đã trả", width: 58))
-            cols.append(ColumnSpec(title: "Thực nhận", width: 64))
-            cols.append(ColumnSpec(title: "Ký nhận", width: contentWidth - 684))
+            cols.append(ColumnSpec(title: "Tổng giờ", width: 44))
+            cols.append(ColumnSpec(title: "Tổng lương", width: 56))
+            cols.append(ColumnSpec(title: "Đã trả", width: 54))
+            cols.append(ColumnSpec(title: "Thực nhận", width: 58))
+            cols.append(ColumnSpec(title: "Ký nhận", width: contentWidth - 692))
             return cols
         } else {
-            // 12 columns: STT(28) + Name(154) + 7*Days(48=336) + TotalHrs(54) + Net(78) + Sign(135.89) = 785.89
+            // 13 columns: STT(26) + Name(134) + Identity(88) + 7*Days(44=308) + TotalHrs(50) + Net(72) + Sign(115.89) = 793.89
             var cols: [ColumnSpec] = [
-                ColumnSpec(title: "STT", width: 28),
-                ColumnSpec(title: "Họ và tên", width: 154)
+                ColumnSpec(title: "STT", width: 26),
+                ColumnSpec(title: "Họ và tên", width: 134),
+                ColumnSpec(title: "Năm sinh /\nCCCD", width: 88)
             ]
             for d in sheet.days {
-                cols.append(ColumnSpec(title: "\(d.shortWeekdayVietnamese)\n\(d.displayDDMM)", width: 48))
+                cols.append(ColumnSpec(title: "\(d.shortWeekdayVietnamese)\n\(d.displayDDMM)", width: 44))
             }
-            cols.append(ColumnSpec(title: "Tổng giờ", width: 54))
-            cols.append(ColumnSpec(title: "Thực nhận", width: 78))
-            cols.append(ColumnSpec(title: "Ký nhận", width: contentWidth - 650))
+            cols.append(ColumnSpec(title: "Tổng giờ", width: 50))
+            cols.append(ColumnSpec(title: "Thực nhận", width: 72))
+            cols.append(ColumnSpec(title: "Ký nhận", width: contentWidth - 678))
             return cols
         }
     }
