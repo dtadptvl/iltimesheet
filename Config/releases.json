@@ -199,6 +199,15 @@
       "gitCommit": "d2a60a996de62fba82e67716ce7faef5e74487f9",
       "ipaSha256": "64fc17b70b21c29aeb64e35c296203fec2d8ba9682a4c9ce2943b32b7d9b4622",
       "notes": "v2.5.1 Build 22: Sync safety (426 independent_sites gate + pull-before-push Site backfill + server Site guard) and refined session duration display (17h-20h • 3h, 17h • 1h pulsing green) on iOS & Web"
+    },
+    {
+      "marketingVersion": "2.5.2",
+      "buildNumber": 23,
+      "releaseType": "patch",
+      "date": "2026-12-26",
+      "gitCommit": "e075a12e97a7750b3f7dc67227139df1464f6bda",
+      "ipaSha256": "9dfc9351ab09fec74d15f11aaeb9912fe4faa958ca84949eefc7449629d4fa5b",
+      "notes": "v2.5.2 Build 23 (Frontend-Only): Bright amber/gold completed duration accent, iOS pulsing animation root-cause fix (TimelineView leaf pulse + scoped animation suppression), and synchronized pulsing cumulative ongoing totals on iOS & Web"
     }
   ]
 }
