@@ -120,6 +120,9 @@ export async function pushWebOperations(
   if (!resp.ok) {
     throw new ApiError(resp.status, String(data.error || 'push_failed'), String(data.message || 'Không thể lưu dữ liệu.'));
   }
+  if (!Array.isArray(data.results) && !Array.isArray(data.groupResults)) {
+    throw new ApiError(0, 'incomplete_response', 'Phản hồi máy chủ bị gián đoạn trước khi hoàn tất.');
+  }
   return data as unknown as SyncPushResponse;
 }
 

@@ -49,6 +49,7 @@ interface AttendanceViewProps {
   selectedSiteId: string | null;
   onChangeDate: (iso: string) => void;
   onCommit: CommitFn;
+  onRefresh?: () => Promise<AppDataset | null>;
 }
 
 type StatusFilter = 'all' | 'active' | 'completed' | 'incomplete';
@@ -83,7 +84,8 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   selectedDate,
   selectedSiteId,
   onChangeDate,
-  onCommit
+  onCommit,
+  onRefresh
 }) => {
   const today = todayVN();
   const [search, setSearch] = useState('');
@@ -644,6 +646,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           selectedSiteId={selectedSiteId}
           onClose={() => setShowCheckIn(false)}
           onCommit={onCommit}
+          onRefresh={onRefresh}
         />
       )}
       {showBulkOut && (
@@ -654,6 +657,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           selectedSiteId={selectedSiteId}
           onClose={() => setShowBulkOut(false)}
           onCommit={onCommit}
+          onRefresh={onRefresh}
         />
       )}
       {quickAddWorker && (

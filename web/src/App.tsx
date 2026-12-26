@@ -126,6 +126,11 @@ export const App: React.FC = () => {
   });
 
   const latestSeqRef = useRef<number>(0);
+  const datasetRef = useRef<AppDataset | null>(null);
+
+  useEffect(() => {
+    datasetRef.current = dataset;
+  }, [dataset]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
@@ -137,23 +142,28 @@ export const App: React.FC = () => {
     window.setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 2800);
   }, []);
 
-  const refreshData = useCallback(async (full = false) => {
+  const refreshData = useCallback(async (full = false): Promise<AppDataset | null> => {
     setSyncing(true);
     try {
       const since = full ? 0 : latestSeqRef.current;
       const pull = await pullWebDataset(since);
       latestSeqRef.current = pull.latestSeq;
-      setDataset((prev) => applyPullToDataset(full ? null : prev, pull));
+      const next = applyPullToDataset(full ? null : datasetRef.current, pull);
+      datasetRef.current = next;
+      setDataset(next);
       setBannerError(null);
+      return next;
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         setAuthenticated(false);
         setCsrfToken('');
+        datasetRef.current = null;
         setDataset(null);
         latestSeqRef.current = 0;
       } else {
         setBannerError(err instanceof Error ? err.message : 'Không thể đồng bộ dữ liệu.');
       }
+      return null;
     } finally {
       setSyncing(false);
     }
@@ -515,6 +525,7 @@ export const App: React.FC = () => {
                   selectedSiteId={resolvedSiteId}
                   onChangeDate={setSelectedDate}
                   onCommit={handleCommit}
+                  onRefresh={() => refreshData(false)}
                 />
               )}
               {activeTab === 'workers' && (
@@ -525,6 +536,7 @@ export const App: React.FC = () => {
                   initialSubTab={workersInitialSubTab}
                   onSelectSite={handleSelectSite}
                   onCommit={handleCommit}
+                  onRefresh={() => refreshData(false)}
                 />
               )}
               {activeTab === 'payroll' && (

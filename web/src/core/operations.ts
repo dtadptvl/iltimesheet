@@ -1666,3 +1666,202 @@ export function reconcileBulkCheckoutDraft(
     summaryMessage
   };
 }
+
+// ============================================================
+// Unresolved Grouped Submission Replay Planners (Post-Commit Response Loss)
+// ============================================================
+
+export interface UnresolvedCheckInGroup {
+  workerId: string;
+  label: string;
+  sessionId: string;
+  /** Intent fingerprint excludes allowFutureStartToday and wall-clock time so retries across start time reuse original operationIds. */
+  intentFingerprint: string;
+  approvedFutureStartToday: boolean;
+  workDate: string;
+  startMinute: number;
+  endMinute: number | null;
+  equipmentId: string | null;
+  operations: SyncPushOperation[];
+}
+
+export interface UnresolvedCheckoutGroup {
+  sessionId: string;
+  workerId: string;
+  label: string;
+  targetEnd: number;
+  baseRevision: number;
+  startMinute: number | null;
+  equipmentCode: string | null;
+  operations: SyncPushOperation[];
+}
+
+/**
+ * Pure attendance-intent fingerprint for check-in idempotency.
+ * Deliberately excludes `allowFutureStartToday` and current clock time so an approved
+ * future-start submission (e.g. 16:00 approved at 15:55) reuses its exact original
+ * operation IDs when retried either before or after 16:00.
+ */
+export function buildCheckInIntentFingerprint(input: {
+  workDate: string;
+  startMinute: number;
+  endMinute: number | null;
+  equipmentId: string | null;
+  siteId: string | null;
+}): string {
+  return `${input.workDate}|${input.startMinute}|${input.endMinute ?? 'active'}|${input.equipmentId ?? ''}|${input.siteId ?? ''}`;
+}
+
+export type CheckInRetryPlan =
+  | {
+      mode: 'replay_unresolved';
+      group: SyncOperationGroup;
+      approvedFutureStartToday: boolean;
+      alreadyCommittedOnServer: boolean;
+    }
+  | { mode: 'need_refresh' }
+  | { mode: 'build_fresh'; clearUnresolved: boolean };
+
+/**
+ * Determines how to submit a worker inside `Vào ca` when an earlier submission may have an unknown outcome.
+ * - Unchanged intent: always replays the exact original operations & operationIds (preserving authorization).
+ * - Materially edited intent while unresolved: requires an authoritative `freshDataset` check first.
+ *   - If the original sessionId already exists in `freshDataset`, replays the original op (returns `duplicate` -> `ok: true`)
+ *     instead of fabricating a second session.
+ *   - If the original sessionId does NOT exist in `freshDataset`, the earlier submission never committed,
+ *     so it is safe to discard it and build a fresh mutation (without manufacturing future-start approval).
+ */
+export function planBulkCheckInGroupRetry(input: {
+  workerId: string;
+  currentIntentFingerprint: string;
+  unresolved?: UnresolvedCheckInGroup;
+  freshDataset?: AppDataset | null;
+}): CheckInRetryPlan {
+  const { unresolved, currentIntentFingerprint, freshDataset } = input;
+  if (!unresolved) {
+    return { mode: 'build_fresh', clearUnresolved: false };
+  }
+  if (unresolved.intentFingerprint === currentIntentFingerprint) {
+    return {
+      mode: 'replay_unresolved',
+      group: {
+        workerId: unresolved.workerId,
+        label: unresolved.label,
+        operations: unresolved.operations
+      },
+      approvedFutureStartToday: unresolved.approvedFutureStartToday,
+      alreadyCommittedOnServer: false
+    };
+  }
+  if (!freshDataset) {
+    return { mode: 'need_refresh' };
+  }
+  const alreadyCommitted = freshDataset.sessions.some((s) => s.id === unresolved.sessionId);
+  if (alreadyCommitted) {
+    return {
+      mode: 'replay_unresolved',
+      group: {
+        workerId: unresolved.workerId,
+        label: unresolved.label,
+        operations: unresolved.operations
+      },
+      approvedFutureStartToday: unresolved.approvedFutureStartToday,
+      alreadyCommittedOnServer: true
+    };
+  }
+  return { mode: 'build_fresh', clearUnresolved: true };
+}
+
+export type CheckoutRetryPlan =
+  | {
+      mode: 'replay_unresolved';
+      group: SyncOperationGroup;
+      meta: { sessionId: string; workerId: string; label: string };
+    }
+  | { mode: 'need_refresh' }
+  | {
+      mode: 'build_fresh';
+      clearUnresolved: boolean;
+      session: AttendanceSession;
+      worker: Worker;
+    }
+  | { mode: 'missing_session' };
+
+/**
+ * Determines how to submit a selected session inside `Ra ca` when an earlier checkout submission
+ * may have an unknown outcome — even if best-effort refresh removed the session from `activeItems`.
+ * - Unchanged checkout target: always replays the exact original operations & operationIds.
+ *   - Server returns `duplicate` (`ok: true`) if our checkout committed.
+ *   - Server returns `applied` (`ok: true`) if our checkout never reached the server and session is untouched.
+ *   - Server returns `conflict` (`ok: false`) if another device independently modified the session.
+ * - Materially edited checkout time while unresolved: requires an authoritative `freshDataset` check first.
+ *   - If session is still active at `unresolved.baseRevision`, our prior checkout did not commit -> safe to build fresh.
+ *   - Otherwise (completed or modified), replay original unresolved op first to obtain authoritative outcome.
+ */
+export function planBulkCheckoutGroupRetry(input: {
+  sessionId: string;
+  targetEnd: number;
+  unresolved?: UnresolvedCheckoutGroup;
+  activeItem?: { session: AttendanceSession; worker: Worker };
+  freshDataset?: AppDataset | null;
+}): CheckoutRetryPlan {
+  const { sessionId, targetEnd, unresolved, activeItem, freshDataset } = input;
+  if (unresolved) {
+    if (targetEnd === unresolved.targetEnd) {
+      return {
+        mode: 'replay_unresolved',
+        group: {
+          workerId: unresolved.workerId,
+          label: unresolved.label,
+          operations: unresolved.operations
+        },
+        meta: {
+          sessionId: unresolved.sessionId,
+          workerId: unresolved.workerId,
+          label: unresolved.label
+        }
+      };
+    }
+    if (!freshDataset) {
+      return { mode: 'need_refresh' };
+    }
+    const freshSession = freshDataset.sessions.find((s) => s.id === sessionId);
+    const freshWorker = freshDataset.workers.find((w) => w.id === unresolved.workerId);
+    if (
+      freshSession &&
+      freshWorker &&
+      !freshSession.deletedAt &&
+      freshSession.state === 'active' &&
+      freshSession.revision === unresolved.baseRevision
+    ) {
+      return {
+        mode: 'build_fresh',
+        clearUnresolved: true,
+        session: freshSession,
+        worker: freshWorker
+      };
+    }
+    return {
+      mode: 'replay_unresolved',
+      group: {
+        workerId: unresolved.workerId,
+        label: unresolved.label,
+        operations: unresolved.operations
+      },
+      meta: {
+        sessionId: unresolved.sessionId,
+        workerId: unresolved.workerId,
+        label: unresolved.label
+      }
+    };
+  }
+  if (activeItem) {
+    return {
+      mode: 'build_fresh',
+      clearUnresolved: false,
+      session: activeItem.session,
+      worker: activeItem.worker
+    };
+  }
+  return { mode: 'missing_session' };
+}

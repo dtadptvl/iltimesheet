@@ -40,6 +40,7 @@ import {
 import {
   buildArchiveSiteOps,
   buildBulkPayGroups,
+  buildCheckInIntentFingerprint,
   buildCheckoutSessionOps,
   buildCreateSiteOps,
   buildCreateWorkerOps,
@@ -55,8 +56,12 @@ import {
   buildUpdateSessionOps,
   DomainValidationError,
   getSiteUsageStats,
+  planBulkCheckInGroupRetry,
+  planBulkCheckoutGroupRetry,
   reconcileBulkCheckInDraft,
-  reconcileBulkCheckoutDraft
+  reconcileBulkCheckoutDraft,
+  type UnresolvedCheckInGroup,
+  type UnresolvedCheckoutGroup
 } from './operations.ts';
 import type { AppDataset, Worker } from './types.ts';
 
@@ -765,4 +770,165 @@ test('v2.7.3 Build 32: Web grouped partial-success reconciliation for Vào ca & 
   assert.equal(outPartial.summaryMessage, 'Đã lưu 2/3 nhân công. Còn 1 nhân công cần xử lý.');
   assert.deepEqual(outPartial.nextDraft.selectedIds, ['S3']);
   assert.deepEqual(outPartial.nextDraft.customEndMap, { S3: 1020 });
+});
+
+test('Web Hotfix: Unresolved grouped retry planners preserve operationIds across disappeared activeItems, future-start clock crossing, and material edits', () => {
+  const siteId = 'SITE-1';
+  const worker: Worker = {
+    id: 'W1',
+    fullName: 'Nguyễn Văn An',
+    birthYear: 1988,
+    cccd: null,
+    siteId,
+    notes: '',
+    isActive: true,
+    createdAt: '2026-12-26T00:00:00Z',
+    updatedAt: '2026-12-26T00:00:00Z',
+    revision: 1
+  };
+  const sessionOrig = {
+    id: 'S1',
+    workerId: 'W1',
+    workDate: '2026-12-26',
+    startMinute: 900,
+    endMinute: null,
+    state: 'active' as const,
+    equipmentId: 'EQ1',
+    siteId,
+    notes: '',
+    source: 'ios_app' as const,
+    createdAt: '2026-12-26T08:00:00Z',
+    updatedAt: '2026-12-26T08:00:00Z',
+    revision: 1
+  };
+
+  // 1. Checkout replay when session disappeared from activeItems after post-commit response loss + best-effort refresh
+  const unresolvedOut: UnresolvedCheckoutGroup = {
+    sessionId: 'S1',
+    workerId: 'W1',
+    label: 'Nguyễn Văn An',
+    targetEnd: 1020,
+    baseRevision: 1,
+    startMinute: 900,
+    equipmentCode: 'IL10',
+    operations: [
+      { operationId: 'OP-OUT-1', entity: 'session', entityId: 'S1', baseRevision: 1, payload: {} },
+      { operationId: 'OP-OUT-2', entity: 'equipmentAssignment', entityId: 'A1', baseRevision: 1, payload: {} }
+    ]
+  };
+  const outReplay = planBulkCheckoutGroupRetry({
+    sessionId: 'S1',
+    targetEnd: 1020,
+    unresolved: unresolvedOut,
+    activeItem: undefined // disappeared from activeItems!
+  });
+  assert.equal(outReplay.mode, 'replay_unresolved');
+  assert.equal(outReplay.group.operations[0].operationId, 'OP-OUT-1');
+  assert.equal(outReplay.group.operations[1].operationId, 'OP-OUT-2');
+
+  // 2. Checkout material edit when authoritative refresh proves earlier checkout NEVER committed -> safe build_fresh
+  const dsStillActive: AppDataset = {
+    sites: [],
+    workers: [worker],
+    equipment: [],
+    equipmentAssignments: [],
+    sessions: [sessionOrig],
+    payments: [],
+    payrollRules: [V1_PAYROLL_RULE, V2_PAYROLL_RULE],
+    latestSeq: 10
+  };
+  const outEditUncommitted = planBulkCheckoutGroupRetry({
+    sessionId: 'S1',
+    targetEnd: 1035,
+    unresolved: unresolvedOut,
+    activeItem: { session: sessionOrig, worker },
+    freshDataset: dsStillActive
+  });
+  assert.equal(outEditUncommitted.mode, 'build_fresh');
+  assert.equal(outEditUncommitted.clearUnresolved, true);
+
+  // 3. Checkout material edit when another device modified session (rev 2) -> replays original op so server enforces conflict!
+  const dsModifiedByOther: AppDataset = {
+    ...dsStillActive,
+    sessions: [{ ...sessionOrig, revision: 2, notes: 'Sửa từ iPhone' }]
+  };
+  const outEditConcurrent = planBulkCheckoutGroupRetry({
+    sessionId: 'S1',
+    targetEnd: 1035,
+    unresolved: unresolvedOut,
+    freshDataset: dsModifiedByOther
+  });
+  assert.equal(outEditConcurrent.mode, 'replay_unresolved');
+  assert.equal(outEditConcurrent.group.operations[0].operationId, 'OP-OUT-1');
+
+  // 4. Future-start check-in (16:00 approved at 15:55): intent fingerprint excludes allowFutureStartToday ->
+  //    retrying BOTH before 16:00 AND after 16:00 replays exact original operationIds!
+  const fp1600 = buildCheckInIntentFingerprint({
+    workDate: '2026-12-26',
+    startMinute: 960,
+    endMinute: null,
+    equipmentId: 'EQ1',
+    siteId
+  });
+  const unresolvedIn: UnresolvedCheckInGroup = {
+    workerId: 'W1',
+    label: 'Nguyễn Văn An',
+    sessionId: 'S-FUT-1',
+    intentFingerprint: fp1600,
+    approvedFutureStartToday: true,
+    workDate: '2026-12-26',
+    startMinute: 960,
+    endMinute: null,
+    equipmentId: 'EQ1',
+    operations: [
+      { operationId: 'OP-IN-1', entity: 'session', entityId: 'S-FUT-1', baseRevision: 0, payload: { session: { allowFutureStartToday: true } } },
+      { operationId: 'OP-IN-2', entity: 'equipmentAssignment', entityId: 'A-FUT-1', baseRevision: 0, payload: {} }
+    ]
+  };
+  const inReplayAfter1600 = planBulkCheckInGroupRetry({
+    workerId: 'W1',
+    currentIntentFingerprint: fp1600,
+    unresolved: unresolvedIn
+  });
+  assert.equal(inReplayAfter1600.mode, 'replay_unresolved');
+  assert.equal(inReplayAfter1600.group.operations[0].operationId, 'OP-IN-1');
+  assert.equal(inReplayAfter1600.approvedFutureStartToday, true);
+
+  // 5. Material edit (16:00 -> 16:15) while unresolved:
+  //    a) Without freshDataset -> need_refresh (never fabricates duplicate while unknown)
+  const fp1615 = buildCheckInIntentFingerprint({
+    workDate: '2026-12-26',
+    startMinute: 975,
+    endMinute: null,
+    equipmentId: 'EQ1',
+    siteId
+  });
+  assert.equal(
+    planBulkCheckInGroupRetry({ workerId: 'W1', currentIntentFingerprint: fp1615, unresolved: unresolvedIn }).mode,
+    'need_refresh'
+  );
+  //    b) Fresh server pull shows S-FUT-1 ALREADY committed -> replays original op to confirm duplicate, ZERO duplicate session!
+  const dsCommitted: AppDataset = {
+    ...dsStillActive,
+    sessions: [{ ...sessionOrig, id: 'S-FUT-1', startMinute: 960 }]
+  };
+  const inEditAlreadyCommitted = planBulkCheckInGroupRetry({
+    workerId: 'W1',
+    currentIntentFingerprint: fp1615,
+    unresolved: unresolvedIn,
+    freshDataset: dsCommitted
+  });
+  assert.equal(inEditAlreadyCommitted.mode, 'replay_unresolved');
+  assert.equal(inEditAlreadyCommitted.alreadyCommittedOnServer, true);
+  assert.equal(inEditAlreadyCommitted.group.operations[0].operationId, 'OP-IN-1');
+
+  //    c) Fresh server pull proves S-FUT-1 NEVER committed -> safe build_fresh (clears old approval, requires fresh approval for 16:15)
+  const inEditUncommitted = planBulkCheckInGroupRetry({
+    workerId: 'W1',
+    currentIntentFingerprint: fp1615,
+    unresolved: unresolvedIn,
+    freshDataset: dsStillActive
+  });
+  assert.equal(inEditUncommitted.mode, 'build_fresh');
+  assert.equal(inEditUncommitted.clearUnresolved, true);
 });

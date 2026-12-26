@@ -75,6 +75,7 @@ interface WorkersViewProps {
   initialSubTab?: SubTab;
   onSelectSite: (siteId: string) => void;
   onCommit: CommitFn;
+  onRefresh?: () => Promise<AppDataset | null>;
 }
 
 type SubTab = 'workers' | 'equipment' | 'sites';
@@ -84,7 +85,8 @@ export const WorkersView: React.FC<WorkersViewProps> = ({
   selectedSiteId,
   initialSubTab = 'workers',
   onSelectSite,
-  onCommit
+  onCommit,
+  onRefresh
 }) => {
   const [subTab, setSubTab] = useState<SubTab>(initialSubTab);
   const [search, setSearch] = useState('');
@@ -1423,6 +1425,7 @@ export const WorkersView: React.FC<WorkersViewProps> = ({
           preselectedWorkerId={quickCheckInWorker.id}
           onClose={() => setQuickCheckInWorker(null)}
           onCommit={onCommit}
+          onRefresh={onRefresh}
         />
       )}
       {checkoutTarget && (
