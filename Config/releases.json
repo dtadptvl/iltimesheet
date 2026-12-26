@@ -298,6 +298,15 @@
       "gitCommit": "70ca01b1d67b60034020f35d018573efcbe6bc62",
       "ipaSha256": "132598cca45dc19fd3bc3e8b15ac7aa3380e4ecac7af39cc6b3a53e56e65047a",
       "notes": "Telegram message_id=115, size=2735649B. Gemini-led Architectural Ledger UI/UX overhaul, 35.6x faster local save, 56.6x faster Payroll, exact-minute 22:54 picker fix, Vừa thêm pinning, two 30-min checkout windows & effective-date rounding labels."
+    },
+    {
+      "marketingVersion": "2.7.5",
+      "buildNumber": 34,
+      "releaseType": "patch",
+      "date": "2026-12-27",
+      "gitCommit": "fcba6bd138ee8f06c6d0d88b2b31f6e8a6ebd4a7",
+      "ipaSha256": "757ea5398e7814b33679cd9afae71aa9209d3e6f41a30aca7083ae1621cacc8a",
+      "notes": "Durable coordinated local persistence, universal 1,000 VND daily wage rounding across all dates, Dec 20-26 payroll reconciliation (14,648,000 VND) & 3 Gemini UI design concepts awaiting owner approval"
     }
   ]
 }

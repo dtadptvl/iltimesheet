@@ -1,58 +1,57 @@
 # STATE.md — Current Project State
 
-Last updated: 2026-12-26 (Asia/Ho_Chi_Minh)
+Last updated: 2026-12-27 (Asia/Ho_Chi_Minh)
 
 ## 1. Current Implementation Status
-- **Phase**: M37 — IL Timesheet **v2.7.4 — Build 33** (`D044`: Gemini-Led Architectural Ledger Overhaul, Native iOS Performance Optimization, Exact-Minute Picker Fix, `Vừa thêm` Repeated Worker Pinning, Two 30-Minute Checkout Windows & Effective-Date Rounding Labels) — **COMPLETED, VERIFIED ACROSS SWIFT CORE + BENCHMARK + LIVE SWIFT-TO-FASTIFY E2E + BACKEND + WEB + LIVE 20-WORKER BROWSER E2E + NATIVE iOS SIMULATOR & WEB LIGHT/DARK VISUAL INSPECTION, DEPLOYED LIVE AT `https://il.esma.eu.org` WITH EXACT DEC 20–26 PAYROLL PARITY, UNSIGNED ARM64 IPA BUILT & DELIVERED**.
-- **Completed & Verified in M37 (v2.7.4 — Build 33)**:
-  - **Gemini-Led Architectural Ledger Overhaul (`DESIGN.md`, `AGENTS.md`, iOS & Web)**:
-    - Verified `gemini-frontend-design` (`google-gemini/demolab`, SHA `a9dbdc92e08e7ba7dfba3f5cc00b077bf662e357`) and applied it alongside `swiftui-pro` and a complementary `impeccable` audit (without updating Impeccable or enabling hooks).
-    - Deployed **Mineral Stone Light** (`#F2F1EC`/`#FFFFFF`/`#E8E6DF`) and **Obsidian Instrument Dark** (`#0D0F12`/`#15181D`/`#1F242C`) with deep cobalt-marine accent (`#1E4ED8`/`#3D72DC`), verified **WCAG 2.1 AA contrast `>= 5.29:1`** across all 18 measured token pairs.
-    - Upgraded Web desktop to a **single-line architectural top navigation masthead**, replaced 4-box KPI grids across Attendance, Payroll, Reports, and Workers with **unified hairline-divided summary ledger strips**, replaced overflowing filter pill clusters with **connected segmented controls**, converted all remaining uppercase headers/labels to **sentence case**, refined Login & Modal surfaces, and preserved 1,500/500 ms Casio active blinking, Reduce Motion, and all operational semantics.
-  - **Exact-Minute Picker Fix (`22:54` defect — iOS & Web)**:
-    - `DSTwoColumnTimePickerSheet` (`DesignSystem.swift`) and `TimePickerControl.tsx` now default strictly to 5-minute increments (`00, 05, ..., 55`) with `Phút lẻ` always OFF by default (never auto-enabled from non-5-minute clock readings). New checkout selections initialize from `safeSuggestedCheckoutMinute`; existing historical exact-minute timestamps and explicit `Hiện tại` picks are preserved verbatim without silent rounding; explicit `Phút lẻ` toggle is offered whenever exact minutes are desired or no 5-minute value fits.
-  - **Repeated Worker Creation Inside `Vào ca` (`Vừa thêm` — iOS & Web)**:
-    - Newly created workers inside `Vào ca` (`BulkShiftCheckInSheet` & `BulkCheckInModal`) are auto-selected and temporarily pinned newest-first in a visually distinct **`Vừa thêm (N)`** section directly below `Thêm người` with immediate equipment and `Giờ riêng` controls visible, excluded from the alphabetical directory (zero duplicates), never affecting global Vietnamese sorting or persisted metadata.
-  - **Native iOS & Web Performance Optimization (200w / 200eq / 4,025s / 4,025a Release Benchmark)**:
-    - Replaced per-`Date` `ISO8601DateFormatter()` allocations in `SelfHostedJSONCodec` with zero-ICU POSIX UTC `gmtime_r`/`timegm` formatting & parsing: **`save(db)` `7,447.90 ms → 209.50 ms` (35.6x faster)**, **`load(db)` `9,175.78 ms → 363.88 ms` (25.2x faster)**, **20× `createWorker + save(db)` `~149,126 ms → 4,087.84 ms` (36.5x faster)**, plus coalescing serial background disk persistence in `AppStore.persist()` (keeping `commitTransaction` strictly synchronous atomic + `flushPersistenceSync()` on backgrounding).
-    - Added O(S+P+W) batch `PayrollEngine.weeklyPayrolls(...)` + single-pass `PayrollTabView` (**`928.59 ms → 16.42 ms` per render, 56.6x faster**), single-pass `AttendanceTabView` daily grouping (**`7.25 ms → 1.15 ms`, 6.3x faster**), Schwartzian `VietnameseSearch.sortWorkers` (**`16.93 ms → 7.32 ms`, 2.3x faster**), and single-pass `BulkShiftCheckInSheet` + `LazyVStack` + searchable `DSEquipmentQuickPickerSheet` (eliminating 23× `equipmentAvailability` scans and 4,000 eager inline `Menu` items).
-  - **Two 30-Minute Checkout Suggestion Windows Separated from Authorization (`WorkDate.swift`, `time.ts`, `sync.mjs`)**:
-    - Added `suggestedCheckoutMinute` (`:00–:25 → :00`, `:26–:55 → :30`, `:56–:59 → next :00`) and worker-safe `safeSuggestedCheckoutMinute` (never `<= startMinute`, never inventing future payable time), strictly separated from `maxAuthorizedEndMinute` (15-min manual ceiling with `HH:45 → (HH+1):00`), preserving Build 28 premature-checkout guards and manual checkout flexibility.
-  - **Effective-Date Wage-Rounding Labels**:
-    - Fixed hardcoded `"Làm tròn lên 5.000 đ"` in `EditDayAttendanceSheet` (`AttendanceSheets.swift`) to use `PayrollEngine.rule(for: workDate, rules: store.db.payrollRules).roundingStepVND` (`5.000 đ` `< 2026-12-20`, `1.000 đ` `>= 2026-12-20`) and updated `SettingsAndSyncSheet.newRoundingStep` default to `"1000"`.
+- **Phase**: M38 — IL Timesheet **v2.7.5 — Build 34** (`D045`: Durable Coordinated Local Persistence, Universal 1,000 VND Daily Wage Rounding Across All Dates, Dec 20–26 67,000 VND Payroll Reconciliation & 3 Genuine Gemini Frontend Design Concepts Awaiting Owner Approval) — **COMPLETED, VERIFIED ACROSS FULL SWIFT CORE (87/87) + RELEASE BENCHMARK + BACKEND (24/24) + WEB (16/16) + ISOLATED PRODUCTION SNAPSHOT PARITY & ACTUAL PDF/XLSX INSPECTION, DEPLOYED LIVE AT `https://il.esma.eu.org`, UNSIGNED ARM64 IPA BUILT & DELIVERED VIA TELEGRAM**.
+- **Completed & Verified in M38 (v2.7.5 — Build 34)**:
+  - **P1 — Durable Coordinated Local Persistence (`LocalDatabaseStore.swift`, `AppStore.swift`)**:
+    - Added internal `NSLock` I/O serialization, atomic `.bak.tmp` → `.bak` rolling-backup staging, and injectable `writeHandler` to `LocalDatabaseStore`, plus `DurableSnapshotCoordinator` with a monotonic generation counter (`commit`, `commitIfChanged`, `persist`, `persistIfNotStale`).
+    - Replaced fire-and-forget async `AppStore.persist()` and uncoordinated direct `localStore.save(candidate)` calls across ALL mutation paths (`createWorkerResult`, `bulkRecordAttendance`, `bulkCheckIn`, `bulkCheckOut`, `applyWorkerDayDraftResult`, payments, Sites, equipment, conflict resolution, sync merges, backup restores, and XLSX imports). Every material mutation now durably persists domain records and the pending outbox BEFORE acknowledging success or mutating live `db`; disk-write failures leave live `db` and existing on-disk files untouched.
+    - Preserved all Build 33 performance optimizations (zero-ICU `SelfHostedJSONCodec`, O(S+P+W) `PayrollEngine.weeklyPayrolls`, Schwartzian `VietnameseSearch.sortWorkers`, `LazyVStack`, `DSEquipmentQuickPickerSheet`, single-pass view snapshots).
+  - **Universal 1,000 VND Upward Daily Wage Rounding Across All Dates**:
+    - Upgraded built-in `PayrollRule.v1Default` (`00000000-0000-0000-0000-000000000001`) from `5,000 VND` to **`1,000 VND`** across Swift Core, Backend, Web, live estimates, reports, outstanding balances, payment validation, all 4 PDF/XLSX exporters, and visible labels (`Làm tròn lên 1.000 đ` for all dates).
+    - Normalized legacy built-in `5,000 VND` rules in `ensuringCurrentDefaults` / `ensuringDefaultPayrollRules` and post-checksum in `BackupManager.restoreBackup` (so pre-v2.7.5 backups pass SHA-256 verification without reintroducing 5,000 VND rounding).
+    - Deployed idempotent SQLite startup migration in `backend/server/src/db.mjs` upgrading `00000000-0000-0000-0000-000000000001` from `5000` → `1000` (`revision: 1 → 2`, `change_log` `seq: 784`, `device_id: "server-migration"`) so already-paired Build ≤33 clients automatically receive universal 1,000 VND rounding on their next sync pull, and blocked stale client downgrade pushes in `backend/server/src/sync.mjs`.
+    - Historical attendance timestamps/minutes (`144` sessions / `30,665` min) and payment records remain untouched; historical overpayments (recalculated gross < paid) surface as `.overpaidAdjustment` without auto-deducting from subsequent cycles.
+  - **67,000 VND Payroll Discrepancy Reconciled (Dec 20–26, 2026)**:
+    - Proven 100% read-only on live production DB: Build 33's ad-hoc audit script grouped by `(worker_id, work_date, site_id || "legacy")`, erroneously splitting 4 workers on `2026-12-24` whose legacy morning sessions (`site_id IS NULL`) and explicit afternoon sessions (`site_id = E0CD4645-529A-401D-BFDF-9CCDD06A0CF3`) all belong to `Trịnh Xá` (`+42,000 + 10,000 + 15,000 + 0 = +67,000 VND`).
+    - Confirmed authoritative Dec 20–26 payable total for `Trịnh Xá` across Backend Cash Payment Sheet, Backend Weekly Report, Web Engine, and actual generated XLSX (`<v>14648000</v>`) + PDF: **`14,648,000 VND`** (`28` workers, `74` worker-days, `144` completed sessions, `30,665` completed minutes, `0 VND` paid).
+  - **Gemini Frontend Design Exploration (Approval Gate)**:
+    - Created 3 genuinely distinct UI/UX design concepts with real rendered iOS + Desktop Web visual previews (`design_concepts_v275.md` — Concept A `Nhật Ký Sổ Công`, Concept B `Trạm Điều Hành`, Concept C `Bảng Công Nắng`); awaiting owner direction selection before implementing the next application-wide UI redesign (zero premature `DESIGN.md` changes in Build 34).
 
 ## 2. Repositories, Commits & Release Provenance
 - **Application & Backend Repo (`dtadptvl/iltimesheet`, `main`)**:
-  - Previous delivered native iOS release (`v2.7.3`, Build `32`): `e95c65da55334ae8058cd71bf625a9a9333c6b97` (provenance `48afb23a1479e8604b87d7c816910f3632152094`) + Web hotfix `D043` (`3438e2975659f8bf5bb5c0ecb4624a9fcae06d6f`, state `62991f741de936edef25f083031ac493083b82b5`)
-  - **Current delivered release (`v2.7.4`, Build `33`) implementation commit**: `70ca01b1d67b60034020f35d018573efcbe6bc62`
+  - Previous delivered release (`v2.7.4`, Build `33`): `70ca01b1d67b60034020f35d018573efcbe6bc62` (provenance `5b850942f576fcf308f4902e4020d3544d05f58b`)
+  - **Current delivered release (`v2.7.5`, Build `34`) implementation commit**: `fcba6bd138ee8f06c6d0d88b2b31f6e8a6ebd4a7`
 - **Telegram Delivery**:
-  - **v2.7.4 — Build 33 Unsigned IPA (`sendDocument`)**: **SUCCESS** (`ok: true`, `message_id: 115`, `file_name: ILTimesheet-unsigned.ipa`, `file_size: 2735649`).
-- **Local Xcode 26.3 v2.7.4 (Build 33) Unsigned ARM64 IPA**:
+  - **v2.7.5 — Build 34 Unsigned IPA (`sendDocument`)**: **SUCCESS** (`ok: true`, `message_id: 116`, `file_name: ILTimesheet-unsigned.ipa`, `file_size: 2742191`).
+- **Local Xcode 26.3 v2.7.5 (Build 34) Unsigned ARM64 IPA**:
   - Local path: `dist/ILTimesheet-unsigned.ipa`
   - Toolchain: `Xcode 26.3 (17C529)`, `iphoneos26.2` SDK, persistent incremental `build/DerivedData` (`scripts/build_unsigned_ipa.sh --release patch`)
   - App name: `IL Timesheet` | Bundle ID: `com.dtadptvl.iltimesheet`
-  - Version / Build: **`2.7.4`** / **`33`** (`MinimumOSVersion = 17.0`)
+  - Version / Build: **`2.7.5`** / **`34`** (`MinimumOSVersion = 17.0`)
   - Default API URL: `https://il.esma.eu.org`
   - Architecture: `Mach-O 64-bit executable arm64` (non-fat) | Signing: unsigned (`code object is not signed at all`)
-  - File size: `2,735,649 bytes` (`2.61 MiB`)
-  - SHA-256: `132598cca45dc19fd3bc3e8b15ac7aa3380e4ecac7af39cc6b3a53e56e65047a`
+  - File size: `2,742,191 bytes` (`2.62 MiB`)
+  - SHA-256: `757ea5398e7814b33679cd9afae71aa9209d3e6f41a30aca7083ae1621cacc8a`
 - **Production Audit, Deployment, Backups & Rollback (`minipc-il-timesheet`, `https://il.esma.eu.org`)**:
   - Original legacy Site UUID: `E0CD4645-529A-401D-BFDF-9CCDD06A0CF3` (`Trịnh Xá`, `isLegacyDefault: true`).
-  - Pre- and post-deploy Dec 20–26 parity: **`sites: 1`, `workers: 29`, `equipment: 20`, `sessions: 144`, `activeSessions: 0`, `payments: 0`, `devices: 2`**, **`78` worker-days**, **`30,665` completed minutes**, **`14,581,000 VND`** (`integrity_check = ok`, `foreign_key_check = []` — 100% identical pre/post).
-  - Live URL verified: `GET https://il.esma.eu.org/health/ready` → `{"ok":true,"db":"ok","service":"il-timesheet","version":"2.7.4","schemaVersion":3}`.
-  - Live read-only Cash Payment Sheet export verified (`28` workers, `14,648,000 VND` cycle total with effective-date rules, PDF `33,593 bytes` `%PDF-`, XLSX `5,824 bytes` `PK`, `payments = 0`).
-  - Pre-deployment encrypted R2 backup: `hourly/il-timesheet-20261226T165053Z.tar.gz.enc` (`sha256: 2b07b4ab36c7a1a21dc3b4dbb5cc6463db9c064c13bff938e053372e58b8a966`, `176,704 bytes`).
-  - Post-deployment encrypted R2 backup: `hourly/il-timesheet-20261226T165212Z.tar.gz.enc` (`sha256: cbde0eb8d2dea059587753ab9c12cdfef84201a66cd83112e0d1f6aba0f9169f`, `176,704 bytes`).
-  - Rollback path: pre-v2.7.4 backend + Web source preserved on MiniPC at `/home/home/il-timesheet-rollback-v2.7.3/`.
+  - Live URL verified: `GET https://il.esma.eu.org/health/ready` → `{"ok":true,"db":"ok","service":"il-timesheet","version":"2.7.5","schemaVersion":3}`.
+  - Live SQLite integrity: `integrity_check = ok`, `foreign_key_check = []`, `144` non-deleted sessions, `30,665` completed minutes, `0` payments; built-in rule `00000000-0000-0000-0000-000000000001` migrated to `roundingStepVND: 1000` (`revision: 2`, `change_log` `seq: 784`).
+  - Isolated production snapshot parity (Dec 20–26, `Trịnh Xá`): Backend Cash Payment Sheet, Backend Weekly Report, Web Engine, and actual generated XLSX (`5,824` bytes, `<v>14648000</v>`, `<f>SUM(...)</f>`, `Năm sinh / CCCD`) + PDF (`64,567` bytes, `%PDF-`, 2 pages) all agree 100%: **`28` workers, `74` worker-days, `30,665` minutes, `14,648,000 VND` gross/net payable**.
+  - Pre-deployment encrypted R2 backup: `il-timesheet-backup.service` succeeded at `2026-12-27 00:19 +07`.
+  - Post-deployment encrypted R2 backup: `hourly/il-timesheet-20261226T172005Z.tar.gz.enc` (`sha256: dd43fdbc85ec4f5fa6449005d78abadd950d0ce3f7904e4a6df7dcf6049f871d`, `177,696 bytes`).
+  - Rollback path: pre-v2.7.5 backend + Web source preserved on MiniPC at `/home/home/il-timesheet-rollback-v2.7.4/`.
 
 ## 3. Actual Verification Results
-- **Swift Core (`swift test`)**: **22/22 PASS** across `TimingAndWorkflowV274Tests`, `PayrollAndParserTests`, `FlexiblePayrollAndPaymentSheetTests` (all 60 minutes/hour, exact `:25/:26/:55/:56` & midnight boundaries, manual checkout flexibility, fast ISO-8601 codec parity, batch `weeklyPayrolls` bit-for-bit equivalence, 20 consecutive workers) + **Live Swift-to-Fastify+SQLite E2E** (`liveE2ESwiftToFastifyTimingValidation`, PASS in `0.082s`) + Release `-O` **Performance Benchmark** (`PerformanceBenchmarkTests`, PASS).
-- **Backend Integration (`cd backend/server && npm test`)**: **23/23 PASS (`3.08s`)**.
-- **Web Unit Tests & Build (`cd web && npm test && npm run build`)**: **15/15 PASS (`0.30s`)** + clean `tsc --noEmit && vite build` (`assets/index-DOqkk9Mc.js`, `assets/index-gbCLN5Uy.css`).
-- **Interactive Web 20-Worker & Picker E2E (`agent-browser`)**: Confirmed `Giờ ra` defaults to 12 five-minute options (`allDivBy5: true`, `Phút lẻ` `aria-pressed: false`) and 20 consecutive worker creations pin newest-first in `Vừa thêm` with immediate equipment assignment, zero duplicates (`25` checkboxes = `20` recent + `5` existing), and clean submission.
-- **Visual & WCAG Inspection**: Inspected actual rendered BEFORE/AFTER screenshots on native iOS Simulator (`iPhone 17 Pro Max` Light & Dark) and Web (`1440×900` Desktop Light/Dark + `390×844` Mobile Light), verified all 18 WCAG 2.1 AA contrast pairs (`>= 5.29:1`), and resolved two layout polish items found during review.
-- **Intentionally Skipped (`D023`)**: Full XCUITest suites and GitHub Actions hosted runner waits.
+- **Swift Core FULL Suite (`swift test`)**: **87/87 PASS across all 8 suites (`5.99s`)**, including all 8 new `PersistenceDurabilityTests` (offline worker creation + immediate crash/restart, offline grouped check-in + crash/restart, grouped checkout + edit + crash/restart, 20 rapid consecutive worker creations, interleaved ordinary + transactional draft writes, sync alongside local mutations + stale-generation rejection, simulated `ENOSPC` disk-write failure preserving live `db` & disk, corrupted primary fallback to rolling `.bak`) and universal 1,000 VND rounding + pre-v2.7.5 backup SHA-256 restore tests.
+- **Swift Release Benchmark (`swift test -c release --filter PerformanceBenchmarkTests`, 220w / 200eq / 4,025s / 4,025a, 3.38 MB JSON)**:
+  - Durable `save(db)`: `214.05 ms` (~25x live production scale; ~7–8 ms on live 144-session scale), `20x createWorker + durable save`: `avg 201.58 ms/op`, `p95 217.85 ms/op`, `equipmentAvailability (1x)`: `1.54 ms`, `VietnameseSearch (220w)`: `4.02 ms`, `Payroll weekly batch (220w)`: `14.23 ms`, `Daily summary (200w day)`: `1.09 ms`.
+- **Backend FULL Suite (`cd backend/server && npm test`)**: **24/24 PASS (`3.00s`)**.
+- **Web FULL Suite & Production Build (`cd web && npm test && npm run build`)**: **16/16 PASS (`0.23s`)** + clean `tsc --noEmit && vite build` (`assets/index-CBmAVcRo.js`, `assets/index-gbCLN5Uy.css`).
+- **Intentionally Skipped (`D023`)**: XCUITest suites and GitHub Actions hosted runner waits.
 
-## 4. Remaining Owner-Only Physical-Device Checks
-- Sign and install **IL Timesheet v2.7.4 (Build 33)** (`ILTimesheet-unsigned.ipa`) over the existing paired app on **iPhone 16 Pro Max (iOS 27.0)** (preserves pairing credentials and all local/synced data).
-- Confirm smooth responsiveness when creating multiple consecutive workers inside `Vào ca`, verify the 5-minute default `Giờ ra` wheel picker and new `:00`/`:30` checkout suggestions, and proceed with Sunday, December 27, 2026 cash payroll.
+## 4. Remaining Owner-Only Actions & Design Approval Gate
+1. **Sign and install IL Timesheet `v2.7.5` (Build `34`)** (`ILTimesheet-unsigned.ipa`) over the existing paired app on **iPhone 16 Pro Max (iOS 27.0)** — preserves pairing credentials and all local/synced data — and proceed confidently with Sunday, December 27, 2026 cash payroll (**`14,648,000 VND`** for `Trịnh Xá`, Dec 20–26).
+2. **Choose a visual design direction** from the 3 rendered Gemini Frontend Design concepts (**Concept A — Nhật Ký Sổ Công**, **Concept B — Trạm Điều Hành**, **Concept C — Bảng Công Nắng**, or a hybrid) before we formalize `DESIGN.md` and implement the next UI redesign release.
