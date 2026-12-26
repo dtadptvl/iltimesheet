@@ -3,7 +3,7 @@
 Last updated: 2026-12-26 (Asia/Ho_Chi_Minh)
 
 ## 1. Current Implementation Status
-- **Phase**: M32 — IL Timesheet **v2.6.4 — Build 28**: Premature Checkout Hotfix (`D038`) — **COMPLETED, VERIFIED ACROSS SWIFT / BACKEND / WEB ON ALL 6 BOUNDARY CASES, DEPLOYED LIVE AT `https://il.esma.eu.org` BEHIND ENCRYPTED R2 BACKUPS, PACKAGED LOCALLY WITH XCODE 26.3 & READY FOR TELEGRAM DELIVERY**.
+- **Phase**: M32 — IL Timesheet **v2.6.4 — Build 28**: Premature Checkout Hotfix (`D038`) — **COMPLETED, VERIFIED ACROSS SWIFT / BACKEND / WEB ON ALL 6 BOUNDARY CASES, DEPLOYED LIVE AT `https://il.esma.eu.org` BEHIND ENCRYPTED R2 BACKUPS, PACKAGED LOCALLY WITH XCODE 26.3 & DELIVERED VIA TELEGRAM**.
 - **Completed & Verified in M32 (v2.6.4 — Build 28)**:
   - **Root-Cause Closure (`D038`)**:
     - Closed the P1 interaction between Build 27 `Vẫn thêm` future-start sessions and worker-friendly checkout rounding where checking out a `13:50` active session at `13:46` with rounded end `14:00` could prematurely create 10 payable minutes / 5,000 VND before `13:50` arrived.
@@ -14,7 +14,7 @@ Last updated: 2026-12-26 (Asia/Ho_Chi_Minh)
 ## 2. Repositories, Commits & Release Provenance
 - **Application & Backend Repo (`dtadptvl/iltimesheet`, `main`)**:
   - Previous delivered release (`v2.6.3`, Build `27`): `d52f96ca5c2e943c111d748c98577fb79e17f8b5` (provenance `8ac13287b65fdb5ea55d07bf3bb524e41b76abcb`)
-  - **Current delivered release (`v2.6.4`, Build `28`) implementation commit**: *(recorded in provenance update immediately following push)*
+  - **Current delivered release (`v2.6.4`, Build `28`) implementation commit**: `18db6ec7bac90ae8419e9a81170e811ec6f09023`
 - **Local Xcode 26.3 v2.6.4 (Build 28) Unsigned ARM64 IPA**:
   - Local path: `dist/ILTimesheet-unsigned.ipa`
   - Toolchain: `Xcode 26.3 (17C529)`, `iphoneos26.2` SDK, persistent incremental `build/DerivedData` (`scripts/build_unsigned_ipa.sh --release patch`)
@@ -25,7 +25,7 @@ Last updated: 2026-12-26 (Asia/Ho_Chi_Minh)
   - File size: `2,511,995 bytes` (`2.40 MiB`)
   - SHA-256: `30e03c5447c50aa489940717da8e13a7f14ab3da5c0ebf40199b7e4d23a412b3`
 - **Telegram Delivery**:
-  - **v2.6.4 — Build 28 Unsigned IPA (`sendDocument`)**: *(recorded immediately following delivery)*
+  - **v2.6.4 — Build 28 Unsigned IPA (`sendDocument`)**: **SUCCESS** (`ok: true`, `message_id: 110`, `file_name: ILTimesheet-unsigned.ipa`, `file_size: 2511995`).
 - **Production Audit, Deployment, Backups & Rollback (`minipc-il-timesheet`, `https://il.esma.eu.org`)**:
   - Read-only production audit (pre- and post-deploy): `integrity = ok`, `fkViolations = 0`, `workers = 23`, `sessions = 130` (`completedSessions = 116`), **`futureCompletedCount = 0`**, **`completedBeforeStartCount = 0`**, `payments = 0`, `latestSeq = 652` — zero prematurely completed sessions in production.
   - Live URL verified: `GET https://il.esma.eu.org/health/ready` → `{"ok":true,"db":"ok","service":"il-timesheet","version":"2.6.4","schemaVersion":3}`; Web serves `assets/index-Bu8Cc2WP.js` (`v2.6.4 Web`).

@@ -244,6 +244,15 @@
       "gitCommit": "d52f96ca5c2e943c111d748c98577fb79e17f8b5",
       "ipaSha256": "212ec5866b4d1edc81362375643a299eb9d1bac27aee38024362443dc812c691",
       "notes": "Gentler 1500/500ms Casio blink, always-visible 2h30p card totals, and end-to-end one-tap same-day future-start override across iOS, Web, and Backend"
+    },
+    {
+      "marketingVersion": "2.6.4",
+      "buildNumber": 28,
+      "releaseType": "patch",
+      "date": "2026-12-26",
+      "gitCommit": "18db6ec7bac90ae8419e9a81170e811ec6f09023",
+      "ipaSha256": "30e03c5447c50aa489940717da8e13a7f14ab3da5c0ebf40199b7e4d23a412b3",
+      "notes": "P1 hotfix preventing premature checkout or completion of approved future-start sessions before recorded start time arrives across iOS, Web, and Backend"
     }
   ]
 }
