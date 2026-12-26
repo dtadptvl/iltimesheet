@@ -72,7 +72,17 @@ public enum BackupManager {
         guard computed == package.checksumSHA256 else {
             throw BackupError.checksumMismatch
         }
-        return package
+        // Normalize legacy built-in 5,000 VND rules to universal 1,000 VND AFTER verifying backup checksum
+        // so pre-v2.7.5 backups restore cleanly without reintroducing superseded 5,000 VND rounding.
+        var normalizedSnapshot = package.snapshot
+        normalizedSnapshot.payrollRules = PayrollRule.ensuringCurrentDefaults(in: normalizedSnapshot.payrollRules)
+        return BackupPackage(
+            formatVersion: package.formatVersion,
+            exportedAt: package.exportedAt,
+            appVersion: package.appVersion,
+            checksumSHA256: package.checksumSHA256,
+            snapshot: normalizedSnapshot
+        )
     }
 
     private static func makeEncoder() -> JSONEncoder {

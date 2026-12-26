@@ -288,8 +288,8 @@ test('v2.6.0 Build 24: Sunday–Saturday default cycle, custom 7-day cycle, 1,00
   assert.equal(suggestedPaydayISO('2026-12-27'), '2027-01-03');
   assert.equal(cycleDaysISO('2026-12-23').length, 7);
 
-  // Rule boundary: 2026-12-19 -> 5,000đ, 2026-12-20 -> 1,000đ
-  assert.equal(ruleForDate('2026-12-19', [V1_PAYROLL_RULE, V2_PAYROLL_RULE]).roundingStepVND, 5000);
+  // Universal 1,000 VND rounding (v2.7.5): applies before, on, and after 2026-12-20
+  assert.equal(ruleForDate('2026-12-19', [V1_PAYROLL_RULE, V2_PAYROLL_RULE]).roundingStepVND, 1000);
   assert.equal(ruleForDate('2026-12-20', [V1_PAYROLL_RULE, V2_PAYROLL_RULE]).roundingStepVND, 1000);
 
   // Overlapping cycles: 20/12–26/12 vs 23/12–29/12
@@ -964,4 +964,47 @@ test('v2.7.4 Checkout suggestions: all 60 minutes per hour follow two 30-min win
   // Manual checkout after suggestion (e.g. 17:20 at 17:20, 17:45 at 17:45) remains authorized!
   assert.equal(maxAuthorizedEndMinute(17 * 60 + 20), 17 * 60 + 30);
   assert.equal(maxAuthorizedEndMinute(17 * 60 + 45), 18 * 60);
+});
+
+test('v2.7.5 Universal 1,000 VND rounding: all 11 examples across historical/future dates, legacy rule upgrade & overpayment preservation', () => {
+  const legacyV1Rule = { ...V1_PAYROLL_RULE, roundingStepVND: 5000 };
+  const cases: Array<[number, number]> = [
+    [60, 25000], [240, 100000], [245, 103000], [270, 113000],
+    [450, 188000], [479, 200000], [480, 240000], [481, 241000],
+    [485, 243000], [510, 255000], [540, 270000]
+  ];
+  for (const date of ['2026-12-15', '2026-12-19', '2026-12-20', '2026-12-26', '2027-01-10']) {
+    const r = ruleForDate(date, [legacyV1Rule, V2_PAYROLL_RULE]);
+    assert.equal(r.roundingStepVND, 1000, `Expected 1,000đ on ${date}`);
+    for (const [mins, expected] of cases) {
+      assert.equal(dailyWageVND(mins, r), expected, `${date} ${mins}m`);
+    }
+  }
+
+  // Historical overpayment preservation: worker worked 4h05p on 2026-12-18 (now 103k), previously paid 105k
+  const w: Worker = {
+    id: 'W-HIST', fullName: 'Trần Lịch Sử', birthYear: 1982, cccd: null, siteId: 'S1',
+    notes: '', isActive: true, createdAt: '2026-12-15T00:00:00Z', updatedAt: '2026-12-15T00:00:00Z', revision: 1
+  };
+  const sessions = [
+    { id: 'S-OLD', workerId: 'W-HIST', workDate: '2026-12-18', startMinute: 450, endMinute: 695, state: 'completed' as const, equipmentId: 'E1', siteId: 'S1', notes: '', source: 'ios_app' as const, createdAt: '', updatedAt: '', revision: 1 },
+    { id: 'S-NEXT', workerId: 'W-HIST', workDate: '2026-12-21', startMinute: 450, endMinute: 690, state: 'completed' as const, equipmentId: 'E1', siteId: 'S1', notes: '', source: 'ios_app' as const, createdAt: '', updatedAt: '', revision: 1 }
+  ];
+  const payments = [
+    { id: 'P-OLD', workerId: 'W-HIST', weekStart: '2026-12-13', cycleEnd: '2026-12-19', amountVND: 105000, paidAt: '2026-12-19T18:00:00Z', note: 'Đã trả theo mức cũ', idempotencyKey: 'k-old', isVoided: false, createdAt: '', updatedAt: '', revision: 1 }
+  ];
+
+  const histCycle = weeklyPayrollForWorker(w, '2026-12-13', sessions, payments, [legacyV1Rule, V2_PAYROLL_RULE], 'S1', 'S1');
+  assert.equal(histCycle.totalWageVND, 103000);
+  assert.equal(histCycle.totalPaidVND, 105000);
+  assert.equal(histCycle.outstandingVND, 0);
+  assert.equal(histCycle.overpaidVND, 2000);
+  assert.equal(histCycle.status, 'overpaid');
+
+  // Next cycle MUST NOT auto-deduct the 2,000 VND historical overpayment!
+  const nextCycle = weeklyPayrollForWorker(w, '2026-12-20', sessions, payments, [legacyV1Rule, V2_PAYROLL_RULE], 'S1', 'S1');
+  assert.equal(nextCycle.totalWageVND, 100000);
+  assert.equal(nextCycle.totalPaidVND, 0);
+  assert.equal(nextCycle.outstandingVND, 100000);
+  assert.equal(nextCycle.status, 'unpaid');
 });

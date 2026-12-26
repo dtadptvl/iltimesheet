@@ -90,8 +90,8 @@ public enum PayrollEngine {
         return applicable.first ?? .v2Default
     }
 
-    /// Exact integer-minute daily wage calculation with mandatory upward rounding to `roundingStepVND`
-    /// (5,000 VND for historical rules < 2026-12-20; 1,000 VND from 2026-12-20 onward).
+    /// Exact integer-minute daily wage calculation with universal upward rounding to `roundingStepVND`
+    /// (1,000 VND across all historical, present, and future dates under v2.7.5).
     /// - 0 minutes -> 0 VND
     /// - < 480 minutes (8h) -> 25,000 VND/h
     /// - >= 480 minutes (8h) -> 30,000 VND/h for the ENTIRE day
@@ -163,7 +163,7 @@ public enum PayrollEngine {
         workerId: UUID,
         date: WorkDate,
         sessions: [AttendanceSession],
-        rules: [PayrollRule] = [.v1Default]
+        rules: [PayrollRule] = PayrollRule.defaultRules
     ) -> DailyAttendanceSummary {
         let daySessions = sessions
             .filter { !$0.isDeleted && $0.workerId == workerId && $0.workDate == date }

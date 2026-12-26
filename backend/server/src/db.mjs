@@ -382,8 +382,8 @@ function migrate(db) {
       ON equipment(site_id);
   `);
 
-  // Seed versioned default payroll rules (v1: 5,000 VND < 2026-12-20; v2: 1,000 VND >= 2026-12-20)
-  // without altering or overriding any custom operator-defined rules.
+  // Seed versioned default payroll rules (universal 1,000 VND rounding across all historical,
+  // present, and future dates under v2.7.5) without altering any explicit custom operator rules.
   const existingRulesCount = db.prepare('SELECT COUNT(*) AS c FROM payroll_rules').get().c;
   const hasV2OrNewer = db.prepare("SELECT id FROM payroll_rules WHERE effective_from >= '2026-12-20' LIMIT 1").get();
   if (existingRulesCount === 0) {
@@ -398,6 +398,35 @@ function migrate(db) {
       db.prepare(
         'INSERT OR IGNORE INTO payroll_rules (id, effective_from, revision, updated_at, payload_json) VALUES (?, ?, ?, ?, ?)'
       ).run(V2_PAYROLL_RULE.id, V2_PAYROLL_RULE.effectiveFrom, V2_PAYROLL_RULE.revision, V2_PAYROLL_RULE.updatedAt, JSON.stringify(V2_PAYROLL_RULE));
+    }
+  }
+
+  // Idempotent migration (v2.7.5): upgrade legacy built-in V1_PAYROLL_RULE from 5,000 VND -> 1,000 VND
+  // and append a change_log entry so all already-paired iOS/Web clients automatically receive the
+  // authoritative 1,000 VND historical rule on their next incremental pull.
+  const v1Row = db.prepare('SELECT id, revision, updated_at, payload_json FROM payroll_rules WHERE id = ?').get(V1_PAYROLL_RULE.id);
+  if (v1Row) {
+    let parsedV1 = null;
+    try { parsedV1 = JSON.parse(v1Row.payload_json); } catch { parsedV1 = null; }
+    if (parsedV1 && Number(parsedV1.roundingStepVND ?? parsedV1.roundingIncrementVND) === 5000) {
+      const nextRev = Number(v1Row.revision || 0) + 1;
+      const nowIso = new Date().toISOString();
+      const upgradedPayload = {
+        ...parsedV1,
+        roundingStepVND: 1000,
+        revision: nextRev,
+        updatedAt: nowIso
+      };
+      const payloadJson = JSON.stringify(upgradedPayload);
+      const wrappedJson = JSON.stringify({ payrollRule: upgradedPayload });
+      const upgradeV1Tx = db.transaction(() => {
+        db.prepare('UPDATE payroll_rules SET revision = ?, updated_at = ?, payload_json = ? WHERE id = ?')
+          .run(nextRev, nowIso, payloadJson, V1_PAYROLL_RULE.id);
+        db.prepare(
+          'INSERT INTO change_log (entity, entity_id, revision, payload_json, device_id, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+        ).run('payrollRule', V1_PAYROLL_RULE.id, nextRev, wrappedJson, 'server-migration', nowIso);
+      });
+      upgradeV1Tx();
     }
   }
 

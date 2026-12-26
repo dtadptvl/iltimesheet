@@ -801,20 +801,21 @@ public struct PayrollRule: Identifiable, Codable, Sendable, Equatable {
         self.revision = revision
     }
 
-    /// Historical rule (< 2026-12-20): 25,000 / 30,000 VND/h, rounded upward to nearest 5,000 VND.
+    /// Baseline universal rule (effective 2020-01-01 onward): 25,000 / 30,000 VND/h,
+    /// rounded upward to nearest 1,000 VND (v2.7.5 universal rounding policy).
     public static let v1Default = PayrollRule(
         id: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!,
         effectiveFrom: WorkDate(year: 2020, month: 1, day: 1),
         thresholdMinutes: 480,
         rateBelowThresholdVND: 25_000,
         rateAtOrAboveThresholdVND: 30_000,
-        roundingStepVND: 5_000,
+        roundingStepVND: 1_000,
         createdAt: Date(timeIntervalSince1970: 1_700_000_000),
         updatedAt: Date(timeIntervalSince1970: 1_700_000_000),
         revision: 1
     )
 
-    /// Active v2.6.0 rule (effective 2026-12-20 onward): 25,000 / 30,000 VND/h, rounded upward to nearest 1,000 VND.
+    /// Active v2.6.0+ rule (effective 2026-12-20 onward): 25,000 / 30,000 VND/h, rounded upward to nearest 1,000 VND.
     public static let v2Default = PayrollRule(
         id: UUID(uuidString: "00000000-0000-0000-0000-000000000002")!,
         effectiveFrom: WorkDate(year: 2026, month: 12, day: 20),
@@ -829,14 +830,24 @@ public struct PayrollRule: Identifiable, Codable, Sendable, Equatable {
 
     public static let defaultRules: [PayrollRule] = [.v1Default, .v2Default]
 
-    /// Ensures the v2.6.0 1,000 VND rule (effective 2026-12-20) is available whenever a snapshot
-    /// has only the legacy v1Default rule or an empty rules list, without overriding explicit custom rules.
+    /// Normalizes built-in default rules so the superseded 5,000 VND historical rounding rule
+    /// (`v1Default` ID `00000000-0000-0000-0000-000000000001`) can never silently reappear
+    /// through old snapshots, backup restores, or stale sync payloads, while preserving any
+    /// operator-defined custom rules with distinct UUIDs.
     public static func ensuringCurrentDefaults(in rules: [PayrollRule]) -> [PayrollRule] {
         if rules.isEmpty { return defaultRules }
-        if rules.count == 1 && rules[0].id == v1Default.id {
-            return [rules[0], v2Default]
+        let normalized = rules.map { rule -> PayrollRule in
+            if rule.id == v1Default.id && rule.roundingStepVND == 5_000 {
+                var upgraded = rule
+                upgraded.roundingStepVND = 1_000
+                return upgraded
+            }
+            return rule
         }
-        return rules
+        if normalized.count == 1 && normalized[0].id == v1Default.id {
+            return [normalized[0], v2Default]
+        }
+        return normalized
     }
 }
 
@@ -1214,7 +1225,7 @@ public struct DatabaseSnapshot: Codable, Sendable, Equatable {
         self.sessions = try c.decodeIfPresent([AttendanceSession].self, forKey: .sessions) ?? []
         self.payments = try c.decodeIfPresent([PaymentRecord].self, forKey: .payments) ?? []
         let rules = try c.decodeIfPresent([PayrollRule].self, forKey: .payrollRules) ?? []
-        self.payrollRules = PayrollRule.ensuringCurrentDefaults(in: rules)
+        self.payrollRules = rules.isEmpty ? PayrollRule.defaultRules : rules
         self.shiftSchedules = try c.decodeIfPresent([ShiftScheduleConfig].self, forKey: .shiftSchedules) ?? []
         self.auditLog = try c.decodeIfPresent([AuditEvent].self, forKey: .auditLog) ?? []
         self.pendingMutations = try c.decodeIfPresent([PendingMutation].self, forKey: .pendingMutations) ?? []

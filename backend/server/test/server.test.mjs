@@ -11,7 +11,7 @@ import { generatePairingCode } from '../src/auth.mjs';
 import { openDatabase, SCHEMA_VERSION } from '../src/db.mjs';
 import { hashWebPasscode } from '../src/webAuth.mjs';
 import { applyPushOperations, maxAuthorizedEndMinute, pullSince, suggestedCheckoutMinute } from '../src/sync.mjs';
-import { dailyWageVND, hourlyRateVND, weeklyWageVND } from '../src/payroll.mjs';
+import { dailyWageVND, hourlyRateVND, ruleForDate, weeklyWageVND } from '../src/payroll.mjs';
 
 function makeTempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'il-timesheet-test-'));
@@ -2180,9 +2180,10 @@ test('v2.6.0 Build 24: 1,000 VND parity, flexible_payroll 426 gate, server overl
       assert.equal(hourlyRateVND(c.minutes, fixtures.v2Rule), c.expectedRateVND, `v2 ${c.label}`);
     }
 
-    // 2. Verify payroll_rules seeded with both V1 (5k) and V2 (1k effective 2026-12-20)
+    // 2. Verify payroll_rules seeded with universal 1,000 VND rounding (V1 & V2)
     const seededRules = app.db.prepare('SELECT id, payload_json FROM payroll_rules').all().map((r) => JSON.parse(r.payload_json));
-    assert.ok(seededRules.some((r) => r.roundingStepVND === 5000));
+    assert.ok(seededRules.every((r) => r.roundingStepVND === 1000));
+    assert.ok(seededRules.some((r) => r.roundingStepVND === 1000 && r.effectiveFrom === '2020-01-01'));
     assert.ok(seededRules.some((r) => r.roundingStepVND === 1000 && r.effectiveFrom === '2026-12-20'));
 
     // 3. Pair iOS device & verify Build <=23 client (missing flexible_payroll) gets HTTP 426 without revoking token!
@@ -2588,7 +2589,7 @@ test('v2.6.3 Build 27: Authoritative same-day future-start override, strict bool
   });
   try {
     const health = (await app.inject({ method: 'GET', url: '/health/ready' })).json();
-    assert.equal(health.version, '2.7.4');
+    assert.equal(health.version, '2.7.5');
 
     const loginRes = await app.inject({ method: 'POST', url: '/api/web/auth/login', payload: { passcode: '272727' } });
     const cookiePair = String(loginRes.headers['set-cookie']).split(';')[0];
@@ -2892,7 +2893,7 @@ test('v2.7.0 Build 29: Authoritative Site management (create, rename, empty-only
     assert.equal(health.statusCode, 200);
     assert.equal(health.json().ok, true);
     assert.equal(health.json().db, 'ok');
-    assert.equal(health.json().version, '2.7.4');
+    assert.equal(health.json().version, '2.7.5');
 
     const badAuth = await app.inject({ method: 'GET', url: '/api/v1/auth/me', headers: { authorization: 'Bearer invalid-token' } });
     assert.equal(badAuth.statusCode, 401);
@@ -3747,6 +3748,152 @@ test('v2.7.4 Checkout suggestion windows (:00/:30) and separated manual checkout
       { operationId: id(), entity: 'session', entityId: sId, baseRevision: 2, payload: { session: { id: sId, workerId: wId, workDate: '2026-12-26', startMinute: 780, endMinute: 1055, state: 'completed', equipmentId: eqId, siteId, notes: '', source: 'ios_app', createdAt: nowIso, updatedAt: nowIso, revision: 3 } } }
     ], { now: now1720 });
     assert.equal(beyondCeiling.results[0].status, 'conflict');
+  } finally {
+    await app.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('v2.7.5 Universal 1,000 VND rounding: all 11 examples, DB migration with change_log, downgrade block & legacy payment rejection', async () => {
+  // 1. All 11 mandatory examples across historical (<2026-12-20), boundary, and future dates
+  const cases = [
+    [60, 25000], [240, 100000], [245, 103000], [270, 113000],
+    [450, 188000], [479, 200000], [480, 240000], [481, 241000],
+    [485, 243000], [510, 255000], [540, 270000]
+  ];
+  const legacySnapshotRules = [
+    { id: '00000000-0000-0000-0000-000000000001', effectiveFrom: '2020-01-01', thresholdMinutes: 480, rateBelowThresholdVND: 25000, rateAtOrAboveThresholdVND: 30000, roundingStepVND: 5000, revision: 1, updatedAt: '2023-11-14T22:13:20.000Z' },
+    { id: '00000000-0000-0000-0000-000000000002', effectiveFrom: '2026-12-20', thresholdMinutes: 480, rateBelowThresholdVND: 25000, rateAtOrAboveThresholdVND: 30000, roundingStepVND: 1000, revision: 1, updatedAt: '2026-12-20T00:00:00.000Z' }
+  ];
+  for (const d of ['2026-12-15', '2026-12-19', '2026-12-20', '2026-12-26', '2027-01-10']) {
+    const r = ruleForDate(d, legacySnapshotRules);
+    assert.equal(r.roundingStepVND, 1000, `date ${d} must normalize legacy built-in 5,000đ rule to 1,000đ`);
+    for (const [mins, expected] of cases) {
+      assert.equal(dailyWageVND(mins, r), expected, `${d} ${mins}m`);
+    }
+  }
+
+  // 2. Existing SQLite DB with legacy 5,000 VND rule automatically migrates to 1,000 VND + change_log on openDatabase
+  const dir = makeTempDir();
+  const dbPath = path.join(dir, 'v275-migration.db');
+  const firstApp = buildApp({ dbPath, logger: false });
+  const id = () => crypto.randomUUID();
+  try {
+    // Simulate pre-v2.7.5 production database having roundingStepVND: 5000 on built-in v1 rule
+    const legacyV1 = {
+      id: '00000000-0000-0000-0000-000000000001',
+      effectiveFrom: '2020-01-01',
+      thresholdMinutes: 480,
+      rateBelowThresholdVND: 25000,
+      rateAtOrAboveThresholdVND: 30000,
+      roundingStepVND: 5000,
+      createdAt: '2023-11-14T22:13:20.000Z',
+      updatedAt: '2023-11-14T22:13:20.000Z',
+      revision: 1
+    };
+    firstApp.db.prepare('UPDATE payroll_rules SET revision = 1, payload_json = ? WHERE id = ?')
+      .run(JSON.stringify(legacyV1), legacyV1.id);
+  } finally {
+    await firstApp.close();
+  }
+
+  // Reopen -> migration must upgrade v1 rule to 1,000 VND with revision=2 & change_log entry
+  const app = buildApp({ dbPath, logger: false });
+  try {
+    const migratedRow = app.db.prepare('SELECT revision, payload_json FROM payroll_rules WHERE id = ?').get('00000000-0000-0000-0000-000000000001');
+    const migratedPayload = JSON.parse(migratedRow.payload_json);
+    assert.equal(migratedRow.revision, 2);
+    assert.equal(migratedPayload.roundingStepVND, 1000);
+
+    const migrationLog = app.db.prepare("SELECT * FROM change_log WHERE entity = 'payrollRule' AND entity_id = ? ORDER BY seq DESC LIMIT 1")
+      .get('00000000-0000-0000-0000-000000000001');
+    assert.ok(migrationLog, 'Migration must emit change_log entry for already-paired clients');
+    assert.equal(JSON.parse(migrationLog.payload_json).payrollRule.roundingStepVND, 1000);
+
+    // 3. Stale client attempting to downgrade built-in rule back to 5,000 VND is rejected
+    const downgrade = applyPushOperations(app.db, 'dev-legacy', [{
+      operationId: id(),
+      entity: 'payrollRule',
+      entityId: '00000000-0000-0000-0000-000000000001',
+      baseRevision: 2,
+      payload: {
+        payrollRule: {
+          id: '00000000-0000-0000-0000-000000000001',
+          effectiveFrom: '2020-01-01',
+          thresholdMinutes: 480,
+          rateBelowThresholdVND: 25000,
+          rateAtOrAboveThresholdVND: 30000,
+          roundingStepVND: 5000,
+          revision: 3,
+          createdAt: '2023-11-14T22:13:20.000Z',
+          updatedAt: new Date().toISOString()
+        }
+      }
+    }]);
+    assert.equal(downgrade.results[0].status, 'conflict');
+
+    // 4. Historical pre-Dec-20 attendance (2026-12-18, 4h05p = 103,000 VND):
+    //    outdated client submitting obsolete 5,000 VND payment (105,000 VND) is deterministically rejected!
+    const nowIso = new Date('2026-12-26T18:00:00+07:00').toISOString();
+    const siteId = id(), wId = id(), eqId = id(), sId = id(), payOldId = id(), payNewId = id();
+    applyPushOperations(app.db, 'dev-v275', [
+      { operationId: id(), entity: 'workSite', entityId: siteId, baseRevision: 0, payload: { workSite: { id: siteId, name: 'Trịnh Xá', isActive: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+      { operationId: id(), entity: 'worker', entityId: wId, baseRevision: 0, payload: { worker: { id: wId, fullName: 'Nguyễn Lịch Sử', birthYear: 1980, siteId, isActive: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+      { operationId: id(), entity: 'equipment', entityId: eqId, baseRevision: 0, payload: { equipment: { id: eqId, code: 'IL01', siteId, isActive: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+      { operationId: id(), entity: 'session', entityId: sId, baseRevision: 0, payload: { session: { id: sId, workerId: wId, workDate: '2026-12-18', startMinute: 450, endMinute: 695, state: 'completed', equipmentId: eqId, siteId, notes: '', source: 'ios_app', createdAt: nowIso, updatedAt: nowIso, revision: 1 } } }
+    ]);
+
+    const obsoletePay = applyPushOperations(app.db, 'dev-old', [{
+      operationId: id(),
+      entity: 'payment',
+      entityId: payOldId,
+      baseRevision: 0,
+      payload: {
+        payment: {
+          id: payOldId,
+          workerId: wId,
+          weekStart: '2026-12-13',
+          cycleEnd: '2026-12-19',
+          amountVND: 105000,
+          expectedOutstandingVND: 105000,
+          allocations: [{ workDate: '2026-12-18', amountVND: 105000 }],
+          paidAt: nowIso,
+          note: 'Legacy 5k rounding payment',
+          idempotencyKey: `pay-${payOldId}`,
+          isVoided: false,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          revision: 1
+        }
+      }
+    }]);
+    assert.equal(obsoletePay.results[0].status, 'conflict');
+
+    const universalPay = applyPushOperations(app.db, 'dev-v275', [{
+      operationId: id(),
+      entity: 'payment',
+      entityId: payNewId,
+      baseRevision: 0,
+      payload: {
+        payment: {
+          id: payNewId,
+          workerId: wId,
+          weekStart: '2026-12-13',
+          cycleEnd: '2026-12-19',
+          amountVND: 103000,
+          expectedOutstandingVND: 103000,
+          allocations: [{ workDate: '2026-12-18', amountVND: 103000 }],
+          paidAt: nowIso,
+          note: 'Universal 1k rounding payment',
+          idempotencyKey: `pay-${payNewId}`,
+          isVoided: false,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          revision: 1
+        }
+      }
+    }]);
+    assert.equal(universalPay.results[0].status, 'applied');
   } finally {
     await app.close();
     fs.rmSync(dir, { recursive: true, force: true });

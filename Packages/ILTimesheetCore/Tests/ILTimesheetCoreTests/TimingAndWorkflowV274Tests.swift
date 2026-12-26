@@ -175,8 +175,8 @@ struct TimingAndWorkflowV274Tests {
         #expect(activeToday.count == 20)
         #expect(Set(activeToday.compactMap(\.equipmentId)).count == 20)
 
-        // Effective-date wage rounding rule check
-        #expect(PayrollEngine.rule(for: WorkDate(year: 2026, month: 12, day: 19), rules: db.payrollRules).roundingStepVND == 5_000)
+        // Universal 1,000 VND daily rounding check across historical & current dates (v2.7.5)
+        #expect(PayrollEngine.rule(for: WorkDate(year: 2026, month: 12, day: 19), rules: db.payrollRules).roundingStepVND == 1_000)
         #expect(PayrollEngine.rule(for: WorkDate(year: 2026, month: 12, day: 20), rules: db.payrollRules).roundingStepVND == 1_000)
         #expect(PayrollEngine.rule(for: WorkDate(year: 2026, month: 12, day: 26), rules: db.payrollRules).roundingStepVND == 1_000)
     }

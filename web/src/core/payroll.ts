@@ -7,7 +7,7 @@ export const V1_PAYROLL_RULE: PayrollRule = {
   thresholdMinutes: 480,
   rateBelowThresholdVND: 25000,
   rateAtOrAboveThresholdVND: 30000,
-  roundingStepVND: 5000,
+  roundingStepVND: 1000,
   revision: 1,
   updatedAt: '2023-11-14T22:13:20.000Z'
 };
@@ -28,10 +28,16 @@ export const DEFAULT_PAYROLL_RULE: PayrollRule = V2_PAYROLL_RULE;
 
 export function ensuringDefaultPayrollRules(rules: PayrollRule[] | undefined | null): PayrollRule[] {
   if (!rules || rules.length === 0) return [...DEFAULT_PAYROLL_RULES];
-  if (rules.length === 1 && rules[0].id === V1_PAYROLL_RULE.id) {
-    return [rules[0], V2_PAYROLL_RULE];
+  const normalized = rules.map((r) => {
+    if (r.id === V1_PAYROLL_RULE.id && Number(r.roundingStepVND) === 5000) {
+      return { ...r, roundingStepVND: 1000 };
+    }
+    return r;
+  });
+  if (normalized.length === 1 && normalized[0].id === V1_PAYROLL_RULE.id) {
+    return [normalized[0], V2_PAYROLL_RULE];
   }
-  return rules;
+  return normalized;
 }
 
 export function ruleForDate(isoDate: string, rules: PayrollRule[]): PayrollRule {
@@ -53,7 +59,7 @@ export function hourlyRateVND(totalMinutes: number, rule: PayrollRule = V2_PAYRO
 
 /**
  * Exact integer-minute daily wage matching Swift PayrollEngine & Node backend/server/src/payroll.mjs:
- * rounded up to nearest `rule.roundingStepVND` (5,000 VND < 2026-12-20; 1,000 VND >= 2026-12-20)
+ * rounded up to nearest `rule.roundingStepVND` (universal 1,000 VND under v2.7.5)
  * using exact integer ceil(exactNumerator / (60 * increment)) * increment.
  */
 export function dailyWageVND(totalMinutes: number, rule: PayrollRule = V2_PAYROLL_RULE): number {

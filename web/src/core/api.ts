@@ -13,7 +13,7 @@ import type {
   WorkerDayBaseline,
   WorkSite
 } from './types';
-import { DEFAULT_PAYROLL_RULE } from './payroll.ts';
+import { DEFAULT_PAYROLL_RULE, ensuringDefaultPayrollRules } from './payroll.ts';
 
 export class ApiError extends Error {
   status: number;
@@ -145,9 +145,7 @@ export function applyPullToDataset(prev: AppDataset | null, pull: SyncPullRespon
       sites: pull.snapshot.sites || [],
       sessions: pull.snapshot.sessions || [],
       payments: pull.snapshot.payments || [],
-      payrollRules: (pull.snapshot.payrollRules && pull.snapshot.payrollRules.length > 0)
-        ? pull.snapshot.payrollRules
-        : [DEFAULT_PAYROLL_RULE],
+      payrollRules: ensuringDefaultPayrollRules(pull.snapshot.payrollRules),
       latestSeq: pull.latestSeq
     };
   }
@@ -191,7 +189,7 @@ export function applyPullToDataset(prev: AppDataset | null, pull: SyncPullRespon
     sites,
     sessions,
     payments,
-    payrollRules: payrollRules.length > 0 ? payrollRules : [DEFAULT_PAYROLL_RULE],
+    payrollRules: ensuringDefaultPayrollRules(payrollRules),
     latestSeq: Math.max(base.latestSeq, pull.latestSeq)
   };
 }

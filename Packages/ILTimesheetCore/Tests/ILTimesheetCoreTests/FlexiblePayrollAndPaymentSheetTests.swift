@@ -38,31 +38,50 @@ struct FlexiblePayrollAndPaymentSheetTests {
         ])
     }
 
-    @Test("All 8 owner-specified 1,000 VND daily rounding acceptance examples + historical 5,000 VND preservation")
-    func dailyWageRounding1000VNDAndHistorical5000VNDPreservation() {
-        let cases: [(minutes: Int, oldV1: Int, newV2: Int)] = [
-            (240, 100_000, 100_000), // 4h
-            (245, 105_000, 103_000), // 4h05p
-            (270, 115_000, 113_000), // 4h30p
-            (479, 200_000, 200_000), // 7h59p
-            (480, 240_000, 240_000), // 8h
-            (481, 245_000, 241_000), // 8h01p
-            (485, 245_000, 243_000), // 8h05p
-            (510, 255_000, 255_000), // 8h30p
+    @Test("Universal 1,000 VND daily rounding across all historical, present & future dates + legacy backup/sync normalization")
+    func universal1000VNDRoundingAndLegacyBackupNormalization() throws {
+        let cases: [(minutes: Int, expectedVND: Int)] = [
+            (60, 25_000),   // 1h
+            (240, 100_000), // 4h
+            (245, 103_000), // 4h05p
+            (270, 113_000), // 4h30p
+            (450, 188_000), // 7h30p
+            (479, 200_000), // 7h59p
+            (480, 240_000), // 8h
+            (481, 241_000), // 8h01p
+            (485, 243_000), // 8h05p
+            (510, 255_000), // 8h30p
+            (540, 270_000), // 9h
         ]
         for c in cases {
-            #expect(PayrollEngine.dailyWageVND(totalMinutes: c.minutes, rule: .v1Default) == c.oldV1)
-            #expect(PayrollEngine.dailyWageVND(totalMinutes: c.minutes, rule: .v2Default) == c.newV2)
+            #expect(PayrollEngine.dailyWageVND(totalMinutes: c.minutes, rule: .v1Default) == c.expectedVND)
+            #expect(PayrollEngine.dailyWageVND(totalMinutes: c.minutes, rule: .v2Default) == c.expectedVND)
         }
 
-        // Effective date boundary: 2026-12-19 uses 5,000đ; 2026-12-20 uses 1,000đ
-        let rules = PayrollRule.defaultRules
-        let ruleBefore = PayrollEngine.rule(for: WorkDate(year: 2026, month: 12, day: 19), rules: rules)
-        let ruleOn = PayrollEngine.rule(for: WorkDate(year: 2026, month: 12, day: 20), rules: rules)
-        #expect(ruleBefore.roundingStepVND == 5_000)
-        #expect(ruleOn.roundingStepVND == 1_000)
-        #expect(PayrollEngine.dailyWageVND(totalMinutes: 245, rule: ruleBefore) == 105_000)
-        #expect(PayrollEngine.dailyWageVND(totalMinutes: 245, rule: ruleOn) == 103_000)
+        // Universal 1,000 VND applies BEFORE, ON, and AFTER 2026-12-20 — even when given a legacy 5,000đ built-in rule!
+        var legacyV1 = PayrollRule.v1Default
+        legacyV1.roundingStepVND = 5_000
+        let legacyRules = [legacyV1, PayrollRule.v2Default]
+        for date in [
+            WorkDate(year: 2026, month: 12, day: 15),
+            WorkDate(year: 2026, month: 12, day: 19),
+            WorkDate(year: 2026, month: 12, day: 20),
+            WorkDate(year: 2026, month: 12, day: 26),
+            WorkDate(year: 2027, month: 1, day: 10)
+        ] {
+            let applied = PayrollEngine.rule(for: date, rules: legacyRules)
+            #expect(applied.roundingStepVND == 1_000)
+            #expect(PayrollEngine.dailyWageVND(totalMinutes: 245, rule: applied) == 103_000)
+        }
+
+        // Restoring a pre-v2.7.5 backup containing legacy v1Default (roundingStepVND: 5000) MUST pass SHA-256
+        // checksum verification AND normalize to universal 1,000 VND so 5,000 VND never reappears!
+        var preV275Snap = DatabaseSnapshot()
+        preV275Snap.payrollRules = [legacyV1, PayrollRule.v2Default]
+        let exportedPreV275 = try BackupManager.exportBackup(snapshot: preV275Snap)
+        let restored = try BackupManager.restoreBackup(from: exportedPreV275)
+        #expect(restored.snapshot.payrollRules.allSatisfy { $0.roundingStepVND == 1_000 })
+        #expect(PayrollEngine.rule(for: WorkDate(year: 2026, month: 12, day: 15), rules: restored.snapshot.payrollRules).roundingStepVND == 1_000)
     }
 
     @Test("Overlapping cycles prevent duplicate payment via oldest-day-first allocation, partial payments, voids, stale guard & legacy Monday–Sunday preservation")
@@ -145,10 +164,11 @@ struct FlexiblePayrollAndPaymentSheetTests {
         #expect(c1AfterVoid.outstandingVND == 306_000)
         #expect(c2AfterVoid.outstandingVND == 406_000)
 
-        // 5. Legacy historical Monday–Sunday unallocated payment is preserved untouched (no invented allocations)
+        // 5. Historical Monday–Sunday unallocated payment is preserved untouched under universal 1,000 VND rounding:
+        //    4h05p on Dec 15 recalculates to 103,000 VND; actual 105,000 VND payment stays untouched -> -2,000 overpaidAdjustment (no auto-deduction!)
         let histMon = WorkDate(year: 2026, month: 12, day: 14) // Mon 14/12 – Sun 20/12 (pre-v2.6.0)
         let histTue = WorkDate(year: 2026, month: 12, day: 15)
-        _ = try AttendanceService.upsertStructuredSession(in: &db, workerId: w.id, workDate: histTue, startMinute: 450, endMinute: 695, equipmentId: eq.id, siteId: site.id, now: nowLate) // 4h05p on Dec 15 -> 105,000 (v1 5k rounding!)
+        _ = try AttendanceService.upsertStructuredSession(in: &db, workerId: w.id, workDate: histTue, startMinute: 450, endMinute: 695, equipmentId: eq.id, siteId: site.id, now: nowLate) // 4h05p on Dec 15 -> 103,000 (universal 1k rounding)
         let legacyPay = PaymentRecord(
             workerId: w.id, weekStart: histMon, cycleEnd: nil, amountVND: 105_000,
             paidAt: makeVNDate(2026, 12, 19, 18, 0), note: "Lịch sử tuần cũ", allocations: nil
@@ -156,9 +176,13 @@ struct FlexiblePayrollAndPaymentSheetTests {
         db.payments.append(legacyPay)
         #expect(legacyPay.allocations == nil)
         let histSummary = PayrollEngine.weeklyPayroll(worker: w, weekStart: histMon, sessions: db.sessions, payments: db.payments, rules: db.payrollRules, siteId: site.id)
-        #expect(histSummary.totalWageVND == 105_000)
+        #expect(histSummary.totalWageVND == 103_000)
         #expect(histSummary.totalPaidVND == 105_000)
-        #expect(histSummary.outstandingVND == 0)
+        #expect(histSummary.outstandingVND == -2_000)
+        #expect(histSummary.status == .overpaidAdjustment)
+        // Subsequent cycle (Dec 20–26) MUST NOT auto-deduct the historical 2,000 VND overpayment
+        let nextCycleAfterHist = PayrollEngine.weeklyPayroll(worker: w, weekStart: cycle1Start, sessions: db.sessions, payments: db.payments, rules: db.payrollRules, siteId: site.id)
+        #expect(nextCycleAfterHist.outstandingVND == 306_000)
     }
 
     @Test("Cash Payment Sheet builder & XLSX exporter: dedicated Năm sinh / CCCD column, Vietnamese sort, ordinary & prior-payment layouts, print setup, shifted formulas & zero privacy leakage")

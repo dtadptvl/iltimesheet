@@ -10,7 +10,7 @@ export const V1_PAYROLL_RULE = Object.freeze({
   thresholdMinutes: 480,
   rateBelowThresholdVND: 25000,
   rateAtOrAboveThresholdVND: 30000,
-  roundingStepVND: 5000,
+  roundingStepVND: 1000,
   createdAt: '2023-11-14T22:13:20.000Z',
   updatedAt: '2023-11-14T22:13:20.000Z',
   revision: 1
@@ -37,10 +37,16 @@ export function ensuringDefaultPayrollRules(rules) {
   if (!Array.isArray(rules) || rules.length === 0) {
     return [...DEFAULT_PAYROLL_RULES];
   }
-  if (rules.length === 1 && rules[0]?.id === V1_PAYROLL_RULE.id) {
-    return [rules[0], V2_PAYROLL_RULE];
+  const normalized = rules.map((r) => {
+    if (r && r.id === V1_PAYROLL_RULE.id && Number(r.roundingStepVND ?? r.roundingIncrementVND) === 5000) {
+      return { ...r, roundingStepVND: 1000 };
+    }
+    return r;
+  });
+  if (normalized.length === 1 && normalized[0]?.id === V1_PAYROLL_RULE.id) {
+    return [normalized[0], V2_PAYROLL_RULE];
   }
-  return rules;
+  return normalized;
 }
 
 export function ruleForDate(isoDate, rules) {

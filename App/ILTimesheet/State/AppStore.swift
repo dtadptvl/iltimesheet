@@ -22,22 +22,26 @@ final class AppStore: ObservableObject {
 
     let auth: SelfHostedAuthManager
     private let localStore: LocalDatabaseStore
-    private let persistenceQueue = DispatchQueue(label: "com.dtadptvl.iltimesheet.persistence", qos: .userInitiated)
-    private let persistenceLock = NSLock()
-    private var latestQueuedSnapshot: DatabaseSnapshot?
-    private var isPersistenceScheduled = false
+    private let persistenceCoordinator: DurableSnapshotCoordinator
     private let pathMonitor = NWPathMonitor()
     private let monitorQueue = DispatchQueue(label: "com.dtadptvl.iltimesheet.network")
     private var syncCoordinator: SyncCoordinator!
 
-    init() {
-        let docsDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
-        let appDir = docsDir.appendingPathComponent("ILTimesheet", isDirectory: true)
-        self.localStore = LocalDatabaseStore(directoryURL: appDir)
+    init(directoryURL: URL? = nil, writeHandler: (@Sendable (Data, URL) throws -> Void)? = nil) {
+        let appDir: URL
+        if let directoryURL {
+            appDir = directoryURL
+        } else {
+            let docsDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+                ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
+            appDir = docsDir.appendingPathComponent("ILTimesheet", isDirectory: true)
+        }
+        let store = LocalDatabaseStore(directoryURL: appDir, writeHandler: writeHandler)
+        self.localStore = store
+        self.persistenceCoordinator = DurableSnapshotCoordinator(store: store)
         self.auth = SelfHostedAuthManager()
 
-        var loaded = (try? localStore.load()) ?? DatabaseSnapshot()
+        var loaded = (try? persistenceCoordinator.load()) ?? DatabaseSnapshot()
         let migratedPending = !loaded.pendingMutations.isEmpty && loaded.shiftSchedules.contains(where: { !$0.isDeleted })
         let mergedDuplicateEquipment = SelfHostedSyncEngine.reconcileCanonicalEquipment(in: &loaded) > 0
         #if DEBUG
@@ -50,7 +54,7 @@ final class AppStore: ObservableObject {
         }
         self.db = loaded
         if migratedPending || mergedDuplicateEquipment {
-            try? localStore.save(loaded)
+            _ = try? persistenceCoordinator.persist(loaded)
         }
         self.defaultSiteId = Self.resolveInitialDefaultSiteId(in: loaded)
 
@@ -66,17 +70,30 @@ final class AppStore: ObservableObject {
                         pulledChanges: 0, latestSeq: 0, remainingSyncablePendingCount: 0, unresolvedConflictCount: 0
                     )
                 }
+                var candidate = self.db
                 let outcome = SelfHostedSyncEngine.mergeSyncResults(
-                    into: &self.db,
+                    into: &candidate,
                     batch: batch,
                     pushResponse: pushResp,
                     pullResponse: pullResp,
                     now: now
                 )
-                self.db.syncMetadata.serverBaseURL = self.auth.serverBaseURLString
-                self.db.syncMetadata.deviceId = self.auth.deviceId
-                self.ensureValidSelectedSiteSelection(notifyIfChanged: true)
-                self.persist()
+                candidate.syncMetadata.serverBaseURL = self.auth.serverBaseURLString
+                candidate.syncMetadata.deviceId = self.auth.deviceId
+                do {
+                    try self.persistenceCoordinator.persist(candidate)
+                    self.db = candidate
+                    self.ensureValidSelectedSiteSelection(notifyIfChanged: true)
+                    self.syncCoordinator?.refreshDerivedState()
+                } catch {
+                    self.errorBanner = "Lỗi lưu dữ liệu đồng bộ vào thiết bị: \(error.localizedDescription)"
+                    return SyncRunOutcome(
+                        pushedApplied: 0, pushedDuplicates: 0, conflictsDetected: 0,
+                        pulledChanges: 0, latestSeq: self.db.syncMetadata.lastSyncSeq,
+                        remainingSyncablePendingCount: SelfHostedSyncEngine.syncablePendingCount(in: self.db),
+                        unresolvedConflictCount: self.db.conflicts.count
+                    )
+                }
                 var parts: [String] = ["Đã đồng bộ"]
                 if outcome.pushedApplied > 0 { parts.append("đẩy \(outcome.pushedApplied)") }
                 if outcome.pulledChanges > 0 { parts.append("nhận \(outcome.pulledChanges)") }
@@ -86,8 +103,9 @@ final class AppStore: ObservableObject {
             },
             recordFailure: { [weak self] message in
                 guard let self else { return }
-                self.db.syncMetadata.lastError = message
-                self.persist()
+                _ = try? self.commitTransaction { candidate in
+                    candidate.syncMetadata.lastError = message
+                }
             },
             onUnauthorized: { [weak self] message in
                 guard let self else { return }
@@ -110,8 +128,8 @@ final class AppStore: ObservableObject {
             },
             onBeforePrepare: { [weak self] now in
                 guard let self else { return }
-                if SelfHostedSyncEngine.revalidateExpiredFutureStartConflicts(in: &self.db, now: now) > 0 {
-                    self.persist()
+                _ = try? self.commitTransactionIfChanged(shouldPersist: { $0 > 0 }) { candidate in
+                    SelfHostedSyncEngine.revalidateExpiredFutureStartConflicts(in: &candidate, now: now)
                 }
             }
         )
@@ -135,89 +153,68 @@ final class AppStore: ObservableObject {
 
     // MARK: - Persistence & Lifecycle
 
-    /// Persists the current value-type `DatabaseSnapshot` asynchronously on a serial background queue,
-    /// coalescing rapid consecutive writes (e.g. 20 rapid worker additions) so the main thread stays
-    /// instantaneously responsive (< 1 ms) while maintaining strict atomic `.bak` + `.atomic` durability.
-    func persist() {
-        let snapshot = db
-        let shouldDispatch: Bool
-        persistenceLock.lock()
-        latestQueuedSnapshot = snapshot
-        if !isPersistenceScheduled {
-            isPersistenceScheduled = true
-            shouldDispatch = true
-        } else {
-            shouldDispatch = false
-        }
-        persistenceLock.unlock()
-
-        if shouldDispatch {
-            let storeRef = localStore
-            persistenceQueue.async { [weak self] in
-                guard let self else { return }
-                while true {
-                    self.persistenceLock.lock()
-                    let next = self.latestQueuedSnapshot
-                    self.latestQueuedSnapshot = nil
-                    if next == nil {
-                        self.isPersistenceScheduled = false
-                        self.persistenceLock.unlock()
-                        return
-                    }
-                    self.persistenceLock.unlock()
-
-                    if let toSave = next {
-                        do {
-                            try storeRef.save(toSave)
-                        } catch {
-                            let msg = error.localizedDescription
-                            Task { @MainActor [weak self] in
-                                self?.errorBanner = "Lỗi lưu dữ liệu cục bộ: \(msg)"
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        syncCoordinator?.refreshDerivedState()
-    }
-
-    /// Synchronously drains any queued background disk persistence (called on app backgrounding).
-    func flushPersistenceSync() {
-        let storeRef = localStore
-        persistenceQueue.sync {
-            persistenceLock.lock()
-            let pending = latestQueuedSnapshot
-            latestQueuedSnapshot = nil
-            isPersistenceScheduled = false
-            persistenceLock.unlock()
-            if let pending {
-                try? storeRef.save(pending)
-            }
-        }
-    }
-
     /// Applies a domain mutation on a candidate snapshot and commits to live `db` ONLY after
-    /// durable local disk persistence succeeds (coordinated on the serial persistence queue so
-    /// older async writes can never overwrite a committed transaction).
+    /// synchronous, serialized, atomic local disk persistence succeeds via `DurableSnapshotCoordinator`.
+    /// If disk persistence fails, live `db` remains untouched and the error is propagated so no
+    /// mutation is ever acknowledged without durable local storage.
     private func commitTransaction<T>(_ mutate: (inout DatabaseSnapshot) throws -> T) throws -> T {
-        var candidate = db
-        let value = try mutate(&candidate)
-        let storeRef = localStore
         do {
-            try persistenceQueue.sync {
-                persistenceLock.lock()
-                latestQueuedSnapshot = nil
-                isPersistenceScheduled = false
-                persistenceLock.unlock()
-                try storeRef.save(candidate)
-            }
+            let committed = try persistenceCoordinator.commit(current: db, mutate: mutate)
+            db = committed.snapshot
+            syncCoordinator?.refreshDerivedState()
+            return committed.value
+        } catch let domainError as DomainError {
+            throw domainError
         } catch {
             throw DomainError.invalidInput("Không thể lưu dữ liệu vào thiết bị. Dữ liệu cũ vẫn được giữ nguyên. (\(error.localizedDescription))")
         }
-        db = candidate
-        syncCoordinator?.refreshDerivedState()
-        return value
+    }
+
+    /// Variant of `commitTransaction` that skips disk I/O when `shouldPersist(value)` is `false`
+    /// (e.g., bulk operations with zero succeeded records) while preserving synchronous durability
+    /// whenever any record actually changed.
+    private func commitTransactionIfChanged<T>(
+        shouldPersist: (T) -> Bool,
+        _ mutate: (inout DatabaseSnapshot) throws -> T
+    ) throws -> T {
+        do {
+            let committed = try persistenceCoordinator.commitIfChanged(
+                current: db,
+                shouldPersist: shouldPersist,
+                mutate: mutate
+            )
+            if committed.persisted {
+                db = committed.snapshot
+                syncCoordinator?.refreshDerivedState()
+            }
+            return committed.value
+        } catch let domainError as DomainError {
+            throw domainError
+        } catch {
+            throw DomainError.invalidInput("Không thể lưu dữ liệu vào thiết bị. Dữ liệu cũ vẫn được giữ nguyên. (\(error.localizedDescription))")
+        }
+    }
+
+    /// Helper for bulk operations: guarantees durable disk persistence before acknowledging any
+    /// succeeded items. If disk persistence fails, rolls back live `db` cleanly and returns a
+    /// failure `BulkOperationResult` with 0 succeeded workers so the UI never displays false success.
+    private func commitBulkTransaction(
+        workerIds: [UUID],
+        _ mutate: (inout DatabaseSnapshot) -> BulkOperationResult
+    ) -> BulkOperationResult {
+        do {
+            return try commitTransactionIfChanged(
+                shouldPersist: { !$0.succeededWorkerIds.isEmpty },
+                mutate
+            )
+        } catch {
+            let msg = error.localizedDescription
+            errorBanner = msg
+            let failures: [(workerId: UUID, message: String)] = workerIds.map { workerId in
+                (workerId: workerId, message: msg)
+            }
+            return BulkOperationResult(succeededWorkerIds: [], failures: failures)
+        }
     }
 
     func setAppActive(_ active: Bool) {
@@ -228,7 +225,6 @@ final class AppStore: ObservableObject {
                 syncCoordinator.scheduleSync(immediate: true)
             }
         } else {
-            flushPersistenceSync()
             syncCoordinator.handleAppBackgrounded()
         }
     }
@@ -317,8 +313,9 @@ final class AppStore: ObservableObject {
 
     func resolveConflict(_ conflict: SyncConflict, choice: ConflictResolutionChoice) {
         do {
-            try SelfHostedSyncEngine.resolveConflict(in: &db, conflictId: conflict.id, choice: choice)
-            persist()
+            try commitTransaction { candidate in
+                try SelfHostedSyncEngine.resolveConflict(in: &candidate, conflictId: conflict.id, choice: choice)
+            }
             showToast("Đã xử lý xung đột.")
             scheduleAutoSync(immediate: true)
         } catch {
@@ -348,15 +345,16 @@ final class AppStore: ObservableObject {
     ) -> Result<WorkerCreationResult, Error> {
         do {
             let effectiveSiteId = siteId ?? resolvedDefaultSiteId
-            let res = try AttendanceService.createWorker(
-                in: &db,
-                fullName: fullName,
-                birthYear: birthYear,
-                cccd: cccd,
-                siteId: effectiveSiteId,
-                notes: notes
-            )
-            persist()
+            let res = try commitTransaction { candidate in
+                try AttendanceService.createWorker(
+                    in: &candidate,
+                    fullName: fullName,
+                    birthYear: birthYear,
+                    cccd: cccd,
+                    siteId: effectiveSiteId,
+                    notes: notes
+                )
+            }
             scheduleAutoSync()
             return .success(res)
         } catch {
@@ -366,8 +364,9 @@ final class AppStore: ObservableObject {
 
     func assignUnassignedWorkerSite(workerId: UUID, toSiteId: UUID) -> Bool {
         do {
-            let updated = try AttendanceService.assignUnassignedWorkerSite(in: &db, workerId: workerId, toSiteId: toSiteId)
-            persist()
+            let updated = try commitTransaction { candidate in
+                try AttendanceService.assignUnassignedWorkerSite(in: &candidate, workerId: workerId, toSiteId: toSiteId)
+            }
             scheduleAutoSync()
             let siteName = site(by: toSiteId)?.name ?? "Site"
             showToast("Đã gán \(updated.fullName) vào \(siteName)")
@@ -380,8 +379,9 @@ final class AppStore: ObservableObject {
 
     func assignUnassignedEquipmentSite(equipmentId: UUID, toSiteId: UUID) -> Bool {
         do {
-            let updated = try AttendanceService.assignUnassignedEquipmentSite(in: &db, equipmentId: equipmentId, toSiteId: toSiteId)
-            persist()
+            let updated = try commitTransaction { candidate in
+                try AttendanceService.assignUnassignedEquipmentSite(in: &candidate, equipmentId: equipmentId, toSiteId: toSiteId)
+            }
             scheduleAutoSync()
             let siteName = site(by: toSiteId)?.name ?? "Site"
             showToast("Đã gán mã máy \(updated.code) vào \(siteName)")
@@ -458,11 +458,17 @@ final class AppStore: ObservableObject {
             }
             return existing
         }
-        let site = AttendanceService.ensureDefaultSite(in: &db, preferredName: "Trịnh Xá")
-        setDefaultSite(id: site.id)
-        persist()
-        scheduleAutoSync()
-        return site.id
+        do {
+            let site = try commitTransaction { candidate in
+                AttendanceService.ensureDefaultSite(in: &candidate, preferredName: "Trịnh Xá")
+            }
+            setDefaultSite(id: site.id)
+            scheduleAutoSync()
+            return site.id
+        } catch {
+            errorBanner = error.localizedDescription
+            return UUID()
+        }
     }
 
     private static func resolveInitialDefaultSiteId(in snapshot: DatabaseSnapshot) -> UUID? {
@@ -480,8 +486,9 @@ final class AppStore: ObservableObject {
 
     func updateWorker(id: UUID, fullName: String, birthYear: Int?, cccd: String? = nil, updateCCCD: Bool = false, notes: String, isActive: Bool) -> Bool {
         do {
-            _ = try AttendanceService.updateWorker(in: &db, workerId: id, fullName: fullName, birthYear: birthYear, cccd: cccd, updateCCCD: updateCCCD, notes: notes, isActive: isActive)
-            persist()
+            _ = try commitTransaction { candidate in
+                try AttendanceService.updateWorker(in: &candidate, workerId: id, fullName: fullName, birthYear: birthYear, cccd: cccd, updateCCCD: updateCCCD, notes: notes, isActive: isActive)
+            }
             scheduleAutoSync()
             showToast("Đã cập nhật nhân công")
             return true
@@ -493,8 +500,9 @@ final class AppStore: ObservableObject {
 
     func softDeleteWorker(id: UUID) -> Bool {
         do {
-            let deleted = try AttendanceService.softDeleteWorker(in: &db, workerId: id)
-            persist()
+            let deleted = try commitTransaction { candidate in
+                try AttendanceService.softDeleteWorker(in: &candidate, workerId: id)
+            }
             scheduleAutoSync()
             showToast("Đã xóa nhân công \(deleted.fullName) (giữ nguyên lịch sử)")
             return true
@@ -506,8 +514,9 @@ final class AppStore: ObservableObject {
 
     func restoreWorker(id: UUID) -> Bool {
         do {
-            let restored = try AttendanceService.restoreWorker(in: &db, workerId: id)
-            persist()
+            let restored = try commitTransaction { candidate in
+                try AttendanceService.restoreWorker(in: &candidate, workerId: id)
+            }
             scheduleAutoSync()
             showToast("Đã khôi phục nhân công \(restored.fullName)")
             return true
@@ -531,8 +540,9 @@ final class AppStore: ObservableObject {
     func findOrCreateEquipmentResult(code: String, siteId: UUID? = nil) -> Result<Equipment, Error> {
         do {
             let effectiveSiteId = siteId ?? resolvedDefaultSiteId
-            let eq = try AttendanceService.findOrCreateEquipment(in: &db, code: code, siteId: effectiveSiteId)
-            persist()
+            let eq = try commitTransaction { candidate in
+                try AttendanceService.findOrCreateEquipment(in: &candidate, code: code, siteId: effectiveSiteId)
+            }
             scheduleAutoSync()
             return .success(eq)
         } catch {
@@ -542,8 +552,9 @@ final class AppStore: ObservableObject {
 
     func softDeleteEquipment(id: UUID) -> Bool {
         do {
-            let deleted = try AttendanceService.softDeleteEquipment(in: &db, equipmentId: id)
-            persist()
+            let deleted = try commitTransaction { candidate in
+                try AttendanceService.softDeleteEquipment(in: &candidate, equipmentId: id)
+            }
             scheduleAutoSync()
             showToast("Đã xóa mã máy \(deleted.code) (giữ nguyên lịch sử)")
             return true
@@ -555,8 +566,9 @@ final class AppStore: ObservableObject {
 
     func restoreEquipment(id: UUID) -> Bool {
         do {
-            let restored = try AttendanceService.restoreEquipment(in: &db, equipmentId: id)
-            persist()
+            let restored = try commitTransaction { candidate in
+                try AttendanceService.restoreEquipment(in: &candidate, equipmentId: id)
+            }
             scheduleAutoSync()
             showToast("Đã khôi phục mã máy \(restored.code)")
             return true
@@ -568,8 +580,9 @@ final class AppStore: ObservableObject {
 
     func transitionStaleSessionToIncomplete(sessionId: UUID) -> Bool {
         do {
-            _ = try AttendanceService.transitionStaleSessionToIncomplete(in: &db, sessionId: sessionId)
-            persist()
+            _ = try commitTransaction { candidate in
+                try AttendanceService.transitionStaleSessionToIncomplete(in: &candidate, sessionId: sessionId)
+            }
             scheduleAutoSync()
             showToast("Đã chuyển sang Chưa chốt giờ")
             return true
@@ -582,8 +595,9 @@ final class AppStore: ObservableObject {
     @discardableResult
     func findOrCreateSite(name: String) -> WorkSite? {
         do {
-            let site = try AttendanceService.findOrCreateSite(in: &db, name: name)
-            persist()
+            let site = try commitTransaction { candidate in
+                try AttendanceService.findOrCreateSite(in: &candidate, name: name)
+            }
             scheduleAutoSync()
             return site
         } catch {
@@ -665,13 +679,14 @@ final class AppStore: ObservableObject {
     @discardableResult
     func setEveningShiftSchedule(for date: WorkDate, startMinute: Int, endMinute: Int? = nil) -> Bool {
         do {
-            let cfg = try AttendanceService.setEveningShiftSchedule(
-                in: &db,
-                workDate: date,
-                startMinute: startMinute,
-                endMinute: endMinute
-            )
-            persist()
+            let cfg = try commitTransaction { candidate in
+                try AttendanceService.setEveningShiftSchedule(
+                    in: &candidate,
+                    workDate: date,
+                    startMinute: startMinute,
+                    endMinute: endMinute
+                )
+            }
             scheduleAutoSync()
             showToast("Đã đặt Ca tối \(cfg.formattedRangeClock)")
             return true
@@ -818,19 +833,20 @@ final class AppStore: ObservableObject {
         startTimeByWorker: [UUID: Date] = [:],
         allowEquipmentTimeOverlap: Bool = true
     ) -> BulkOperationResult {
-        let res = AttendanceService.bulkCheckIn(
-            in: &db,
-            workerIds: workerIds,
-            equipmentByWorker: equipmentByWorker,
-            siteId: siteId,
-            shift: shift,
-            startTime: startTime,
-            startTimeByWorker: startTimeByWorker,
-            allowEquipmentTimeOverlap: allowEquipmentTimeOverlap
-        )
-        persist()
-        scheduleAutoSync()
+        let res = commitBulkTransaction(workerIds: workerIds) { candidate in
+            AttendanceService.bulkCheckIn(
+                in: &candidate,
+                workerIds: workerIds,
+                equipmentByWorker: equipmentByWorker,
+                siteId: siteId,
+                shift: shift,
+                startTime: startTime,
+                startTimeByWorker: startTimeByWorker,
+                allowEquipmentTimeOverlap: allowEquipmentTimeOverlap
+            )
+        }
         if !res.succeededWorkerIds.isEmpty {
+            scheduleAutoSync()
             let shiftLabel = shift.map { " \($0.displayNameVietnamese)" } ?? ""
             showToast("Đã vào\(shiftLabel) cho \(res.succeededWorkerIds.count) nhân công")
         }
@@ -855,24 +871,25 @@ final class AppStore: ObservableObject {
         allowEquipmentTimeOverlap: Bool = true,
         allowFutureStartToday: Bool = false
     ) -> BulkOperationResult {
-        let res = AttendanceService.bulkRecordAttendance(
-            in: &db,
-            workerIds: workerIds,
-            workDate: workDate,
-            equipmentByWorker: equipmentByWorker,
-            siteId: siteId,
-            shift: shift,
-            startMinute: startMinute,
-            useCurrentTimeForStart: useCurrentTimeForStart,
-            endMinute: endMinute,
-            startMinuteByWorker: startMinuteByWorker,
-            endMinuteByWorker: endMinuteByWorker,
-            allowEquipmentTimeOverlap: allowEquipmentTimeOverlap,
-            allowFutureStartToday: allowFutureStartToday
-        )
-        persist()
-        scheduleAutoSync()
+        let res = commitBulkTransaction(workerIds: workerIds) { candidate in
+            AttendanceService.bulkRecordAttendance(
+                in: &candidate,
+                workerIds: workerIds,
+                workDate: workDate,
+                equipmentByWorker: equipmentByWorker,
+                siteId: siteId,
+                shift: shift,
+                startMinute: startMinute,
+                useCurrentTimeForStart: useCurrentTimeForStart,
+                endMinute: endMinute,
+                startMinuteByWorker: startMinuteByWorker,
+                endMinuteByWorker: endMinuteByWorker,
+                allowEquipmentTimeOverlap: allowEquipmentTimeOverlap,
+                allowFutureStartToday: allowFutureStartToday
+            )
+        }
         if !res.succeededWorkerIds.isEmpty {
+            scheduleAutoSync()
             let verb = endMinute == nil ? "chấm công vào" : "lưu chấm công"
             showToast("Đã \(verb) cho \(res.succeededWorkerIds.count) nhân công")
         }
@@ -891,18 +908,19 @@ final class AppStore: ObservableObject {
         endTimeByWorker: [UUID: Date] = [:],
         allowEquipmentTimeOverlap: Bool = true
     ) -> BulkOperationResult {
-        let res = AttendanceService.bulkCheckOut(
-            in: &db,
-            workerIds: workerIds,
-            operationalDate: operationalDate,
-            shift: shift,
-            endTime: endTime,
-            endTimeByWorker: endTimeByWorker,
-            allowEquipmentTimeOverlap: allowEquipmentTimeOverlap
-        )
-        persist()
-        scheduleAutoSync()
+        let res = commitBulkTransaction(workerIds: workerIds) { candidate in
+            AttendanceService.bulkCheckOut(
+                in: &candidate,
+                workerIds: workerIds,
+                operationalDate: operationalDate,
+                shift: shift,
+                endTime: endTime,
+                endTimeByWorker: endTimeByWorker,
+                allowEquipmentTimeOverlap: allowEquipmentTimeOverlap
+            )
+        }
         if !res.succeededWorkerIds.isEmpty {
+            scheduleAutoSync()
             showToast("Đã ra ca & trả máy cho \(res.succeededWorkerIds.count) nhân công")
         }
         if !res.failures.isEmpty {
@@ -1071,7 +1089,7 @@ final class AppStore: ObservableObject {
                 baselineRevisions: baselineRevisions,
                 allowEquipmentTimeOverlap: allowEquipmentTimeOverlap,
                 persistSnapshot: { candidate in
-                    try self.localStore.save(candidate)
+                    try self.persistenceCoordinator.persist(candidate)
                 }
             )
             syncCoordinator?.refreshDerivedState()
@@ -1111,17 +1129,19 @@ final class AppStore: ObservableObject {
         expectedOutstandingVND: Int? = nil
     ) -> Bool {
         do {
-            _ = try AttendanceService.recordPayment(
-                in: &db,
-                workerId: workerId,
-                weekStart: weekStart,
-                amountVND: amountVND,
-                note: note,
-                allowOverpayment: allowOverpayment,
-                siteId: resolvedDefaultSiteId,
-                expectedOutstandingVND: expectedOutstandingVND
-            )
-            persist()
+            let siteId = resolvedDefaultSiteId
+            _ = try commitTransaction { candidate in
+                try AttendanceService.recordPayment(
+                    in: &candidate,
+                    workerId: workerId,
+                    weekStart: weekStart,
+                    amountVND: amountVND,
+                    note: note,
+                    allowOverpayment: allowOverpayment,
+                    siteId: siteId,
+                    expectedOutstandingVND: expectedOutstandingVND
+                )
+            }
             scheduleAutoSync()
             showToast("Đã ghi nhận thanh toán \(CurrencyFormatter.formatVND(amountVND))")
             return true
@@ -1137,17 +1157,19 @@ final class AppStore: ObservableObject {
         skipIncomplete: Bool,
         expectedAmountsByWorker: [UUID: Int]? = nil
     ) -> BulkOperationResult {
-        let res = AttendanceService.bulkPayOutstanding(
-            in: &db,
-            workerIds: workerIds,
-            weekStart: weekStart,
-            skipWorkersWithIncompleteAttendance: skipIncomplete,
-            siteId: resolvedDefaultSiteId,
-            expectedAmountsByWorker: expectedAmountsByWorker
-        )
-        persist()
-        scheduleAutoSync()
+        let siteId = resolvedDefaultSiteId
+        let res = commitBulkTransaction(workerIds: workerIds) { candidate in
+            AttendanceService.bulkPayOutstanding(
+                in: &candidate,
+                workerIds: workerIds,
+                weekStart: weekStart,
+                skipWorkersWithIncompleteAttendance: skipIncomplete,
+                siteId: siteId,
+                expectedAmountsByWorker: expectedAmountsByWorker
+            )
+        }
         if !res.succeededWorkerIds.isEmpty {
+            scheduleAutoSync()
             showToast("Đã trả lương cho \(res.succeededWorkerIds.count) nhân công")
         }
         if !res.failures.isEmpty {
@@ -1158,8 +1180,9 @@ final class AppStore: ObservableObject {
 
     func voidPayment(_ paymentId: UUID, reason: String) {
         do {
-            try AttendanceService.voidPayment(in: &db, paymentId: paymentId, reason: reason)
-            persist()
+            try commitTransaction { candidate in
+                try AttendanceService.voidPayment(in: &candidate, paymentId: paymentId, reason: reason)
+            }
             scheduleAutoSync()
             showToast("Đã hủy bản ghi thanh toán")
         } catch {
@@ -1169,15 +1192,16 @@ final class AppStore: ObservableObject {
 
     func addPayrollRule(effectiveFrom: WorkDate, thresholdMinutes: Int, rateBelow: Int, rateAtOrAbove: Int, roundingStep: Int) -> Bool {
         do {
-            _ = try AttendanceService.addPayrollRule(
-                in: &db,
-                effectiveFrom: effectiveFrom,
-                thresholdMinutes: thresholdMinutes,
-                rateBelowThresholdVND: rateBelow,
-                rateAtOrAboveThresholdVND: rateAtOrAbove,
-                roundingStepVND: roundingStep
-            )
-            persist()
+            _ = try commitTransaction { candidate in
+                try AttendanceService.addPayrollRule(
+                    in: &candidate,
+                    effectiveFrom: effectiveFrom,
+                    thresholdMinutes: thresholdMinutes,
+                    rateBelowThresholdVND: rateBelow,
+                    rateAtOrAboveThresholdVND: rateAtOrAbove,
+                    roundingStepVND: roundingStep
+                )
+            }
             scheduleAutoSync()
             showToast("Đã lưu quy tắc lương mới")
             return true
@@ -1208,8 +1232,10 @@ final class AppStore: ObservableObject {
         do {
             let data = try Data(contentsOf: url)
             let pkg = try BackupManager.restoreBackup(from: data)
+            try persistenceCoordinator.persist(pkg.snapshot)
             db = pkg.snapshot
-            persist()
+            syncCoordinator?.refreshDerivedState()
+            ensureValidSelectedSiteSelection()
             showToast("Đã khôi phục sao lưu (\(db.workers.count) nhân công, \(db.sessions.count) phiên)")
         } catch {
             errorBanner = error.localizedDescription
@@ -1221,8 +1247,9 @@ final class AppStore: ObservableObject {
         defer { if accessed { url.stopAccessingSecurityScopedResource() } }
         do {
             let data = try Data(contentsOf: url)
-            let report = try WeeklyXLSXImporter.importWeeklyWorkbook(data: data, into: &db)
-            persist()
+            let report = try commitTransaction { candidate in
+                try WeeklyXLSXImporter.importWeeklyWorkbook(data: data, into: &candidate)
+            }
             scheduleAutoSync()
             showToast("Đã nhập \(report.importedSessionsCount) phiên (thiếu giờ: \(report.incompleteSessionsCount))")
             return report

@@ -521,7 +521,7 @@ struct SettingsAndSyncSheet: View {
                                 let h = Int(newThresholdHours) ?? 8
                                 let below = Int(newRateBelow) ?? 25_000
                                 let above = Int(newRateAbove) ?? 30_000
-                                let step = Int(newRoundingStep) ?? 5_000
+                                let step = Int(newRoundingStep) ?? 1_000
                                 if store.addPayrollRule(
                                     effectiveFrom: newRuleDate,
                                     thresholdMinutes: h * 60,

@@ -6,26 +6,28 @@ import Foundation
 struct PayrollAndParserTests {
     @Test("All 11 required daily payroll boundary examples + shared fixture parity")
     func allRequiredDailyPayrollAcceptanceExamples() throws {
-        let cases: [(minutes: Int, expectedVND: Int, label: String)] = [
+        // Universal 1,000 VND rounding acceptance examples (v2.7.5)
+        let universalCases: [(minutes: Int, expectedVND: Int, label: String)] = [
             (0, 0, "0h00"),
-            (90, 40_000, "1h30"),
-            (195, 85_000, "3h15"),
-            (210, 90_000, "3h30"),
+            (60, 25_000, "1h00"),
             (240, 100_000, "4h00"),
-            (250, 105_000, "4h10"),
-            (315, 135_000, "5h15"),
+            (245, 103_000, "4h05"),
+            (270, 113_000, "4h30"),
+            (450, 188_000, "7h30"),
             (479, 200_000, "7h59"),
             (480, 240_000, "8h00"),
-            (481, 245_000, "8h01"),
+            (481, 241_000, "8h01"),
+            (485, 243_000, "8h05"),
+            (510, 255_000, "8h30"),
             (540, 270_000, "9h00")
         ]
 
-        for c in cases {
-            let actual = PayrollEngine.dailyWageVND(totalMinutes: c.minutes, rule: .v1Default)
-            #expect(actual == c.expectedVND, "Failed for \(c.label) (\(c.minutes) min)")
+        for c in universalCases {
+            #expect(PayrollEngine.dailyWageVND(totalMinutes: c.minutes, rule: .v1Default) == c.expectedVND, "v1Default failed for \(c.label)")
+            #expect(PayrollEngine.dailyWageVND(totalMinutes: c.minutes, rule: .v2Default) == c.expectedVND, "v2Default failed for \(c.label)")
         }
 
-        // Also verify shared parity fixture file used by Node backend
+        // Also verify shared parity fixture file used by Node backend (custom 5,000 VND step math + universal 1,000 VND step)
         struct SharedFixtures: Decodable {
             struct DailyCase: Decodable {
                 let label: String
@@ -41,6 +43,7 @@ struct PayrollAndParserTests {
             }
             let dailyCases: [DailyCase]
             let weeklyCases: [WeeklyCase]
+            let v2DailyCases: [DailyCase]
         }
 
         let fixtureURL = URL(fileURLWithPath: #filePath)
@@ -53,16 +56,22 @@ struct PayrollAndParserTests {
 
         let data = try Data(contentsOf: fixtureURL)
         let fixtures = try JSONDecoder().decode(SharedFixtures.self, from: data)
+        let custom5kRule = PayrollRule(roundingStepVND: 5_000)
         #expect(fixtures.dailyCases.count == 11)
         for c in fixtures.dailyCases {
-            #expect(PayrollEngine.dailyWageVND(totalMinutes: c.minutes, rule: .v1Default) == c.expectedWageVND)
-            #expect(PayrollEngine.hourlyRateVND(totalMinutes: c.minutes, rule: .v1Default) == c.expectedRateVND)
+            #expect(PayrollEngine.dailyWageVND(totalMinutes: c.minutes, rule: custom5kRule) == c.expectedWageVND)
+            #expect(PayrollEngine.hourlyRateVND(totalMinutes: c.minutes, rule: custom5kRule) == c.expectedRateVND)
         }
         for w in fixtures.weeklyCases {
             let totalMin = w.dailyMinutes.reduce(0, +)
-            let weeklySum = w.dailyMinutes.reduce(0) { $0 + PayrollEngine.dailyWageVND(totalMinutes: $1, rule: .v1Default) }
+            let weeklySum = w.dailyMinutes.reduce(0) { $0 + PayrollEngine.dailyWageVND(totalMinutes: $1, rule: custom5kRule) }
             #expect(totalMin == w.expectedTotalMinutes)
             #expect(weeklySum == w.expectedWeeklyWageVND)
+        }
+        for c in fixtures.v2DailyCases {
+            #expect(PayrollEngine.dailyWageVND(totalMinutes: c.minutes, rule: .v1Default) == c.expectedWageVND)
+            #expect(PayrollEngine.dailyWageVND(totalMinutes: c.minutes, rule: .v2Default) == c.expectedWageVND)
+            #expect(PayrollEngine.hourlyRateVND(totalMinutes: c.minutes, rule: .v2Default) == c.expectedRateVND)
         }
     }
 
@@ -152,7 +161,7 @@ struct PayrollAndParserTests {
         #expect(res1.isValidForCompletePayroll)
         #expect(res1.tokens.count == 3)
         #expect(res1.totalCompletedMinutes == 315)
-        #expect(PayrollEngine.dailyWageVND(totalMinutes: res1.totalCompletedMinutes, rule: .v1Default) == 135_000)
+        #expect(PayrollEngine.dailyWageVND(totalMinutes: res1.totalCompletedMinutes, rule: .v1Default) == 132_000)
         #expect(PayrollEngine.dailyWageVND(totalMinutes: res1.totalCompletedMinutes, rule: .v2Default) == 132_000)
 
         let equivalentInputs = [
