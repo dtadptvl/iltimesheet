@@ -271,6 +271,15 @@
       "gitCommit": "eef3fabf40a0dd226cc30a538923b406e3401431",
       "ipaSha256": "17c171cd6830f670a2eed77f330dbc06e3d5c22f72bd2a51d972a3536d407da4",
       "notes": "v2.7.1 Build 30: Site lifecycle P1-1/P1-2 & future-start sync approval integrity hotfix (Telegram message_id 112)"
+    },
+    {
+      "marketingVersion": "2.7.2",
+      "buildNumber": 31,
+      "releaseType": "patch",
+      "date": "2026-12-26",
+      "gitCommit": "88cfca28a1418e536a8d7204ad9fd546b3e9288c",
+      "ipaSha256": "0f727bb9139f46ca393f369dd6f162d01b1a1820dfc0ebdd8201f66e2f4d82a0",
+      "notes": "v2.7.2 Build 31: Persist authoritative Site ownership and unify Vào ca workflow with inline Thêm người and 2-button attendance bar"
     }
   ]
 }

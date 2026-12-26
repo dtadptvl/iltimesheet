@@ -17,9 +17,9 @@ Last updated: 2026-12-26 (Asia/Ho_Chi_Minh)
 ## 2. Repositories, Commits & Release Provenance
 - **Application & Backend Repo (`dtadptvl/iltimesheet`, `main`)**:
   - Previous delivered release (`v2.7.1`, Build `30`): `eef3fabf40a0dd226cc30a538923b406e3401431` (provenance `8cd208c38136ac789ef362a26114d50bf1423edc`)
-  - **Current delivered release (`v2.7.2`, Build `31`) implementation commit**: `PENDING_SHA`
+  - **Current delivered release (`v2.7.2`, Build `31`) implementation commit**: `88cfca28a1418e536a8d7204ad9fd546b3e9288c`
 - **Telegram Delivery**:
-  - **v2.7.2 — Build 31 Unsigned IPA (`sendDocument`)**: `PENDING_TELEGRAM`
+  - **v2.7.2 — Build 31 Unsigned IPA (`sendDocument`)**: **SUCCESS** (`ok: true`, `message_id: 113`, `file_name: ILTimesheet-unsigned.ipa`, `file_size: 2668343`).
 - **Local Xcode 26.3 v2.7.2 (Build 31) Unsigned ARM64 IPA**:
   - Local path: `dist/ILTimesheet-unsigned.ipa`
   - Toolchain: `Xcode 26.3 (17C529)`, `iphoneos26.2` SDK, persistent incremental `build/DerivedData` (`scripts/build_unsigned_ipa.sh --release patch`)
