@@ -694,11 +694,15 @@ function validateNoWorkerTimeOverlap(
   const sameDay = dataset.sessions.filter((s) => !s.deletedAt && s.workerId === workerId && s.workDate === workDate && s.id !== excludingSessionId);
   for (const s of sameDay) {
     if (s.startMinute == null) continue;
-    const sEnd = s.endMinute ?? 1440;
+    // Match backend sync.mjs & Swift SessionTextParser.findOverlap: incomplete sessions lacking an end time
+    // must NOT be treated as running until midnight (1440), otherwise active+incomplete workers cannot check out.
+    if (s.state !== 'completed' && s.state !== 'active') continue;
+    const sEnd = s.state === 'active' ? 1440 : s.endMinute;
+    if (sEnd == null || sEnd <= s.startMinute) continue;
     const newEnd = endMinute ?? 1440;
     if (startMinute < sEnd && newEnd > s.startMinute) {
       throw new DomainValidationError(
-        `Khoảng giờ bị trùng với phiên ${formatClockColon(s.startMinute)}–${s.endMinute != null ? formatClockColon(s.endMinute) : 'Đang làm'}.`
+        `Khoảng giờ bị trùng với phiên ${formatClockColon(s.startMinute)}–${s.state === 'active' ? 'Đang làm' : formatClockColon(sEnd)}.`
       );
     }
   }

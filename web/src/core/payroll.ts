@@ -133,6 +133,8 @@ export interface DailyAttendanceSummary {
   dailyWageVND: number;
   roundingStepVND: number;
   status: 'active' | 'completed' | 'incomplete' | 'empty';
+  hasActiveSession: boolean;
+  hasIncompleteSession: boolean;
 }
 
 export function dailySummaryForWorker(
@@ -150,12 +152,34 @@ export function dailySummaryForWorker(
   const rate = hourlyRateVND(totalCompletedMinutes, rule);
   const wage = dailyWageVND(totalCompletedMinutes, rule);
 
+  const hasActiveSession = sessions.some((s) => s.state === 'active');
+  let hasIncompleteSession = sessions.some(
+    (s) =>
+      s.state === 'incomplete' ||
+      (s.state === 'completed' && (s.startMinute == null || s.endMinute == null || s.endMinute <= s.startMinute))
+  );
+
+  // Match Swift PayrollEngine.dailySummary: detect overlapping completed intervals on the same day
+  if (!hasIncompleteSession) {
+    const completed = sessions
+      .filter((s) => s.state === 'completed' && s.startMinute != null && s.endMinute != null && s.endMinute > s.startMinute)
+      .sort((a, b) => (a.startMinute ?? 0) - (b.startMinute ?? 0));
+    for (let i = 1; i < completed.length; i++) {
+      if ((completed[i].startMinute ?? 0) < (completed[i - 1].endMinute ?? 0)) {
+        hasIncompleteSession = true;
+        break;
+      }
+    }
+  }
+
   let status: DailyAttendanceSummary['status'] = 'empty';
-  if (sessions.some((s) => s.state === 'active')) {
-    status = 'active';
-  } else if (sessions.some((s) => s.state === 'incomplete')) {
+  if (sessions.length === 0) {
+    status = 'empty';
+  } else if (hasIncompleteSession) {
     status = 'incomplete';
-  } else if (sessions.length > 0) {
+  } else if (hasActiveSession) {
+    status = 'active';
+  } else {
     status = 'completed';
   }
 
@@ -167,8 +191,42 @@ export function dailySummaryForWorker(
     hourlyRateVND: rate,
     dailyWageVND: wage,
     roundingStepVND: rule.roundingStepVND,
-    status
+    status,
+    hasActiveSession,
+    hasIncompleteSession
   };
+}
+
+export type AttendanceStatusFilter = 'all' | 'active' | 'completed' | 'incomplete';
+
+/**
+ * Canonical filter partitioning matching iOS AttendanceTabView (D048):
+ * Filtering changes visibility ONLY — never a worker's rendered state or available actions.
+ * Workers with BOTH active and incomplete sessions stay in `activeRows` (preserving live timer,
+ * ~wage, and direct Stop checkout) while ALSO appearing under the `incomplete` (`Thiếu giờ`) filter.
+ */
+export function partitionAttendanceRows<T extends { summary: DailyAttendanceSummary }>(
+  rows: T[],
+  filter: AttendanceStatusFilter
+): { activeRows: T[]; incompleteRows: T[]; completedRows: T[] } {
+  const allActive = rows.filter((r) => r.summary.hasActiveSession);
+  const allIncompleteOnly = rows.filter((r) => !r.summary.hasActiveSession && r.summary.hasIncompleteSession);
+  const allCompleted = rows.filter((r) => !r.summary.hasActiveSession && !r.summary.hasIncompleteSession && r.summary.status === 'completed');
+
+  switch (filter) {
+    case 'all':
+      return { activeRows: allActive, incompleteRows: allIncompleteOnly, completedRows: allCompleted };
+    case 'active':
+      return { activeRows: allActive, incompleteRows: [], completedRows: [] };
+    case 'completed':
+      return { activeRows: [], incompleteRows: [], completedRows: allCompleted };
+    case 'incomplete':
+      return {
+        activeRows: allActive.filter((r) => r.summary.hasIncompleteSession),
+        incompleteRows: allIncompleteOnly,
+        completedRows: []
+      };
+  }
 }
 
 /**

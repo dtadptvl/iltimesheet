@@ -180,7 +180,7 @@ struct DSGroupedCard<Content: View>: View {
     }
 }
 
-/// Inset hairline divider for rows inside `DSGroupedCard`.
+/// Inset hairline divider for rows inside `DSGroupedCard` or `DSGroupedLazyRow`.
 struct DSGroupedDivider: View {
     var leadingInset: CGFloat = 16
     var body: some View {
@@ -188,6 +188,105 @@ struct DSGroupedDivider: View {
             .fill(DSColor.hairline)
             .frame(height: 0.75)
             .padding(.leading, leadingInset)
+    }
+}
+
+/// Position of a row inside a lazily virtualized Things-3 grouped surface (`LazyVStack(spacing: 0)`).
+enum DSGroupedRowPosition {
+    case single
+    case first
+    case middle
+    case last
+
+    static func forIndex(_ index: Int, count: Int) -> DSGroupedRowPosition {
+        if count <= 1 { return .single }
+        if index == 0 { return .first }
+        if index == count - 1 { return .last }
+        return .middle
+    }
+}
+
+/// Draws ONLY the outer perimeter rim of a grouped row segment so consecutive rows inside a
+/// `LazyVStack(spacing: 0)` fuse into one visually seamless Things-3 card without double seams.
+private struct DSGroupedRowPerimeterShape: Shape {
+    let position: DSGroupedRowPosition
+    let radius: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        var p = Path()
+        let minX = rect.minX + 0.375
+        let maxX = rect.maxX - 0.375
+        let minY = rect.minY + 0.375
+        let maxY = rect.maxY - 0.375
+        let r = min(radius, min(rect.width, rect.height) / 2)
+
+        switch position {
+        case .single:
+            p.addRoundedRect(in: CGRect(x: minX, y: minY, width: max(0, maxX - minX), height: max(0, maxY - minY)),
+                             cornerSize: CGSize(width: r, height: r), style: .continuous)
+        case .first:
+            p.move(to: CGPoint(x: minX, y: rect.maxY))
+            p.addLine(to: CGPoint(x: minX, y: minY + r))
+            p.addArc(center: CGPoint(x: minX + r, y: minY + r), radius: r, startAngle: .degrees(180), endAngle: .degrees(270), clockwise: false)
+            p.addLine(to: CGPoint(x: maxX - r, y: minY))
+            p.addArc(center: CGPoint(x: maxX - r, y: minY + r), radius: r, startAngle: .degrees(270), endAngle: .degrees(0), clockwise: false)
+            p.addLine(to: CGPoint(x: maxX, y: rect.maxY))
+        case .middle:
+            p.move(to: CGPoint(x: minX, y: rect.minY))
+            p.addLine(to: CGPoint(x: minX, y: rect.maxY))
+            p.move(to: CGPoint(x: maxX, y: rect.minY))
+            p.addLine(to: CGPoint(x: maxX, y: rect.maxY))
+        case .last:
+            p.move(to: CGPoint(x: minX, y: rect.minY))
+            p.addLine(to: CGPoint(x: minX, y: maxY - r))
+            p.addArc(center: CGPoint(x: minX + r, y: maxY - r), radius: r, startAngle: .degrees(180), endAngle: .degrees(90), clockwise: true)
+            p.addLine(to: CGPoint(x: maxX - r, y: maxY))
+            p.addArc(center: CGPoint(x: maxX - r, y: maxY - r), radius: r, startAngle: .degrees(90), endAngle: .degrees(0), clockwise: true)
+            p.addLine(to: CGPoint(x: maxX, y: rect.minY))
+        }
+        return p
+    }
+}
+
+/// Lazily virtualizable row container that preserves the exact visual appearance of `DSGroupedCard`
+/// (continuous 18pt top/bottom corners, outer 0.75pt perimeter rim, inset 0.75pt hairline dividers)
+/// while remaining a direct child of an outer `LazyVStack(spacing: 0)` for O(visible) rendering at 200+ workers.
+struct DSGroupedLazyRow<Content: View>: View {
+    let position: DSGroupedRowPosition
+    var cornerRadius: CGFloat = DSRadius.md
+    var dividerInset: CGFloat = 15
+    @ViewBuilder let content: () -> Content
+
+    private var topRadius: CGFloat {
+        (position == .single || position == .first) ? cornerRadius : 0
+    }
+
+    private var bottomRadius: CGFloat {
+        (position == .single || position == .last) ? cornerRadius : 0
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            content()
+            if position == .first || position == .middle {
+                DSGroupedDivider(leadingInset: dividerInset)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            DSColor.surface,
+            in: UnevenRoundedRectangle(
+                topLeadingRadius: topRadius,
+                bottomLeadingRadius: bottomRadius,
+                bottomTrailingRadius: bottomRadius,
+                topTrailingRadius: topRadius,
+                style: .continuous
+            )
+        )
+        .overlay(
+            DSGroupedRowPerimeterShape(position: position, radius: cornerRadius)
+                .stroke(DSColor.border, lineWidth: 0.75)
+        )
     }
 }
 

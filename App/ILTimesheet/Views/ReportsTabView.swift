@@ -35,14 +35,17 @@ struct ReportsTabView: View {
         let currentReport = ReportingEngine.generate(query: currentQuery, db: store.db)
         NavigationStack {
             ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 14) {
+                LazyVStack(alignment: .leading, spacing: 0) {
                     DSNativeScreenHeader(
                         title: "Báo cáo",
                         onOpenSettings: onOpenSettings
                     )
+                    .padding(.bottom, 14)
 
                     periodAndFilterCard(report: currentReport)
+                        .padding(.bottom, 14)
                     headlineLedgerCard(report: currentReport)
+                        .padding(.bottom, 14)
 
                     if !currentReport.incompleteWarnings.isEmpty {
                         DSBanner(
@@ -51,14 +54,17 @@ struct ReportsTabView: View {
                             message: currentReport.incompleteWarnings.prefix(3).map { "\($0.workerDisplayName) (\($0.workDate.displayDDMM)): \($0.message)" }.joined(separator: "\n"),
                             tone: .warning
                         )
+                        .padding(.bottom, 14)
                     }
 
                     if !currentReport.timeSeries.isEmpty {
                         timeSeriesCard(report: currentReport)
+                            .padding(.bottom, 14)
                     }
 
                     workerBreakdownSection(report: currentReport)
                     exportSection(report: currentReport, query: currentQuery)
+                        .padding(.top, 14)
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 4)
@@ -385,61 +391,57 @@ struct ReportsTabView: View {
 
     @ViewBuilder
     private func workerBreakdownSection(report: ReportSummary) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            DSSectionHeader(title: "Chi tiết theo nhân công · \(report.workerRows.count)")
-            if report.workerRows.isEmpty {
-                DSEmptyState(
-                    icon: "chart.bar.doc.horizontal",
-                    title: "Chưa có dữ liệu kỳ này",
-                    message: "Thay đổi kỳ báo cáo hoặc bộ lọc để xem dữ liệu chấm công và chi phí lương."
-                )
-            } else {
-                DSGroupedCard {
-                    ForEach(Array(report.workerRows.enumerated()), id: \.element.id) { idx, row in
-                        HStack(alignment: .top, spacing: 8) {
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                    Text(row.worker.displayNameWithBirthYear)
-                                        .font(.system(size: 15, weight: .semibold))
-                                        .foregroundStyle(DSColor.inkPrimary)
-                                    if row.worker.isDeleted {
-                                        Text("Đã xóa")
-                                            .font(.system(size: 11, weight: .semibold))
-                                            .foregroundStyle(DSColor.inkMuted)
-                                    }
-                                }
-                                Text("\(row.attendanceDayCount) ngày · \(MinuteFormatter.formatLiveElapsed(row.totalMinutes))")
-                                    .font(.system(size: 13, weight: .medium).monospacedDigit())
-                                    .foregroundStyle(DSColor.inkSecondary)
-                                if !row.equipmentCodes.isEmpty {
-                                    Label(row.equipmentCodes.joined(separator: ", "), systemImage: "camera.fill")
-                                        .font(.system(size: 12, weight: .medium, design: .rounded).monospacedDigit())
+        DSSectionHeader(title: "Chi tiết theo nhân công · \(report.workerRows.count)")
+            .padding(.bottom, 8)
+        if report.workerRows.isEmpty {
+            DSEmptyState(
+                icon: "chart.bar.doc.horizontal",
+                title: "Chưa có dữ liệu kỳ này",
+                message: "Thay đổi kỳ báo cáo hoặc bộ lọc để xem dữ liệu chấm công và chi phí lương."
+            )
+        } else {
+            let rowCount = report.workerRows.count
+            ForEach(Array(report.workerRows.enumerated()), id: \.element.id) { idx, row in
+                DSGroupedLazyRow(position: .forIndex(idx, count: rowCount)) {
+                    HStack(alignment: .top, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                Text(row.worker.displayNameWithBirthYear)
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(DSColor.inkPrimary)
+                                if row.worker.isDeleted {
+                                    Text("Đã xóa")
+                                        .font(.system(size: 11, weight: .semibold))
                                         .foregroundStyle(DSColor.inkMuted)
                                 }
                             }
-                            Spacer(minLength: 6)
-                            VStack(alignment: .trailing, spacing: 3) {
-                                Text(CurrencyFormatter.formatVND(row.totalPayrollVND))
-                                    .font(.system(size: 14.5, weight: .bold, design: .rounded).monospacedDigit())
-                                    .foregroundStyle(DSColor.primaryText)
-                                if row.outstandingVND > 0 {
-                                    Text("Còn \(CurrencyFormatter.formatVND(row.outstandingVND))")
-                                        .font(.system(size: 12, weight: .semibold, design: .rounded).monospacedDigit())
-                                        .foregroundStyle(DSColor.warning)
-                                } else {
-                                    Text("Đã trả đủ")
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .foregroundStyle(DSColor.success)
-                                }
+                            Text("\(row.attendanceDayCount) ngày · \(MinuteFormatter.formatLiveElapsed(row.totalMinutes))")
+                                .font(.system(size: 13, weight: .medium).monospacedDigit())
+                                .foregroundStyle(DSColor.inkSecondary)
+                            if !row.equipmentCodes.isEmpty {
+                                Label(row.equipmentCodes.joined(separator: ", "), systemImage: "camera.fill")
+                                    .font(.system(size: 12, weight: .medium, design: .rounded).monospacedDigit())
+                                    .foregroundStyle(DSColor.inkMuted)
                             }
                         }
-                        .padding(.horizontal, 15)
-                        .padding(.vertical, 11)
-
-                        if idx < report.workerRows.count - 1 {
-                            DSGroupedDivider(leadingInset: 15)
+                        Spacer(minLength: 6)
+                        VStack(alignment: .trailing, spacing: 3) {
+                            Text(CurrencyFormatter.formatVND(row.totalPayrollVND))
+                                .font(.system(size: 14.5, weight: .bold, design: .rounded).monospacedDigit())
+                                .foregroundStyle(DSColor.primaryText)
+                            if row.outstandingVND > 0 {
+                                Text("Còn \(CurrencyFormatter.formatVND(row.outstandingVND))")
+                                    .font(.system(size: 12, weight: .semibold, design: .rounded).monospacedDigit())
+                                    .foregroundStyle(DSColor.warning)
+                            } else {
+                                Text("Đã trả đủ")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(DSColor.success)
+                            }
                         }
                     }
+                    .padding(.horizontal, 15)
+                    .padding(.vertical, 11)
                 }
             }
         }

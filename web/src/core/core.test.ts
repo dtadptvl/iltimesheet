@@ -7,6 +7,7 @@ import {
   dailySiteSummaryForWorker,
   dailyWageVND,
   hourlyRateVND,
+  partitionAttendanceRows,
   sessionCompletedMinutes,
   weeklyPayrollForWorker,
   computeOldestDayFirstAllocations,
@@ -1024,4 +1025,143 @@ test('v2.7.5 Universal 1,000 VND rounding: all 11 examples across historical/fut
   assert.equal(resolvedCustom.rateBelowThresholdVND, 28000);
   assert.equal(dailyWageVND(270, custom5kRule), 126000); // 270*28k/60 = 126,000 (NOT 130,000!)
   assert.equal(dailyWageVND(245, { ...custom5kRule, rateBelowThresholdVND: 25000, roundingStepVND: 2000 }), 103000);
+});
+
+test('v2.8.1: 7-state mixed attendance partitioning & transitions preserve active state under incomplete filter', () => {
+  const workDate = '2026-12-27';
+  const siteId = 'S1';
+  const makeWorker = (id: string, name: string, birthYear: number): Worker => ({
+    id, fullName: name, birthYear, cccd: null, siteId, notes: '', isActive: true,
+    createdAt: '2026-12-27T00:00:00Z', updatedAt: '2026-12-27T00:00:00Z', revision: 1
+  });
+  const makeSession = (
+    id: string,
+    workerId: string,
+    startMinute: number,
+    endMinute: number | null,
+    state: 'active' | 'completed' | 'incomplete',
+    equipmentId: string
+  ) => ({
+    id, workerId, workDate, startMinute, endMinute, state, equipmentId, siteId,
+    notes: '', source: 'ios_app' as const, createdAt: '2026-12-27T00:00:00Z', updatedAt: '2026-12-27T00:00:00Z', revision: 1
+  });
+
+  const w1 = makeWorker('W1', 'Nguyễn Văn An', 1978);      // 1. active only
+  const w2 = makeWorker('W2', 'Trần Thị Bình', 1982);      // 2. completed only
+  const w3 = makeWorker('W3', 'Lê Văn Cường', 1990);       // 3. incomplete only
+  const w4 = makeWorker('W4', 'Phạm Thị Dung', 1975);      // 4. active + completed
+  const w5 = makeWorker('W5', 'Hoàng Văn Em', 1988);       // 5. active + incomplete
+  const w6 = makeWorker('W6', 'Vũ Thị Hoa', 1981);         // 6. active + completed + incomplete
+  const w7 = makeWorker('W7', 'Đặng Văn Giang', 1985);     // 7. completed + incomplete
+
+  const workers = [w1, w2, w3, w4, w5, w6, w7];
+  let sessions = [
+    makeSession('S1', 'W1', 780, null, 'active', 'E1'),
+    makeSession('S2', 'W2', 450, 690, 'completed', 'E2'),
+    makeSession('S3', 'W3', 450, null, 'incomplete', 'E3'),
+    makeSession('S4A', 'W4', 450, 690, 'completed', 'E4'),
+    makeSession('S4B', 'W4', 780, null, 'active', 'E5'),
+    makeSession('S5A', 'W5', 450, null, 'incomplete', 'E6'),
+    makeSession('S5B', 'W5', 780, null, 'active', 'E7'),
+    makeSession('S6A', 'W6', 450, 690, 'completed', 'E8'),
+    makeSession('S6B', 'W6', 720, null, 'incomplete', 'E9'),
+    makeSession('S6C', 'W6', 780, null, 'active', 'E10'),
+    makeSession('S7A', 'W7', 450, 690, 'completed', 'E11'),
+    makeSession('S7B', 'W7', 720, null, 'incomplete', 'E12'),
+  ];
+
+  const buildRows = () =>
+    workers.map((worker) => ({
+      worker,
+      summary: dailySiteSummaryForWorker(worker.id, workDate, siteId, siteId, sessions, [V1_PAYROLL_RULE, V2_PAYROLL_RULE])
+    }));
+
+  const rows = buildRows();
+  const byId = new Map(rows.map((r) => [r.worker.id, r.summary]));
+
+  // Verify exact flags for all 7 combinations
+  assert.equal(byId.get('W1')!.hasActiveSession, true);
+  assert.equal(byId.get('W1')!.hasIncompleteSession, false);
+  assert.equal(byId.get('W2')!.hasActiveSession, false);
+  assert.equal(byId.get('W2')!.hasIncompleteSession, false);
+  assert.equal(byId.get('W2')!.status, 'completed');
+  assert.equal(byId.get('W3')!.hasActiveSession, false);
+  assert.equal(byId.get('W3')!.hasIncompleteSession, true);
+  assert.equal(byId.get('W4')!.hasActiveSession, true);
+  assert.equal(byId.get('W4')!.hasIncompleteSession, false);
+  assert.equal(byId.get('W5')!.hasActiveSession, true);
+  assert.equal(byId.get('W5')!.hasIncompleteSession, true);
+  assert.equal(byId.get('W6')!.hasActiveSession, true);
+  assert.equal(byId.get('W6')!.hasIncompleteSession, true);
+  assert.equal(byId.get('W7')!.hasActiveSession, false);
+  assert.equal(byId.get('W7')!.hasIncompleteSession, true);
+
+  // Filter: ALL -> 4 active (W1,W4,W5,W6), 2 incomplete-only (W3,W7), 1 completed (W2), zero duplicates
+  const allP = partitionAttendanceRows(rows, 'all');
+  assert.deepEqual(allP.activeRows.map((r) => r.worker.id), ['W1', 'W4', 'W5', 'W6']);
+  assert.deepEqual(allP.incompleteRows.map((r) => r.worker.id), ['W3', 'W7']);
+  assert.deepEqual(allP.completedRows.map((r) => r.worker.id), ['W2']);
+  assert.equal(allP.activeRows.length + allP.incompleteRows.length + allP.completedRows.length, 7);
+
+  // Filter: ACTIVE -> 4 active (W1,W4,W5,W6)
+  const actP = partitionAttendanceRows(rows, 'active');
+  assert.deepEqual(actP.activeRows.map((r) => r.worker.id), ['W1', 'W4', 'W5', 'W6']);
+  assert.equal(actP.incompleteRows.length, 0);
+  assert.equal(actP.completedRows.length, 0);
+
+  // Filter: COMPLETED -> 1 completed (W2)
+  const compP = partitionAttendanceRows(rows, 'completed');
+  assert.equal(compP.activeRows.length, 0);
+  assert.equal(compP.incompleteRows.length, 0);
+  assert.deepEqual(compP.completedRows.map((r) => r.worker.id), ['W2']);
+
+  // Filter: INCOMPLETE -> active+incomplete (W5,W6) STAY in activeRows (preserving live card + Stop!), incomplete-only (W3,W7) in incompleteRows!
+  const incP = partitionAttendanceRows(rows, 'incomplete');
+  assert.deepEqual(incP.activeRows.map((r) => r.worker.id), ['W5', 'W6']);
+  assert.deepEqual(incP.incompleteRows.map((r) => r.worker.id), ['W3', 'W7']);
+  assert.equal(incP.completedRows.length, 0);
+  // Zero duplicate cards across activeRows and incompleteRows
+  const incIds = [...incP.activeRows, ...incP.incompleteRows].map((r) => r.worker.id);
+  assert.equal(new Set(incIds).size, incIds.length);
+
+  // Transition 1: Check out W5 (active+incomplete -> completed+incomplete)
+  sessions = sessions.map((s) => s.id === 'S5B' ? { ...s, endMinute: 900, state: 'completed' as const } : s);
+  const afterCheckout = partitionAttendanceRows(buildRows(), 'incomplete');
+  assert.deepEqual(afterCheckout.activeRows.map((r) => r.worker.id), ['W6']);
+  assert.deepEqual(afterCheckout.incompleteRows.map((r) => r.worker.id), ['W3', 'W5', 'W7']);
+
+  // Transition 2: Correct W5's incomplete session S5A (07:30-11:30) -> W5 leaves incomplete filter & enters completed!
+  sessions = sessions.map((s) => s.id === 'S5A' ? { ...s, endMinute: 690, state: 'completed' as const } : s);
+  const afterCorrectionInc = partitionAttendanceRows(buildRows(), 'incomplete');
+  assert.deepEqual(afterCorrectionInc.activeRows.map((r) => r.worker.id), ['W6']);
+  assert.deepEqual(afterCorrectionInc.incompleteRows.map((r) => r.worker.id), ['W3', 'W7']);
+  const afterCorrectionComp = partitionAttendanceRows(buildRows(), 'completed');
+  assert.deepEqual(afterCorrectionComp.completedRows.map((r) => r.worker.id), ['W2', 'W5']);
+
+  // v2.8.1 Web checkout guard: checking out an active+incomplete worker MUST NOT falsely collide with the incomplete session
+  const checkoutDataset: AppDataset = {
+    serverRevision: 1,
+    workers: [w5],
+    equipment: [
+      { id: 'E6', code: 'IL06', siteId, notes: '', isActive: true, createdAt: '2026-12-27T00:00:00Z', updatedAt: '2026-12-27T00:00:00Z', revision: 1 },
+      { id: 'E7', code: 'IL07', siteId, notes: '', isActive: true, createdAt: '2026-12-27T00:00:00Z', updatedAt: '2026-12-27T00:00:00Z', revision: 1 }
+    ],
+    equipmentAssignments: [
+      { id: 'A7', equipmentId: 'E7', workerId: 'W5', workDate, sessionId: 'S5B', siteId, assignedAt: '2026-12-27T06:00:00Z', returnedAt: null, note: '', createdAt: '2026-12-27T06:00:00Z', updatedAt: '2026-12-27T06:00:00Z', revision: 1 }
+    ],
+    workSites: [
+      { id: siteId, name: 'Trịnh Xá', isDefault: true, isActive: true, createdAt: '2026-12-27T00:00:00Z', updatedAt: '2026-12-27T00:00:00Z', revision: 1 }
+    ],
+    sessions: [
+      makeSession('S5A', 'W5', 450, null, 'incomplete', 'E6'),
+      makeSession('S5B', 'W5', 780, null, 'active', 'E7')
+    ],
+    payments: [],
+    payrollRules: [V1_PAYROLL_RULE, V2_PAYROLL_RULE],
+    shiftSchedules: []
+  };
+  const checkoutOps = buildCheckoutSessionOps(checkoutDataset, checkoutDataset.sessions[1], 900, new Date('2026-12-27T08:05:00Z')); // 15:05 VN
+  assert.equal(checkoutOps.length, 2);
+  assert.equal((checkoutOps[0].payload as any).session.state, 'completed');
+  assert.equal((checkoutOps[0].payload as any).session.endMinute, 900);
 });

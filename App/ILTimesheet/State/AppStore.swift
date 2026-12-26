@@ -45,7 +45,11 @@ final class AppStore: ObservableObject {
         let migratedPending = !loaded.pendingMutations.isEmpty && loaded.shiftSchedules.contains(where: { !$0.isDeleted })
         let mergedDuplicateEquipment = SelfHostedSyncEngine.reconcileCanonicalEquipment(in: &loaded) > 0
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("--synthetic-demo") && loaded.workers.isEmpty {
+        if ProcessInfo.processInfo.arguments.contains("--perf-scale-200") {
+            loaded = Self.makePerfScale200Snapshot()
+        } else if ProcessInfo.processInfo.arguments.contains("--mixed-state-demo") {
+            loaded = Self.makeMixedStateSevenWorkersSnapshot()
+        } else if ProcessInfo.processInfo.arguments.contains("--synthetic-demo") && loaded.workers.isEmpty {
             loaded = Self.makeSyntheticDemoSnapshot()
         }
         #endif
@@ -1403,5 +1407,257 @@ final class AppStore: ObservableObject {
         demo.pendingMutations.removeAll()
         return demo
     }
+
+    /// 200 workers, 200 equipment records, ~3,400 sessions across 14 days, with all 200 workers active/completed/incomplete today.
+    private static func makePerfScale200Snapshot() -> DatabaseSnapshot {
+        var demo = DatabaseSnapshot()
+        let today = WorkDate.today()
+        let nowReal = Date()
+        let nowMin = MinuteFormatter.minuteOfDay(from: nowReal)
+        let siteId = AttendanceService.ensureDefaultSite(in: &demo, preferredName: "Trịnh Xá", now: nowReal).id
+
+        let lastNames = ["Nguyễn", "Trần", "Lê", "Phạm", "Hoàng", "Vũ", "Đặng", "Bùi", "Đỗ", "Ngô"]
+        let midNames = ["Văn", "Thị", "Hữu", "Minh", "Quốc"]
+        let firstNames = ["An", "Bình", "Cường", "Dung", "Em", "Hoa", "Hùng", "Lan", "Long", "Mai",
+                          "Nam", "Nga", "Phong", "Quỳnh", "Sơn", "Tâm", "Thắng", "Thủy", "Tiến", "Trang"]
+
+        var equipment: [Equipment] = []
+        equipment.reserveCapacity(200)
+        for i in 1...200 {
+            let code = String(format: "IL%03d", i)
+            let eq = Equipment(code: code, siteId: siteId, createdAt: nowReal, updatedAt: nowReal)
+            equipment.append(eq)
+            demo.equipment.append(eq)
+        }
+
+        var workers: [Worker] = []
+        workers.reserveCapacity(200)
+        for i in 0..<200 {
+            let name = "\(lastNames[i % lastNames.count]) \(midNames[(i / 10) % midNames.count]) \(firstNames[i % firstNames.count]) \(i + 1)"
+            let w = Worker(fullName: name, birthYear: 1965 + (i % 35), siteId: siteId, createdAt: nowReal, updatedAt: nowReal)
+            workers.append(w)
+            demo.workers.append(w)
+        }
+
+        // Historical 7 days (2,800 sessions: 200 workers x 7 days x 2 sessions/day)
+        for dayOffset in 1...7 {
+            let d = today.addingDays(-dayOffset)
+            for i in 0..<200 {
+                let eqId = equipment[i].id
+                demo.sessions.append(AttendanceSession(
+                    workerId: workers[i].id, workDate: d,
+                    startMinute: 450, endMinute: 690, state: .completed, shift: .morning,
+                    equipmentId: eqId, siteId: siteId, createdAt: nowReal, updatedAt: nowReal
+                ))
+                demo.sessions.append(AttendanceSession(
+                    workerId: workers[i].id, workDate: d,
+                    startMinute: 780, endMinute: 1020, state: .completed, shift: .afternoon,
+                    equipmentId: eqId, siteId: siteId, createdAt: nowReal, updatedAt: nowReal
+                ))
+            }
+        }
+
+        // Today: 200 participating workers
+        // 0..<35: Active
+        // 35..<40: Active + Incomplete (5 mixed-state workers)
+        // 40..<50: Incomplete only / Completed + Incomplete (10 workers)
+        // 50..<200: Completed (150 workers)
+        let activeStart = max(0, ((nowMin - 45) / 15) * 15)
+        let compEnd = max(30, min(nowMin - 15, 690))
+        let compStart = max(0, compEnd - 30)
+
+        for i in 0..<200 {
+            let w = workers[i]
+            let eqId = equipment[i].id
+            if i < 35 {
+                let s = AttendanceSession(
+                    workerId: w.id, workDate: today,
+                    startMinute: activeStart, endMinute: nil, state: .active, shift: .morning,
+                    equipmentId: eqId, siteId: siteId, createdAt: nowReal, updatedAt: nowReal
+                )
+                demo.sessions.append(s)
+                demo.equipmentAssignments.append(EquipmentAssignment(
+                    equipmentId: eqId, workerId: w.id, workDate: today, sessionId: s.id,
+                    assignedAt: nowReal, returnedAt: nil, siteId: siteId, updatedAt: nowReal
+                ))
+            } else if i < 40 {
+                let inc = AttendanceSession(
+                    workerId: w.id, workDate: today,
+                    startMinute: max(0, activeStart - 30), endMinute: nil, state: .incomplete, shift: .morning,
+                    equipmentId: equipment[(i + 50) % 200].id, siteId: siteId,
+                    createdAt: nowReal, updatedAt: nowReal
+                )
+                let act = AttendanceSession(
+                    workerId: w.id, workDate: today,
+                    startMinute: activeStart, endMinute: nil, state: .active, shift: .afternoon,
+                    equipmentId: eqId, siteId: siteId, createdAt: nowReal, updatedAt: nowReal
+                )
+                demo.sessions.append(inc)
+                demo.sessions.append(act)
+                demo.equipmentAssignments.append(EquipmentAssignment(
+                    equipmentId: eqId, workerId: w.id, workDate: today, sessionId: act.id,
+                    assignedAt: nowReal, returnedAt: nil, siteId: siteId, updatedAt: nowReal
+                ))
+            } else if i < 50 {
+                if i % 2 == 0 && compEnd > compStart {
+                    demo.sessions.append(AttendanceSession(
+                        workerId: w.id, workDate: today,
+                        startMinute: compStart, endMinute: compEnd, state: .completed, shift: .morning,
+                        equipmentId: eqId, siteId: siteId, createdAt: nowReal, updatedAt: nowReal
+                    ))
+                }
+                demo.sessions.append(AttendanceSession(
+                    workerId: w.id, workDate: today,
+                    startMinute: max(0, activeStart), endMinute: nil, state: .incomplete, shift: .afternoon,
+                    equipmentId: eqId, siteId: siteId, createdAt: nowReal, updatedAt: nowReal
+                ))
+            } else {
+                demo.sessions.append(AttendanceSession(
+                    workerId: w.id, workDate: today,
+                    startMinute: compStart, endMinute: compEnd, state: .completed, shift: .morning,
+                    equipmentId: eqId, siteId: siteId, createdAt: nowReal, updatedAt: nowReal
+                ))
+            }
+        }
+        demo.pendingMutations.removeAll()
+        return demo
+    }
+
+    /// 7 synthetic workers covering every single mixed attendance state combination on today.
+    private static func makeMixedStateSevenWorkersSnapshot() -> DatabaseSnapshot {
+        var demo = DatabaseSnapshot()
+        let today = WorkDate.today()
+        let nowReal = Date()
+        let nowMin = MinuteFormatter.minuteOfDay(from: nowReal)
+        let siteId = AttendanceService.ensureDefaultSite(in: &demo, preferredName: "Trịnh Xá", now: nowReal).id
+
+        let eqCodes = ["IL01", "IL02", "IL03", "IL04", "IL05", "IL06", "IL07", "IL08", "IL09", "IL10", "IL11", "IL12"]
+        var eqs: [Equipment] = []
+        for code in eqCodes {
+            let e = Equipment(code: code, siteId: siteId, createdAt: nowReal, updatedAt: nowReal)
+            eqs.append(e)
+            demo.equipment.append(e)
+        }
+
+        let specs: [(String, Int)] = [
+            ("Nguyễn Văn An", 1978),   // 0: Active only
+            ("Trần Thị Bình", 1984),   // 1: Completed only
+            ("Lê Văn Cường", 1990),    // 2: Incomplete only
+            ("Phạm Thị Dung", 1975),   // 3: Active + Completed
+            ("Hoàng Văn Em", 1988),    // 4: Active + Incomplete
+            ("Vũ Thị Hoa", 1981),      // 5: Active + Completed + Incomplete
+            ("Đặng Văn Hùng", 1972)    // 6: Completed + Incomplete
+        ]
+        var ws: [Worker] = []
+        for (name, y) in specs {
+            let w = Worker(fullName: name, birthYear: y, siteId: siteId, createdAt: nowReal, updatedAt: nowReal)
+            ws.append(w)
+            demo.workers.append(w)
+        }
+
+        let activeStart = max(30, ((nowMin - 45) / 15) * 15)
+        let cStart = 0
+        let cEnd = max(15, activeStart - 15)
+        let incStart = max(0, cEnd)
+
+        func addActive(_ w: Worker, _ eq: Equipment, start: Int) {
+            let s = AttendanceSession(workerId: w.id, workDate: today, startMinute: start, endMinute: nil, state: .active, shift: .afternoon, equipmentId: eq.id, siteId: siteId, createdAt: nowReal, updatedAt: nowReal)
+            demo.sessions.append(s)
+            demo.equipmentAssignments.append(EquipmentAssignment(equipmentId: eq.id, workerId: w.id, workDate: today, sessionId: s.id, assignedAt: nowReal, returnedAt: nil, siteId: siteId, updatedAt: nowReal))
+        }
+        func addCompleted(_ w: Worker, _ eq: Equipment, start: Int, end: Int) {
+            demo.sessions.append(AttendanceSession(workerId: w.id, workDate: today, startMinute: start, endMinute: end, state: .completed, shift: .morning, equipmentId: eq.id, siteId: siteId, createdAt: nowReal, updatedAt: nowReal))
+        }
+        func addIncomplete(_ w: Worker, _ eq: Equipment, start: Int) {
+            demo.sessions.append(AttendanceSession(workerId: w.id, workDate: today, startMinute: start, endMinute: nil, state: .incomplete, shift: .morning, equipmentId: eq.id, siteId: siteId, createdAt: nowReal, updatedAt: nowReal))
+        }
+
+        // 0: Active only
+        addActive(ws[0], eqs[0], start: activeStart)
+        // 1: Completed only
+        addCompleted(ws[1], eqs[1], start: cStart, end: cEnd)
+        // 2: Incomplete only
+        addIncomplete(ws[2], eqs[2], start: incStart)
+        // 3: Active + Completed
+        addCompleted(ws[3], eqs[3], start: cStart, end: cEnd)
+        addActive(ws[3], eqs[4], start: activeStart)
+        // 4: Active + Incomplete
+        addIncomplete(ws[4], eqs[5], start: incStart)
+        addActive(ws[4], eqs[6], start: activeStart)
+        // 5: Active + Completed + Incomplete
+        addCompleted(ws[5], eqs[7], start: cStart, end: cEnd)
+        addIncomplete(ws[5], eqs[8], start: incStart)
+        addActive(ws[5], eqs[9], start: activeStart)
+        // 6: Completed + Incomplete
+        addCompleted(ws[6], eqs[10], start: cStart, end: cEnd)
+        addIncomplete(ws[6], eqs[11], start: incStart)
+
+        demo.pendingMutations.removeAll()
+        return demo
+    }
     #endif
 }
+
+#if DEBUG
+@MainActor
+final class UIPerfProbe {
+    static let shared = UIPerfProbe()
+    static let isBenchmarkEnabled = ProcessInfo.processInfo.arguments.contains("--perf-scale-200")
+
+    var attendanceBodiesEvaluated = 0
+    var attendanceRowViewsAppeared = 0
+    var payrollRowViewsAppeared = 0
+    var workerRowViewsAppeared = 0
+
+    private var frameDurationsMs: [Double] = []
+    private var lastTimestamp: CFTimeInterval = 0
+    private var displayLink: CADisplayLink?
+
+    func resetCounters() {
+        attendanceRowViewsAppeared = 0
+        payrollRowViewsAppeared = 0
+        workerRowViewsAppeared = 0
+    }
+
+    func startFrameSampling() {
+        stopFrameSampling()
+        frameDurationsMs = []
+        lastTimestamp = 0
+        let link = CADisplayLink(target: self, selector: #selector(onFrame(_:)))
+        link.add(to: .main, forMode: .common)
+        displayLink = link
+    }
+
+    @objc private func onFrame(_ link: CADisplayLink) {
+        if lastTimestamp > 0 {
+            frameDurationsMs.append((link.timestamp - lastTimestamp) * 1000.0)
+        }
+        lastTimestamp = link.timestamp
+    }
+
+    func stopFrameSampling() -> [String: Any] {
+        displayLink?.invalidate()
+        displayLink = nil
+        let sorted = frameDurationsMs.sorted()
+        let count = sorted.count
+        let p50 = count > 0 ? sorted[count / 2] : 0
+        let p95 = count > 0 ? sorted[min(count - 1, Int(Double(count) * 0.95))] : 0
+        let maxMs = sorted.last ?? 0
+        let dropped20 = sorted.filter { $0 > 20.0 }.count
+        return [
+            "frames": count,
+            "p50Ms": round(p50 * 100) / 100,
+            "p95Ms": round(p95 * 100) / 100,
+            "maxMs": round(maxMs * 100) / 100,
+            "droppedOver20ms": dropped20
+        ]
+    }
+
+    func writeReport(_ payload: [String: Any], filename: String) {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
+        if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys]) {
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+}
+#endif

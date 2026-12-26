@@ -96,13 +96,15 @@ struct PayrollTabView: View {
 
         NavigationStack {
             ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 14) {
+                LazyVStack(alignment: .leading, spacing: 0) {
                     DSNativeScreenHeader(
                         title: "Bảng lương",
                         onOpenSettings: onOpenSettings
                     )
+                    .padding(.bottom, 14)
 
                     weekSummaryHeroCard(allPayrolls: allPayrolls)
+                        .padding(.bottom, 14)
 
                     if incompleteWorkersCount > 0 {
                         DSBanner(
@@ -111,6 +113,7 @@ struct PayrollTabView: View {
                             message: "Nên kiểm tra và hoàn thiện giờ công trước khi chốt trả lương.",
                             tone: .warning
                         )
+                        .padding(.bottom, 10)
                     }
 
                     if activeWorkersCount > 0 {
@@ -120,6 +123,7 @@ struct PayrollTabView: View {
                             message: "Lương kỳ hiện tại là tạm tính theo các phiên đã hoàn tất và sẽ tự cập nhật khi ra ca.",
                             tone: .active
                         )
+                        .padding(.bottom, 10)
                     }
 
                     VStack(spacing: 8) {
@@ -129,6 +133,7 @@ struct PayrollTabView: View {
                         )
                         filterStrip(allPayrolls: allPayrolls)
                     }
+                    .padding(.bottom, 14)
 
                     if visiblePayrolls.isEmpty {
                         DSEmptyState(
@@ -137,34 +142,34 @@ struct PayrollTabView: View {
                             message: "Chưa có dữ liệu chấm công trong kỳ \(cycleDays[0].displayDDMM) – \(cycleDays[6].displayDDMMYYYY)."
                         )
                     } else {
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack(alignment: .firstTextBaseline) {
-                                Text("Nhân công · \(visiblePayrolls.count)")
-                                    .font(.system(size: 13.5, weight: .semibold).monospacedDigit())
-                                    .foregroundStyle(DSColor.inkSecondary)
-                                Spacer()
-                                if visibleOutstandingTotal > 0 {
-                                    Text("Còn \(CurrencyFormatter.formatVND(visibleOutstandingTotal))")
-                                        .font(.system(size: 13, weight: .semibold, design: .rounded).monospacedDigit())
-                                        .foregroundStyle(DSColor.warning)
-                                } else {
-                                    Text("Đã trả đủ")
-                                        .font(.system(size: 13, weight: .semibold))
-                                        .foregroundStyle(DSColor.success)
-                                }
+                        HStack(alignment: .firstTextBaseline) {
+                            Text("Nhân công · \(visiblePayrolls.count)")
+                                .font(.system(size: 13.5, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(DSColor.inkSecondary)
+                            Spacer()
+                            if visibleOutstandingTotal > 0 {
+                                Text("Còn \(CurrencyFormatter.formatVND(visibleOutstandingTotal))")
+                                    .font(.system(size: 13, weight: .semibold, design: .rounded).monospacedDigit())
+                                    .foregroundStyle(DSColor.warning)
+                            } else {
+                                Text("Đã trả đủ")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(DSColor.success)
                             }
-                            .padding(.horizontal, 4)
+                        }
+                        .padding(.horizontal, 4)
+                        .padding(.bottom, 8)
 
-                            DSGroupedCard {
-                                ForEach(Array(visiblePayrolls.enumerated()), id: \.element.id) { idx, p in
-                                    WeeklyPayrollRow(payroll: p) {
-                                        selectedPayrollWorker = p.worker
-                                    }
-                                    if idx < visiblePayrolls.count - 1 {
-                                        DSGroupedDivider(leadingInset: 15)
-                                    }
+                        let payrollCount = visiblePayrolls.count
+                        ForEach(Array(visiblePayrolls.enumerated()), id: \.element.id) { idx, p in
+                            DSGroupedLazyRow(position: .forIndex(idx, count: payrollCount)) {
+                                WeeklyPayrollRow(payroll: p) {
+                                    selectedPayrollWorker = p.worker
                                 }
                             }
+                            #if DEBUG
+                            .onAppear { if UIPerfProbe.isBenchmarkEnabled { UIPerfProbe.shared.payrollRowViewsAppeared += 1 } }
+                            #endif
                         }
                     }
                 }
@@ -178,6 +183,20 @@ struct PayrollTabView: View {
                 searchText = ""
                 filter = .all
             }
+            #if DEBUG
+            .task {
+                guard UIPerfProbe.isBenchmarkEnabled else { return }
+                let label = ProcessInfo.processInfo.arguments.contains("--bench-after") ? "build37_lazy" : "build36_eager"
+                let t0 = CFAbsoluteTimeGetCurrent()
+                try? await Task.sleep(for: .milliseconds(350))
+                UIPerfProbe.shared.writeReport([
+                    "label": label,
+                    "payrollWorkers": visiblePayrolls.count,
+                    "initialRowViewsAppeared": UIPerfProbe.shared.payrollRowViewsAppeared,
+                    "initialSettleMs": round(((CFAbsoluteTimeGetCurrent() - t0) * 1000.0) * 100) / 100
+                ], filename: "ui_perf_payroll_\(label).json")
+            }
+            #endif
             .sheet(isPresented: $showCycleDatePicker) {
                 cycleDatePickerSheet
             }

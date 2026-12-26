@@ -292,4 +292,77 @@ struct PayrollAndParserTests {
         #expect(legacyBuild5.tokens.count == 2)
         #expect(legacyBuild5.tokens[1].startMinute == 780 && legacyBuild5.tokens[1].endMinute == nil)
     }
+
+    @Test("v2.8.1: 7-state mixed attendance daily summaries preserve active+incomplete flags and transitions")
+    func sevenStateMixedAttendanceSummaryAndTransitions() {
+        let day = WorkDate(year: 2026, month: 12, day: 27)
+        let siteId = UUID()
+        let rules: [PayrollRule] = [.v1Default, .v2Default]
+        let w1 = UUID() // 1. active only
+        let w2 = UUID() // 2. completed only
+        let w3 = UUID() // 3. incomplete only
+        let w4 = UUID() // 4. active + completed
+        let w5 = UUID() // 5. active + incomplete
+        let w6 = UUID() // 6. active + completed + incomplete
+        let w7 = UUID() // 7. completed + incomplete
+
+        let s5Incomplete = AttendanceSession(workerId: w5, workDate: day, startMinute: 450, endMinute: nil, state: .incomplete, siteId: siteId)
+        let s5Active = AttendanceSession(workerId: w5, workDate: day, startMinute: 780, endMinute: nil, state: .active, siteId: siteId)
+
+        var sessions: [AttendanceSession] = [
+            AttendanceSession(workerId: w1, workDate: day, startMinute: 780, endMinute: nil, state: .active, siteId: siteId),
+            AttendanceSession(workerId: w2, workDate: day, startMinute: 450, endMinute: 690, state: .completed, siteId: siteId),
+            AttendanceSession(workerId: w3, workDate: day, startMinute: 450, endMinute: nil, state: .incomplete, siteId: siteId),
+            AttendanceSession(workerId: w4, workDate: day, startMinute: 450, endMinute: 690, state: .completed, siteId: siteId),
+            AttendanceSession(workerId: w4, workDate: day, startMinute: 780, endMinute: nil, state: .active, siteId: siteId),
+            s5Incomplete,
+            s5Active,
+            AttendanceSession(workerId: w6, workDate: day, startMinute: 450, endMinute: 690, state: .completed, siteId: siteId),
+            AttendanceSession(workerId: w6, workDate: day, startMinute: 720, endMinute: nil, state: .incomplete, siteId: siteId),
+            AttendanceSession(workerId: w6, workDate: day, startMinute: 780, endMinute: nil, state: .active, siteId: siteId),
+            AttendanceSession(workerId: w7, workDate: day, startMinute: 450, endMinute: 690, state: .completed, siteId: siteId),
+            AttendanceSession(workerId: w7, workDate: day, startMinute: 720, endMinute: nil, state: .incomplete, siteId: siteId),
+        ]
+
+        func sum(_ workerId: UUID) -> DailyAttendanceSummary {
+            PayrollEngine.dailySummary(workerId: workerId, date: day, sessions: sessions, rules: rules)
+        }
+
+        // Verify all 7 combinations
+        #expect(sum(w1).hasActiveSession == true && sum(w1).hasIncompleteSession == false)
+        #expect(sum(w2).hasActiveSession == false && sum(w2).hasIncompleteSession == false && sum(w2).status == .completed)
+        #expect(sum(w3).hasActiveSession == false && sum(w3).hasIncompleteSession == true)
+        #expect(sum(w4).hasActiveSession == true && sum(w4).hasIncompleteSession == false)
+        #expect(sum(w5).hasActiveSession == true && sum(w5).hasIncompleteSession == true)
+        #expect(sum(w6).hasActiveSession == true && sum(w6).hasIncompleteSession == true)
+        #expect(sum(w7).hasActiveSession == false && sum(w7).hasIncompleteSession == true)
+
+        // Partition semantics under Thiếu giờ filter: active+incomplete stays active-rendered, incomplete-only stays incomplete-rendered, zero overlap
+        let all = [w1, w2, w3, w4, w5, w6, w7].map { ($0, sum($0)) }
+        let incompleteActive = all.filter { $0.1.hasActiveSession && $0.1.hasIncompleteSession }.map(\.0)
+        let incompleteOnly = all.filter { !$0.1.hasActiveSession && $0.1.hasIncompleteSession }.map(\.0)
+        #expect(incompleteActive == [w5, w6])
+        #expect(incompleteOnly == [w3, w7])
+        #expect(Set(incompleteActive).isDisjoint(with: Set(incompleteOnly)))
+
+        // Transition 1: Checking out w5 moves w5 from active+incomplete -> incomplete-only
+        if let idx = sessions.firstIndex(where: { $0.id == s5Active.id }) {
+            sessions[idx].endMinute = 900
+            sessions[idx].state = .completed
+        }
+        let w5AfterCheckout = sum(w5)
+        #expect(w5AfterCheckout.hasActiveSession == false)
+        #expect(w5AfterCheckout.hasIncompleteSession == true)
+
+        // Transition 2: Fixing w5's incomplete session moves w5 to completed (out of Thiếu giờ)
+        if let idx = sessions.firstIndex(where: { $0.id == s5Incomplete.id }) {
+            sessions[idx].endMinute = 690
+            sessions[idx].state = .completed
+        }
+        let w5AfterFix = sum(w5)
+        #expect(w5AfterFix.hasActiveSession == false)
+        #expect(w5AfterFix.hasIncompleteSession == false)
+        #expect(w5AfterFix.status == .completed)
+        #expect(w5AfterFix.totalCompletedMinutes == 360)
+    }
 }

@@ -31,8 +31,10 @@ import {
   computeLiveDailyEstimate,
   dailySiteSummaryForWorker,
   dailySummaryForWorker,
+  partitionAttendanceRows,
   ruleForDate,
-  sessionCompletedMinutes
+  sessionCompletedMinutes,
+  type AttendanceStatusFilter
 } from '../core/payroll';
 import { canonicalLegacyDefaultSiteId, sessionMatchesSite } from '../core/operations';
 import {
@@ -52,7 +54,7 @@ interface AttendanceViewProps {
   onRefresh?: () => Promise<AppDataset | null>;
 }
 
-type StatusFilter = 'all' | 'active' | 'completed' | 'incomplete';
+type StatusFilter = AttendanceStatusFilter;
 
 function compactWorkerIdentity(w: Worker): string | null {
   const masked = w.cccd ? maskCCCD(w.cccd) : null;
@@ -165,6 +167,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     let active = 0;
     let completed = 0;
     let incomplete = 0;
+    let incompleteOnly = 0;
     let totalCompletedMinutes = 0;
     let totalOfficialWage = 0;
     let completedOnlyWage = 0;
@@ -172,11 +175,13 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     let liveEstimatedWage = 0;
 
     for (const r of dayRows) {
-      if (r.summary.status === 'active') active++;
-      else if (r.summary.status === 'completed') {
+      if (r.summary.hasActiveSession) active++;
+      if (r.summary.hasIncompleteSession) incomplete++;
+      if (!r.summary.hasActiveSession && r.summary.hasIncompleteSession) incompleteOnly++;
+      if (!r.summary.hasActiveSession && !r.summary.hasIncompleteSession && r.summary.status === 'completed') {
         completed++;
         completedOnlyWage += r.summary.dailyWageVND;
-      } else if (r.summary.status === 'incomplete') incomplete++;
+      }
 
       totalCompletedMinutes += r.summary.totalCompletedMinutes;
       totalOfficialWage += r.summary.dailyWageVND;
@@ -202,6 +207,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       active,
       completed,
       incomplete,
+      incompleteOnly,
       totalCompletedMinutes,
       totalOfficialWage,
       completedOnlyWage,
@@ -210,18 +216,10 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     };
   }, [dayRows, dayRule, liveNow]);
 
-  const groupedVisible = useMemo(() => {
-    const activeRows = statusFilter === 'all' || statusFilter === 'active'
-      ? dayRows.filter((r) => r.summary.status === 'active')
-      : [];
-    const incompleteRows = statusFilter === 'all' || statusFilter === 'incomplete'
-      ? dayRows.filter((r) => r.summary.status === 'incomplete')
-      : [];
-    const completedRows = statusFilter === 'all' || statusFilter === 'completed'
-      ? dayRows.filter((r) => r.summary.status === 'completed')
-      : [];
-    return { activeRows, incompleteRows, completedRows };
-  }, [dayRows, statusFilter]);
+  const groupedVisible = useMemo(
+    () => partitionAttendanceRows(dayRows, statusFilter),
+    [dayRows, statusFilter]
+  );
 
   const hasAnyVisible =
     groupedVisible.activeRows.length > 0 ||
@@ -235,7 +233,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
 
   const activePct = counts.total > 0 ? (counts.active / counts.total) * 100 : 0;
   const completedPct = counts.total > 0 ? (counts.completed / counts.total) * 100 : 0;
-  const incompletePct = counts.total > 0 ? (counts.incomplete / counts.total) * 100 : 0;
+  const incompletePct = counts.total > 0 ? (counts.incompleteOnly / counts.total) * 100 : 0;
 
   return (
     <div className="space-y-3.5 pb-40 md:pb-8">
@@ -429,7 +427,9 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
             <section className="space-y-2">
               <div className="flex items-baseline justify-between px-1">
                 <h2 className="text-[0.8125rem] font-semibold tabular-nums text-[var(--color-ink-secondary)]">
-                  Đang làm · {groupedVisible.activeRows.length}
+                  {statusFilter === 'incomplete'
+                    ? `Đang làm · cần bổ sung giờ (${groupedVisible.activeRows.length})`
+                    : `Đang làm · ${groupedVisible.activeRows.length}`}
                 </h2>
                 <span className="text-[0.75rem] font-medium text-[var(--color-ink-muted)]">
                   Cập nhật từng phút
@@ -471,11 +471,14 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                             )}
                           </div>
 
-                          <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+                          <div className="flex items-center gap-1 shrink-0">
                             {activeSession && (
                               <button
                                 type="button"
-                                onClick={() => setCheckoutTarget({ worker, session: activeSession })}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setCheckoutTarget({ worker, session: activeSession });
+                                }}
                                 aria-label={`Trả máy và ra ca cho ${worker.fullName}`}
                                 title="Ra ca"
                                 className="w-8.5 h-8.5 rounded-full il-btn-destructive-soft inline-flex items-center justify-center hover:opacity-85 il-transition cursor-pointer"
@@ -485,7 +488,10 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                             )}
                             <button
                               type="button"
-                              onClick={() => setDetailWorker(worker)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setDetailWorker(worker);
+                              }}
                               aria-label={`Sửa chấm công của ${worker.fullName}`}
                               title="Chi tiết & sửa"
                               className="hidden md:inline-flex w-8.5 h-8.5 rounded-full bg-[var(--color-surface-muted)] text-[var(--color-ink-secondary)] items-center justify-center hover:opacity-85 il-transition cursor-pointer"
@@ -522,8 +528,9 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                                   </span>
                                 </span>
                               ) : (
-                                <span className="font-medium text-[var(--color-warning)]">
-                                  {formatSessionRangeVietnamese(s)}
+                                <span className="inline-flex items-baseline gap-1.5 font-semibold text-[var(--color-warning)]">
+                                  <span>{formatSessionRangeVietnamese(s)}</span>
+                                  <span className="text-[0.75rem] font-semibold">· Thiếu giờ</span>
                                 </span>
                               )}
 
@@ -607,29 +614,74 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                               </span>
                             )}
                           </div>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setDetailWorker(worker);
-                            }}
-                            aria-label={`Sửa chấm công của ${worker.fullName}`}
-                            className="w-8 h-8 rounded-full bg-[var(--color-surface-muted)] text-[var(--color-ink-secondary)] inline-flex items-center justify-center cursor-pointer"
-                          >
-                            <Pencil className="w-3.5 h-3.5" />
-                          </button>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {!worker.deletedAt && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setQuickAddWorker(worker);
+                                }}
+                                aria-label={`Thêm phiên mới cho ${worker.fullName}`}
+                                title="Thêm phiên mới"
+                                className="w-8 h-8 rounded-full il-btn-soft-primary inline-flex items-center justify-center hover:opacity-85 il-transition cursor-pointer"
+                              >
+                                <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setDetailWorker(worker);
+                              }}
+                              aria-label={`Sửa chấm công của ${worker.fullName}`}
+                              title="Chi tiết & sửa"
+                              className="w-8 h-8 rounded-full bg-[var(--color-surface-muted)] text-[var(--color-ink-secondary)] inline-flex items-center justify-center hover:opacity-85 il-transition cursor-pointer"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
                         </div>
-                        <div className="space-y-0.5 text-[0.8125rem] tabular-nums">
+                        <div className="space-y-1 text-[0.8125rem] tabular-nums">
                           {summary.sessions.map((s) => (
                             <div key={s.id} className="flex items-baseline justify-between gap-2">
-                              <span className={s.state === 'incomplete' ? 'font-semibold text-[var(--color-warning)]' : 'text-[var(--color-ink-primary)]'}>
-                                {formatSessionRangeVietnamese(s)}
-                              </span>
-                              <span className="text-[var(--color-ink-secondary)] il-font-rounded">
-                                {s.equipmentId && eqById.get(s.equipmentId) ? eqById.get(s.equipmentId) : 'Thiếu máy'}
-                              </span>
+                              {s.state === 'completed' ? (
+                                <span className="inline-flex items-baseline gap-1.5">
+                                  <span className="font-medium text-[var(--color-ink-primary)]">
+                                    {formatSessionRangeVietnamese(s)}
+                                  </span>
+                                  <span className="text-[var(--color-ink-muted)]">•</span>
+                                  <span className="il-font-rounded font-semibold text-[var(--color-duration)]">
+                                    {formatLiveElapsed(sessionCompletedMinutes(s))}
+                                  </span>
+                                </span>
+                              ) : (
+                                <span className="font-semibold text-[var(--color-warning)]">
+                                  {formatSessionRangeVietnamese(s)}
+                                </span>
+                              )}
+                              {s.equipmentId && eqById.get(s.equipmentId) ? (
+                                <span className="inline-flex items-center gap-1 text-[var(--color-ink-secondary)] il-font-rounded font-semibold shrink-0">
+                                  <Camera className="w-3 h-3 text-[var(--color-ink-muted)]" />
+                                  {eqById.get(s.equipmentId)}
+                                </span>
+                              ) : (
+                                <span className="text-[0.75rem] font-semibold text-[var(--color-warning)] shrink-0">
+                                  Thiếu máy
+                                </span>
+                              )}
                             </div>
                           ))}
+                        </div>
+                        <div className="h-[1px] bg-[var(--color-hairline)]" />
+                        <div className="flex items-baseline justify-between gap-2 text-[0.8125rem]">
+                          <span className="il-font-rounded font-semibold text-[var(--color-ink-secondary)]">
+                            Tổng {formatLiveElapsed(summary.totalCompletedMinutes)}
+                          </span>
+                          <span className="il-font-rounded text-[0.9375rem] font-bold text-[var(--color-primary-text)]">
+                            {formatVND(summary.dailyWageVND)}
+                          </span>
                         </div>
                       </div>
                     </div>
@@ -697,16 +749,21 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                           ))}
                         </div>
 
-                        <div className="flex items-center gap-2 shrink-0" onClick={(e) => e.stopPropagation()}>
-                          <button
-                            type="button"
-                            onClick={() => setQuickAddWorker(worker)}
-                            aria-label={`Thêm phiên mới cho ${worker.fullName}`}
-                            title="Thêm phiên mới"
-                            className="w-7 h-7 rounded-full il-btn-soft-primary inline-flex items-center justify-center hover:opacity-85 il-transition cursor-pointer"
-                          >
-                            <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
-                          </button>
+                        <div className="flex items-center gap-2 shrink-0">
+                          {!worker.deletedAt && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setQuickAddWorker(worker);
+                              }}
+                              aria-label={`Thêm phiên mới cho ${worker.fullName}`}
+                              title="Thêm phiên mới"
+                              className="w-7 h-7 rounded-full il-btn-soft-primary inline-flex items-center justify-center hover:opacity-85 il-transition cursor-pointer"
+                            >
+                              <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
+                            </button>
+                          )}
 
                           <span className="inline-flex items-center gap-1 il-font-rounded text-[0.8125rem] font-semibold text-[var(--color-ink-secondary)]">
                             <span>{formatLiveElapsed(summary.totalCompletedMinutes)}</span>
@@ -715,7 +772,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                             )}
                           </span>
 
-                          <ChevronRight className="w-4 h-4 text-[var(--color-ink-muted)]" />
+                          <ChevronRight className="w-4 h-4 text-[var(--color-ink-muted)]" aria-hidden="true" />
                         </div>
                       </div>
                     </div>

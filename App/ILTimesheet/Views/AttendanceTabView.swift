@@ -83,11 +83,21 @@ struct AttendanceTabView: View {
     let onOpenSettings: () -> Void
 
     @State private var searchText = ""
-    @State private var statusFilter: DailyStatusFilter = .all
+    @State private var statusFilter: DailyStatusFilter = Self.initialFilterFromLaunchArgs()
     @State private var showDatePickerSheet = false
     @State private var checkInSheetTarget: CheckInSheetTarget? = nil
     @State private var showBulkCheckOut = false
     @State private var foregroundTick = Date()
+
+    private static func initialFilterFromLaunchArgs() -> DailyStatusFilter {
+        #if DEBUG
+        let args = ProcessInfo.processInfo.arguments
+        if args.contains("--filter-incomplete") { return .incomplete }
+        if args.contains("--filter-active") { return .active }
+        if args.contains("--filter-completed") { return .completed }
+        #endif
+        return .all
+    }
 
     @State private var returningCheckInWorker: Worker? = nil
     @State private var checkoutTarget: (worker: Worker, session: AttendanceSession)? = nil
@@ -160,20 +170,24 @@ struct AttendanceTabView: View {
         allEntries.sort { VietnameseSearch.compareWorkers($0.worker, $1.worker) }
 
         let allActive = allEntries.filter { $0.summary.hasActiveSession }
-        let allIncomplete = allEntries.filter { !$0.summary.hasActiveSession && $0.summary.hasIncompleteSession }
-        let allCompleted = allEntries.filter { $0.summary.status == .completed }
+        let allIncompleteOnly = allEntries.filter { !$0.summary.hasActiveSession && $0.summary.hasIncompleteSession }
+        let allCompleted = allEntries.filter { !$0.summary.hasActiveSession && !$0.summary.hasIncompleteSession && $0.summary.status == .completed }
 
         let totalMinutes = allEntries.reduce(0) { $0 + $1.summary.totalCompletedMinutes }
         let totalWage = allEntries.reduce(0) { $0 + $1.summary.dailyWageVND }
         let completedOnlyWage = allCompleted.reduce(0) { $0 + $1.summary.dailyWageVND }
 
+        // Canonical filter partitioning (D048 — matches Web partitionAttendanceRows):
+        // Filtering changes visibility ONLY — never a worker's rendered state or available actions.
+        // Active workers who ALSO have an incomplete session remain in `activeRows` (preserving
+        // live elapsed, ~wage, and direct Stop checkout) while ALSO appearing under `Thiếu giờ`.
         let visibleActive: [DailyWorkerRowItem]
         let visibleIncomplete: [DailyWorkerRowItem]
         let visibleCompleted: [DailyWorkerRowItem]
         switch statusFilter {
         case .all:
             visibleActive = allActive
-            visibleIncomplete = allIncomplete
+            visibleIncomplete = allIncompleteOnly
             visibleCompleted = allCompleted
         case .active:
             visibleActive = allActive
@@ -184,8 +198,8 @@ struct AttendanceTabView: View {
             visibleIncomplete = []
             visibleCompleted = allCompleted
         case .incomplete:
-            visibleActive = []
-            visibleIncomplete = allEntries.filter { $0.summary.hasIncompleteSession }
+            visibleActive = allActive.filter { $0.summary.hasIncompleteSession }
+            visibleIncomplete = allIncompleteOnly
             visibleCompleted = []
         }
 
@@ -321,7 +335,7 @@ struct AttendanceTabView: View {
 
             ScrollViewReader { scrollProxy in
                 ScrollView(showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 14) {
+                    LazyVStack(alignment: .leading, spacing: 0) {
                         Color.clear
                             .frame(height: 0)
                             .id("attendance-top-anchor")
@@ -330,8 +344,10 @@ struct AttendanceTabView: View {
                             title: "Chấm công",
                             onOpenSettings: onOpenSettings
                         )
+                        .padding(.bottom, 14)
 
                         heroDailySummaryCard(snapshot: snapshot, liveNow: liveNow, dayRule: dayRule)
+                            .padding(.bottom, 14)
 
                         bannersStack(snapshot: snapshot)
 
@@ -342,24 +358,272 @@ struct AttendanceTabView: View {
                             )
                             filterStrip(snapshot: snapshot)
                         }
+                        .padding(.bottom, 14)
 
-                        contentSection(
-                            snapshot: snapshot,
-                            liveNow: liveNow,
-                            dayRule: dayRule,
-                            eqCodeById: eqCodeById
-                        )
-                        .id(snapshot.listIdentity)
-                        .animation(nil, value: snapshot.listIdentity)
+                        // Flattened directly inside outer LazyVStack (zero nested eager VStacks or DSGroupedCard VStacks)
+                        if !snapshot.hasAnyVisibleRows {
+                            if !snapshot.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                DSEmptyState(
+                                    icon: "magnifyingglass",
+                                    title: "Không tìm thấy kết quả",
+                                    message: "Không có nhân công hoặc mã máy khớp \"\(snapshot.searchText)\" trong Site \(store.activeSiteName)."
+                                )
+                            } else {
+                                DSEmptyState(
+                                    icon: "clock",
+                                    title: "Chưa có chấm công ngày \(snapshot.workDate.displayDDMMYYYY)",
+                                    message: "Site \(store.activeSiteName). Bấm \"+ Vào ca\" bên dưới để bắt đầu chấm công.",
+                                    actionTitle: "Vào ca"
+                                ) {
+                                    checkInSheetTarget = CheckInSheetTarget(preselectedWorker: nil)
+                                }
+                            }
+                        } else {
+                            // Active Workers (Timery + Copilot Money individual cards — lazily materialized)
+                            if !snapshot.activeRows.isEmpty {
+                                HStack(alignment: .firstTextBaseline) {
+                                    Text(
+                                        snapshot.filter == .incomplete
+                                            ? "Đang làm · cần bổ sung giờ (\(snapshot.activeRows.count))"
+                                            : "Đang làm · \(snapshot.activeRows.count)"
+                                    )
+                                        .font(.system(size: 13.5, weight: .semibold).monospacedDigit())
+                                        .foregroundStyle(DSColor.inkSecondary)
+                                    Spacer()
+                                    Text("Cập nhật từng phút")
+                                        .font(.system(size: 12, weight: .medium))
+                                        .foregroundStyle(DSColor.inkMuted)
+                                }
+                                .padding(.horizontal, 4)
+                                .padding(.bottom, 8)
+
+                                ForEach(snapshot.activeRows) { entry in
+                                    ActiveWorkerAttendanceCard(
+                                        worker: entry.worker,
+                                        summary: entry.summary,
+                                        liveNow: liveNow,
+                                        dayRule: dayRule,
+                                        equipmentLookup: { $0.flatMap { eqCodeById[$0] } },
+                                        onCheckOut: { session in
+                                            openCheckoutSafely(worker: entry.worker, session: session, expectedDate: entry.workDate)
+                                        },
+                                        onEdit: {
+                                            openEditSafely(worker: entry.worker, expectedDate: entry.workDate)
+                                        }
+                                    )
+                                    .id(entry.id)
+                                    .padding(.bottom, 9)
+                                    #if DEBUG
+                                    .onAppear { if UIPerfProbe.isBenchmarkEnabled { UIPerfProbe.shared.attendanceRowViewsAppeared += 1 } }
+                                    #endif
+                                }
+                                .id("active|\(snapshot.listIdentity)")
+                            }
+
+                            // Incomplete-Only Workers (amber leading bar — lazily materialized)
+                            if !snapshot.incompleteRows.isEmpty {
+                                HStack(alignment: .firstTextBaseline) {
+                                    Text("Chưa chốt giờ · \(snapshot.incompleteRows.count)")
+                                        .font(.system(size: 13.5, weight: .semibold).monospacedDigit())
+                                        .foregroundStyle(DSColor.warning)
+                                    Spacer()
+                                    Text("Chạm để bổ sung")
+                                        .font(.system(size: 12, weight: .medium))
+                                        .foregroundStyle(DSColor.inkMuted)
+                                }
+                                .padding(.horizontal, 4)
+                                .padding(.top, snapshot.activeRows.isEmpty ? 0 : 6)
+                                .padding(.bottom, 8)
+
+                                ForEach(snapshot.incompleteRows) { entry in
+                                    IncompleteWorkerAttendanceCard(
+                                        worker: entry.worker,
+                                        summary: entry.summary,
+                                        equipmentLookup: { $0.flatMap { eqCodeById[$0] } },
+                                        onAddReturnSession: {
+                                            openReturningCheckInSafely(worker: entry.worker, expectedDate: entry.workDate)
+                                        },
+                                        onEdit: {
+                                            openEditSafely(worker: entry.worker, expectedDate: entry.workDate)
+                                        }
+                                    )
+                                    .id(entry.id)
+                                    .padding(.bottom, 9)
+                                    #if DEBUG
+                                    .onAppear { if UIPerfProbe.isBenchmarkEnabled { UIPerfProbe.shared.attendanceRowViewsAppeared += 1 } }
+                                    #endif
+                                }
+                                .id("incomplete|\(snapshot.listIdentity)")
+                            }
+
+                            // Completed Workers (Things 3 grouped surface — lazily materialized per row!)
+                            if !snapshot.completedRows.isEmpty {
+                                HStack(alignment: .firstTextBaseline) {
+                                    Text("Đã hoàn tất · \(snapshot.completedRows.count)")
+                                        .font(.system(size: 13.5, weight: .semibold).monospacedDigit())
+                                        .foregroundStyle(DSColor.inkSecondary)
+                                    Spacer()
+                                    Text(CurrencyFormatter.formatVND(snapshot.completedOnlyWageVND))
+                                        .font(.system(size: 13, weight: .semibold, design: .rounded).monospacedDigit())
+                                        .foregroundStyle(DSColor.inkSecondary)
+                                }
+                                .padding(.horizontal, 4)
+                                .padding(.top, (snapshot.activeRows.isEmpty && snapshot.incompleteRows.isEmpty) ? 0 : 6)
+                                .padding(.bottom, 8)
+
+                                let completedCount = snapshot.completedRows.count
+                                ForEach(Array(snapshot.completedRows.enumerated()), id: \.element.id) { idx, entry in
+                                    DSGroupedLazyRow(position: .forIndex(idx, count: completedCount)) {
+                                        CompletedWorkerAttendanceRow(
+                                            worker: entry.worker,
+                                            summary: entry.summary,
+                                            equipmentLookup: { $0.flatMap { eqCodeById[$0] } },
+                                            onAddReturnSession: {
+                                                openReturningCheckInSafely(worker: entry.worker, expectedDate: entry.workDate)
+                                            },
+                                            onEdit: {
+                                                openEditSafely(worker: entry.worker, expectedDate: entry.workDate)
+                                            }
+                                        )
+                                    }
+                                    .id(entry.id)
+                                    #if DEBUG
+                                    .onAppear { if UIPerfProbe.isBenchmarkEnabled { UIPerfProbe.shared.attendanceRowViewsAppeared += 1 } }
+                                    #endif
+                                }
+                                .id("completed|\(snapshot.listIdentity)")
+                            }
+
+                            // Search-only convenience: workers in active Site who haven't checked in yet today
+                            if !snapshot.unrecordedSearchWorkers.isEmpty {
+                                HStack(alignment: .firstTextBaseline) {
+                                    Text("Chưa chấm công · \(snapshot.unrecordedSearchWorkers.count)")
+                                        .font(.system(size: 13.5, weight: .semibold).monospacedDigit())
+                                        .foregroundStyle(DSColor.inkSecondary)
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 4)
+                                .padding(.top, 14)
+                                .padding(.bottom, 8)
+
+                                let unrecCount = snapshot.unrecordedSearchWorkers.count
+                                ForEach(Array(snapshot.unrecordedSearchWorkers.enumerated()), id: \.element.id) { idx, worker in
+                                    DSGroupedLazyRow(position: .forIndex(idx, count: unrecCount)) {
+                                        HStack(spacing: 10) {
+                                            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                                Text(worker.fullName)
+                                                    .font(.system(size: 15, weight: .semibold))
+                                                    .foregroundStyle(DSColor.inkPrimary)
+                                                if let idText = worker.compactIdentityText {
+                                                    Text(idText)
+                                                        .font(.system(size: 12.5, weight: .medium).monospacedDigit())
+                                                        .foregroundStyle(DSColor.inkMuted)
+                                                }
+                                            }
+                                            Spacer()
+                                            Button("Vào ca") {
+                                                DSHaptics.impactLight()
+                                                checkInSheetTarget = CheckInSheetTarget(preselectedWorker: worker)
+                                            }
+                                            .buttonStyle(DSActionButtonStyle(variant: .compactPrimary))
+                                        }
+                                        .padding(.horizontal, 15)
+                                        .padding(.vertical, 10)
+                                    }
+                                }
+                            }
+                        }
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 4)
                     .padding(.bottom, 22)
+                    .animation(nil, value: snapshot.listIdentity)
                 }
                 .background(DSColor.canvas.ignoresSafeArea())
                 .onChange(of: snapshot.listIdentity) { _, _ in
                     scrollProxy.scrollTo("attendance-top-anchor", anchor: .top)
                 }
+                #if DEBUG
+                .task {
+                    guard UIPerfProbe.isBenchmarkEnabled else { return }
+                    let probe = UIPerfProbe.shared
+                    let label = ProcessInfo.processInfo.arguments.contains("--bench-after") ? "build37_lazy" : "build36_eager"
+                    let tOpen = CFAbsoluteTimeGetCurrent()
+                    try? await Task.sleep(for: .milliseconds(350))
+                    let initialMs = (CFAbsoluteTimeGetCurrent() - tOpen) * 1000.0
+                    let initialRows = probe.attendanceRowViewsAppeared
+
+                    // 1. Scroll sweep through 200 workers with real CADisplayLink sampling
+                    probe.startFrameSampling()
+                    let tScrollStart = CFAbsoluteTimeGetCurrent()
+                    let scrollTargets = [
+                        snapshot.activeRows.last?.id,
+                        snapshot.completedRows.dropFirst(40).first?.id,
+                        snapshot.completedRows.dropFirst(90).first?.id,
+                        snapshot.completedRows.dropFirst(140).first?.id,
+                        snapshot.completedRows.last?.id,
+                        "attendance-top-anchor"
+                    ].compactMap { $0 }
+                    for targetId in scrollTargets {
+                        withAnimation(.linear(duration: 0.12)) {
+                            scrollProxy.scrollTo(targetId, anchor: .center)
+                        }
+                        try? await Task.sleep(for: .milliseconds(160))
+                    }
+                    let scrollTotalMs = (CFAbsoluteTimeGetCurrent() - tScrollStart) * 1000.0
+                    let scrollFrames = probe.stopFrameSampling()
+                    let rowsAfterScroll = probe.attendanceRowViewsAppeared
+
+                    // 2. Filter switches (All -> Active -> Completed -> Incomplete -> All)
+                    let tFilter = CFAbsoluteTimeGetCurrent()
+                    for f in [DailyStatusFilter.active, .completed, .incomplete, .all] {
+                        statusFilter = f
+                        try? await Task.sleep(for: .milliseconds(80))
+                    }
+                    let filterSwitchMs = (CFAbsoluteTimeGetCurrent() - tFilter) * 1000.0 - 320.0
+
+                    // 3. Search workers & equipment
+                    let tSearch = CFAbsoluteTimeGetCurrent()
+                    for q in ["IL12", "Nguyễn", ""] {
+                        searchText = q
+                        try? await Task.sleep(for: .milliseconds(70))
+                    }
+                    let searchMs = (CFAbsoluteTimeGetCurrent() - tSearch) * 1000.0 - 210.0
+
+                    // 4. Minute-driven live timer tick redraw
+                    let tTick = CFAbsoluteTimeGetCurrent()
+                    foregroundTick = Date().addingTimeInterval(60)
+                    try? await Task.sleep(for: .milliseconds(80))
+                    let tickMs = (CFAbsoluteTimeGetCurrent() - tTick) * 1000.0 - 80.0
+
+                    // 5. Open & dismiss attendance editor sheet
+                    let tSheet = CFAbsoluteTimeGetCurrent()
+                    if let firstWorker = snapshot.allEntries.first?.worker {
+                        editingTarget = AttendanceEditTarget(worker: firstWorker, workDate: snapshot.workDate)
+                        try? await Task.sleep(for: .milliseconds(250))
+                        editingTarget = nil
+                        try? await Task.sleep(for: .milliseconds(200))
+                    }
+                    let sheetMs = (CFAbsoluteTimeGetCurrent() - tSheet) * 1000.0 - 450.0
+
+                    probe.writeReport([
+                        "label": label,
+                        "workersCount": store.db.workers.count,
+                        "equipmentCount": store.db.equipment.count,
+                        "sessionsCount": store.db.sessions.count,
+                        "todayParticipating": snapshot.totalParticipatingCount,
+                        "initialRowViewsAppeared": initialRows,
+                        "rowViewsAfterScroll": rowsAfterScroll,
+                        "initialSettleMs": round(initialMs * 100) / 100,
+                        "scrollTotalMs": round(scrollTotalMs * 100) / 100,
+                        "scrollFrames": scrollFrames,
+                        "filterSwitchOverheadMs": round(max(0, filterSwitchMs) * 100) / 100,
+                        "searchOverheadMs": round(max(0, searchMs) * 100) / 100,
+                        "liveTimerTickOverheadMs": round(max(0, tickMs) * 100) / 100,
+                        "editorOpenDismissOverheadMs": round(max(0, sheetMs) * 100) / 100
+                    ], filename: "ui_perf_attendance_\(label).json")
+                }
+                #endif
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 DSDockedAttendanceActionBar(
@@ -613,6 +877,7 @@ struct AttendanceTabView: View {
                 actionTitle: "Kiểm tra",
                 action: onOpenSettings
             )
+            .padding(.bottom, 10)
         }
 
         if !store.isOnline {
@@ -622,6 +887,7 @@ struct AttendanceTabView: View {
                 message: "Chấm công vẫn lưu an toàn trên iPhone và sẽ tự đồng bộ khi có mạng.",
                 tone: .neutral
             )
+            .padding(.bottom, 10)
         }
 
         if snapshot.workDate == .today() && !snapshot.stalePreviousDaySessions.isEmpty {
@@ -636,6 +902,7 @@ struct AttendanceTabView: View {
             ) {
                 navigateToDate(oldestDate)
             }
+            .padding(.bottom, 10)
         }
     }
 
@@ -677,180 +944,6 @@ struct AttendanceTabView: View {
         }
         .padding(3)
         .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-    }
-
-    // MARK: - 4. Grouped Content Sections (Active Timery Cards + Incomplete + Completed Things-3 Container)
-
-    @ViewBuilder
-    private func contentSection(
-        snapshot: DailyAttendanceSnapshot,
-        liveNow: Date,
-        dayRule: PayrollRule,
-        eqCodeById: [UUID: String]
-    ) -> some View {
-        LazyVStack(alignment: .leading, spacing: 14) {
-            if !snapshot.hasAnyVisibleRows {
-                if !snapshot.searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    DSEmptyState(
-                        icon: "magnifyingglass",
-                        title: "Không tìm thấy kết quả",
-                        message: "Không có nhân công hoặc mã máy khớp \"\(snapshot.searchText)\" trong Site \(store.activeSiteName)."
-                    )
-                } else {
-                    DSEmptyState(
-                        icon: "clock",
-                        title: "Chưa có chấm công ngày \(snapshot.workDate.displayDDMMYYYY)",
-                        message: "Site \(store.activeSiteName). Bấm \"+ Vào ca\" bên dưới để bắt đầu chấm công.",
-                        actionTitle: "Vào ca"
-                    ) {
-                        checkInSheetTarget = CheckInSheetTarget(preselectedWorker: nil)
-                    }
-                }
-            } else {
-                // Active Workers (Timery + Copilot Money individual cards with leading emerald bar)
-                if !snapshot.activeRows.isEmpty {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(alignment: .firstTextBaseline) {
-                            Text("Đang làm · \(snapshot.activeRows.count)")
-                                .font(.system(size: 13.5, weight: .semibold).monospacedDigit())
-                                .foregroundStyle(DSColor.inkSecondary)
-                            Spacer()
-                            Text("Cập nhật từng phút")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(DSColor.inkMuted)
-                        }
-                        .padding(.horizontal, 4)
-
-                        VStack(spacing: 9) {
-                            ForEach(snapshot.activeRows) { entry in
-                                ActiveWorkerAttendanceCard(
-                                    worker: entry.worker,
-                                    summary: entry.summary,
-                                    liveNow: liveNow,
-                                    dayRule: dayRule,
-                                    equipmentLookup: { $0.flatMap { eqCodeById[$0] } },
-                                    onCheckOut: { session in
-                                        openCheckoutSafely(worker: entry.worker, session: session, expectedDate: entry.workDate)
-                                    },
-                                    onEdit: {
-                                        openEditSafely(worker: entry.worker, expectedDate: entry.workDate)
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Incomplete Workers (needs time completion — amber leading bar)
-                if !snapshot.incompleteRows.isEmpty {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(alignment: .firstTextBaseline) {
-                            Text("Chưa chốt giờ · \(snapshot.incompleteRows.count)")
-                                .font(.system(size: 13.5, weight: .semibold).monospacedDigit())
-                                .foregroundStyle(DSColor.warning)
-                            Spacer()
-                            Text("Chạm để bổ sung")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(DSColor.inkMuted)
-                        }
-                        .padding(.horizontal, 4)
-
-                        VStack(spacing: 9) {
-                            ForEach(snapshot.incompleteRows) { entry in
-                                IncompleteWorkerAttendanceCard(
-                                    worker: entry.worker,
-                                    summary: entry.summary,
-                                    equipmentLookup: { $0.flatMap { eqCodeById[$0] } },
-                                    onAddReturnSession: {
-                                        openReturningCheckInSafely(worker: entry.worker, expectedDate: entry.workDate)
-                                    },
-                                    onEdit: {
-                                        openEditSafely(worker: entry.worker, expectedDate: entry.workDate)
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Completed Workers (Things 3 calm grouped list container with inset hairlines)
-                if !snapshot.completedRows.isEmpty {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(alignment: .firstTextBaseline) {
-                            Text("Đã hoàn tất · \(snapshot.completedRows.count)")
-                                .font(.system(size: 13.5, weight: .semibold).monospacedDigit())
-                                .foregroundStyle(DSColor.inkSecondary)
-                            Spacer()
-                            Text(CurrencyFormatter.formatVND(snapshot.completedOnlyWageVND))
-                                .font(.system(size: 13, weight: .semibold, design: .rounded).monospacedDigit())
-                                .foregroundStyle(DSColor.inkSecondary)
-                        }
-                        .padding(.horizontal, 4)
-
-                        DSGroupedCard {
-                            ForEach(Array(snapshot.completedRows.enumerated()), id: \.element.id) { idx, entry in
-                                CompletedWorkerAttendanceRow(
-                                    worker: entry.worker,
-                                    summary: entry.summary,
-                                    equipmentLookup: { $0.flatMap { eqCodeById[$0] } },
-                                    onAddReturnSession: {
-                                        openReturningCheckInSafely(worker: entry.worker, expectedDate: entry.workDate)
-                                    },
-                                    onEdit: {
-                                        openEditSafely(worker: entry.worker, expectedDate: entry.workDate)
-                                    }
-                                )
-                                if idx < snapshot.completedRows.count - 1 {
-                                    DSGroupedDivider(leadingInset: 15)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Search-only convenience: workers in active Site who haven't checked in yet today
-                if !snapshot.unrecordedSearchWorkers.isEmpty {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(alignment: .firstTextBaseline) {
-                            Text("Chưa chấm công · \(snapshot.unrecordedSearchWorkers.count)")
-                                .font(.system(size: 13.5, weight: .semibold).monospacedDigit())
-                                .foregroundStyle(DSColor.inkSecondary)
-                            Spacer()
-                        }
-                        .padding(.horizontal, 4)
-
-                        DSGroupedCard {
-                            ForEach(Array(snapshot.unrecordedSearchWorkers.enumerated()), id: \.element.id) { idx, worker in
-                                HStack(spacing: 10) {
-                                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                                        Text(worker.fullName)
-                                            .font(.system(size: 15, weight: .semibold))
-                                            .foregroundStyle(DSColor.inkPrimary)
-                                        if let idText = worker.compactIdentityText {
-                                            Text(idText)
-                                                .font(.system(size: 12.5, weight: .medium).monospacedDigit())
-                                                .foregroundStyle(DSColor.inkMuted)
-                                        }
-                                    }
-                                    Spacer()
-                                    Button("Vào ca") {
-                                        DSHaptics.impactLight()
-                                        checkInSheetTarget = CheckInSheetTarget(preselectedWorker: worker)
-                                    }
-                                    .buttonStyle(DSActionButtonStyle(variant: .compactPrimary))
-                                }
-                                .padding(.horizontal, 15)
-                                .padding(.vertical, 10)
-
-                                if idx < snapshot.unrecordedSearchWorkers.count - 1 {
-                                    DSGroupedDivider(leadingInset: 15)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -1006,10 +1099,16 @@ private struct ActiveWorkerAttendanceCard: View {
                                         .lineLimit(1)
                                 }
                             } else {
-                                Text(sessionTimeText(session))
-                                    .font(.system(size: 13.5, weight: .medium).monospacedDigit())
-                                    .foregroundStyle(DSColor.warning)
-                                    .lineLimit(1)
+                                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                                    Text(sessionTimeText(session))
+                                        .font(.system(size: 13.5, weight: .semibold).monospacedDigit())
+                                        .foregroundStyle(DSColor.warning)
+                                        .lineLimit(1)
+                                    Text("· Thiếu giờ")
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .foregroundStyle(DSColor.warning)
+                                        .lineLimit(1)
+                                }
                             }
 
                             Spacer(minLength: 6)
