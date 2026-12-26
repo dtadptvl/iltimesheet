@@ -307,6 +307,15 @@
       "gitCommit": "fcba6bd138ee8f06c6d0d88b2b31f6e8a6ebd4a7",
       "ipaSha256": "757ea5398e7814b33679cd9afae71aa9209d3e6f41a30aca7083ae1621cacc8a",
       "notes": "Durable coordinated local persistence, universal 1,000 VND daily wage rounding across all dates, Dec 20-26 payroll reconciliation (14,648,000 VND) & 3 Gemini UI design concepts awaiting owner approval"
+    },
+    {
+      "marketingVersion": "2.7.6",
+      "buildNumber": 35,
+      "releaseType": "patch",
+      "date": "2026-12-27",
+      "gitCommit": "865a77ca78dbe5769b9c580afb22c68450d3b168",
+      "ipaSha256": "0b1526737c83121f6849353804049439d9c59a8222d43247e18c830989fc40b7",
+      "notes": "Enforce universal 1,000 VND daily wage rounding invariant across all built-in and custom payroll rules (zero unapproved UI changes)"
     }
   ]
 }
