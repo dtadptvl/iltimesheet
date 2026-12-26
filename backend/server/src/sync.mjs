@@ -735,12 +735,15 @@ export function applyPushOperations(
             return rejectSession('Không thể chấm công cho ngày trong tương lai');
           }
           if (workDate === vnNow.todayISO) {
-            const startChanged = !existingPayload || existingPayload.workDate !== workDate || existingPayload.startMinute !== startMin;
-            if (startChanged && startMin !== null && startMin > vnNow.minuteOfDay + 1) {
-              if (record.state === 'completed') {
-                return rejectSession(`Không thể tạo phiên hoàn tất với giờ vào lớn hơn giờ hiện tại (${formatClockColon(vnNow.minuteOfDay)})`);
+            if (record.state === 'completed') {
+              // An active or newly submitted session MUST NEVER become completed while actual current time
+              // is earlier than its recorded start time, regardless of checkout rounding ceiling, unchanged startMinute, or clock tolerance.
+              if (startMin !== null && startMin > vnNow.minuteOfDay) {
+                return rejectSession(`Chưa đến giờ vào ca (${formatClockColon(startMin)}). Không thể ra ca trước giờ vào.`);
               }
-              if (!allowFutureStartToday) {
+            } else {
+              const startChanged = !existingPayload || existingPayload.workDate !== workDate || existingPayload.startMinute !== startMin;
+              if (startChanged && startMin !== null && startMin > vnNow.minuteOfDay + 1 && !allowFutureStartToday) {
                 return rejectSession(`Giờ vào không được lớn hơn giờ hiện tại (${formatClockColon(vnNow.minuteOfDay)})`);
               }
             }

@@ -39,11 +39,13 @@ import {
 } from './vietnamese.ts';
 import {
   buildBulkPayGroups,
+  buildCheckoutSessionOps,
   buildCreateWorkerOps,
   buildFindOrCreateEquipmentOps,
   buildQuickTextSaveOps,
   buildRecordPaymentOps,
   buildRecordSessionOps,
+  buildUpdateSessionOps,
   DomainValidationError
 } from './operations.ts';
 import type { AppDataset, Worker } from './types.ts';
@@ -457,4 +459,62 @@ test('v2.6.3 Build 27: Future-start override rules, 2h30p duration formatting & 
     assert.equal(sessionWire.startMinute, futureStart);
     assert.equal(sessionWire.allowFutureStartToday, true);
   }
+});
+
+test('v2.6.4 Build 28: Premature checkout hotfix — exact 6 boundary cases across checkout, edit & quick-text', () => {
+  const vn = (hh: string, mm: string) => new Date(`2026-12-26T${hh}:${mm}:00+07:00`);
+  const day = '2026-12-26';
+  const start1350 = 13 * 60 + 50;
+  const end1400 = 14 * 60;
+  const end1415 = 14 * 60 + 15;
+
+  const activeSession = {
+    id: 'S-FUT',
+    workerId: 'W1',
+    workDate: day,
+    startMinute: start1350,
+    endMinute: null,
+    state: 'active' as const,
+    equipmentId: 'E1',
+    siteId: 'S1',
+    notes: '',
+    source: 'server' as const,
+    createdAt: vn('13', '46').toISOString(),
+    updatedAt: vn('13', '46').toISOString(),
+    revision: 1
+  };
+  const ds: AppDataset = {
+    sites: [{ id: 'S1', name: 'Trịnh Xá', normalizedName: 'trinh xa', isActive: true, createdAt: '', updatedAt: '', revision: 1 }],
+    workers: [{ id: 'W1', fullName: 'Nguyễn Văn An', birthYear: 1990, cccd: null, siteId: 'S1', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 }],
+    equipment: [{ id: 'E1', code: 'IL75', normalizedCode: 'IL75', siteId: 'S1', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 }],
+    equipmentAssignments: [{ id: 'A1', equipmentId: 'E1', workerId: 'W1', workDate: day, sessionId: 'S-FUT', assignedAt: vn('13', '46').toISOString(), returnedAt: null, siteId: 'S1', notes: '', updatedAt: vn('13', '46').toISOString(), revision: 1 }],
+    sessions: [activeSession],
+    payments: [],
+    payrollRules: [V1_PAYROLL_RULE, V2_PAYROLL_RULE],
+    latestSeq: 1
+  };
+
+  // 1. 13:46 -> REJECT checkout, structured edit & quick-text completion
+  assert.throws(() => buildCheckoutSessionOps(ds, activeSession, end1400, vn('13', '46')), /Chưa đến giờ vào ca \(13:50\)/);
+  assert.throws(() => buildUpdateSessionOps(ds, activeSession, { startMinute: start1350, endMinute: end1400, equipmentId: 'E1', siteId: 'S1', notes: '', allowFutureStartToday: true, now: vn('13', '46') }), /Chưa đến giờ vào ca \(13:50\)/);
+  assert.throws(() => buildQuickTextSaveOps(ds, { workerId: 'W1', workDate: day, text: '13h50-14h', defaultEquipmentId: 'E1', defaultSiteId: 'S1', expectedBaselineRevisions: { 'S-FUT': 1 }, allowFutureStartToday: true, now: vn('13', '46') }), /Chưa đến giờ vào ca \(13:50\)/);
+
+  // 2. 13:49 -> REJECT
+  assert.throws(() => buildCheckoutSessionOps(ds, activeSession, end1400, vn('13', '49')), /Chưa đến giờ vào ca \(13:50\)/);
+
+  // 3. 13:50 -> ACCEPT & immediately releases equipment custody
+  const ops1350 = buildCheckoutSessionOps(ds, activeSession, end1400, vn('13', '50'));
+  assert.equal(ops1350.length, 2);
+  assert.equal((ops1350[0].payload as { session: { state: string; endMinute: number } }).session.state, 'completed');
+  assert.ok((ops1350[1].payload as { equipmentAssignment: { returnedAt: string | null } }).equipmentAssignment.returnedAt);
+
+  // 4. 13:51 | 14:00 -> ACCEPT
+  const ops1351 = buildCheckoutSessionOps(ds, activeSession, end1400, vn('13', '51'));
+  assert.equal(ops1351.length, 2);
+
+  // 5. 13:51 | 13:50 -> REJECT (end <= start)
+  assert.throws(() => buildCheckoutSessionOps(ds, activeSession, start1350, vn('13', '51')), DomainValidationError);
+
+  // 6. 13:51 | 14:15 -> REJECT (exceeds rounding ceiling 14:00)
+  assert.throws(() => buildCheckoutSessionOps(ds, activeSession, end1415, vn('13', '51')), DomainValidationError);
 });

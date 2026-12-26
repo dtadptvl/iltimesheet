@@ -236,7 +236,7 @@ export function buildApp({
         ok: true,
         db: 'ok',
         service: 'il-timesheet',
-        version: '2.6.3',
+        version: '2.6.4',
         schemaVersion: SCHEMA_VERSION
       };
     } catch {

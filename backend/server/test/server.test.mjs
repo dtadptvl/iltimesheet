@@ -10,7 +10,7 @@ import { buildApp } from '../src/app.mjs';
 import { generatePairingCode } from '../src/auth.mjs';
 import { openDatabase, SCHEMA_VERSION } from '../src/db.mjs';
 import { hashWebPasscode } from '../src/webAuth.mjs';
-import { pullSince } from '../src/sync.mjs';
+import { applyPushOperations, pullSince } from '../src/sync.mjs';
 import { dailyWageVND, hourlyRateVND, weeklyWageVND } from '../src/payroll.mjs';
 
 function makeTempDir() {
@@ -2588,7 +2588,7 @@ test('v2.6.3 Build 27: Authoritative same-day future-start override, strict bool
   });
   try {
     const health = (await app.inject({ method: 'GET', url: '/health/ready' })).json();
-    assert.equal(health.version, '2.6.3');
+    assert.equal(health.version, '2.6.4');
 
     const loginRes = await app.inject({ method: 'POST', url: '/api/web/auth/login', payload: { passcode: '272727' } });
     const cookiePair = String(loginRes.headers['set-cookie']).split(';')[0];
@@ -2759,6 +2759,117 @@ test('v2.6.3 Build 27: Authoritative same-day future-start override, strict bool
       }
     })).json();
     assert.equal(tomorrowRes.results[0].status, 'conflict');
+  } finally {
+    await app.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('v2.6.4 Build 28: Premature checkout hotfix — exact 6 boundary cases, active->completed transition guard, zero 1-min tolerance bypass & offline checkout sync', async () => {
+  const dir = makeTempDir();
+  const app = buildApp({
+    dbPath: path.join(dir, 'v264.db'),
+    webPasscodeHash: hashWebPasscode('282828'),
+    webPasscodeHashFile: '',
+    webLoginFailureDelayMs: 0,
+    forceSecureCookie: false
+  });
+  try {
+    const vn = (hh, mm) => new Date(`2026-12-26T${hh}:${mm}:00+07:00`);
+    const t1346 = vn('13', '46');
+    const t1349 = vn('13', '49');
+    const t1350 = vn('13', '50');
+    const t1351 = vn('13', '51');
+    const t1420 = vn('14', '20');
+    const day = '2026-12-26';
+    const start1350 = 13 * 60 + 50; // 830
+    const end1400 = 14 * 60;        // 840
+    const end1415 = 14 * 60 + 15;   // 855
+    const id = () => crypto.randomUUID().toUpperCase();
+
+    const siteId = id(), wA = id(), wB = id(), eq1 = id(), eq2 = id();
+    const seed = applyPushOperations(app.db, 'dev-b28', [
+      { operationId: id(), entity: 'workSite', entityId: siteId, baseRevision: 0, payload: { workSite: { id: siteId, name: 'Trịnh Xá', normalizedName: 'trinh xa', isActive: true, createdAt: t1346.toISOString(), updatedAt: t1346.toISOString(), revision: 1 } } },
+      { operationId: id(), entity: 'worker', entityId: wA, baseRevision: 0, payload: { worker: { id: wA, fullName: 'Nguyễn Văn An', birthYear: 1990, cccd: null, siteId, notes: '', isActive: true, createdAt: t1346.toISOString(), updatedAt: t1346.toISOString(), revision: 1 } } },
+      { operationId: id(), entity: 'worker', entityId: wB, baseRevision: 0, payload: { worker: { id: wB, fullName: 'Trần Thị Bình', birthYear: 1988, cccd: null, siteId, notes: '', isActive: true, createdAt: t1346.toISOString(), updatedAt: t1346.toISOString(), revision: 1 } } },
+      { operationId: id(), entity: 'equipment', entityId: eq1, baseRevision: 0, payload: { equipment: { id: eq1, code: 'IL75', normalizedCode: 'IL75', siteId, notes: '', isActive: true, createdAt: t1346.toISOString(), updatedAt: t1346.toISOString(), revision: 1 } } },
+      { operationId: id(), entity: 'equipment', entityId: eq2, baseRevision: 0, payload: { equipment: { id: eq2, code: 'IL76', normalizedCode: 'IL76', siteId, notes: '', isActive: true, createdAt: t1346.toISOString(), updatedAt: t1346.toISOString(), revision: 1 } } }
+    ], { now: t1346 });
+    assert.ok(seed.results.every((r) => r.status === 'applied'));
+
+    // Create approved active session starting at 13:50 when actual time is 13:46 (Build 27 Vẫn thêm preserved!)
+    const sA = id(), aA = id();
+    const createActive = applyPushOperations(app.db, 'dev-b28', [
+      { operationId: id(), entity: 'session', entityId: sA, baseRevision: 0, payload: { session: { id: sA, workerId: wA, workDate: day, startMinute: start1350, endMinute: null, state: 'active', equipmentId: eq1, siteId, notes: '', source: 'ios_app', allowFutureStartToday: true, createdAt: t1346.toISOString(), updatedAt: t1346.toISOString(), revision: 1 } } },
+      { operationId: id(), entity: 'equipmentAssignment', entityId: aA, baseRevision: 0, payload: { equipmentAssignment: { id: aA, equipmentId: eq1, workerId: wA, workDate: day, sessionId: sA, assignedAt: t1346.toISOString(), returnedAt: null, siteId, notes: '', updatedAt: t1346.toISOString(), revision: 1 } } }
+    ], { now: t1346 });
+    assert.ok(createActive.results.every((r) => r.status === 'applied'));
+
+    // Case 1: 13:46 | start 13:50 | end 14:00 -> REJECT active->completed transition (even with unchanged startMinute & allowFutureStartToday: true!)
+    const c1 = applyPushOperations(app.db, 'dev-b28', [
+      { operationId: id(), entity: 'session', entityId: sA, baseRevision: 1, payload: { session: { id: sA, workerId: wA, workDate: day, startMinute: start1350, endMinute: end1400, state: 'completed', equipmentId: eq1, siteId, notes: '', source: 'ios_app', allowFutureStartToday: true, createdAt: t1346.toISOString(), updatedAt: t1346.toISOString(), revision: 2 } } }
+    ], { now: t1346 });
+    assert.equal(c1.results[0].status, 'conflict');
+    assert.match(c1.results[0].reason, /13:50/);
+
+    // Case 2a: 13:49 | start 13:50 | end 14:00 -> REJECT active->completed (NO 1-minute clock tolerance bypass!)
+    const c2a = applyPushOperations(app.db, 'dev-b28', [
+      { operationId: id(), entity: 'session', entityId: sA, baseRevision: 1, payload: { session: { id: sA, workerId: wA, workDate: day, startMinute: start1350, endMinute: end1400, state: 'completed', equipmentId: eq1, siteId, notes: '', source: 'server', createdAt: t1346.toISOString(), updatedAt: t1349.toISOString(), revision: 2 } } }
+    ], { now: t1349 });
+    assert.equal(c2a.results[0].status, 'conflict');
+
+    // Case 2b: 13:49 | NEW completed session 13:50–14:00 -> REJECT (NO 1-minute tolerance bypass!)
+    const sNewCompleted = id();
+    const c2b = applyPushOperations(app.db, 'dev-b28', [
+      { operationId: id(), entity: 'session', entityId: sNewCompleted, baseRevision: 0, payload: { session: { id: sNewCompleted, workerId: wB, workDate: day, startMinute: start1350, endMinute: end1400, state: 'completed', equipmentId: eq2, siteId, notes: '', source: 'server', createdAt: t1349.toISOString(), updatedAt: t1349.toISOString(), revision: 1 } } }
+    ], { now: t1349 });
+    assert.equal(c2b.results[0].status, 'conflict');
+
+    // Verify sA is still active & custody still held after rejections
+    assert.equal(app.db.prepare('SELECT state FROM attendance_sessions WHERE id = ?').get(sA).state, 'active');
+    assert.equal(app.db.prepare('SELECT returned_at FROM equipment_assignments WHERE id = ?').get(aA).returned_at, null);
+
+    // Case 5: 13:51 | start 13:50 | end 13:50 -> REJECT
+    const c5 = applyPushOperations(app.db, 'dev-b28', [
+      { operationId: id(), entity: 'session', entityId: sA, baseRevision: 1, payload: { session: { id: sA, workerId: wA, workDate: day, startMinute: start1350, endMinute: start1350, state: 'completed', equipmentId: eq1, siteId, notes: '', source: 'ios_app', createdAt: t1346.toISOString(), updatedAt: t1351.toISOString(), revision: 2 } } }
+    ], { now: t1351 });
+    assert.equal(c5.results[0].status, 'conflict');
+
+    // Case 6: 13:51 | start 13:50 | end 14:15 -> REJECT (exceeds rounding ceiling 14:00)
+    const c6 = applyPushOperations(app.db, 'dev-b28', [
+      { operationId: id(), entity: 'session', entityId: sA, baseRevision: 1, payload: { session: { id: sA, workerId: wA, workDate: day, startMinute: start1350, endMinute: end1415, state: 'completed', equipmentId: eq1, siteId, notes: '', source: 'ios_app', createdAt: t1346.toISOString(), updatedAt: t1351.toISOString(), revision: 2 } } }
+    ], { now: t1351 });
+    assert.equal(c6.results[0].status, 'conflict');
+
+    // Case 3: 13:50 | start 13:50 | end 14:00 -> ACCEPT & immediately releases equipment custody!
+    const c3 = applyPushOperations(app.db, 'dev-b28', [
+      { operationId: id(), entity: 'session', entityId: sA, baseRevision: 1, payload: { session: { id: sA, workerId: wA, workDate: day, startMinute: start1350, endMinute: end1400, state: 'completed', equipmentId: eq1, siteId, notes: '', source: 'ios_app', createdAt: t1346.toISOString(), updatedAt: t1350.toISOString(), revision: 2 } } },
+      { operationId: id(), entity: 'equipmentAssignment', entityId: aA, baseRevision: 1, payload: { equipmentAssignment: { id: aA, equipmentId: eq1, workerId: wA, workDate: day, sessionId: sA, assignedAt: t1346.toISOString(), returnedAt: t1350.toISOString(), siteId, notes: '', updatedAt: t1350.toISOString(), revision: 2 } } }
+    ], { now: t1350 });
+    assert.ok(c3.results.every((r) => r.status === 'applied'), JSON.stringify(c3.results));
+    assert.equal(app.db.prepare('SELECT state FROM attendance_sessions WHERE id = ?').get(sA).state, 'completed');
+    assert.ok(app.db.prepare('SELECT returned_at FROM equipment_assignments WHERE id = ?').get(aA).returned_at);
+
+    // Case 4 + Offline Checkout Sync: Worker B starts 13:50 at 13:46, checks out 13:50–14:00 at 13:51 (and offline sync at 14:20 also succeeds!)
+    const sB = id(), aB = id();
+    const createB = applyPushOperations(app.db, 'dev-b28', [
+      { operationId: id(), entity: 'session', entityId: sB, baseRevision: 0, payload: { session: { id: sB, workerId: wB, workDate: day, startMinute: start1350, endMinute: null, state: 'active', equipmentId: eq2, siteId, notes: '', source: 'ios_app', allowFutureStartToday: true, createdAt: t1346.toISOString(), updatedAt: t1346.toISOString(), revision: 1 } } },
+      { operationId: id(), entity: 'equipmentAssignment', entityId: aB, baseRevision: 0, payload: { equipmentAssignment: { id: aB, equipmentId: eq2, workerId: wB, workDate: day, sessionId: sB, assignedAt: t1346.toISOString(), returnedAt: null, siteId, notes: '', updatedAt: t1346.toISOString(), revision: 1 } } }
+    ], { now: t1346 });
+    assert.ok(createB.results.every((r) => r.status === 'applied'));
+
+    const c4 = applyPushOperations(app.db, 'dev-b28', [
+      { operationId: id(), entity: 'session', entityId: sB, baseRevision: 1, payload: { session: { id: sB, workerId: wB, workDate: day, startMinute: start1350, endMinute: end1400, state: 'completed', equipmentId: eq2, siteId, notes: '', source: 'ios_app', createdAt: t1346.toISOString(), updatedAt: t1351.toISOString(), revision: 2 } } },
+      { operationId: id(), entity: 'equipmentAssignment', entityId: aB, baseRevision: 1, payload: { equipmentAssignment: { id: aB, equipmentId: eq2, workerId: wB, workDate: day, sessionId: sB, assignedAt: t1346.toISOString(), returnedAt: t1351.toISOString(), siteId, notes: '', updatedAt: t1351.toISOString(), revision: 2 } } }
+    ], { now: t1351 });
+    assert.ok(c4.results.every((r) => r.status === 'applied'));
+
+    // Offline checkout synced later at 14:20 succeeds cleanly
+    const sOffline = id();
+    const offlineComplete = applyPushOperations(app.db, 'dev-b28', [
+      { operationId: id(), entity: 'session', entityId: sOffline, baseRevision: 0, payload: { session: { id: sOffline, workerId: wB, workDate: day, startMinute: 14 * 60 + 5, endMinute: 14 * 60 + 20, state: 'completed', equipmentId: eq2, siteId, notes: '', source: 'ios_app', createdAt: t1420.toISOString(), updatedAt: t1420.toISOString(), revision: 1 } } }
+    ], { now: t1420 });
+    assert.equal(offlineComplete.results[0].status, 'applied');
   } finally {
     await app.close();
     fs.rmSync(dir, { recursive: true, force: true });

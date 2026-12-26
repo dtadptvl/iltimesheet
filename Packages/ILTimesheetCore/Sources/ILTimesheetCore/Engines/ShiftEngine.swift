@@ -475,6 +475,19 @@ public enum ShiftEngine {
         let resolved = resolvedShift(for: session, schedules: schedules)
         let win = resolved.map { window(for: $0, on: operationalDate, schedules: schedules) }
 
+        if !AttendanceService.hasSessionStartArrived(workDate: session.workDate, startMinute: startMin, relativeTo: now) {
+            return CheckoutPreviewSummary(
+                startMinute: relStart,
+                endMinute: relEnd,
+                sessionDurationMinutes: 0,
+                totalShiftCompletedMinutes: 0,
+                netShiftAdjustmentMinutes: nil,
+                shiftWindow: win,
+                isValid: false,
+                validationMessage: "Chưa đến giờ vào ca (\(MinuteFormatter.formatClockColon(startMin))). Không thể ra ca trước giờ vào."
+            )
+        }
+
         guard relEnd > relStart else {
             return CheckoutPreviewSummary(
                 startMinute: relStart,

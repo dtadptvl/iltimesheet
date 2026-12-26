@@ -1228,6 +1228,22 @@ public enum AttendanceService {
         return session
     }
 
+    /// Returns `true` when actual current time `now` has reached or passed the recorded session start `(workDate, startMinute)`.
+    /// Used to prevent completing/checking out an approved future-start session before its start time arrives,
+    /// regardless of checkout rounding ceiling.
+    public static func hasSessionStartArrived(
+        workDate: WorkDate,
+        startMinute: Int,
+        relativeTo now: Date = Date()
+    ) -> Bool {
+        let today = WorkDate(date: now)
+        if workDate > today { return false }
+        if workDate == today {
+            return MinuteFormatter.minuteOfDay(from: now) >= startMinute
+        }
+        return true
+    }
+
     /// Ends an active session using `endTime ?? now` and **ALWAYS returns the assigned equipment immediately**
     /// so another worker can receive that equipment right away.
     /// If the session crosses midnight in `Asia/Ho_Chi_Minh`, automatically splits at `24:00` into linked day-bounded sessions.
@@ -1247,6 +1263,9 @@ public enum AttendanceService {
         let before = db.sessions[idx]
         guard let startMinute = before.startMinute else {
             throw DomainError.invalidInput("Phiên đang hoạt động thiếu giờ bắt đầu.")
+        }
+        if !hasSessionStartArrived(workDate: before.workDate, startMinute: startMinute, relativeTo: now) {
+            throw DomainError.invalidInput("Chưa đến giờ vào ca (\(MinuteFormatter.formatClockColon(startMinute))). Không thể ra ca trước giờ vào.")
         }
 
         let effectiveEnd = endTime ?? now
@@ -2080,8 +2099,8 @@ public enum AttendanceService {
             }
             guard !token.isIncomplete, let s = token.startMinute, let e = token.endMinute else { continue }
             if source != .xlsxImport {
-                if workDate == todayDate && s > nowMinute {
-                    throw DomainError.invalidInput("Không thể tạo phiên hoàn tất với giờ vào lớn hơn giờ hiện tại (\(MinuteFormatter.formatClockColon(nowMinute))).")
+                if !hasSessionStartArrived(workDate: workDate, startMinute: s, relativeTo: now) {
+                    throw DomainError.invalidInput("Chưa đến giờ vào ca (\(MinuteFormatter.formatClockColon(s))). Không thể ra ca trước giờ vào.")
                 }
                 let endDay = token.crossesMidnight ? workDate.addingDays(1) : workDate
                 let proposedEndDate = endDay.toStartOfDayDate().addingTimeInterval(TimeInterval(e * 60))
@@ -2613,12 +2632,11 @@ public enum AttendanceService {
 
         if source != .xlsxImport {
             let todayDate = WorkDate(date: now)
-            let nowMinute = MinuteFormatter.minuteOfDay(from: now)
             if workDate > todayDate {
                 throw DomainError.invalidInput("Không thể chấm công cho ngày trong tương lai.")
             }
-            if workDate == todayDate && startMinute > nowMinute {
-                throw DomainError.invalidInput("Không thể tạo phiên hoàn tất với giờ vào lớn hơn giờ hiện tại (\(MinuteFormatter.formatClockColon(nowMinute))).")
+            if !hasSessionStartArrived(workDate: workDate, startMinute: startMinute, relativeTo: now) {
+                throw DomainError.invalidInput("Chưa đến giờ vào ca (\(MinuteFormatter.formatClockColon(startMinute))). Không thể ra ca trước giờ vào.")
             }
             let endDay = crossesMidnight ? workDate.addingDays(1) : workDate
             let proposedEndDate = endDay.toStartOfDayDate().addingTimeInterval(TimeInterval(resolvedEndMinute * 60))

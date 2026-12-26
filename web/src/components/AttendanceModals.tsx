@@ -770,7 +770,14 @@ export const CheckoutModal: React.FC<{
   onCommit: CommitFn;
 }> = ({ open, dataset, worker, session, onClose, onCommit }) => {
   const nowMin = nowMinuteOfDayVN();
-  const isToday = session.workDate === todayVN();
+  const today = todayVN();
+  const isToday = session.workDate === today;
+  const isBeforeStart =
+    session.workDate > today || (isToday && session.startMinute != null && nowMin < session.startMinute);
+  const prematureMessage =
+    isBeforeStart && session.startMinute != null
+      ? `Chưa đến giờ vào ca (${formatClockColon(session.startMinute)}). Không thể ra ca trước giờ vào.`
+      : null;
   const suggested = isToday ? suggestedRoundedEndMinute(nowMin) : Math.min((session.startMinute ?? 450) + 240, 23 * 60 + 55);
   const [endMinute, setEndMinute] = useState<number>(Math.max(suggested, (session.startMinute ?? 0) + 5));
   const [error, setError] = useState<string | null>(null);
@@ -811,7 +818,7 @@ export const CheckoutModal: React.FC<{
           </button>
           <button
             type="button"
-            disabled={saving}
+            disabled={saving || isBeforeStart}
             onClick={handleConfirm}
             className="min-h-11 px-4 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer"
           >
@@ -845,6 +852,12 @@ export const CheckoutModal: React.FC<{
         quickSuggestedMinute={isToday ? suggested : null}
         quickCurrentMinute={isToday ? nowMin : null}
       />
+
+      {prematureMessage && (
+        <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300 font-medium">
+          {prematureMessage}
+        </div>
+      )}
 
       {error && <p className="text-xs text-red-600 dark:text-red-400 font-medium">{error}</p>}
     </Modal>
@@ -1980,8 +1993,13 @@ export const BulkCheckoutModal: React.FC<{
                       <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 leading-snug break-words">
                         {workerDisplayName(worker)}
                       </p>
-                      <p className="text-xs text-slate-500 tabular-nums flex items-center gap-1.5">
+                      <p className="text-xs text-slate-500 tabular-nums flex items-center gap-1.5 flex-wrap">
                         <span>Vào {session.startMinute != null ? formatClockColon(session.startMinute) : '?'}</span>
+                        {isToday && session.startMinute != null && nowMin < session.startMinute && (
+                          <span className="text-[11px] font-semibold text-red-600 dark:text-red-400">
+                            Chưa đến giờ vào
+                          </span>
+                        )}
                         {eq && (
                           <span className="inline-flex items-center gap-1 text-blue-700 dark:text-blue-300 font-semibold">
                             <Camera className="w-3 h-3" />

@@ -1694,6 +1694,12 @@ struct BulkShiftCheckOutSheet: View {
                                     Text("Vào \(MinuteFormatter.formatClockVietnamese(session.startMinute ?? 0))")
                                         .font(.caption.monospacedDigit())
                                         .foregroundStyle(DSColor.inkSecondary)
+                                    if let startMin = session.startMinute,
+                                       !AttendanceService.hasSessionStartArrived(workDate: session.workDate, startMinute: startMin) {
+                                        Text("Chưa đến giờ vào")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundStyle(DSColor.destructive)
+                                    }
                                     if let eqCode {
                                         HStack(spacing: 3) {
                                             Image(systemName: "camera.fill")

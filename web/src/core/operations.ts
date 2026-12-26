@@ -509,16 +509,18 @@ export function buildRecordSessionOps(
     notes?: string;
     transferOccupiedEquipment?: boolean;
     allowFutureStartToday?: boolean;
+    now?: Date;
   }
 ): SyncPushOperation[] {
-  const today = todayVN();
+  const now = input.now ?? new Date();
+  const today = todayVN(now);
   if (input.workDate > today) {
     throw new DomainValidationError('Không thể chấm công cho ngày trong tương lai.');
   }
 
   const isToday = input.workDate === today;
-  const nowMin = nowMinuteOfDayVN();
-  const maxEnd = maxAuthorizedEndMinuteForToday();
+  const nowMin = nowMinuteOfDayVN(now);
+  const maxEnd = maxAuthorizedEndMinuteForToday(now);
 
   if (input.startMinute < 0 || input.startMinute > 1439) {
     throw new DomainValidationError('Giờ vào không hợp lệ.');
@@ -529,7 +531,7 @@ export function buildRecordSessionOps(
   if (isSameDayFutureStart) {
     if (!isActive) {
       throw new DomainValidationError(
-        `Không thể tạo phiên hoàn tất với giờ vào lớn hơn giờ hiện tại (${formatClockColon(nowMin)}).`
+        `Chưa đến giờ vào ca (${formatClockColon(input.startMinute)}). Không thể ra ca trước giờ vào.`
       );
     }
     if (!input.allowFutureStartToday) {
@@ -700,24 +702,31 @@ export function buildRecordSessionOps(
 export function buildCheckoutSessionOps(
   dataset: AppDataset,
   session: AttendanceSession,
-  endMinute: number
+  endMinute: number,
+  now: Date = new Date()
 ): SyncPushOperation[] {
   if (session.state !== 'active' || session.startMinute == null) {
     throw new DomainValidationError('Phiên này không ở trạng thái đang làm.');
   }
+  const today = todayVN(now);
+  const nowMin = nowMinuteOfDayVN(now);
+  if (session.workDate > today || (session.workDate === today && nowMin < session.startMinute)) {
+    throw new DomainValidationError(
+      `Chưa đến giờ vào ca (${formatClockColon(session.startMinute)}). Không thể ra ca trước giờ vào.`
+    );
+  }
   if (endMinute <= session.startMinute) {
     throw new DomainValidationError('Giờ ra phải lớn hơn giờ vào.');
   }
-  const today = todayVN();
   if (session.workDate === today) {
-    const maxEnd = maxAuthorizedEndMinuteForToday();
+    const maxEnd = maxAuthorizedEndMinuteForToday(now);
     if (endMinute > maxEnd) {
       throw new DomainValidationError(`Giờ ra tối đa hiện tại là ${formatClockColon(maxEnd)}.`);
     }
   }
   validateNoWorkerTimeOverlap(dataset, session.workerId, session.workDate, session.startMinute, endMinute, session.id);
 
-  const nowIso = new Date().toISOString();
+  const nowIso = now.toISOString();
   const updatedSession: AttendanceSession = {
     ...session,
     endMinute,
@@ -761,12 +770,14 @@ export function buildUpdateSessionOps(
     siteId: string | null;
     notes: string;
     allowFutureStartToday?: boolean;
+    now?: Date;
   }
 ): SyncPushOperation[] {
-  const today = todayVN();
+  const now = input.now ?? new Date();
+  const today = todayVN(now);
   const isToday = session.workDate === today;
-  const nowMin = nowMinuteOfDayVN();
-  const maxEnd = maxAuthorizedEndMinuteForToday();
+  const nowMin = nowMinuteOfDayVN(now);
+  const maxEnd = maxAuthorizedEndMinuteForToday(now);
 
   const isActive = input.endMinute === null;
   const startUnchanged = session.startMinute === input.startMinute;
@@ -774,7 +785,7 @@ export function buildUpdateSessionOps(
   if (isSameDayFutureStart) {
     if (!isActive) {
       throw new DomainValidationError(
-        `Không thể tạo phiên hoàn tất với giờ vào lớn hơn giờ hiện tại (${formatClockColon(nowMin)}).`
+        `Chưa đến giờ vào ca (${formatClockColon(input.startMinute)}). Không thể ra ca trước giờ vào.`
       );
     }
     if (!startUnchanged && !input.allowFutureStartToday) {
@@ -942,6 +953,7 @@ export function buildQuickTextSaveOps(
     defaultSiteId: string | null;
     expectedBaselineRevisions: Record<string, number>;
     allowFutureStartToday?: boolean;
+    now?: Date;
   }
 ): SyncPushOperation[] {
   const previous = dataset.sessions
@@ -977,20 +989,21 @@ export function buildQuickTextSaveOps(
     );
   }
 
-  const today = todayVN();
+  const now = input.now ?? new Date();
+  const today = todayVN(now);
   if (input.workDate > today) {
     throw new DomainValidationError('Không thể chấm công cho ngày trong tương lai.');
   }
   const isToday = input.workDate === today;
-  const nowMin = nowMinuteOfDayVN();
-  const maxEnd = maxAuthorizedEndMinuteForToday();
+  const nowMin = nowMinuteOfDayVN(now);
+  const maxEnd = maxAuthorizedEndMinuteForToday(now);
 
   for (const tok of parsed.tokens) {
     const isCompletedTok = tok.startMinute != null && tok.endMinute != null;
     if (isToday && tok.startMinute != null && tok.startMinute > nowMin) {
       if (isCompletedTok) {
         throw new DomainValidationError(
-          `Không thể tạo phiên hoàn tất với giờ vào lớn hơn giờ hiện tại (${formatClockColon(nowMin)}).`
+          `Chưa đến giờ vào ca (${formatClockColon(tok.startMinute)}). Không thể ra ca trước giờ vào.`
         );
       }
       const matchesUnchangedPrev = previous.some(

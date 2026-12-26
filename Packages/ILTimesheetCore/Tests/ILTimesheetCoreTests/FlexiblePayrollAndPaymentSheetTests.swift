@@ -669,4 +669,133 @@ struct FlexiblePayrollAndPaymentSheetTests {
         let recoveredAssign = try #require(dbB.equipmentAssignments.first { $0.sessionId == approved.id })
         #expect(recoveredAssign.returnedAt == nil)
     }
+
+    @Test("v2.6.4 Build 28: Premature checkout hotfix — exact 6 boundary cases, custody & payroll preservation, bulk/edit/quick-text guards & preview")
+    func prematureCheckoutRoundedEndHotfixAllBoundaryCases() throws {
+        let day = WorkDate(year: 2026, month: 12, day: 26)
+        let t0800 = makeVNDate(2026, 12, 26, 8, 0)
+        let t1346 = makeVNDate(2026, 12, 26, 13, 46)
+        let t1349 = makeVNDate(2026, 12, 26, 13, 49)
+        let t1350 = makeVNDate(2026, 12, 26, 13, 50)
+        let t1351 = makeVNDate(2026, 12, 26, 13, 51)
+        let t1400 = makeVNDate(2026, 12, 26, 14, 0)
+        let t1415 = makeVNDate(2026, 12, 26, 14, 15)
+
+        func makeFixture() throws -> (DatabaseSnapshot, WorkSite, Worker, Equipment, AttendanceSession) {
+            var db = DatabaseSnapshot()
+            let site = AttendanceService.ensureDefaultSite(in: &db, preferredName: "Trịnh Xá", now: t1346)
+            let wA = try AttendanceService.createWorker(in: &db, fullName: "Nguyễn Văn An", birthYear: 1990, siteId: site.id, now: t1346).worker
+            let eq1 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL75", siteId: site.id, now: t1346)
+            let session = try AttendanceService.startRealTimeSession(
+                in: &db,
+                workerId: wA.id,
+                equipmentId: eq1.id,
+                siteId: site.id,
+                startTime: t1350,
+                allowFutureStartToday: true,
+                now: t1346
+            )
+            return (db, site, wA, eq1, session)
+        }
+
+        // Exact 6 acceptance cases:
+        // 1. 13:46 | start 13:50 | end 14:00 -> REJECT (must NOT create 10m / 5,000 VND or release custody!)
+        do {
+            var (db, site, wA, _, s) = try makeFixture()
+            let prev = ShiftEngine.checkoutPreview(session: s, proposedEndDate: t1400, allDaySessions: db.sessions, now: t1346)
+            #expect(prev.isValid == false)
+            #expect(prev.validationMessage?.contains("13:50") == true)
+
+            #expect(throws: Error.self) {
+                _ = try AttendanceService.endRealTimeSession(in: &db, sessionId: s.id, endTime: t1400, now: t1346)
+            }
+            // Active session & equipment custody remain intact; zero official wages!
+            let stillActive = try #require(db.sessions.first { $0.id == s.id })
+            #expect(stillActive.state == .active && stillActive.endMinute == nil)
+            let stillHeld = try #require(db.equipmentAssignments.first { $0.sessionId == s.id })
+            #expect(stillHeld.returnedAt == nil)
+            let daySum = PayrollEngine.dailySiteSummary(workerId: wA.id, date: day, siteId: site.id, allSessions: db.sessions, rules: db.payrollRules)
+            #expect(daySum.totalCompletedMinutes == 0 && daySum.dailyWageVND == 0)
+
+            // Structured editing & quick-text completion CANNOT bypass the guard at 13:46!
+            #expect(throws: Error.self) {
+                _ = try AttendanceService.upsertStructuredSession(in: &db, sessionId: s.id, workerId: wA.id, workDate: day, startMinute: 13 * 60 + 50, endMinute: 14 * 60, equipmentId: s.equipmentId, siteId: site.id, allowFutureStartToday: true, now: t1346)
+            }
+            #expect(throws: Error.self) {
+                _ = try AttendanceService.saveDaySessionsFromText(in: &db, workerId: wA.id, workDate: day, text: "13h50-14h", equipmentId: s.equipmentId, siteId: site.id, allowFutureStartToday: true, now: t1346)
+            }
+        }
+
+        // 2. 13:49 | start 13:50 | end 14:00 -> REJECT (1 minute before start!)
+        do {
+            var (db, _, _, _, s) = try makeFixture()
+            let prev = ShiftEngine.checkoutPreview(session: s, proposedEndDate: t1400, allDaySessions: db.sessions, now: t1349)
+            #expect(prev.isValid == false)
+            #expect(throws: Error.self) {
+                _ = try AttendanceService.endRealTimeSession(in: &db, sessionId: s.id, endTime: t1400, now: t1349)
+            }
+            #expect(db.sessions.first { $0.id == s.id }?.state == .active)
+            #expect(db.equipmentAssignments.first { $0.sessionId == s.id }?.returnedAt == nil)
+        }
+
+        // 3. 13:50 | start 13:50 | end 14:00 -> ACCEPT (start arrived; rounding ceiling 14:00 applies; custody released immediately!)
+        do {
+            var (db, site, wA, _, s) = try makeFixture()
+            let prev = ShiftEngine.checkoutPreview(session: s, proposedEndDate: t1400, allDaySessions: db.sessions, now: t1350)
+            #expect(prev.isValid == true)
+            let ended = try AttendanceService.endRealTimeSession(in: &db, sessionId: s.id, endTime: t1400, now: t1350)
+            #expect(ended.first?.state == .completed && ended.first?.endMinute == 14 * 60)
+            #expect(db.equipmentAssignments.first { $0.sessionId == s.id }?.returnedAt != nil)
+            let daySum = PayrollEngine.dailySiteSummary(workerId: wA.id, date: day, siteId: site.id, allSessions: db.sessions, rules: db.payrollRules)
+            #expect(daySum.totalCompletedMinutes == 10 && daySum.dailyWageVND == 5_000)
+        }
+
+        // 4. 13:51 | start 13:50 | end 14:00 -> ACCEPT
+        do {
+            var (db, _, _, _, s) = try makeFixture()
+            let ended = try AttendanceService.endRealTimeSession(in: &db, sessionId: s.id, endTime: t1400, now: t1351)
+            #expect(ended.first?.state == .completed && ended.first?.endMinute == 14 * 60)
+            #expect(db.equipmentAssignments.first { $0.sessionId == s.id }?.returnedAt != nil)
+        }
+
+        // 5. 13:51 | start 13:50 | end 13:50 -> REJECT (payable end must exceed start)
+        do {
+            var (db, _, _, _, s) = try makeFixture()
+            #expect(throws: Error.self) {
+                _ = try AttendanceService.endRealTimeSession(in: &db, sessionId: s.id, endTime: t1350, now: t1351)
+            }
+            #expect(db.sessions.first { $0.id == s.id }?.state == .active)
+        }
+
+        // 6. 13:51 | start 13:50 | end 14:15 -> REJECT (exceeds authorized rounding ceiling 14:00)
+        do {
+            var (db, _, _, _, s) = try makeFixture()
+            #expect(throws: Error.self) {
+                _ = try AttendanceService.endRealTimeSession(in: &db, sessionId: s.id, endTime: t1415, now: t1351)
+            }
+            #expect(db.sessions.first { $0.id == s.id }?.state == .active)
+        }
+
+        // 7. Mixed Bulk Checkout at 13:46: valid 08:00 worker completes cleanly, premature 13:50 worker fails cleanly without corruption!
+        do {
+            var (db, site, wFuture, _, sFuture) = try makeFixture()
+            let wValid = try AttendanceService.createWorker(in: &db, fullName: "Trần Thị Bình", birthYear: 1988, siteId: site.id, now: t0800).worker
+            let eqValid = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL76", siteId: site.id, now: t0800)
+            let sValid = try AttendanceService.startRealTimeSession(in: &db, workerId: wValid.id, equipmentId: eqValid.id, siteId: site.id, startTime: t0800, now: t0800)
+
+            let bulkRes = AttendanceService.bulkCheckOut(
+                in: &db,
+                workerIds: [wValid.id, wFuture.id],
+                operationalDate: day,
+                endTime: t1400,
+                now: t1346
+            )
+            #expect(bulkRes.succeededWorkerIds == [wValid.id])
+            #expect(bulkRes.failures.count == 1 && bulkRes.failures[0].workerId == wFuture.id)
+            #expect(db.sessions.first { $0.id == sValid.id }?.state == .completed)
+            #expect(db.equipmentAssignments.first { $0.sessionId == sValid.id }?.returnedAt != nil)
+            #expect(db.sessions.first { $0.id == sFuture.id }?.state == .active)
+            #expect(db.equipmentAssignments.first { $0.sessionId == sFuture.id }?.returnedAt == nil)
+        }
+    }
 }
