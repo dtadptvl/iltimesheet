@@ -280,6 +280,15 @@
       "gitCommit": "88cfca28a1418e536a8d7204ad9fd546b3e9288c",
       "ipaSha256": "0f727bb9139f46ca393f369dd6f162d01b1a1820dfc0ebdd8201f66e2f4d82a0",
       "notes": "v2.7.2 Build 31: Persist authoritative Site ownership and unify Vào ca workflow with inline Thêm người and 2-button attendance bar"
+    },
+    {
+      "marketingVersion": "2.7.3",
+      "buildNumber": 32,
+      "releaseType": "patch",
+      "date": "2026-12-26",
+      "gitCommit": "e95c65da55334ae8058cd71bf625a9a9333c6b97",
+      "ipaSha256": "fb1d5f3a2db01348bf309fa1c79d09d5fdc17e9c8777efa85db941d2154b6e75",
+      "notes": "v2.7.3 Build 32: Dedicated Năm sinh / CCCD payment-sheet column across all 4 exporters and authoritative Web grouped partial-success handling"
     }
   ]
 }
