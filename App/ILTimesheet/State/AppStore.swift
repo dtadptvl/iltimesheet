@@ -71,9 +71,7 @@ final class AppStore: ObservableObject {
                 )
                 self.db.syncMetadata.serverBaseURL = self.auth.serverBaseURLString
                 self.db.syncMetadata.deviceId = self.auth.deviceId
-                if self.defaultSiteId == nil || !self.db.sites.contains(where: { $0.id == self.defaultSiteId && !$0.isDeleted && $0.isActive }) {
-                    self.defaultSiteId = Self.resolveInitialDefaultSiteId(in: self.db)
-                }
+                self.ensureValidSelectedSiteSelection(notifyIfChanged: true)
                 self.persist()
                 var parts: [String] = ["Đã đồng bộ"]
                 if outcome.pushedApplied > 0 { parts.append("đẩy \(outcome.pushedApplied)") }
@@ -340,8 +338,8 @@ final class AppStore: ObservableObject {
         }
     }
 
-    /// Returns the configured default Site (or existing canonical "Trịnh Xá" if available),
-    /// without mutating the database.
+    /// Returns the configured default Site (or canonical "Trịnh Xá", else first active operational Site),
+    /// without mutating the database. Never selects an archived or deleted Site as the active operational workspace.
     var resolvedDefaultSiteId: UUID? {
         if let configured = defaultSiteId,
            db.sites.contains(where: { $0.id == configured && !$0.isDeleted && $0.isActive }) {
@@ -351,14 +349,39 @@ final class AppStore: ObservableObject {
         if let trinhXa = db.sites.first(where: { !$0.isDeleted && $0.isActive && $0.normalizedName == foldedDefault }) {
             return trinhXa.id
         }
-        return nil
+        return VietnameseSearch.searchSites(query: "", in: db.sites).first?.id
     }
 
-    /// Resolves the default Site ID for new check-ins/sessions, creating "Trịnh Xá" once ONLY if absent.
+    var activeOperationalSites: [WorkSite] {
+        VietnameseSearch.searchSites(query: "", in: db.sites)
+    }
+
+    var archivedSites: [WorkSite] {
+        db.sites
+            .filter { $0.isArchived }
+            .sorted { $0.name.localizedCompare($1.name) == .orderedAscending }
+    }
+
+    /// Safely reconciles the device-local selected Site when the previously selected Site
+    /// was archived or deleted locally or on another device, without modifying any database records.
+    func ensureValidSelectedSiteSelection(notifyIfChanged: Bool = false) {
+        if let current = defaultSiteId,
+           db.sites.contains(where: { $0.id == current && !$0.isDeleted && $0.isActive }) {
+            return
+        }
+        let hadPrevious = (defaultSiteId != nil)
+        let fallbackId = Self.resolveInitialDefaultSiteId(in: db)
+        setDefaultSite(id: fallbackId)
+        if notifyIfChanged && hadPrevious, let fallbackId, let fallbackName = site(by: fallbackId)?.name {
+            showToast("Site trước đó không còn hoạt động · Đã chuyển sang \(fallbackName)")
+        }
+    }
+
+    /// Resolves the default Site ID for new check-ins/sessions, creating "Trịnh Xá" once ONLY if no operational Site exists.
     @discardableResult
     func ensureDefaultSiteId() -> UUID {
         if let existing = resolvedDefaultSiteId {
-            if defaultSiteId == nil {
+            if defaultSiteId != existing {
                 setDefaultSite(id: existing)
             }
             return existing
@@ -377,7 +400,10 @@ final class AppStore: ObservableObject {
             return savedId
         }
         let foldedDefault = VietnameseSearch.fold("Trịnh Xá")
-        return snapshot.sites.first(where: { !$0.isDeleted && $0.isActive && $0.normalizedName == foldedDefault })?.id
+        if let trinhXa = snapshot.sites.first(where: { !$0.isDeleted && $0.isActive && $0.normalizedName == foldedDefault }) {
+            return trinhXa.id
+        }
+        return VietnameseSearch.searchSites(query: "", in: snapshot.sites).first?.id
     }
 
     func updateWorker(id: UUID, fullName: String, birthYear: Int?, cccd: String? = nil, updateCCCD: Bool = false, notes: String, isActive: Bool) -> Bool {
@@ -491,6 +517,72 @@ final class AppStore: ObservableObject {
         } catch {
             errorBanner = error.localizedDescription
             return nil
+        }
+    }
+
+    func siteUsageStats(for siteId: UUID) -> SiteUsageStats {
+        AttendanceService.siteUsageStats(for: siteId, in: db)
+    }
+
+    @discardableResult
+    func renameSite(id: UUID, newName: String) -> Bool {
+        do {
+            let updated = try commitTransaction { candidate in
+                try AttendanceService.renameSite(in: &candidate, siteId: id, newName: newName)
+            }
+            scheduleAutoSync()
+            showToast("Đã đổi tên Site thành \(updated.name)")
+            return true
+        } catch {
+            errorBanner = error.localizedDescription
+            return false
+        }
+    }
+
+    @discardableResult
+    func archiveSite(id: UUID) -> Bool {
+        do {
+            let archived = try commitTransaction { candidate in
+                try AttendanceService.archiveSite(in: &candidate, siteId: id)
+            }
+            ensureValidSelectedSiteSelection()
+            scheduleAutoSync()
+            showToast("Đã lưu trữ Site \(archived.name) (giữ nguyên toàn bộ lịch sử)")
+            return true
+        } catch {
+            errorBanner = error.localizedDescription
+            return false
+        }
+    }
+
+    @discardableResult
+    func restoreSite(id: UUID) -> Bool {
+        do {
+            let restored = try commitTransaction { candidate in
+                try AttendanceService.restoreSite(in: &candidate, siteId: id)
+            }
+            scheduleAutoSync()
+            showToast("Đã khôi phục Site \(restored.name)")
+            return true
+        } catch {
+            errorBanner = error.localizedDescription
+            return false
+        }
+    }
+
+    @discardableResult
+    func deleteEmptySite(id: UUID) -> Bool {
+        do {
+            let deleted = try commitTransaction { candidate in
+                try AttendanceService.deleteEmptySite(in: &candidate, siteId: id)
+            }
+            ensureValidSelectedSiteSelection()
+            scheduleAutoSync()
+            showToast("Đã xóa Site trống \(deleted.name)")
+            return true
+        } catch {
+            errorBanner = error.localizedDescription
+            return false
         }
     }
 

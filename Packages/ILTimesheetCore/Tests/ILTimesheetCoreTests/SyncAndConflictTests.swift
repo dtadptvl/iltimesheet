@@ -1710,6 +1710,157 @@ struct SyncAndConflictTests {
         #expect(MinuteFormatter.formatLiveElapsed(60) == "1h")
     }
 
+    @Test("v2.7.0 Build 29: Site lifecycle (create, rename preserving ID, empty delete, reject non-empty/active, archive, restore & operational blocks)")
+    func siteManagementLifecycleRules() throws {
+        var db = DatabaseSnapshot()
+        let now = makeVNDate(2026, 12, 26, 9, 0)
+        let siteA = AttendanceService.ensureDefaultSite(in: &db, preferredName: "Trịnh Xá", now: now)
+        let siteEmpty = try AttendanceService.findOrCreateSite(in: &db, name: "Khu Trống", now: now)
+        let siteHist = try AttendanceService.findOrCreateSite(in: &db, name: "Khu Cũ", now: now)
+        let siteSoftRef = try AttendanceService.findOrCreateSite(in: &db, name: "Khu Đã Xóa NS", now: now)
+
+        let worker = try AttendanceService.createWorker(in: &db, fullName: "Nguyễn Văn An", birthYear: 1990, siteId: siteHist.id, now: now).worker
+        let eq = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL29", siteId: siteHist.id, now: now)
+        let softWorker = try AttendanceService.createWorker(in: &db, fullName: "Trần Thị Cũ", birthYear: 1985, siteId: siteSoftRef.id, now: now).worker
+        _ = try AttendanceService.softDeleteWorker(in: &db, workerId: softWorker.id, now: now)
+
+        // Start active session in siteHist
+        let activeSess = try AttendanceService.startRealTimeSession(
+            in: &db, workerId: worker.id, equipmentId: eq.id, siteId: siteHist.id, startTime: makeVNDate(2026, 12, 26, 8, 0), now: now
+        )
+
+        // 1. Rename preserves immutable UUID & linked records; duplicate name rejected
+        let renamed = try AttendanceService.renameSite(in: &db, siteId: siteHist.id, newName: "Khu Cũ Đổi Tên", now: now)
+        #expect(renamed.id == siteHist.id)
+        #expect(renamed.name == "Khu Cũ Đổi Tên")
+        #expect(db.workers.first(where: { $0.id == worker.id })?.siteId == siteHist.id)
+        #expect(throws: Error.self) {
+            try AttendanceService.renameSite(in: &db, siteId: siteHist.id, newName: "trinh xa", now: now)
+        }
+
+        // 2. Empty Site can be deleted; non-empty & soft-deleted-ref Sites CANNOT be deleted
+        let emptyStats = AttendanceService.siteUsageStats(for: siteEmpty.id, in: db)
+        #expect(emptyStats.canDeleteEmpty == true)
+        let deletedEmpty = try AttendanceService.deleteEmptySite(in: &db, siteId: siteEmpty.id, now: now)
+        #expect(deletedEmpty.isDeleted == true)
+
+        #expect(AttendanceService.siteUsageStats(for: siteHist.id, in: db).canDeleteEmpty == false)
+        #expect(throws: Error.self) {
+            try AttendanceService.deleteEmptySite(in: &db, siteId: siteHist.id, now: now)
+        }
+        #expect(AttendanceService.siteUsageStats(for: siteSoftRef.id, in: db).isGenuinelyEmpty == false)
+        #expect(throws: Error.self) {
+            try AttendanceService.deleteEmptySite(in: &db, siteId: siteSoftRef.id, now: now)
+        }
+
+        // 3. Archival blocked while active session/custody exist
+        #expect(AttendanceService.siteUsageStats(for: siteHist.id, in: db).hasActiveBlockers == true)
+        #expect(throws: Error.self) {
+            try AttendanceService.archiveSite(in: &db, siteId: siteHist.id, now: now)
+        }
+
+        // 4. Checkout releases custody -> Archive succeeds while preserving all historical data
+        _ = try AttendanceService.endRealTimeSession(in: &db, sessionId: activeSess.id, endTime: now, now: now)
+        let archived = try AttendanceService.archiveSite(in: &db, siteId: siteHist.id, now: now)
+        #expect(archived.isArchived == true)
+        #expect(archived.isDeleted == false)
+
+        // Archived Site excluded from ordinary active-Site searches & blocks new check-ins/workers/equipment
+        #expect(!VietnameseSearch.searchSites(query: "", in: db.sites).contains(where: { $0.id == siteHist.id }))
+        #expect(throws: Error.self) {
+            try AttendanceService.createWorker(in: &db, fullName: "Lê Văn Mới", birthYear: 1995, siteId: siteHist.id, now: now)
+        }
+        #expect(throws: Error.self) {
+            try AttendanceService.findOrCreateEquipment(in: &db, code: "IL88", siteId: siteHist.id, now: now)
+        }
+        #expect(throws: Error.self) {
+            try AttendanceService.startRealTimeSession(in: &db, workerId: worker.id, equipmentId: eq.id, siteId: siteHist.id, startTime: makeVNDate(2026, 12, 26, 9, 5), now: makeVNDate(2026, 12, 26, 9, 10))
+        }
+
+        // Historical payroll remains accessible for archived Site
+        let payroll = PayrollEngine.weeklyPayroll(
+            worker: worker,
+            weekStart: WorkDate(year: 2026, month: 12, day: 20),
+            sessions: db.sessions,
+            payments: db.payments,
+            rules: db.payrollRules,
+            siteId: siteHist.id,
+            legacyDefaultSiteId: siteA.id
+        )
+        #expect(payroll.scopedWageVND > 0)
+
+        // 5. Restore archived Site succeeds & re-enables operational attendance
+        let restored = try AttendanceService.restoreSite(in: &db, siteId: siteHist.id, now: now)
+        #expect(restored.isActive == true)
+        #expect(VietnameseSearch.searchSites(query: "", in: db.sites).contains(where: { $0.id == siteHist.id }))
+    }
+
+    @Test("v2.7.0 Build 29: Read-only connection readiness verification classifies healthy, unreachable, DB 503, server 500, and 401 auth cleanly")
+    func connectionReadinessVerificationStates() async {
+        final class ScriptedTransport: HTTPTransport, @unchecked Sendable {
+            var handler: (URLRequest) throws -> HTTPResponse
+            var requestCount = 0
+            var methodsSeen: [String] = []
+            init(handler: @escaping (URLRequest) throws -> HTTPResponse) { self.handler = handler }
+            func send(_ request: URLRequest) async throws -> HTTPResponse {
+                requestCount += 1
+                methodsSeen.append(request.httpMethod ?? "")
+                return try handler(request)
+            }
+        }
+        struct StaticToken: BearerTokenProvider {
+            func currentBearerToken() async throws -> String { "test-token" }
+        }
+        let baseURL = URL(string: "https://il.esma.eu.org")!
+
+        // 1. Healthy authenticated connection
+        let healthyTransport = ScriptedTransport { req in
+            if req.url?.path == "/health/ready" {
+                return HTTPResponse(statusCode: 200, body: Data(#"{"ok":true,"db":"ok","service":"il-timesheet","version":"2.7.0"}"#.utf8))
+            }
+            return HTTPResponse(statusCode: 200, body: Data(#"{"deviceId":"d1","deviceName":"iPhone 16 Pro Max","createdAt":"2026-12-26T00:00:00Z"}"#.utf8))
+        }
+        let healthy = await SelfHostedAPIClient(baseURL: baseURL, transport: healthyTransport, tokenProvider: StaticToken()).verifyConnectionAndReadiness()
+        #expect(healthy.isSuccess == true)
+        #expect(healthy.title == "Kết nối thành công")
+        #expect(healthy.message == "Máy chủ và cơ sở dữ liệu sẵn sàng.")
+        #expect(healthy.deviceName == "iPhone 16 Pro Max")
+        #expect(healthyTransport.methodsSeen == ["GET", "GET"])
+
+        // 2. Unreachable server (network failure)
+        let offlineTransport = ScriptedTransport { _ in throw URLError(.notConnectedToInternet) }
+        let offline = await SelfHostedAPIClient(baseURL: baseURL, transport: offlineTransport, tokenProvider: StaticToken()).verifyConnectionAndReadiness()
+        #expect(offline.isSuccess == false)
+        #expect(offline.failureKind == .networkUnavailable)
+
+        // 3. Database readiness failure (503)
+        let dbFailTransport = ScriptedTransport { _ in
+            HTTPResponse(statusCode: 503, body: Data(#"{"ok":false,"db":"unavailable"}"#.utf8))
+        }
+        let dbFail = await SelfHostedAPIClient(baseURL: baseURL, transport: dbFailTransport, tokenProvider: StaticToken()).verifyConnectionAndReadiness()
+        #expect(dbFail.isSuccess == false)
+        #expect(dbFail.failureKind == .databaseNotReady)
+
+        // 4. Server error (500)
+        let srvFailTransport = ScriptedTransport { _ in
+            HTTPResponse(statusCode: 500, body: Data("Internal Error".utf8))
+        }
+        let srvFail = await SelfHostedAPIClient(baseURL: baseURL, transport: srvFailTransport, tokenProvider: StaticToken()).verifyConnectionAndReadiness()
+        #expect(srvFail.isSuccess == false)
+        #expect(srvFail.failureKind == .serverError)
+
+        // 5. Invalid device authentication (401)
+        let authFailTransport = ScriptedTransport { req in
+            if req.url?.path == "/health/ready" {
+                return HTTPResponse(statusCode: 200, body: Data(#"{"ok":true,"db":"ok","version":"2.7.0"}"#.utf8))
+            }
+            return HTTPResponse(statusCode: 401, body: Data(#"{"error":"unauthorized"}"#.utf8))
+        }
+        let authFail = await SelfHostedAPIClient(baseURL: baseURL, transport: authFailTransport, tokenProvider: StaticToken()).verifyConnectionAndReadiness()
+        #expect(authFail.isSuccess == false)
+        #expect(authFail.failureKind == .authenticationInvalid)
+    }
+
     private func makeVNDate(_ y: Int, _ m: Int, _ d: Int, _ h: Int, _ min: Int, _ sec: Int = 0) -> Date {
         var c = DateComponents()
         c.year = y; c.month = m; c.day = d; c.hour = h; c.minute = min; c.second = sec

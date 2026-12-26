@@ -109,15 +109,16 @@ export const CheckInModal: React.FC<{
   dataset: AppDataset;
   initialDate: string;
   selectedSiteId: string | null;
+  preselectedWorkerId?: string | null;
   onClose: () => void;
   onCommit: CommitFn;
-}> = ({ open, dataset, initialDate, selectedSiteId, onClose, onCommit }) => {
+}> = ({ open, dataset, initialDate, selectedSiteId, preselectedWorkerId = null, onClose, onCommit }) => {
   const today = todayVN();
   const [workDate, setWorkDate] = useState(initialDate);
   const isToday = workDate === today;
   const nowMin = nowMinuteOfDayVN();
 
-  const [workerId, setWorkerId] = useState<string>('');
+  const [workerId, setWorkerId] = useState<string>(() => preselectedWorkerId || '');
   const [workerQuery, setWorkerQuery] = useState('');
   const [showNewWorker, setShowNewWorker] = useState(false);
   const [newWorkerName, setNewWorkerName] = useState('');

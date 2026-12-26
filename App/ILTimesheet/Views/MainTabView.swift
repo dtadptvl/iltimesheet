@@ -13,8 +13,16 @@ enum AppTab: Hashable {
 struct MainTabView: View {
     @EnvironmentObject private var store: AppStore
     @State private var selectedTab: AppTab = Self.initialTabFromLaunchArgs()
-    @State private var showSettings = false
+    @State private var showSettings: Bool = Self.initialOpenSettingsFromLaunchArgs()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private static func initialOpenSettingsFromLaunchArgs() -> Bool {
+        #if DEBUG
+        return ProcessInfo.processInfo.arguments.contains("--open-settings")
+        #else
+        return false
+        #endif
+    }
 
     private static func initialTabFromLaunchArgs() -> AppTab {
         #if DEBUG

@@ -2,28 +2,163 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* Centralize Tailwind neutral & brand tokens to the approved Graphite / Industrial DESIGN.md palette */
+@theme {
+  --color-slate-50: #f4f5f7;
+  --color-slate-100: #eceef2;
+  --color-slate-200: #e0e3e9;
+  --color-slate-300: #cdd1da;
+  --color-slate-400: #98a0ae;
+  --color-slate-500: #59606f;
+  --color-slate-600: #4a505e;
+  --color-slate-700: #32353c;
+  --color-slate-800: #24272d;
+  --color-slate-900: #1a1c20;
+  --color-slate-950: #111214;
+  --color-blue-400: #7ca5e8;
+  --color-blue-600: #2563eb;
+  --color-blue-700: #1e50b8;
+  --color-emerald-400: #53b996;
+  --color-emerald-600: #0e7a57;
+  --color-amber-400: #f0b44c;
+  --color-amber-600: #a85600;
+  --color-red-400: #e47878;
+  --color-red-600: #c43232;
+}
+
+/* Graphite / Industrial Design System — Authoritative DESIGN.md (WCAG 2.1 AA Verified) */
 :root {
+  --color-canvas: #f4f5f7;
+  --color-surface: #ffffff;
+  --color-surface-elevated: #ffffff;
+  --color-surface-muted: #eceef2;
+  --color-surface-subtle: #f7f8fa;
+  --color-border: rgba(17, 19, 24, 0.08);
+  --color-border-strong: rgba(17, 19, 24, 0.14);
+
+  --color-ink-primary: #111318;
+  --color-ink-secondary: #4a505e;
+  --color-ink-muted: #59606f;
+
   --color-primary: #2563eb;
   --color-primary-hover: #1d4ed8;
-  --color-canvas: #f8fafc;
-  --color-surface: #ffffff;
-  --color-border: #e2e8f0;
+  --color-primary-text: #1e50b8;
+  --color-primary-soft: rgba(37, 99, 235, 0.1);
+  --color-primary-border: rgba(37, 99, 235, 0.22);
+
+  --color-contrast-fill: #111318;
+  --color-contrast-ink: #ffffff;
+
+  --color-active: #0e7a57;
+  --color-active-bg: rgba(14, 122, 87, 0.1);
+  --color-duration: #a85600;
+  --color-warning: #a64b00;
+  --color-warning-bg: rgba(166, 75, 0, 0.1);
+  --color-destructive: #c43232;
+  --color-destructive-bg: rgba(196, 50, 50, 0.1);
+  --color-destructive-border: rgba(196, 50, 50, 0.22);
+
   --safe-bottom: env(safe-area-inset-bottom, 0px);
 }
 
 .dark {
-  --color-primary: #3b82f6;
-  --color-primary-hover: #2563eb;
-  --color-canvas: #020617;
-  --color-surface: #0f172a;
-  --color-border: #1e293b;
+  --color-canvas: #111214;
+  --color-surface: #1a1c20;
+  --color-surface-elevated: #22252a;
+  --color-surface-muted: #24272d;
+  --color-surface-subtle: #16181b;
+  --color-border: rgba(255, 255, 255, 0.07);
+  --color-border-strong: #32353c;
+
+  --color-ink-primary: #f1f2f4;
+  --color-ink-secondary: #b4bac6;
+  --color-ink-muted: #98a0ae;
+
+  --color-primary: #3b6fd8;
+  --color-primary-hover: #3260be;
+  --color-primary-text: #7ca5e8;
+  --color-primary-soft: rgba(124, 165, 232, 0.14);
+  --color-primary-border: rgba(124, 165, 232, 0.26);
+
+  --color-contrast-fill: #f1f2f4;
+  --color-contrast-ink: #111214;
+
+  --color-active: #53b996;
+  --color-active-bg: rgba(83, 185, 150, 0.14);
+  --color-duration: #f0b44c;
+  --color-warning: #eab34b;
+  --color-warning-bg: rgba(234, 179, 75, 0.14);
+  --color-destructive: #e47878;
+  --color-destructive-bg: rgba(228, 120, 120, 0.14);
+  --color-destructive-border: rgba(228, 120, 120, 0.26);
 }
 
 html,
 body {
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  background-color: var(--color-canvas);
+  color: var(--color-ink-primary);
   overflow-x: hidden;
   -webkit-tap-highlight-color: transparent;
+}
+
+/* Central Graphite Surface & Semantic Helpers */
+.il-canvas {
+  background-color: var(--color-canvas);
+  color: var(--color-ink-primary);
+}
+
+.il-card {
+  background-color: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+}
+
+.il-surface-elevated {
+  background-color: var(--color-surface-elevated);
+  border: 1px solid var(--color-border-strong);
+}
+
+.il-surface-muted {
+  background-color: var(--color-surface-muted);
+}
+
+.il-surface-subtle {
+  background-color: var(--color-surface-subtle);
+}
+
+.il-btn-primary {
+  background-color: var(--color-primary);
+  color: #ffffff;
+}
+.il-btn-primary:hover:not(:disabled) {
+  background-color: var(--color-primary-hover);
+}
+
+.il-btn-contrast {
+  background-color: var(--color-contrast-fill);
+  color: var(--color-contrast-ink);
+}
+.il-btn-contrast:hover:not(:disabled) {
+  opacity: 0.9;
+}
+
+.il-btn-secondary {
+  background-color: var(--color-surface-muted);
+  color: var(--color-ink-primary);
+  border: 1px solid var(--color-border-strong);
+}
+
+.il-btn-soft-primary {
+  background-color: var(--color-primary-soft);
+  color: var(--color-primary-text);
+  border: 1px solid var(--color-primary-border);
+}
+
+.il-btn-destructive-soft {
+  background-color: var(--color-destructive-bg);
+  color: var(--color-destructive);
+  border: 1px solid var(--color-destructive-border);
 }
 
 .tabular-nums {

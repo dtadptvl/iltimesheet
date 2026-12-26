@@ -536,7 +536,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                           </span>
                         )}
                         {s.equipmentId && eqById.get(s.equipmentId) ? (
-                          <span className="inline-flex items-center gap-1 text-blue-700 dark:text-blue-300 font-semibold">
+                          <span className="inline-flex items-center gap-1 text-[var(--color-ink-secondary)] font-semibold">
                             <Camera className="w-3 h-3 shrink-0" />
                             {eqById.get(s.equipmentId)}
                           </span>
@@ -588,7 +588,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                       type="button"
                       onClick={() => setCheckoutTarget({ worker, session: activeSession })}
                       aria-label={`Trả máy và ra ca cho ${worker.fullName}`}
-                      className="min-h-11 min-w-11 rounded-xl bg-red-600 active:bg-red-700 text-white inline-flex items-center justify-center cursor-pointer"
+                      className="min-h-11 min-w-11 rounded-[10px] il-btn-destructive-soft inline-flex items-center justify-center cursor-pointer"
                     >
                       <Square className="w-3.5 h-3.5 fill-current" />
                     </button>
@@ -597,7 +597,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                       type="button"
                       onClick={() => setQuickAddWorker(worker)}
                       aria-label={`Thêm phiên mới cho ${worker.fullName}`}
-                      className="min-h-11 min-w-11 rounded-xl bg-blue-50 active:bg-blue-100 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 inline-flex items-center justify-center cursor-pointer"
+                      className="min-h-11 min-w-11 rounded-[10px] il-btn-soft-primary inline-flex items-center justify-center cursor-pointer"
                     >
                       <Plus className="w-4 h-4" />
                     </button>
@@ -606,7 +606,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                     type="button"
                     onClick={() => setDetailWorker(worker)}
                     aria-label={`Sửa chấm công của ${worker.fullName}`}
-                    className="min-h-11 min-w-11 rounded-xl bg-slate-100 active:bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-200 inline-flex items-center justify-center cursor-pointer"
+                    className="min-h-11 min-w-11 rounded-[10px] il-surface-muted text-[var(--color-ink-secondary)] inline-flex items-center justify-center cursor-pointer"
                   >
                     <Pencil className="w-3.5 h-3.5" />
                   </button>
@@ -618,36 +618,42 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
         </>
       )}
 
-      {/* Non-Overlapping Docked Mobile Action Bar (Sits cleanly above mobile bottom tab nav; zero card obstruction) */}
-      <div className="md:hidden fixed inset-x-0 bottom-16 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-t border-slate-200 dark:border-slate-800 px-3 py-2 flex items-center gap-2">
-        <button
-          type="button"
-          onClick={() => setShowCheckIn(true)}
-          aria-label="Vào ca"
-          className="flex-1 min-h-11 px-3 rounded-xl bg-blue-600 active:bg-blue-700 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-        >
-          <Plus className="w-4 h-4" />
-          Vào ca
-        </button>
-        <button
-          type="button"
-          onClick={() => setShowBulkIn(true)}
-          aria-label="Vào hàng loạt"
-          className="min-h-11 px-3 rounded-xl bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-900 text-blue-700 dark:text-blue-300 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-        >
-          <Users className="w-4 h-4" />
-          Vào loạt
-        </button>
-        <button
-          type="button"
-          disabled={counts.active === 0}
-          onClick={() => setShowBulkOut(true)}
-          aria-label="Ra hàng loạt"
-          className="min-h-11 px-3 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 disabled:opacity-40 text-xs font-bold inline-flex items-center justify-center gap-1.5 tabular-nums cursor-pointer"
-        >
-          <Square className="w-3.5 h-3.5 fill-current" />
-          Ra ({counts.active})
-        </button>
+      {/* Equal-Sized Floating Mobile Attendance Action Bar (3 equal buttons floating cleanly above mobile nav; zero card obstruction) */}
+      <div className="md:hidden fixed inset-x-3.5 bottom-[72px] z-30 pointer-events-none">
+        <div className="pointer-events-auto il-surface-elevated rounded-2xl p-1.5 shadow-xl grid grid-cols-3 gap-1.5 backdrop-blur-md">
+          <button
+            type="button"
+            onClick={() => setShowCheckIn(true)}
+            aria-label="Vào ca"
+            className="min-h-11 px-2 rounded-[10px] il-btn-primary text-xs font-semibold inline-flex items-center justify-center gap-1 cursor-pointer"
+          >
+            <Plus className="w-4 h-4 shrink-0" />
+            <span className="truncate">Vào ca</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowBulkIn(true)}
+            aria-label="Vào hàng loạt"
+            className="min-h-11 px-2 rounded-[10px] il-surface-muted text-[var(--color-ink-primary)] text-xs font-semibold inline-flex items-center justify-center gap-1 cursor-pointer"
+          >
+            <Users className="w-4 h-4 shrink-0" />
+            <span className="truncate">Vào loạt</span>
+          </button>
+          <button
+            type="button"
+            disabled={counts.active === 0}
+            onClick={() => setShowBulkOut(true)}
+            aria-label="Ra hàng loạt"
+            className={`min-h-11 px-2 rounded-[10px] disabled:opacity-45 text-xs font-semibold inline-flex items-center justify-center gap-1 tabular-nums cursor-pointer ${
+              counts.active > 0
+                ? 'il-btn-destructive-soft'
+                : 'il-surface-muted text-[var(--color-ink-muted)]'
+            }`}
+          >
+            <Square className="w-3.5 h-3.5 fill-current shrink-0" />
+            <span className="truncate">Ra loạt ({counts.active})</span>
+          </button>
+        </div>
       </div>
 
       {/* Modals */}

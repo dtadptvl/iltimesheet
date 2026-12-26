@@ -14,6 +14,7 @@ struct SettingsAndSyncSheet: View {
     @State private var customDeviceName = ""
     @State private var isPairing = false
     @State private var isTestingConnection = false
+    @State private var connectionCheckReport: ConnectionCheckReport? = nil
     @State private var showRevokeConfirm = false
 
     @State private var showBackupShare = false
@@ -108,14 +109,15 @@ struct SettingsAndSyncSheet: View {
     // MARK: - 0. Active Operational Site Switcher (Local Per-Device Scope)
 
     private var defaultSiteSection: some View {
-        let activeSites = VietnameseSearch.searchSites(query: "", in: store.db.sites)
+        let activeSites = store.activeOperationalSites
+        let archivedCount = store.archivedSites.count
         let selectedDefault = store.resolvedDefaultSiteId
         return VStack(alignment: .leading, spacing: DSSpacing.sm) {
             DSSectionHeader(title: "Site đang làm việc")
             DSCard {
                 VStack(alignment: .leading, spacing: DSSpacing.md) {
                     HStack {
-                        Label("Site đang chọn", systemImage: "building.2.fill")
+                        Label("Site đang chọn", systemImage: "building.2")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(DSColor.inkPrimary)
                         Spacer()
@@ -136,23 +138,42 @@ struct SettingsAndSyncSheet: View {
                         .labelsHidden()
                     }
 
-                    HStack(spacing: DSSpacing.sm) {
-                        TextField("Thêm Site mới...", text: $newDefaultSiteName)
-                            .padding(10)
-                            .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 9))
-                        Button("Thêm & chuyển") {
-                            if let site = store.findOrCreateSite(name: newDefaultSiteName) {
-                                store.setDefaultSite(id: site.id)
-                                newDefaultSiteName = ""
-                                store.showToast("Đã tạo & chuyển sang Site: \(site.name)")
-                            }
-                        }
-                        .buttonStyle(DSActionButtonStyle(variant: .compactPrimary))
-                        .disabled(newDefaultSiteName.trimmingCharacters(in: .whitespaces).isEmpty)
-                    }
+                    Divider()
 
-                    Text("Áp dụng cho Chấm công, Nhân công, Mã máy, Trả lương và Báo cáo trên riêng thiết bị này. Không ảnh hưởng thiết bị khác hoặc Site của phiên lịch sử.")
-                        .font(.caption2)
+                    NavigationLink {
+                        SiteManagementView()
+                            .environmentObject(store)
+                    } label: {
+                        HStack(spacing: DSSpacing.md) {
+                            Image(systemName: "building.2.crop.circle")
+                                .font(.title3)
+                                .foregroundStyle(DSColor.inkSecondary)
+                                .frame(width: 34, height: 34)
+                                .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 8))
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Quản lý Site")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(DSColor.inkPrimary)
+                                Text(archivedCount > 0
+                                     ? "\(activeSites.count) đang hoạt động · \(archivedCount) đã lưu trữ"
+                                     : "\(activeSites.count) Site đang hoạt động · Tạo, đổi tên, lưu trữ")
+                                    .font(.caption)
+                                    .foregroundStyle(DSColor.inkSecondary)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(DSColor.inkMuted)
+                                .accessibilityHidden(true)
+                        }
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    Text("Áp dụng cho Chấm công, Nhân công, Mã máy, Trả lương và Báo cáo trên riêng thiết bị này. Không ảnh hưởng thiết bị khác hoặc lịch sử các Site khác.")
+                        .font(.caption)
                         .foregroundStyle(DSColor.inkMuted)
                 }
             }
@@ -248,39 +269,22 @@ struct SettingsAndSyncSheet: View {
                     }
 
                     if store.auth.isPaired {
-                        HStack(spacing: DSSpacing.sm) {
-                            Button {
-                                Task { await store.syncNow() }
-                            } label: {
-                                HStack(spacing: 6) {
-                                    if store.isSyncing {
-                                        ProgressView().tint(.white)
-                                    } else {
-                                        Image(systemName: "arrow.triangle.2.circlepath")
-                                    }
-                                    Text("Đồng bộ ngay")
-                                }
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: DSSpacing.sm) {
+                                syncNowButton
+                                connectionCheckButton
                             }
-                            .buttonStyle(DSActionButtonStyle(variant: .primary))
-                            .disabled(store.isSyncing || !store.canSync)
-
-                            Button {
-                                Task {
-                                    isTestingConnection = true
-                                    defer { isTestingConnection = false }
-                                    do {
-                                        let me = try await store.auth.verifyConnection()
-                                        store.showToast("Kết nối tốt · \(me.deviceName)")
-                                    } catch {
-                                        store.errorBanner = error.localizedDescription
-                                    }
-                                }
-                            } label: {
-                                Label("Kiểm tra", systemImage: "checkmark.shield")
+                            VStack(spacing: DSSpacing.sm) {
+                                syncNowButton
+                                connectionCheckButton
                             }
-                            .buttonStyle(DSActionButtonStyle(variant: .secondary))
-                            .disabled(isTestingConnection || !store.isOnline)
                         }
+
+                        if let report = connectionCheckReport {
+                            connectionCheckResultBanner(report)
+                        }
+
+                        Divider()
 
                         Button("Ngắt kết nối thiết bị này", role: .destructive) {
                             showRevokeConfirm = true
@@ -299,31 +303,133 @@ struct SettingsAndSyncSheet: View {
                             .padding(11)
                             .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 10))
 
-                        Button {
-                            Task {
-                                isPairing = true
-                                defer { isPairing = false }
-                                do {
-                                    _ = try await store.auth.pair(pairingCode: pairingCode, customDeviceName: customDeviceName)
-                                    pairingCode = ""
-                                    store.showToast("Kết nối thiết bị thành công")
-                                    await store.syncNow(silentOnSuccess: true)
-                                } catch {
-                                    store.errorBanner = error.localizedDescription
-                                }
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: DSSpacing.sm) {
+                                pairDeviceButton
+                                connectionCheckButton
                             }
-                        } label: {
-                            HStack(spacing: 6) {
-                                if isPairing { ProgressView().tint(.white) }
-                                Label("Kết nối thiết bị", systemImage: "link.badge.plus")
+                            VStack(spacing: DSSpacing.sm) {
+                                pairDeviceButton
+                                connectionCheckButton
                             }
                         }
-                        .buttonStyle(DSActionButtonStyle(variant: .primary))
-                        .disabled(isPairing || pairingCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !store.isOnline)
+
+                        if let report = connectionCheckReport {
+                            connectionCheckResultBanner(report)
+                        }
                     }
                 }
             }
         }
+    }
+
+    private var syncNowButton: some View {
+        Button {
+            Task { await store.syncNow() }
+        } label: {
+            HStack(spacing: 6) {
+                if store.isSyncing {
+                    ProgressView().tint(.white)
+                } else {
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                }
+                Text("Đồng bộ ngay")
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
+        }
+        .buttonStyle(DSActionButtonStyle(variant: .primary))
+        .disabled(store.isSyncing || !store.canSync)
+    }
+
+    private var pairDeviceButton: some View {
+        Button {
+            Task {
+                isPairing = true
+                defer { isPairing = false }
+                do {
+                    _ = try await store.auth.pair(pairingCode: pairingCode, customDeviceName: customDeviceName)
+                    pairingCode = ""
+                    connectionCheckReport = nil
+                    store.showToast("Kết nối thiết bị thành công")
+                    await store.syncNow(silentOnSuccess: true)
+                } catch {
+                    store.errorBanner = error.localizedDescription
+                }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                if isPairing { ProgressView().tint(.white) }
+                Label("Kết nối thiết bị", systemImage: "link.badge.plus")
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
+        }
+        .buttonStyle(DSActionButtonStyle(variant: .primary))
+        .disabled(isPairing || pairingCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !store.isOnline)
+    }
+
+    private var connectionCheckButton: some View {
+        Button {
+            guard !isTestingConnection else { return }
+            DSHaptics.selection()
+            Task {
+                isTestingConnection = true
+                defer { isTestingConnection = false }
+                let report = await store.auth.verifyConnectionReadiness()
+                connectionCheckReport = report
+                if report.isSuccess {
+                    DSHaptics.success()
+                } else {
+                    DSHaptics.warning()
+                }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                if isTestingConnection {
+                    ProgressView()
+                        .tint(DSColor.contrastInk)
+                } else {
+                    Image(systemName: "checkmark.shield.fill")
+                }
+                Text(isTestingConnection ? "Đang kiểm tra..." : "Kiểm tra kết nối")
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.82)
+            }
+        }
+        .buttonStyle(DSActionButtonStyle(variant: .primaryContrast))
+        .disabled(isTestingConnection)
+        .accessibilityLabel("Kiểm tra kết nối máy chủ, cơ sở dữ liệu và xác thực thiết bị")
+    }
+
+    private func connectionCheckResultBanner(_ report: ConnectionCheckReport) -> some View {
+        let tone: DSStatusTone = report.isSuccess ? .active : (report.failureKind == .notPaired ? .warning : .destructive)
+        let icon = report.isSuccess ? "checkmark.circle.fill" : (report.failureKind == .notPaired ? "exclamationmark.circle.fill" : "xmark.octagon.fill")
+        let detail: String = {
+            if report.isSuccess, let device = report.deviceName, !device.isEmpty {
+                return "\(report.message) (\(device))"
+            }
+            return report.message
+        }()
+        return HStack(alignment: .top, spacing: 10) {
+            Image(systemName: icon)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(tone.foreground)
+                .padding(.top, 1)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(report.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(tone.foreground)
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(DSColor.inkSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 4)
+        }
+        .padding(11)
+        .background(tone.background, in: RoundedRectangle(cornerRadius: DSRadius.sm))
     }
 
     private var friendlySyncStatus: String {

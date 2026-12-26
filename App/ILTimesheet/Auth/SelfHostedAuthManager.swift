@@ -84,6 +84,22 @@ final class SelfHostedAuthManager: ObservableObject, BearerTokenProvider {
         return try await client.fetchMe()
     }
 
+    /// Strictly read-only end-to-end verification of HTTPS reachability, backend/database readiness (`/health/ready`),
+    /// and device authentication (`/api/v1/auth/me`). Never mutates data or clears credentials/pending edits.
+    func verifyConnectionReadiness() async -> ConnectionCheckReport {
+        do {
+            let client = try makeAPIClient()
+            return await client.verifyConnectionAndReadiness(requireAuth: isPaired)
+        } catch {
+            return ConnectionCheckReport(
+                isSuccess: false,
+                title: "Địa chỉ máy chủ không hợp lệ",
+                message: error.localizedDescription,
+                failureKind: .networkUnavailable
+            )
+        }
+    }
+
     func revokeAndDisconnect() async {
         if isPaired, let client = try? makeAPIClient() {
             try? await client.revokeCurrentDevice(deviceId: deviceId)

@@ -38,15 +38,21 @@ import {
   workerDisplayName
 } from './vietnamese.ts';
 import {
+  buildArchiveSiteOps,
   buildBulkPayGroups,
   buildCheckoutSessionOps,
+  buildCreateSiteOps,
   buildCreateWorkerOps,
+  buildDeleteEmptySiteOps,
   buildFindOrCreateEquipmentOps,
   buildQuickTextSaveOps,
   buildRecordPaymentOps,
   buildRecordSessionOps,
+  buildRenameSiteOps,
+  buildRestoreSiteOps,
   buildUpdateSessionOps,
-  DomainValidationError
+  DomainValidationError,
+  getSiteUsageStats
 } from './operations.ts';
 import type { AppDataset, Worker } from './types.ts';
 
@@ -517,4 +523,71 @@ test('v2.6.4 Build 28: Premature checkout hotfix — exact 6 boundary cases acro
 
   // 6. 13:51 | 14:15 -> REJECT (exceeds rounding ceiling 14:00)
   assert.throws(() => buildCheckoutSessionOps(ds, activeSession, end1415, vn('13', '51')), DomainValidationError);
+});
+
+test('v2.7.0 Build 29: Web Site management lifecycle (create, rename preserving UUID, empty delete, reject non-empty/active, archive, restore & operational guards)', () => {
+  const siteA = { id: 'SITE-A', name: 'Trịnh Xá', normalizedName: 'trinh xa', isActive: true, createdAt: '2026-12-20T00:00:00Z', updatedAt: '2026-12-20T00:00:00Z', revision: 1 };
+  const siteEmpty = { id: 'SITE-E', name: 'Khu Trống', normalizedName: 'khu trong', isActive: true, createdAt: '2026-12-20T00:00:00Z', updatedAt: '2026-12-20T00:00:00Z', revision: 1 };
+  const siteHist = { id: 'SITE-H', name: 'Khu Cũ', normalizedName: 'khu cu', isActive: true, createdAt: '2026-12-20T00:00:00Z', updatedAt: '2026-12-20T00:00:00Z', revision: 1 };
+
+  const ds: AppDataset = {
+    sites: [siteA, siteEmpty, siteHist],
+    workers: [
+      { id: 'W-H', fullName: 'Trần Thị Bình', birthYear: 1988, cccd: null, siteId: 'SITE-H', notes: '', isActive: true, createdAt: '2026-12-20T00:00:00Z', updatedAt: '2026-12-20T00:00:00Z', revision: 1 }
+    ],
+    equipment: [
+      { id: 'E-H', code: 'IL09', normalizedCode: 'IL09', siteId: 'SITE-H', notes: '', isActive: true, createdAt: '2026-12-20T00:00:00Z', updatedAt: '2026-12-20T00:00:00Z', revision: 1 }
+    ],
+    equipmentAssignments: [],
+    sessions: [
+      { id: 'S-H1', workerId: 'W-H', workDate: '2026-12-24', startMinute: 450, endMinute: 690, state: 'completed', equipmentId: 'E-H', siteId: 'SITE-H', notes: '', source: 'server', createdAt: '2026-12-24T00:00:00Z', updatedAt: '2026-12-24T00:00:00Z', revision: 1 }
+    ],
+    payments: [],
+    payrollRules: [V1_PAYROLL_RULE, V2_PAYROLL_RULE],
+    latestSeq: 1
+  };
+
+  // Rename preserves immutable UUID & rejects duplicate name
+  const renamed = buildRenameSiteOps(ds, siteHist, 'Khu Cũ Mới');
+  assert.equal(renamed.site.id, 'SITE-H');
+  assert.equal(renamed.site.name, 'Khu Cũ Mới');
+  assert.throws(() => buildRenameSiteOps(ds, siteHist, 'trinh xa'), DomainValidationError);
+
+  // Empty Site can be deleted; non-empty Site CANNOT be deleted
+  assert.equal(getSiteUsageStats(ds, 'SITE-E').canDeleteEmpty, true);
+  const delOps = buildDeleteEmptySiteOps(ds, siteEmpty);
+  assert.equal(delOps.length, 1);
+  assert.ok((delOps[0].payload as { workSite: { deletedAt: string | null } }).workSite.deletedAt);
+
+  assert.equal(getSiteUsageStats(ds, 'SITE-H').canDeleteEmpty, false);
+  assert.throws(() => buildDeleteEmptySiteOps(ds, siteHist), /dữ liệu lịch sử/);
+
+  // Archival blocked while active session exists
+  const dsWithActive: AppDataset = {
+    ...ds,
+    sessions: [
+      ...ds.sessions,
+      { id: 'S-ACT', workerId: 'W-H', workDate: '2026-12-26', startMinute: 480, endMinute: null, state: 'active', equipmentId: 'E-H', siteId: 'SITE-H', notes: '', source: 'server', createdAt: '2026-12-26T00:00:00Z', updatedAt: '2026-12-26T00:00:00Z', revision: 1 }
+    ]
+  };
+  assert.throws(() => buildArchiveSiteOps(dsWithActive, siteHist), /phiên đang làm/);
+
+  // Archival succeeds once active session ends; archived Site blocks new check-ins/workers/equipment until restored
+  const archOps = buildArchiveSiteOps(ds, siteHist);
+  assert.equal((archOps[0].payload as { workSite: { isActive: boolean } }).workSite.isActive, false);
+  const archivedSite = (archOps[0].payload as { workSite: typeof siteHist }).workSite;
+  const dsArchived: AppDataset = { ...ds, sites: [siteA, siteEmpty, archivedSite] };
+
+  assert.throws(() => buildCreateWorkerOps(dsArchived, { fullName: 'Lê Văn Mới', identifierText: '1995', siteId: 'SITE-H' }), /đã được lưu trữ/);
+  assert.throws(() => buildFindOrCreateEquipmentOps(dsArchived, 'IL99', 'SITE-H'), /đã được lưu trữ/);
+  assert.throws(() => buildRecordSessionOps(dsArchived, { workerId: 'W-H', workDate: '2026-12-25', startMinute: 450, endMinute: 690, equipmentId: 'E-H', siteId: 'SITE-H' }), /đã được lưu trữ/);
+  assert.throws(() => buildCreateSiteOps(dsArchived, 'Khu Cũ'), /đang được lưu trữ/);
+
+  // Historical payroll for archived Site remains intact and readable
+  const archivedPayroll = weeklyPayrollForWorker(dsArchived.workers[0], '2026-12-20', dsArchived.sessions, dsArchived.payments, dsArchived.payrollRules, 'SITE-H', 'SITE-A');
+  assert.equal(archivedPayroll.scopedWageVND, 100_000);
+
+  // Restore archived Site succeeds
+  const restoreOps = buildRestoreSiteOps(dsArchived, archivedSite);
+  assert.equal((restoreOps[0].payload as { workSite: { isActive: boolean } }).workSite.isActive, true);
 });

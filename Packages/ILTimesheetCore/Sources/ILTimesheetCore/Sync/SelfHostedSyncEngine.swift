@@ -156,6 +156,42 @@ public struct HealthStatusResponse: Codable, Sendable, Equatable {
     public let version: String?
 }
 
+public enum ConnectionCheckFailureKind: String, Sendable, Equatable {
+    case networkUnavailable
+    case serverError
+    case databaseNotReady
+    case authenticationInvalid
+    case notPaired
+}
+
+public struct ConnectionCheckReport: Sendable, Equatable {
+    public let isSuccess: Bool
+    public let title: String
+    public let message: String
+    public let failureKind: ConnectionCheckFailureKind?
+    public let deviceName: String?
+    public let serverVersion: String?
+    public let checkedAt: Date
+
+    public init(
+        isSuccess: Bool,
+        title: String,
+        message: String,
+        failureKind: ConnectionCheckFailureKind? = nil,
+        deviceName: String? = nil,
+        serverVersion: String? = nil,
+        checkedAt: Date = Date()
+    ) {
+        self.isSuccess = isSuccess
+        self.title = title
+        self.message = message
+        self.failureKind = failureKind
+        self.deviceName = deviceName
+        self.serverVersion = serverVersion
+        self.checkedAt = checkedAt
+    }
+}
+
 /// Wire-only wrapper for pushing a newly created `PaymentRecord` together with its transient
 /// operator-confirmed `expectedOutstandingVND` guard without polluting permanent `PaymentRecord` history.
 private struct WirePaymentPushRecord: Codable, Sendable, Equatable {
@@ -658,6 +694,118 @@ public final class SelfHostedAPIClient: Sendable {
         let req = makeRequest(path: "/health/ready", method: "GET")
         let resp = try await sendAndValidate(req)
         return try SelfHostedJSONCodec.makeDecoder().decode(HealthStatusResponse.self, from: resp.body)
+    }
+
+    /// Performs a strictly read-only end-to-end connection verification:
+    /// 1. HTTPS reachability + backend & SQLite database readiness (`GET /health/ready`),
+    /// 2. Device bearer authentication (`GET /api/v1/auth/me`) when `requireAuth` is true.
+    /// Never mutates local/remote data, never clears credentials, and never discards pending offline changes.
+    public func verifyConnectionAndReadiness(requireAuth: Bool = true, now: Date = Date()) async -> ConnectionCheckReport {
+        // Step 1: Verify HTTPS reachability + backend/database readiness
+        let readyReq = makeRequest(path: "/health/ready", method: "GET")
+        let readyResp: HTTPResponse
+        do {
+            readyResp = try await transport.send(readyReq)
+        } catch {
+            return ConnectionCheckReport(
+                isSuccess: false,
+                title: "Không thể kết nối máy chủ",
+                message: "Không thể truy cập máy chủ qua HTTPS. Kiểm tra mạng Wi-Fi/4G hoặc trạng thái máy chủ.",
+                failureKind: .networkUnavailable,
+                checkedAt: now
+            )
+        }
+
+        let decodedHealth = try? SelfHostedJSONCodec.makeDecoder().decode(HealthStatusResponse.self, from: readyResp.body)
+        if readyResp.statusCode == 503 || (readyResp.statusCode >= 200 && readyResp.statusCode < 300 && (decodedHealth?.ok != true || decodedHealth?.db != "ok")) {
+            return ConnectionCheckReport(
+                isSuccess: false,
+                title: "Cơ sở dữ liệu chưa sẵn sàng",
+                message: "Máy chủ phản hồi nhưng cơ sở dữ liệu hiện không sẵn sàng (HTTP \(readyResp.statusCode)).",
+                failureKind: .databaseNotReady,
+                serverVersion: decodedHealth?.version,
+                checkedAt: now
+            )
+        }
+        guard (200..<300).contains(readyResp.statusCode) else {
+            return ConnectionCheckReport(
+                isSuccess: false,
+                title: "Máy chủ gặp sự cố",
+                message: "Máy chủ trả về lỗi HTTP \(readyResp.statusCode). Vui lòng thử lại sau.",
+                failureKind: .serverError,
+                checkedAt: now
+            )
+        }
+
+        guard requireAuth else {
+            return ConnectionCheckReport(
+                isSuccess: false,
+                title: "Thiết bị chưa ghép nối",
+                message: "Máy chủ và cơ sở dữ liệu sẵn sàng, nhưng iPhone này chưa được ghép nối tài khoản đồng bộ.",
+                failureKind: .notPaired,
+                serverVersion: decodedHealth?.version,
+                checkedAt: now
+            )
+        }
+
+        // Step 2: Verify device authentication without mutating server or local state
+        let authReq: URLRequest
+        do {
+            authReq = try await makeAuthorizedRequest(path: "/api/v1/auth/me", method: "GET")
+        } catch {
+            return ConnectionCheckReport(
+                isSuccess: false,
+                title: "Thiết bị chưa ghép nối",
+                message: "Máy chủ và cơ sở dữ liệu sẵn sàng, nhưng chưa tìm thấy khóa xác thực trên thiết bị này.",
+                failureKind: .notPaired,
+                serverVersion: decodedHealth?.version,
+                checkedAt: now
+            )
+        }
+
+        let authResp: HTTPResponse
+        do {
+            authResp = try await transport.send(authReq)
+        } catch {
+            return ConnectionCheckReport(
+                isSuccess: false,
+                title: "Không thể kết nối máy chủ",
+                message: "Mất kết nối trong khi kiểm tra xác thực thiết bị. Vui lòng thử lại.",
+                failureKind: .networkUnavailable,
+                checkedAt: now
+            )
+        }
+
+        if authResp.statusCode == 401 || authResp.statusCode == 403 {
+            return ConnectionCheckReport(
+                isSuccess: false,
+                title: "Xác thực thiết bị không hợp lệ",
+                message: "Khóa kết nối của thiết bị đã hết hạn hoặc bị thu hồi. Dữ liệu trên máy vẫn được giữ nguyên.",
+                failureKind: .authenticationInvalid,
+                serverVersion: decodedHealth?.version,
+                checkedAt: now
+            )
+        }
+        guard (200..<300).contains(authResp.statusCode) else {
+            return ConnectionCheckReport(
+                isSuccess: false,
+                title: "Máy chủ gặp sự cố",
+                message: "Không thể xác minh thiết bị (HTTP \(authResp.statusCode)).",
+                failureKind: .serverError,
+                checkedAt: now
+            )
+        }
+
+        let identity = try? SelfHostedJSONCodec.makeDecoder().decode(DeviceIdentityResponse.self, from: authResp.body)
+        return ConnectionCheckReport(
+            isSuccess: true,
+            title: "Kết nối thành công",
+            message: "Máy chủ và cơ sở dữ liệu sẵn sàng.",
+            failureKind: nil,
+            deviceName: identity?.deviceName,
+            serverVersion: decodedHealth?.version,
+            checkedAt: now
+        )
     }
 
     public func pairDevice(pairingCode: String, deviceName: String) async throws -> PairDeviceResponse {

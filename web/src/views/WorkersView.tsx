@@ -1,17 +1,26 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Archive,
+  ArchiveRestore,
   Camera,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
   Eye,
   EyeOff,
   MapPin,
+  MoreHorizontal,
   Pencil,
+  Play,
   Plus,
   RotateCcw,
   Search,
+  Square,
   Trash2,
   UserPlus
 } from 'lucide-react';
-import type { AppDataset, SyncPushOperation, Worker } from '../core/types';
+import type { AppDataset, SyncPushOperation, Worker, WorkSite } from '../core/types';
 import {
   compareEquipment,
   compareSites,
@@ -26,37 +35,78 @@ import {
 } from '../core/vietnamese';
 import {
   activeSessionForEquipment,
+  buildArchiveSiteOps,
   buildAssignUnassignedEquipmentSiteOps,
   buildAssignUnassignedWorkerSiteOps,
   buildCreateSiteOps,
   buildCreateWorkerOps,
+  buildDeleteEmptySiteOps,
   buildFindOrCreateEquipmentOps,
+  buildRenameSiteOps,
   buildRestoreEquipmentOps,
+  buildRestoreSiteOps,
   buildRestoreWorkerOps,
   buildSoftDeleteEquipmentOps,
   buildSoftDeleteWorkerOps,
-  buildUpdateWorkerOps
+  buildUpdateWorkerOps,
+  canonicalLegacyDefaultSiteId,
+  getSiteUsageStats,
+  sessionMatchesSite
 } from '../core/operations';
+import { weeklyPayrollForWorker } from '../core/payroll';
+import {
+  addDaysISO,
+  cycleEndISO,
+  defaultPayrollCycleStartISO,
+  displayDDMM,
+  displayDDMMYYYY,
+  formatClockColon,
+  formatDurationShortVietnamese,
+  formatVND,
+  todayVN,
+  weekdayVietnamese
+} from '../core/time';
 import { Modal } from '../components/Modal';
+import { CheckInModal, CheckoutModal, DayDetailModal } from '../components/AttendanceModals';
 
 interface WorkersViewProps {
   dataset: AppDataset;
   selectedSiteId: string | null;
+  initialSubTab?: SubTab;
   onSelectSite: (siteId: string) => void;
   onCommit: (ops: SyncPushOperation[], toastMessage?: string) => Promise<boolean>;
 }
 
 type SubTab = 'workers' | 'equipment' | 'sites';
 
-export const WorkersView: React.FC<WorkersViewProps> = ({ dataset, selectedSiteId, onSelectSite, onCommit }) => {
-  const [subTab, setSubTab] = useState<SubTab>('workers');
+export const WorkersView: React.FC<WorkersViewProps> = ({
+  dataset,
+  selectedSiteId,
+  initialSubTab = 'workers',
+  onSelectSite,
+  onCommit
+}) => {
+  const [subTab, setSubTab] = useState<SubTab>(initialSubTab);
   const [search, setSearch] = useState('');
   const [showDeleted, setShowDeleted] = useState(false);
 
-  // Worker modal state
+  // Worker modal & quick-action state
   const [editingWorker, setEditingWorker] = useState<Worker | 'new' | null>(null);
   const [viewingWorker, setViewingWorker] = useState<Worker | null>(null);
   const [revealCCCD, setRevealCCCD] = useState(false);
+  const [openWorkerMenuId, setOpenWorkerMenuId] = useState<string | null>(null);
+  const [quickCheckInWorker, setQuickCheckInWorker] = useState<Worker | null>(null);
+  const [checkoutTarget, setCheckoutTarget] = useState<{ worker: Worker; session: AppDataset['sessions'][number] } | null>(null);
+  const [editTodayWorker, setEditTodayWorker] = useState<Worker | null>(null);
+
+  // Site management modal state
+  const [renamingSite, setRenamingSite] = useState<WorkSite | null>(null);
+  const [renameSiteInput, setRenameSiteInput] = useState('');
+  const [renameSiteError, setRenameSiteError] = useState<string | null>(null);
+  const [archivedHistorySite, setArchivedHistorySite] = useState<WorkSite | null>(null);
+  const [archivedHistoryCycleStart, setArchivedHistoryCycleStart] = useState<string>(() =>
+    defaultPayrollCycleStartISO(todayVN())
+  );
 
   // Worker editor fields
   const [formName, setFormName] = useState('');
@@ -196,14 +246,86 @@ export const WorkersView: React.FC<WorkersViewProps> = ({ dataset, selectedSiteI
     [dataset.equipment, showDeleted, selectedSiteId, search]
   );
 
-  const visibleSites = useMemo(
+  const visibleActiveSites = useMemo(
     () =>
       dataset.sites
-        .filter((s) => !s.deletedAt)
+        .filter((s) => !s.deletedAt && s.isActive)
         .filter((s) => !search.trim() || matchesSearch(search, s.name))
         .sort(compareSites),
     [dataset.sites, search]
   );
+
+  const visibleArchivedSites = useMemo(
+    () =>
+      dataset.sites
+        .filter((s) => !s.deletedAt && !s.isActive)
+        .filter((s) => !search.trim() || matchesSearch(search, s.name))
+        .sort(compareSites),
+    [dataset.sites, search]
+  );
+
+  const visibleSitesCount = visibleActiveSites.length + visibleArchivedSites.length;
+
+  const eqCodeById = useMemo(() => new Map(dataset.equipment.map((e) => [e.id, e.code])), [dataset.equipment]);
+
+  const activeSessionByWorkerId = useMemo(() => {
+    const m = new Map<string, AppDataset['sessions'][number]>();
+    for (const s of dataset.sessions) {
+      if (!s.deletedAt && s.state === 'active') m.set(s.workerId, s);
+    }
+    return m;
+  }, [dataset.sessions]);
+
+  const recentEqCodeByWorkerId = useMemo(() => {
+    const latest = new Map<string, { ts: string; code: string }>();
+    for (const s of dataset.sessions) {
+      if (s.deletedAt || !s.equipmentId) continue;
+      const code = eqCodeById.get(s.equipmentId);
+      if (!code) continue;
+      const ts = `${s.workDate}|${String(s.startMinute ?? 0).padStart(4, '0')}`;
+      const prev = latest.get(s.workerId);
+      if (!prev || ts > prev.ts) latest.set(s.workerId, { ts, code });
+    }
+    const out = new Map<string, string>();
+    for (const [wid, v] of latest.entries()) out.set(wid, v.code);
+    return out;
+  }, [dataset.sessions, eqCodeById]);
+
+  const legacyDefaultSiteId = useMemo(() => canonicalLegacyDefaultSiteId(dataset), [dataset]);
+
+  const archivedSiteHistory = useMemo(() => {
+    if (!archivedHistorySite) return { payrolls: [], recentDates: [] as Array<{ date: string; count: number }> };
+    const siteSessions = dataset.sessions.filter(
+      (s) => !s.deletedAt && sessionMatchesSite(s, archivedHistorySite.id, legacyDefaultSiteId)
+    );
+    const byDate = new Map<string, Set<string>>();
+    for (const s of siteSessions) {
+      if (!byDate.has(s.workDate)) byDate.set(s.workDate, new Set());
+      byDate.get(s.workDate)!.add(s.workerId);
+    }
+    const recentDates = Array.from(byDate.entries())
+      .map(([date, set]) => ({ date, count: set.size }))
+      .sort((a, b) => (a.date < b.date ? 1 : -1));
+
+    const payrolls = dataset.workers
+      .map((w) =>
+        weeklyPayrollForWorker(
+          w,
+          archivedHistoryCycleStart,
+          dataset.sessions,
+          dataset.payments,
+          dataset.payrollRules,
+          archivedHistorySite.id,
+          legacyDefaultSiteId
+        )
+      )
+      .filter(
+        (p) => p.scopedAttendanceDayCount > 0 || (p.worker.siteId === archivedHistorySite.id && p.totalPaidVND > 0)
+      )
+      .sort((a, b) => compareWorkers(a.worker, b.worker));
+
+    return { payrolls, recentDates };
+  }, [archivedHistorySite, archivedHistoryCycleStart, dataset, legacyDefaultSiteId]);
 
   const activeWorkerCount = dataset.workers.filter((w) => !w.deletedAt && (!selectedSiteId || w.siteId === selectedSiteId)).length;
   const activeEquipmentCount = dataset.equipment.filter((e) => !e.deletedAt && (!selectedSiteId || e.siteId === selectedSiteId)).length;
@@ -211,13 +333,13 @@ export const WorkersView: React.FC<WorkersViewProps> = ({ dataset, selectedSiteI
   return (
     <div className="space-y-4 pb-20 md:pb-6">
       {/* Sub-tabs + Primary Action */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white dark:bg-slate-900 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800">
-        <div className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-950 p-1 rounded-xl">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 il-card p-3.5">
+        <div className="flex items-center gap-1 bg-[var(--color-surface-muted)] p-1 rounded-[10px]">
           {(
             [
               ['workers', `Nhân công (${activeWorkerCount})`],
               ['equipment', `Mã máy (${activeEquipmentCount})`],
-              ['sites', `Site (${visibleSites.length})`]
+              ['sites', `Site (${visibleSitesCount})`]
             ] as const
           ).map(([key, label]) => (
             <button
@@ -230,8 +352,8 @@ export const WorkersView: React.FC<WorkersViewProps> = ({ dataset, selectedSiteI
               }}
               className={`min-h-9 px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                 subTab === key
-                  ? 'bg-white dark:bg-slate-800 text-blue-600 dark:text-blue-400 shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                  ? 'bg-[var(--color-surface-elevated)] text-[var(--color-ink-primary)] shadow-xs'
+                  : 'text-[var(--color-ink-secondary)] hover:text-[var(--color-ink-primary)]'
               }`}
             >
               {label}
@@ -459,57 +581,141 @@ export const WorkersView: React.FC<WorkersViewProps> = ({ dataset, selectedSiteI
             </table>
           </div>
 
-          {/* Mobile Cards */}
+          {/* Compact 2-Line Mobile Worker Cards (Section 4) */}
           <div className="md:hidden space-y-2">
-            {visibleWorkers.map((w) => (
-              <div key={w.id} className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 flex items-center justify-between gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setViewingWorker(w);
-                    setRevealCCCD(false);
-                  }}
-                  className="text-left min-w-0 flex-1 space-y-0.5 cursor-pointer"
-                >
-                  <p className="text-sm font-bold text-slate-900 dark:text-slate-100 break-words">{w.fullName}</p>
-                  <p className="text-xs text-slate-500 tabular-nums">{workerDisplayIdentifier(w) || 'Chưa có năm sinh / CCCD'}</p>
-                </button>
-                <div className="flex items-center gap-1 shrink-0">
-                  {w.deletedAt ? (
+            {visibleWorkers.map((w) => {
+              const activeSession = activeSessionByWorkerId.get(w.id);
+              const activeEqCode = activeSession?.equipmentId ? eqCodeById.get(activeSession.equipmentId) : null;
+              const recentEqCode = recentEqCodeByWorkerId.get(w.id) || null;
+              const menuOpen = openWorkerMenuId === w.id;
+
+              if (w.deletedAt) {
+                return (
+                  <div key={w.id} className="il-card p-3 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-[var(--color-ink-secondary)] break-words">{workerDisplayName(w)}</p>
+                      <p className="text-xs text-[var(--color-ink-muted)]">Đã ẩn khỏi chấm công mới</p>
+                    </div>
                     <button
                       type="button"
                       onClick={() => onCommit(buildRestoreWorkerOps(w), `Đã khôi phục ${w.fullName}`)}
-                      className="min-h-10 px-3 rounded-xl bg-blue-50 text-blue-700 text-xs font-semibold cursor-pointer"
+                      className="min-h-10 px-3 rounded-[10px] il-btn-soft-primary text-xs font-semibold shrink-0 cursor-pointer"
                     >
                       Khôi phục
                     </button>
-                  ) : (
-                    <>
+                  </div>
+                );
+              }
+
+              if (activeSession) {
+                return (
+                  <div key={w.id} className="il-card p-3 flex items-center justify-between gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setViewingWorker(w);
+                        setRevealCCCD(false);
+                      }}
+                      className="text-left min-w-0 flex-1 space-y-1 cursor-pointer"
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <span className="w-2 h-2 rounded-full bg-[var(--color-active)] shrink-0" />
+                        <p className="text-sm font-bold text-[var(--color-ink-primary)] break-words">{workerDisplayName(w)}</p>
+                      </div>
+                      <div className="flex items-center gap-2 pl-3.5 text-xs text-[var(--color-ink-secondary)] tabular-nums">
+                        {activeEqCode ? (
+                          <span className="inline-flex items-center gap-1 font-semibold">
+                            <Camera className="w-3 h-3" /> {activeEqCode}
+                          </span>
+                        ) : (
+                          <span className="text-[var(--color-warning)] font-semibold">Thiếu máy</span>
+                        )}
+                        <span className="text-[var(--color-ink-muted)]">·</span>
+                        <span>Từ {formatClockColon(activeSession.startMinute ?? 0)}</span>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCheckoutTarget({ worker: w, session: activeSession })}
+                      aria-label={`Ra ca cho ${w.fullName}`}
+                      className="min-h-11 min-w-11 rounded-[10px] il-btn-destructive-soft inline-flex items-center justify-center shrink-0 cursor-pointer"
+                    >
+                      <Square className="w-3.5 h-3.5 fill-current" />
+                    </button>
+                  </div>
+                );
+              }
+
+              return (
+                <div key={w.id} className="il-card px-3 py-2.5 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setViewingWorker(w);
+                        setRevealCCCD(false);
+                      }}
+                      className="text-left min-w-0 flex-1 py-1 cursor-pointer"
+                    >
+                      <p className="text-sm font-bold text-[var(--color-ink-primary)] break-words">
+                        {workerDisplayName(w)}
+                      </p>
+                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0 relative">
+                      {w.isActive && (
+                        <button
+                          type="button"
+                          onClick={() => setQuickCheckInWorker(w)}
+                          className="min-h-10 px-3 rounded-lg il-btn-soft-primary text-xs font-semibold cursor-pointer"
+                        >
+                          Vào ca
+                        </button>
+                      )}
                       <button
                         type="button"
-                        onClick={() => openWorkerModal(w)}
-                        aria-label={`Sửa ${w.fullName}`}
-                        className="min-h-11 min-w-11 rounded-xl bg-slate-100 dark:bg-slate-800 inline-flex items-center justify-center cursor-pointer"
+                        onClick={() => setOpenWorkerMenuId(menuOpen ? null : w.id)}
+                        aria-label={`Thao tác khác cho ${w.fullName}`}
+                        className="min-h-10 min-w-10 rounded-lg il-surface-muted text-[var(--color-ink-secondary)] inline-flex items-center justify-center cursor-pointer"
                       >
-                        <Pencil className="w-4 h-4" />
+                        <MoreHorizontal className="w-4 h-4" />
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (window.confirm(`Xóa nhân công ${workerDisplayName(w)}?`)) {
-                            onCommit(buildSoftDeleteWorkerOps(dataset, w), `Đã xóa ${w.fullName}`);
-                          }
-                        }}
-                        aria-label={`Xóa ${w.fullName}`}
-                        className="min-h-11 min-w-11 rounded-xl bg-red-50 dark:bg-red-950/40 text-red-600 inline-flex items-center justify-center cursor-pointer"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </>
+                      {menuOpen && (
+                        <div className="absolute right-0 top-11 w-44 rounded-xl il-surface-elevated shadow-xl p-1.5 z-30 space-y-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setOpenWorkerMenuId(null);
+                              openWorkerModal(w);
+                            }}
+                            className="w-full min-h-9 px-2.5 rounded-lg hover:bg-[var(--color-surface-muted)] text-left text-xs font-semibold text-[var(--color-ink-primary)] inline-flex items-center gap-2 cursor-pointer"
+                          >
+                            <Pencil className="w-3.5 h-3.5" /> Sửa thông tin
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setOpenWorkerMenuId(null);
+                              if (window.confirm(`Xóa nhân công ${workerDisplayName(w)}? Lịch sử công và lương vẫn được giữ nguyên.`)) {
+                                onCommit(buildSoftDeleteWorkerOps(dataset, w), `Đã xóa ${w.fullName}`);
+                              }
+                            }}
+                            className="w-full min-h-9 px-2.5 rounded-lg hover:bg-[var(--color-destructive-bg)] text-left text-xs font-semibold text-[var(--color-destructive)] inline-flex items-center gap-2 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" /> Xóa nhân công
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  {recentEqCode && (
+                    <div className="flex items-center gap-1.5 text-xs text-[var(--color-ink-secondary)] tabular-nums">
+                      <Camera className="w-3.5 h-3.5 shrink-0" />
+                      <span>Gần đây: {recentEqCode}</span>
+                    </div>
                   )}
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
 
           {unassignedWorkers.length > 0 && selectedSiteId && (
@@ -635,43 +841,216 @@ export const WorkersView: React.FC<WorkersViewProps> = ({ dataset, selectedSiteI
         </div>
       )}
 
-      {/* SITES LIST */}
+      {/* FULL SITE MANAGEMENT (Section 7: Create, Rename, Select, Archive, Restore, Delete Empty, Counts & Archived History) */}
       {subTab === 'sites' && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-          {visibleSites.map((site) => {
-            const isCurrent = site.id === selectedSiteId;
-            const wCount = dataset.workers.filter((w) => !w.deletedAt && w.isActive && w.siteId === site.id).length;
-            const eCount = dataset.equipment.filter((e) => !e.deletedAt && e.isActive && e.siteId === site.id).length;
-            return (
-              <div
-                key={site.id}
-                className={`bg-white dark:bg-slate-900 rounded-2xl border p-3.5 flex items-center justify-between gap-2.5 ${
-                  isCurrent ? 'border-blue-400 dark:border-blue-700' : 'border-slate-200 dark:border-slate-800'
-                }`}
-              >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <MapPin className="w-4 h-4 text-blue-600 shrink-0" />
-                  <div className="min-w-0">
-                    <p className="font-semibold text-sm text-slate-900 dark:text-slate-100 truncate">{site.name}</p>
-                    <p className="text-xs text-slate-500 tabular-nums">{wCount} nhân công · {eCount} mã máy</p>
-                  </div>
-                </div>
-                {isCurrent ? (
-                  <span className="px-2.5 py-1 rounded-full bg-blue-100 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 text-[11px] font-semibold shrink-0">
-                    Đang chọn
-                  </span>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => onSelectSite(site.id)}
-                    className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-blue-50 dark:bg-slate-800 text-xs font-semibold text-blue-600 dark:text-blue-400 shrink-0 cursor-pointer"
+        <div className="space-y-4">
+          <div className="space-y-2">
+            <div className="flex items-center justify-between px-1">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--color-ink-muted)]">
+                Site đang hoạt động ({visibleActiveSites.length})
+              </h3>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {visibleActiveSites.map((site) => {
+                const isCurrent = site.id === selectedSiteId;
+                const stats = getSiteUsageStats(dataset, site.id);
+                return (
+                  <div
+                    key={site.id}
+                    className={`il-card p-3.5 space-y-2.5 ${
+                      isCurrent ? 'ring-1 ring-[var(--color-primary-border)]' : ''
+                    }`}
                   >
-                    Chuyển sang
-                  </button>
-                )}
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <MapPin className="w-4 h-4 text-[var(--color-ink-secondary)] shrink-0" />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <p className="font-semibold text-sm text-[var(--color-ink-primary)] truncate">{site.name}</p>
+                            {isCurrent && (
+                              <span className="px-2 py-0.5 rounded-md bg-[var(--color-primary-soft)] text-[var(--color-primary-text)] text-[11px] font-semibold inline-flex items-center gap-1">
+                                <Check className="w-3 h-3" /> Đang chọn
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-[var(--color-ink-secondary)] tabular-nums mt-0.5">
+                            {stats.activeWorkersCount} nhân công · {stats.activeEquipmentCount} mã máy
+                          </p>
+                        </div>
+                      </div>
+                      {!isCurrent && (
+                        <button
+                          type="button"
+                          onClick={() => onSelectSite(site.id)}
+                          className="min-h-9 px-2.5 rounded-lg il-btn-soft-primary text-xs font-semibold shrink-0 cursor-pointer"
+                        >
+                          Chọn
+                        </button>
+                      )}
+                    </div>
+
+                    {stats.hasActiveBlockers && (
+                      <p className="text-[11px] text-[var(--color-warning)] flex items-center gap-1">
+                        <Clock className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          Còn {stats.activeSessionsCount} phiên mở / {stats.activeCustodyCount} máy đang giao — chốt ca trước khi lưu trữ.
+                        </span>
+                      </p>
+                    )}
+
+                    <div className="flex items-center gap-1.5 pt-1 border-t border-[var(--color-border)] flex-wrap">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRenameSiteInput(site.name);
+                          setRenameSiteError(null);
+                          setRenamingSite(site);
+                        }}
+                        className="min-h-9 px-2.5 rounded-lg il-surface-muted text-xs font-semibold text-[var(--color-ink-primary)] inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Pencil className="w-3.5 h-3.5" /> Đổi tên
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={!stats.canArchive}
+                        onClick={async () => {
+                          setInlineError(null);
+                          if (
+                            !window.confirm(
+                              `Lưu trữ Site "${site.name}"? Site sẽ bị ẩn khỏi danh sách chấm công mới nhưng toàn bộ lịch sử công và lương vẫn được giữ nguyên.`
+                            )
+                          )
+                            return;
+                          try {
+                            const ops = buildArchiveSiteOps(dataset, site);
+                            await onCommit(ops, `Đã lưu trữ Site ${site.name}`);
+                          } catch (e) {
+                            setInlineError(e instanceof Error ? e.message : 'Không thể lưu trữ Site.');
+                          }
+                        }}
+                        className="min-h-9 px-2.5 rounded-lg il-surface-muted disabled:opacity-40 text-xs font-semibold text-[var(--color-ink-secondary)] inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Archive className="w-3.5 h-3.5" /> Lưu trữ
+                      </button>
+
+                      {stats.isGenuinelyEmpty && (
+                        <button
+                          type="button"
+                          disabled={!stats.canDeleteEmpty}
+                          onClick={async () => {
+                            setInlineError(null);
+                            if (!window.confirm(`Xóa vĩnh viễn Site trống "${site.name}"?`)) return;
+                            try {
+                              const ops = buildDeleteEmptySiteOps(dataset, site);
+                              await onCommit(ops, `Đã xóa Site trống ${site.name}`);
+                            } catch (e) {
+                              setInlineError(e instanceof Error ? e.message : 'Không thể xóa Site.');
+                            }
+                          }}
+                          className="min-h-9 px-2.5 rounded-lg il-btn-destructive-soft disabled:opacity-40 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" /> Xóa trống
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {visibleArchivedSites.length > 0 && (
+            <div className="space-y-2">
+              <div className="px-1">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--color-ink-muted)]">
+                  Site đã lưu trữ ({visibleArchivedSites.length})
+                </h3>
+                <p className="text-xs text-[var(--color-ink-muted)] mt-0.5">
+                  Ẩn khỏi danh sách chọn làm việc và chặn chấm công mới cho đến khi khôi phục. Lịch sử lương & công vẫn xem được bình thường.
+                </p>
               </div>
-            );
-          })}
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {visibleArchivedSites.map((site) => {
+                  const stats = getSiteUsageStats(dataset, site.id);
+                  return (
+                    <div key={site.id} className="il-card p-3.5 space-y-2.5 opacity-95">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <p className="font-semibold text-sm text-[var(--color-ink-secondary)] truncate">{site.name}</p>
+                            <span className="px-2 py-0.5 rounded-md il-surface-muted text-[var(--color-ink-muted)] text-[11px] font-semibold">
+                              Đã lưu trữ
+                            </span>
+                          </div>
+                          <p className="text-xs text-[var(--color-ink-muted)] tabular-nums mt-0.5">
+                            {stats.activeWorkersCount} nhân công · {stats.activeEquipmentCount} mã máy
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            setInlineError(null);
+                            try {
+                              const ops = buildRestoreSiteOps(dataset, site);
+                              await onCommit(ops, `Đã khôi phục Site ${site.name}`);
+                            } catch (e) {
+                              setInlineError(e instanceof Error ? e.message : 'Không thể khôi phục Site.');
+                            }
+                          }}
+                          className="min-h-9 px-2.5 rounded-lg il-btn-soft-primary text-xs font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                        >
+                          <ArchiveRestore className="w-3.5 h-3.5" /> Khôi phục
+                        </button>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 pt-1 border-t border-[var(--color-border)] flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setArchivedHistoryCycleStart(defaultPayrollCycleStartISO(todayVN()));
+                            setArchivedHistorySite(site);
+                          }}
+                          className="min-h-9 px-2.5 rounded-lg il-surface-muted text-xs font-semibold text-[var(--color-primary-text)] cursor-pointer"
+                        >
+                          Xem lịch sử & lương
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRenameSiteInput(site.name);
+                            setRenameSiteError(null);
+                            setRenamingSite(site);
+                          }}
+                          className="min-h-9 px-2.5 rounded-lg il-surface-muted text-xs font-semibold text-[var(--color-ink-secondary)] inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Pencil className="w-3.5 h-3.5" /> Đổi tên
+                        </button>
+                        {stats.isGenuinelyEmpty && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              setInlineError(null);
+                              if (!window.confirm(`Xóa vĩnh viễn Site trống "${site.name}"?`)) return;
+                              try {
+                                const ops = buildDeleteEmptySiteOps(dataset, site);
+                                await onCommit(ops, `Đã xóa Site trống ${site.name}`);
+                              } catch (e) {
+                                setInlineError(e instanceof Error ? e.message : 'Không thể xóa Site.');
+                              }
+                            }}
+                            className="min-h-9 px-2.5 rounded-lg il-btn-destructive-soft text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" /> Xóa trống
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -781,7 +1160,7 @@ export const WorkersView: React.FC<WorkersViewProps> = ({ dataset, selectedSiteI
         </div>
       </Modal>
 
-      {/* Authorized Worker Detail Modal (supports viewing full CCCD on demand) */}
+      {/* Authorized Worker Detail Modal (supports balanced Vào ca / Sửa hôm nay + viewing full CCCD on demand) */}
       <Modal
         open={Boolean(viewingWorker)}
         title={viewingWorker?.fullName || ''}
@@ -790,17 +1169,52 @@ export const WorkersView: React.FC<WorkersViewProps> = ({ dataset, selectedSiteI
         maxWidthClass="max-w-md"
         footer={
           viewingWorker && !viewingWorker.deletedAt ? (
-            <div className="flex justify-end gap-2">
+            <div className="grid grid-cols-2 gap-2">
+              {(() => {
+                const active = activeSessionByWorkerId.get(viewingWorker.id);
+                if (active) {
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = viewingWorker;
+                        setViewingWorker(null);
+                        setCheckoutTarget({ worker: target, session: active });
+                      }}
+                      className="min-h-11 px-3 rounded-[10px] il-btn-destructive-soft text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Square className="w-3.5 h-3.5 fill-current" />
+                      <span>Ra ca</span>
+                    </button>
+                  );
+                }
+                return (
+                  <button
+                    type="button"
+                    disabled={!viewingWorker.isActive}
+                    onClick={() => {
+                      const target = viewingWorker;
+                      setViewingWorker(null);
+                      setQuickCheckInWorker(target);
+                    }}
+                    className="min-h-11 px-3 rounded-[10px] il-btn-primary disabled:opacity-45 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Play className="w-3.5 h-3.5 fill-current" />
+                    <span>Vào ca</span>
+                  </button>
+                );
+              })()}
               <button
                 type="button"
                 onClick={() => {
                   const target = viewingWorker;
                   setViewingWorker(null);
-                  openWorkerModal(target);
+                  setEditTodayWorker(target);
                 }}
-                className="min-h-10 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer"
+                className="min-h-11 px-3 rounded-[10px] il-btn-secondary text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
               >
-                Chỉnh sửa hồ sơ
+                <Pencil className="w-3.5 h-3.5" />
+                <span>Sửa hôm nay</span>
               </button>
             </div>
           ) : undefined
@@ -808,13 +1222,13 @@ export const WorkersView: React.FC<WorkersViewProps> = ({ dataset, selectedSiteI
       >
         {viewingWorker && (
           <div className="space-y-3 text-sm">
-            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2">
+            <div className="p-3 rounded-xl il-surface-subtle border border-[var(--color-border)] space-y-2">
               <div className="flex items-center justify-between">
-                <span className="text-xs text-slate-500">Năm sinh</span>
+                <span className="text-xs text-[var(--color-ink-muted)]">Năm sinh</span>
                 <span className="font-semibold tabular-nums">{viewingWorker.birthYear ?? '—'}</span>
               </div>
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs text-slate-500">Số CCCD</span>
+                <span className="text-xs text-[var(--color-ink-muted)]">Số CCCD</span>
                 {viewingWorker.cccd ? (
                   <div className="flex items-center gap-2">
                     <span className="font-semibold font-mono tabular-nums">
@@ -824,25 +1238,213 @@ export const WorkersView: React.FC<WorkersViewProps> = ({ dataset, selectedSiteI
                       type="button"
                       onClick={() => setRevealCCCD((v) => !v)}
                       aria-label={revealCCCD ? 'Ẩn CCCD' : 'Xem CCCD đầy đủ'}
-                      className="p-1.5 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-800 text-blue-600 dark:text-blue-400 cursor-pointer"
+                      className="p-1.5 rounded-lg hover:bg-[var(--color-surface-muted)] text-[var(--color-primary-text)] cursor-pointer"
                     >
                       {revealCCCD ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                     </button>
                   </div>
                 ) : (
-                  <span className="text-slate-400">—</span>
+                  <span className="text-[var(--color-ink-muted)]">—</span>
                 )}
               </div>
               {viewingWorker.notes && (
-                <div className="pt-2 border-t border-slate-200 dark:border-slate-800">
-                  <span className="text-xs text-slate-500 block">Ghi chú</span>
-                  <p className="text-slate-800 dark:text-slate-200 mt-0.5">{viewingWorker.notes}</p>
+                <div className="pt-2 border-t border-[var(--color-border)]">
+                  <span className="text-xs text-[var(--color-ink-muted)] block">Ghi chú</span>
+                  <p className="text-[var(--color-ink-primary)] mt-0.5">{viewingWorker.notes}</p>
+                </div>
+              )}
+              {!viewingWorker.deletedAt && (
+                <div className="pt-2 border-t border-[var(--color-border)] flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = viewingWorker;
+                      setViewingWorker(null);
+                      openWorkerModal(target);
+                    }}
+                    className="text-xs font-semibold text-[var(--color-primary-text)] hover:underline cursor-pointer"
+                  >
+                    Sửa thông tin hồ sơ
+                  </button>
                 </div>
               )}
             </div>
           </div>
         )}
       </Modal>
+
+      {/* Rename Site Modal */}
+      <Modal
+        open={Boolean(renamingSite)}
+        title="Đổi tên Site"
+        onClose={() => setRenamingSite(null)}
+        maxWidthClass="max-w-md"
+        footer={
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setRenamingSite(null)}
+              className="min-h-10 px-4 rounded-[10px] il-btn-secondary text-xs font-semibold cursor-pointer"
+            >
+              Hủy
+            </button>
+            <button
+              type="button"
+              disabled={!renameSiteInput.trim() || saving}
+              onClick={async () => {
+                if (!renamingSite) return;
+                setRenameSiteError(null);
+                try {
+                  const { site: updated, ops } = buildRenameSiteOps(dataset, renamingSite, renameSiteInput);
+                  if (ops.length === 0) {
+                    setRenamingSite(null);
+                    return;
+                  }
+                  setSaving(true);
+                  const ok = await onCommit(ops, `Đã đổi tên Site thành ${updated.name}`);
+                  if (ok) setRenamingSite(null);
+                } catch (e) {
+                  setRenameSiteError(e instanceof Error ? e.message : 'Không thể đổi tên Site.');
+                } finally {
+                  setSaving(false);
+                }
+              }}
+              className="min-h-10 px-4 rounded-[10px] il-btn-primary disabled:opacity-45 text-xs font-semibold cursor-pointer"
+            >
+              Lưu tên mới
+            </button>
+          </div>
+        }
+      >
+        <div className="space-y-3">
+          <input
+            type="text"
+            value={renameSiteInput}
+            onChange={(e) => {
+              setRenameSiteInput(e.target.value);
+              setRenameSiteError(null);
+            }}
+            placeholder="Nhập tên Site mới"
+            className="w-full min-h-11 px-3 rounded-[10px] border border-[var(--color-border-strong)] bg-[var(--color-surface-subtle)] text-sm"
+          />
+          <p className="text-xs text-[var(--color-ink-secondary)]">
+            Đổi tên giữ nguyên mã định danh và toàn bộ nhân công, mã máy, chấm công, trả lương của Site này.
+          </p>
+          {renameSiteError && <p className="text-xs font-medium text-[var(--color-destructive)]">{renameSiteError}</p>}
+        </div>
+      </Modal>
+
+      {/* Read-Only Archived Site Historical Payroll & Attendance Modal */}
+      <Modal
+        open={Boolean(archivedHistorySite)}
+        title={archivedHistorySite ? `Lịch sử · ${archivedHistorySite.name}` : 'Lịch sử Site'}
+        subtitle="Site đã lưu trữ (chỉ đọc · bảo toàn dữ liệu)"
+        onClose={() => setArchivedHistorySite(null)}
+        maxWidthClass="max-w-xl"
+      >
+        {archivedHistorySite && (
+          <div className="space-y-3.5">
+            <div className="flex items-center justify-between gap-2 p-2.5 rounded-[10px] il-surface-subtle border border-[var(--color-border)]">
+              <button
+                type="button"
+                onClick={() => setArchivedHistoryCycleStart(addDaysISO(archivedHistoryCycleStart, -7))}
+                className="min-h-9 min-w-9 rounded-lg il-surface-muted inline-flex items-center justify-center cursor-pointer"
+                aria-label="Kỳ trước"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <span className="text-xs font-semibold tabular-nums">
+                Kỳ {displayDDMM(archivedHistoryCycleStart)} – {displayDDMMYYYY(cycleEndISO(archivedHistoryCycleStart))}
+              </span>
+              <button
+                type="button"
+                onClick={() => setArchivedHistoryCycleStart(addDaysISO(archivedHistoryCycleStart, 7))}
+                className="min-h-9 min-w-9 rounded-lg il-surface-muted inline-flex items-center justify-center cursor-pointer"
+                aria-label="Kỳ sau"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              <p className="text-xs font-semibold uppercase tracking-wider text-[var(--color-ink-muted)]">
+                Bảng lương kỳ ({archivedSiteHistory.payrolls.length} người)
+              </p>
+              {archivedSiteHistory.payrolls.length === 0 ? (
+                <p className="text-xs text-[var(--color-ink-secondary)]">Không có dữ liệu chấm công trong kỳ này.</p>
+              ) : (
+                <div className="space-y-1.5">
+                  {archivedSiteHistory.payrolls.map((p) => (
+                    <div key={p.worker.id} className="p-2.5 rounded-[10px] il-surface-subtle border border-[var(--color-border)] flex items-center justify-between gap-2 text-xs">
+                      <div>
+                        <p className="font-semibold text-[var(--color-ink-primary)]">{workerDisplayName(p.worker)}</p>
+                        <p className="text-[var(--color-ink-secondary)] tabular-nums">
+                          {p.scopedAttendanceDayCount} ngày · {formatDurationShortVietnamese(p.scopedMinutes)}
+                        </p>
+                      </div>
+                      <div className="text-right tabular-nums">
+                        <p className="font-bold text-[var(--color-primary-text)]">{formatVND(p.scopedWageVND)}</p>
+                        <p className="text-[var(--color-ink-secondary)]">Đã trả {formatVND(p.totalPaidVND)}</p>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-1.5">
+              <p className="text-xs font-semibold uppercase tracking-wider text-[var(--color-ink-muted)]">
+                Các ngày có chấm công ({archivedSiteHistory.recentDates.length})
+              </p>
+              {archivedSiteHistory.recentDates.length === 0 ? (
+                <p className="text-xs text-[var(--color-ink-secondary)]">Chưa có ngày chấm công nào.</p>
+              ) : (
+                <div className="divide-y divide-[var(--color-border)] rounded-[10px] border border-[var(--color-border)]">
+                  {archivedSiteHistory.recentDates.slice(0, 15).map((item) => (
+                    <div key={item.date} className="px-3 py-2 flex items-center justify-between text-xs tabular-nums">
+                      <span>{weekdayVietnamese(item.date)}, {displayDDMMYYYY(item.date)}</span>
+                      <span className="text-[var(--color-ink-secondary)]">{item.count} nhân công</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Quick Attendance Modals triggered directly from compact worker cards & detail actions */}
+      {quickCheckInWorker && (
+        <CheckInModal
+          open={Boolean(quickCheckInWorker)}
+          dataset={dataset}
+          initialDate={todayVN()}
+          selectedSiteId={selectedSiteId}
+          preselectedWorkerId={quickCheckInWorker.id}
+          onClose={() => setQuickCheckInWorker(null)}
+          onCommit={onCommit}
+        />
+      )}
+      {checkoutTarget && (
+        <CheckoutModal
+          open={Boolean(checkoutTarget)}
+          dataset={dataset}
+          worker={checkoutTarget.worker}
+          session={checkoutTarget.session}
+          onClose={() => setCheckoutTarget(null)}
+          onCommit={onCommit}
+        />
+      )}
+      {editTodayWorker && (
+        <DayDetailModal
+          open={Boolean(editTodayWorker)}
+          dataset={dataset}
+          worker={editTodayWorker}
+          workDate={todayVN()}
+          onClose={() => setEditTodayWorker(null)}
+          onCommit={onCommit}
+        />
+      )}
     </div>
   );
 };

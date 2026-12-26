@@ -11,6 +11,7 @@ struct PayrollTabView: View {
     @State private var showBulkPaySheet = false
     @State private var showCycleDatePicker = false
     @State private var shareItems: [Any]? = nil
+    @State private var isExportingPaymentSheet = false
 
     enum PayrollFilter: String, CaseIterable, Identifiable {
         case all = "Tất cả"
@@ -197,32 +198,41 @@ struct PayrollTabView: View {
     }
 
     private func exportCashPaymentSheetPDF() {
+        guard !isExportingPaymentSheet else { return }
+        isExportingPaymentSheet = true
+        defer { isExportingPaymentSheet = false }
         let sheet = CashPaymentSheetBuilder.build(
             payrolls: allWeekPayrolls,
             siteName: store.activeSiteName,
             cycleStart: store.selectedWeekStart
         )
         let data = CashPaymentSheetPDFRenderer.render(sheet: sheet)
-        writeAndShare(data: data, filename: "Bang_Ky_Nhan_\(store.selectedWeekStart.isoString).pdf")
+        writeAndShare(data: data, filename: "Bang_Ky_Nhan_\(store.selectedWeekStart.isoString).pdf", formatLabel: "PDF")
     }
 
     private func exportCashPaymentSheetXLSX() {
+        guard !isExportingPaymentSheet else { return }
+        isExportingPaymentSheet = true
+        defer { isExportingPaymentSheet = false }
         let sheet = CashPaymentSheetBuilder.build(
             payrolls: allWeekPayrolls,
             siteName: store.activeSiteName,
             cycleStart: store.selectedWeekStart
         )
         let data = CashPaymentSheetXLSXExporter.export(sheet: sheet)
-        writeAndShare(data: data, filename: "Bang_Ky_Nhan_\(store.selectedWeekStart.isoString).xlsx")
+        writeAndShare(data: data, filename: "Bang_Ky_Nhan_\(store.selectedWeekStart.isoString).xlsx", formatLabel: "Excel (.xlsx)")
     }
 
-    private func writeAndShare(data: Data, filename: String) {
+    private func writeAndShare(data: Data, filename: String, formatLabel: String) {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
         do {
             try data.write(to: url, options: [.atomic])
+            DSHaptics.success()
+            store.showToast("Đã tạo bảng ký nhận \(formatLabel)")
             shareItems = [url]
         } catch {
-            store.errorBanner = "Không thể xuất bảng ký nhận: \(error.localizedDescription)"
+            DSHaptics.warning()
+            store.errorBanner = "Không thể xuất bảng ký nhận \(formatLabel): \(error.localizedDescription)"
         }
     }
 
@@ -281,10 +291,10 @@ struct PayrollTabView: View {
                         store.selectedWeekStart = store.selectedWeekStart.addingDays(-7)
                     } label: {
                         Image(systemName: "chevron.left")
-                            .font(.subheadline.weight(.bold))
-                            .foregroundStyle(DSColor.primaryText)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(DSColor.inkSecondary)
                             .frame(width: 40, height: 40)
-                            .background(DSColor.primarySoft, in: Circle())
+                            .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: DSRadius.sm))
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Kỳ trước")
@@ -302,7 +312,7 @@ struct PayrollTabView: View {
                                     .foregroundStyle(DSColor.inkPrimary)
                                 Image(systemName: "calendar")
                                     .font(.caption.weight(.semibold))
-                                    .foregroundStyle(DSColor.primaryText)
+                                    .foregroundStyle(DSColor.inkSecondary)
                             }
                             Text(isCustomCycle
                                  ? "Kỳ tùy chọn 7 ngày · Chi dự kiến \(suggestedPayday.displayDDMM)"
@@ -321,10 +331,10 @@ struct PayrollTabView: View {
                         store.selectedWeekStart = store.selectedWeekStart.addingDays(7)
                     } label: {
                         Image(systemName: "chevron.right")
-                            .font(.subheadline.weight(.bold))
-                            .foregroundStyle(DSColor.primaryText)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(DSColor.inkSecondary)
                             .frame(width: 40, height: 40)
-                            .background(DSColor.primarySoft, in: Circle())
+                            .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: DSRadius.sm))
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Kỳ sau")
@@ -349,55 +359,82 @@ struct PayrollTabView: View {
                         .tint(DSColor.success)
                 }
                 .padding(DSSpacing.md)
-                .background(DSColor.surfaceMuted.opacity(0.75), in: RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous))
+                .background(DSColor.surfaceSubtle, in: RoundedRectangle(cornerRadius: DSRadius.sm))
 
                 HStack(spacing: DSSpacing.sm) {
                     DSMetricTile(title: "Tổng lương kỳ", value: CurrencyFormatter.formatVND(totalWageVND, includeSymbol: false), subtitle: "VNĐ", tone: .completed)
                     DSMetricTile(title: "Đã thanh toán", value: CurrencyFormatter.formatVND(totalPaidVND, includeSymbol: false), subtitle: "VNĐ", tone: .active)
                 }
 
-                HStack(spacing: DSSpacing.sm) {
-                    Menu {
-                        Button {
-                            DSHaptics.selection()
-                            exportCashPaymentSheetPDF()
-                        } label: {
-                            Label("Xuất PDF (In A4 ngang)", systemImage: "doc.richtext")
-                        }
-                        Button {
-                            DSHaptics.selection()
-                            exportCashPaymentSheetXLSX()
-                        } label: {
-                            Label("Xuất Excel (.xlsx)", systemImage: "tablecells")
-                        }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "doc.text.fill")
-                            Text("Xuất bảng ký nhận")
-                                .lineLimit(1)
-                        }
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(DSColor.primaryText)
-                        .frame(maxWidth: .infinity)
-                        .frame(minHeight: 44)
-                        .background(DSColor.primarySoft, in: RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous))
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: DSSpacing.sm) {
+                        paymentSheetExportMenu
+                        bulkPayButton
                     }
-                    .disabled(allWeekPayrolls.isEmpty)
-
-                    Button {
-                        showBulkPaySheet = true
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "checkmark.seal.fill")
-                            Text("Trả hàng loạt (\(unpaidWorkersCount))")
-                                .lineLimit(1)
-                        }
+                    VStack(spacing: DSSpacing.sm) {
+                        paymentSheetExportMenu
+                        bulkPayButton
                     }
-                    .buttonStyle(DSActionButtonStyle(variant: .primary))
-                    .disabled(unpaidWorkersCount == 0)
                 }
             }
         }
+    }
+
+    /// Prominent, primary-level Cash Payment Sheet export action (`Xuất bảng ký nhận`),
+    /// strictly read-only (never records a payment), preserving PDF & XLSX format choice.
+    private var paymentSheetExportMenu: some View {
+        Menu {
+            Button {
+                DSHaptics.selection()
+                exportCashPaymentSheetPDF()
+            } label: {
+                Label("Xuất PDF (In A4 ngang)", systemImage: "doc.richtext")
+            }
+            Button {
+                DSHaptics.selection()
+                exportCashPaymentSheetXLSX()
+            } label: {
+                Label("Xuất Excel (.xlsx)", systemImage: "tablecells")
+            }
+        } label: {
+            HStack(spacing: 6) {
+                if isExportingPaymentSheet {
+                    ProgressView()
+                        .tint(DSColor.contrastInk)
+                } else {
+                    Image(systemName: "arrow.up.doc.fill")
+                        .font(.subheadline.weight(.semibold))
+                }
+                Text(isExportingPaymentSheet ? "Đang xuất..." : "Xuất bảng ký nhận")
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(DSColor.contrastInk)
+            .padding(.horizontal, 14)
+            .frame(maxWidth: .infinity)
+            .frame(minHeight: 46)
+            .background(DSColor.contrastFill, in: RoundedRectangle(cornerRadius: DSRadius.sm))
+            .opacity(allWeekPayrolls.isEmpty || isExportingPaymentSheet ? 0.45 : 1.0)
+        }
+        .disabled(allWeekPayrolls.isEmpty || isExportingPaymentSheet)
+        .accessibilityLabel("Xuất bảng ký nhận lương tiền mặt (PDF hoặc Excel)")
+    }
+
+    private var bulkPayButton: some View {
+        Button {
+            showBulkPaySheet = true
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "checkmark.seal.fill")
+                Text("Trả loạt (\(unpaidWorkersCount))")
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
+        }
+        .buttonStyle(DSActionButtonStyle(variant: .primary))
+        .disabled(unpaidWorkersCount == 0)
+        .accessibilityLabel("Trả lương hàng loạt cho \(unpaidWorkersCount) nhân công")
     }
 
     private var filterStrip: some View {
@@ -454,8 +491,8 @@ private struct WeeklyPayrollCard: View {
                         .foregroundStyle(DSColor.inkSecondary)
                     if !payroll.equipmentCodesUsed.isEmpty {
                         Label(payroll.equipmentCodesUsed.joined(separator: ", "), systemImage: "camera.fill")
-                            .font(.caption)
-                            .foregroundStyle(DSColor.primaryText)
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(DSColor.inkSecondary)
                             .lineLimit(1)
                     }
                 }

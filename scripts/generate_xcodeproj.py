@@ -28,6 +28,7 @@ SWIFT_FILES = [
     ("App/ILTimesheet/Views/PayrollTabView.swift", "PayrollTabView.swift"),
     ("App/ILTimesheet/Views/ReportsTabView.swift", "ReportsTabView.swift"),
     ("App/ILTimesheet/Views/SettingsAndSyncSheet.swift", "SettingsAndSyncSheet.swift"),
+    ("App/ILTimesheet/Views/SiteManagementView.swift", "SiteManagementView.swift"),
 ]
 
 # Deterministic IDs

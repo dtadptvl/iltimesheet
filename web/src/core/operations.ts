@@ -90,6 +90,7 @@ export function buildCreateWorkerOps(
   const birthYear = parsed.value.kind === 'birthYear' ? parsed.value.birthYear : null;
   const cccd = parsed.value.kind === 'cccd' ? parsed.value.cccd : null;
   const targetSiteId = input.siteId ?? null;
+  assertOperationalSite(dataset, targetSiteId);
 
   const nowIso = new Date().toISOString();
 
@@ -354,6 +355,7 @@ export function buildFindOrCreateEquipmentOps(
   }
   const canonical = normalizeEquipmentCode(trimmed);
   if (!canonical) throw new DomainValidationError('Mã máy không được để trống.');
+  assertOperationalSite(dataset, siteId ?? null);
   const targetSiteId = siteId ?? null;
 
   // Site-local equipment uniqueness: reuse active or restore deleted record ONLY within the same Site.
@@ -442,23 +444,103 @@ export function buildRestoreEquipmentOps(dataset: AppDataset, eq: Equipment): Sy
   return [{ operationId: newUUID(), entity: 'equipment', entityId: eq.id, baseRevision: eq.revision, payload: { equipment: updated } }];
 }
 
+export interface SiteUsageStats {
+  activeWorkersCount: number;
+  activeEquipmentCount: number;
+  activeSessionsCount: number;
+  activeCustodyCount: number;
+  totalHistoricalReferences: number;
+  otherActiveSitesCount: number;
+  hasActiveBlockers: boolean;
+  isGenuinelyEmpty: boolean;
+  canArchive: boolean;
+  canDeleteEmpty: boolean;
+}
+
+export function assertOperationalSite(dataset: AppDataset, siteId: string | null | undefined): void {
+  if (!siteId || dataset.sites.length === 0) return;
+  const site = dataset.sites.find((s) => s.id === siteId && !s.deletedAt);
+  if (!site) {
+    throw new DomainValidationError('Site đã chọn không tồn tại hoặc đã bị xóa.');
+  }
+  if (!site.isActive) {
+    throw new DomainValidationError(
+      `Site "${site.name}" đã được lưu trữ. Vui lòng khôi phục Site trước khi chấm công hoặc thêm mới.`
+    );
+  }
+}
+
+export function getSiteUsageStats(dataset: AppDataset, siteId: string): SiteUsageStats {
+  const isLegacyDefault = canonicalLegacyDefaultSiteId(dataset) === siteId;
+
+  const activeWorkersCount = dataset.workers.filter(
+    (w) => !w.deletedAt && w.isActive && (w.siteId === siteId || (isLegacyDefault && !w.siteId))
+  ).length;
+  const activeEquipmentCount = dataset.equipment.filter(
+    (e) => !e.deletedAt && e.isActive && (e.siteId === siteId || (isLegacyDefault && !e.siteId))
+  ).length;
+
+  const allWorkerIds = new Set(
+    dataset.workers.filter((w) => w.siteId === siteId || (isLegacyDefault && !w.siteId)).map((w) => w.id)
+  );
+  const allEquipmentIds = new Set(
+    dataset.equipment.filter((e) => e.siteId === siteId || (isLegacyDefault && !e.siteId)).map((e) => e.id)
+  );
+  const allSessionIds = new Set(
+    dataset.sessions.filter((s) => s.siteId === siteId || (isLegacyDefault && !s.siteId)).map((s) => s.id)
+  );
+  const allAssignments = dataset.equipmentAssignments.filter(
+    (a) =>
+      (a.sessionId && allSessionIds.has(a.sessionId)) ||
+      allEquipmentIds.has(a.equipmentId) ||
+      a.siteId === siteId ||
+      (isLegacyDefault && !a.siteId && allWorkerIds.has(a.workerId))
+  );
+  const allPaymentsCount = dataset.payments.filter((p) => allWorkerIds.has(p.workerId)).length;
+
+  const activeSessionsCount = dataset.sessions.filter(
+    (s) => !s.deletedAt && s.state === 'active' && (s.siteId === siteId || (isLegacyDefault && !s.siteId))
+  ).length;
+  const activeCustodyCount = allAssignments.filter((a) => !a.deletedAt && !a.returnedAt).length;
+  const otherActiveSitesCount = dataset.sites.filter((s) => !s.deletedAt && s.isActive && s.id !== siteId).length;
+  const totalHistoricalReferences =
+    allWorkerIds.size + allEquipmentIds.size + allSessionIds.size + allAssignments.length + allPaymentsCount;
+
+  const hasActiveBlockers = activeSessionsCount > 0 || activeCustodyCount > 0;
+  const isGenuinelyEmpty = totalHistoricalReferences === 0 && !hasActiveBlockers;
+
+  return {
+    activeWorkersCount,
+    activeEquipmentCount,
+    activeSessionsCount,
+    activeCustodyCount,
+    totalHistoricalReferences,
+    otherActiveSitesCount,
+    hasActiveBlockers,
+    isGenuinelyEmpty,
+    canArchive: !hasActiveBlockers && otherActiveSitesCount > 0,
+    canDeleteEmpty: isGenuinelyEmpty && otherActiveSitesCount > 0
+  };
+}
+
 export function buildCreateSiteOps(dataset: AppDataset, rawName: string): { site: WorkSite; ops: SyncPushOperation[] } {
   const name = rawName.trim();
   if (!name) throw new DomainValidationError('Tên Site không được để trống.');
+  if (name.includes(',') || name.includes(';')) {
+    throw new DomainValidationError('Tên Site không được chứa dấu phẩy hoặc chấm phẩy.');
+  }
   const normalizedName = foldVietnamese(name);
   const existing = dataset.sites.find((s) => !s.deletedAt && s.normalizedName === normalizedName);
-  if (existing) return { site: existing, ops: [] };
-
-  const nowIso = new Date().toISOString();
-  const deleted = dataset.sites.find((s) => !!s.deletedAt && s.normalizedName === normalizedName);
-  if (deleted) {
-    const restored: WorkSite = { ...deleted, name, normalizedName, deletedAt: null, isActive: true, updatedAt: nowIso, revision: deleted.revision + 1 };
-    return {
-      site: restored,
-      ops: [{ operationId: newUUID(), entity: 'workSite', entityId: restored.id, baseRevision: deleted.revision, payload: { workSite: restored } }]
-    };
+  if (existing) {
+    if (!existing.isActive) {
+      throw new DomainValidationError(
+        `Site "${existing.name}" đang được lưu trữ. Vui lòng khôi phục trong Quản lý Site.`
+      );
+    }
+    return { site: existing, ops: [] };
   }
 
+  const nowIso = new Date().toISOString();
   const created: WorkSite = {
     id: newUUID(),
     name,
@@ -474,6 +556,102 @@ export function buildCreateSiteOps(dataset: AppDataset, rawName: string): { site
     site: created,
     ops: [{ operationId: newUUID(), entity: 'workSite', entityId: created.id, baseRevision: 0, payload: { workSite: created } }]
   };
+}
+
+export function buildRenameSiteOps(
+  dataset: AppDataset,
+  site: WorkSite,
+  rawNewName: string
+): { site: WorkSite; ops: SyncPushOperation[] } {
+  if (site.deletedAt) throw new DomainValidationError('Không thể đổi tên Site đã bị xóa.');
+  const name = rawNewName.trim();
+  if (!name) throw new DomainValidationError('Tên Site không được để trống.');
+  if (name.includes(',') || name.includes(';')) {
+    throw new DomainValidationError('Tên Site không được chứa dấu phẩy hoặc chấm phẩy.');
+  }
+  const normalizedName = foldVietnamese(name);
+  if (!normalizedName) throw new DomainValidationError('Tên Site không được để trống.');
+  const dup = dataset.sites.find((s) => !s.deletedAt && s.id !== site.id && s.normalizedName === normalizedName);
+  if (dup) {
+    throw new DomainValidationError(`Tên Site "${name}" đã tồn tại.`);
+  }
+  if (site.name === name && site.normalizedName === normalizedName) {
+    return { site, ops: [] };
+  }
+  const nowIso = new Date().toISOString();
+  const updated: WorkSite = {
+    ...site,
+    name,
+    normalizedName,
+    updatedAt: nowIso,
+    revision: site.revision + 1
+  };
+  return {
+    site: updated,
+    ops: [{ operationId: newUUID(), entity: 'workSite', entityId: updated.id, baseRevision: site.revision, payload: { workSite: updated } }]
+  };
+}
+
+export function buildArchiveSiteOps(dataset: AppDataset, site: WorkSite): SyncPushOperation[] {
+  if (site.deletedAt) throw new DomainValidationError('Site đã bị xóa.');
+  if (!site.isActive) return [];
+  const stats = getSiteUsageStats(dataset, site.id);
+  if (stats.hasActiveBlockers) {
+    throw new DomainValidationError(
+      `Không thể lưu trữ Site "${site.name}" khi còn ${stats.activeSessionsCount} phiên đang làm hoặc ${stats.activeCustodyCount} máy đang giao. Vui lòng chốt ca và thu hồi máy trước.`
+    );
+  }
+  if (stats.otherActiveSitesCount === 0) {
+    throw new DomainValidationError('Cần giữ ít nhất một Site đang hoạt động. Hãy tạo hoặc khôi phục Site khác trước.');
+  }
+  const nowIso = new Date().toISOString();
+  const updated: WorkSite = {
+    ...site,
+    isActive: false,
+    updatedAt: nowIso,
+    revision: site.revision + 1
+  };
+  return [{ operationId: newUUID(), entity: 'workSite', entityId: updated.id, baseRevision: site.revision, payload: { workSite: updated } }];
+}
+
+export function buildRestoreSiteOps(dataset: AppDataset, site: WorkSite): SyncPushOperation[] {
+  if (site.deletedAt) throw new DomainValidationError('Site đã bị xóa vĩnh viễn nên không thể khôi phục.');
+  if (site.isActive) return [];
+  const dup = dataset.sites.find((s) => !s.deletedAt && s.id !== site.id && s.normalizedName === site.normalizedName);
+  if (dup) throw new DomainValidationError(`Đã có Site khác trùng tên "${site.name}".`);
+  const nowIso = new Date().toISOString();
+  const updated: WorkSite = {
+    ...site,
+    isActive: true,
+    updatedAt: nowIso,
+    revision: site.revision + 1
+  };
+  return [{ operationId: newUUID(), entity: 'workSite', entityId: updated.id, baseRevision: site.revision, payload: { workSite: updated } }];
+}
+
+export function buildDeleteEmptySiteOps(dataset: AppDataset, site: WorkSite): SyncPushOperation[] {
+  if (site.deletedAt) return [];
+  const stats = getSiteUsageStats(dataset, site.id);
+  if (stats.hasActiveBlockers) {
+    throw new DomainValidationError(`Không thể xóa Site "${site.name}" khi còn phiên đang làm hoặc máy đang giao.`);
+  }
+  if (!stats.isGenuinelyEmpty) {
+    throw new DomainValidationError(
+      `Site "${site.name}" đã có dữ liệu lịch sử nên không thể xóa. Hãy dùng Lưu trữ để bảo toàn dữ liệu.`
+    );
+  }
+  if (site.isActive && stats.otherActiveSitesCount === 0) {
+    throw new DomainValidationError('Cần giữ ít nhất một Site đang hoạt động. Hãy tạo hoặc khôi phục Site khác trước.');
+  }
+  const nowIso = new Date().toISOString();
+  const updated: WorkSite = {
+    ...site,
+    isActive: false,
+    deletedAt: nowIso,
+    updatedAt: nowIso,
+    revision: site.revision + 1
+  };
+  return [{ operationId: newUUID(), entity: 'workSite', entityId: updated.id, baseRevision: site.revision, payload: { workSite: updated } }];
 }
 
 function validateNoWorkerTimeOverlap(
@@ -512,6 +690,10 @@ export function buildRecordSessionOps(
     now?: Date;
   }
 ): SyncPushOperation[] {
+  const worker = dataset.workers.find((w) => w.id === input.workerId && !w.deletedAt);
+  const effectiveSiteId = input.siteId ?? worker?.siteId ?? null;
+  assertOperationalSite(dataset, effectiveSiteId);
+
   const now = input.now ?? new Date();
   const today = todayVN(now);
   if (input.workDate > today) {
@@ -773,6 +955,11 @@ export function buildUpdateSessionOps(
     now?: Date;
   }
 ): SyncPushOperation[] {
+  if (input.endMinute === null) {
+    const worker = dataset.workers.find((w) => w.id === session.workerId);
+    assertOperationalSite(dataset, input.siteId ?? session.siteId ?? worker?.siteId ?? null);
+  }
+
   const now = input.now ?? new Date();
   const today = todayVN(now);
   const isToday = session.workDate === today;
@@ -988,6 +1175,10 @@ export function buildQuickTextSaveOps(
       'Ngày này có nhiều mã máy hoặc Site khác nhau. Hãy sửa trực tiếp từng phiên để bảo toàn lịch sử thiết bị.'
     );
   }
+
+  const worker = dataset.workers.find((w) => w.id === input.workerId && !w.deletedAt);
+  const effectiveSiteId = input.defaultSiteId ?? worker?.siteId ?? null;
+  assertOperationalSite(dataset, effectiveSiteId);
 
   const now = input.now ?? new Date();
   const today = todayVN(now);

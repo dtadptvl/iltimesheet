@@ -362,10 +362,10 @@ struct AttendanceTabView: View {
                         navigateToDate(snapshot.workDate.addingDays(-1))
                     } label: {
                         Image(systemName: "chevron.left")
-                            .font(.subheadline.weight(.bold))
-                            .foregroundStyle(DSColor.primaryText)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(DSColor.inkSecondary)
                             .frame(width: 40, height: 40)
-                            .background(DSColor.primarySoft, in: Circle())
+                            .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: DSRadius.sm))
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Ngày hôm trước")
@@ -375,19 +375,19 @@ struct AttendanceTabView: View {
                     Button {
                         showDatePickerSheet = true
                     } label: {
-                        VStack(spacing: 1) {
+                        VStack(spacing: 2) {
                             HStack(spacing: 5) {
                                 Text("\(snapshot.workDate.weekdayVietnamese), \(snapshot.workDate.displayDDMMYYYY)")
                                     .font(.headline)
                                     .foregroundStyle(DSColor.inkPrimary)
                                 Image(systemName: "calendar")
                                     .font(.caption.weight(.semibold))
-                                    .foregroundStyle(DSColor.primaryText)
+                                    .foregroundStyle(DSColor.inkSecondary)
                             }
                             if snapshot.workDate == .today() {
                                 Text("Hôm nay")
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(DSColor.primaryText)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(DSColor.inkSecondary)
                             }
                         }
                         .frame(minHeight: 40)
@@ -401,17 +401,17 @@ struct AttendanceTabView: View {
                         navigateToDate(snapshot.workDate.addingDays(1))
                     } label: {
                         Image(systemName: "chevron.right")
-                            .font(.subheadline.weight(.bold))
-                            .foregroundStyle(DSColor.primaryText)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(DSColor.inkSecondary)
                             .frame(width: 40, height: 40)
-                            .background(DSColor.primarySoft, in: Circle())
+                            .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: DSRadius.sm))
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Ngày tiếp theo")
                 }
 
                 HStack(spacing: DSSpacing.xs) {
-                    DSMetricTile(title: "Đi làm", value: "\(snapshot.totalParticipatingCount)", tone: .completed)
+                    DSMetricTile(title: "Đi làm", value: "\(snapshot.totalParticipatingCount)", tone: .neutral)
                     DSMetricTile(title: "Đang làm", value: "\(snapshot.activeCount)", tone: snapshot.activeCount > 0 ? .active : .neutral)
                     DSMetricTile(title: "Hoàn tất", value: "\(snapshot.completedCount)", tone: .neutral)
                     DSMetricTile(title: "Tổng giờ", value: MinuteFormatter.formatDurationShortVietnamese(snapshot.totalCompletedMinutes), tone: .neutral)
@@ -429,7 +429,7 @@ struct AttendanceTabView: View {
                     }
                     .padding(.horizontal, DSSpacing.sm)
                     .padding(.vertical, 6)
-                    .background(DSColor.surfaceMuted.opacity(0.65), in: RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous))
+                    .background(DSColor.surfaceSubtle, in: RoundedRectangle(cornerRadius: DSRadius.sm))
                 }
             }
         }
@@ -573,7 +573,7 @@ private struct DailyWorkerCard: View {
     private var statusColor: Color {
         switch summary.status {
         case .active: return DSColor.success
-        case .completed: return DSColor.primary
+        case .completed: return DSColor.inkMuted
         case .incomplete: return DSColor.warning
         case .empty: return DSColor.inkMuted
         }
@@ -627,7 +627,7 @@ private struct DailyWorkerCard: View {
     var body: some View {
         DSCard(
             padding: 10,
-            borderColor: summary.hasActiveSession ? DSColor.success.opacity(0.4) : (summary.hasIncompleteSession ? DSColor.warning.opacity(0.45) : DSColor.border)
+            borderColor: summary.hasIncompleteSession ? DSColor.warning.opacity(0.45) : DSColor.border
         ) {
             HStack(alignment: isSingleSession ? .center : .top, spacing: 8) {
                 leftInfoColumn
@@ -708,7 +708,7 @@ private struct DailyWorkerCard: View {
                                     .font(.caption.weight(.semibold).monospacedDigit())
                                     .lineLimit(1)
                             }
-                            .foregroundStyle(DSColor.primaryText)
+                            .foregroundStyle(DSColor.inkSecondary)
                         } else {
                             HStack(spacing: 3) {
                                 Image(systemName: "exclamationmark.circle.fill")

@@ -196,3 +196,123 @@ export function applyPullToDataset(prev: AppDataset | null, pull: SyncPullRespon
 export function newUUID(): string {
   return crypto.randomUUID().toUpperCase();
 }
+
+export interface WebConnectionCheckReport {
+  isSuccess: boolean;
+  title: string;
+  message: string;
+  failureKind?: 'networkUnavailable' | 'serverError' | 'databaseNotReady' | 'authenticationInvalid';
+  serverVersion?: string;
+}
+
+/**
+ * Strictly read-only connection & readiness verification for Web:
+ * 1. Verifies HTTPS reachability, backend & SQLite readiness (`GET /health/ready`),
+ * 2. Verifies authenticated Web session (`GET /api/web/auth/session`).
+ * Never triggers data mutations or discards session state.
+ */
+export async function checkWebConnectionReadiness(): Promise<WebConnectionCheckReport> {
+  let readyResp: Response;
+  try {
+    readyResp = await fetch('/health/ready', { method: 'GET', cache: 'no-store' });
+  } catch {
+    return {
+      isSuccess: false,
+      title: 'Không thể kết nối máy chủ',
+      message: 'Không thể truy cập máy chủ qua HTTPS. Kiểm tra kết nối mạng hoặc trạng thái máy chủ.',
+      failureKind: 'networkUnavailable'
+    };
+  }
+  const readyData = await parseJsonSafe(readyResp);
+  const version = typeof readyData.version === 'string' ? readyData.version : undefined;
+  if (readyResp.status === 503 || (readyResp.ok && (readyData.ok !== true || readyData.db !== 'ok'))) {
+    return {
+      isSuccess: false,
+      title: 'Cơ sở dữ liệu chưa sẵn sàng',
+      message: `Máy chủ phản hồi nhưng cơ sở dữ liệu hiện không sẵn sàng (HTTP ${readyResp.status}).`,
+      failureKind: 'databaseNotReady',
+      serverVersion: version
+    };
+  }
+  if (!readyResp.ok) {
+    return {
+      isSuccess: false,
+      title: 'Máy chủ gặp sự cố',
+      message: `Máy chủ trả về lỗi HTTP ${readyResp.status}.`,
+      failureKind: 'serverError'
+    };
+  }
+
+  let authResp: Response;
+  try {
+    authResp = await fetch('/api/web/auth/session', { method: 'GET', credentials: 'same-origin', cache: 'no-store' });
+  } catch {
+    return {
+      isSuccess: false,
+      title: 'Không thể kết nối máy chủ',
+      message: 'Mất kết nối trong khi xác minh phiên đăng nhập.',
+      failureKind: 'networkUnavailable'
+    };
+  }
+  const authData = await parseJsonSafe(authResp);
+  if (authResp.status === 401 || authResp.status === 403 || !authData.authenticated) {
+    return {
+      isSuccess: false,
+      title: 'Phiên đăng nhập không hợp lệ',
+      message: 'Phiên đăng nhập đã hết hạn hoặc bị khóa. Vui lòng đăng nhập lại.',
+      failureKind: 'authenticationInvalid',
+      serverVersion: version
+    };
+  }
+  if (!authResp.ok) {
+    return {
+      isSuccess: false,
+      title: 'Máy chủ gặp sự cố',
+      message: `Không thể xác minh phiên đăng nhập (HTTP ${authResp.status}).`,
+      failureKind: 'serverError'
+    };
+  }
+
+  return {
+    isSuccess: true,
+    title: 'Kết nối thành công',
+    message: 'Máy chủ và cơ sở dữ liệu sẵn sàng.',
+    serverVersion: version
+  };
+}
+
+/**
+ * Strictly read-only Cash Payment Sheet download (PDF or XLSX) with real HTTP error detection.
+ */
+export async function downloadPaymentSheet(
+  format: 'pdf' | 'xlsx',
+  cycleStart: string,
+  siteId: string | null
+): Promise<string> {
+  const params = new URLSearchParams({ cycleStart });
+  if (siteId) params.set('siteId', siteId);
+  const url = `/api/web/export/payment-sheet/${format}?${params.toString()}`;
+  let resp: Response;
+  try {
+    resp = await fetch(url, { method: 'GET', credentials: 'same-origin', cache: 'no-store' });
+  } catch {
+    throw new Error('Không thể kết nối máy chủ để xuất bảng ký nhận.');
+  }
+  if (!resp.ok) {
+    const errData = await parseJsonSafe(resp);
+    throw new Error(String(errData.message || `Không thể xuất bảng ký nhận (HTTP ${resp.status}).`));
+  }
+  const blob = await resp.blob();
+  const cd = resp.headers.get('content-disposition') || '';
+  const match = /filename="?([^"]+)"?/i.exec(cd);
+  const filename = match?.[1] || `Bang_Ky_Nhan_${cycleStart}.${format}`;
+  const objectUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = objectUrl;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 10_000);
+  return filename;
+}

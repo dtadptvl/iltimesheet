@@ -17,6 +17,7 @@ struct WorkersTabView: View {
     @State private var quickCheckInWorker: Worker? = nil
     @State private var checkoutTarget: (worker: Worker, session: AttendanceSession)? = nil
     @State private var workerPendingDelete: Worker? = nil
+    @State private var workerPendingEdit: Worker? = nil
     @State private var equipmentPendingDelete: Equipment? = nil
 
     enum DirectorySection: String, CaseIterable, Identifiable {
@@ -85,6 +86,10 @@ struct WorkersTabView: View {
                 }
                 .sheet(isPresented: $showAddWorker) {
                     WorkerEditorSheet(existing: nil)
+                        .environmentObject(store)
+                }
+                .sheet(item: $workerPendingEdit) { worker in
+                    WorkerEditorSheet(existing: worker)
                         .environmentObject(store)
                 }
                 .sheet(item: $quickCheckInWorker) { worker in
@@ -185,7 +190,7 @@ struct WorkersTabView: View {
     }
 
     private var sectionSelectorBar: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 2) {
             ForEach(DirectorySection.allCases) { sec in
                 let isSelected = section == sec
                 Button {
@@ -194,17 +199,17 @@ struct WorkersTabView: View {
                 } label: {
                     Text(sec.rawValue)
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(isSelected ? .white : DSColor.inkPrimary)
+                        .foregroundStyle(isSelected ? DSColor.inkPrimary : DSColor.inkSecondary)
                         .frame(maxWidth: .infinity)
-                        .frame(minHeight: 40)
-                        .background(isSelected ? DSColor.primary : Color.clear, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .frame(minHeight: 36)
+                        .background(isSelected ? DSColor.surfaceElevated : Color.clear, in: RoundedRectangle(cornerRadius: 8))
+                        .shadow(color: isSelected ? Color.black.opacity(0.08) : .clear, radius: 2, x: 0, y: 1)
                 }
                 .buttonStyle(.plain)
             }
         }
-        .padding(4)
-        .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(DSColor.border, lineWidth: 1))
+        .padding(3)
+        .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: DSRadius.sm))
     }
 
     private var searchPrompt: String {
@@ -241,77 +246,122 @@ struct WorkersTabView: View {
                 let recentEqId = AttendanceService.preferredEquipmentIds(for: worker.id, in: store.db).first
                 let recentEqCode = store.equipment(by: recentEqId)?.code
 
-                DSCard(padding: DSSpacing.md) {
-                    VStack(alignment: .leading, spacing: DSSpacing.sm) {
-                        NavigationLink {
-                            WorkerDetailView(workerId: worker.id)
-                                .environmentObject(store)
-                        } label: {
-                            HStack(alignment: .firstTextBaseline) {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(worker.displayNameWithBirthYear)
-                                        .font(.headline)
-                                        .foregroundStyle(DSColor.inkPrimary)
-                                    if !worker.notes.isEmpty {
-                                        Text(worker.notes)
-                                            .font(.caption)
-                                            .foregroundStyle(DSColor.inkSecondary)
-                                            .lineLimit(1)
+                if let active = activeSession {
+                    // Active worker card — clear green indicator, equipment, start time, restrained Stop checkout
+                    DSCard(padding: 11) {
+                        HStack(alignment: .center, spacing: DSSpacing.sm) {
+                            NavigationLink {
+                                WorkerDetailView(workerId: worker.id)
+                                    .environmentObject(store)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                        Circle()
+                                            .fill(DSColor.success)
+                                            .frame(width: 8, height: 8)
+                                            .accessibilityLabel("Đang làm")
+                                        Text(worker.displayNameWithBirthYear)
+                                            .font(.subheadline.bold())
+                                            .foregroundStyle(DSColor.inkPrimary)
+                                            .fixedSize(horizontal: false, vertical: true)
                                     }
+
+                                    HStack(spacing: 6) {
+                                        if let eqCode = store.equipment(by: active.equipmentId)?.code {
+                                            Label(eqCode, systemImage: "camera.fill")
+                                                .font(.caption.weight(.semibold).monospacedDigit())
+                                                .foregroundStyle(DSColor.inkSecondary)
+                                        } else {
+                                            Label("Thiếu máy", systemImage: "exclamationmark.circle.fill")
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(DSColor.warning)
+                                        }
+                                        Text("·")
+                                            .font(.caption)
+                                            .foregroundStyle(DSColor.inkMuted)
+                                        Text("Từ \(MinuteFormatter.formatClockColon(active.startMinute ?? 0))")
+                                            .font(.caption.monospacedDigit())
+                                            .foregroundStyle(DSColor.inkSecondary)
+                                    }
+                                    .padding(.leading, 14)
                                 }
-                                Spacer()
-                                if activeSession != nil {
-                                    DSStatusPill(text: "Đang làm", icon: "circle.fill", tone: .active)
-                                } else if !worker.isActive {
-                                    DSStatusPill(text: "Ngừng", tone: .neutral)
-                                } else {
-                                    Image(systemName: "chevron.right")
-                                        .font(.caption.weight(.bold))
-                                        .foregroundStyle(DSColor.inkMuted)
-                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+
+                            DSIconButton(
+                                systemName: "stop.fill",
+                                accessibilityLabelText: "Ra ca cho \(worker.fullName)",
+                                tone: .stopDestructive
+                            ) {
+                                checkoutTarget = (worker, active)
                             }
                         }
-                        .buttonStyle(.plain)
-
-                        HStack(spacing: DSSpacing.sm) {
-                            if let active = activeSession {
-                                if let eqCode = store.equipment(by: active.equipmentId)?.code {
-                                    DSStatusPill(text: "Máy \(eqCode)", icon: "camera.fill", tone: .completed)
-                                } else {
-                                    DSStatusPill(text: "Thiếu mã máy", tone: .warning)
-                                }
-                                Text("Từ \(MinuteFormatter.formatClockColon(active.startMinute ?? 0))")
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(DSColor.inkSecondary)
-                                Spacer()
-                                DSIconButton(
-                                    systemName: "stop.fill",
-                                    accessibilityLabelText: "Ra ca cho \(worker.fullName)",
-                                    tone: .stopDestructive
-                                ) {
-                                    checkoutTarget = (worker, active)
-                                }
-                            } else {
-                                if let recentEqCode {
-                                    DSStatusPill(text: "Gần đây: \(recentEqCode)", icon: "camera", tone: .neutral)
-                                }
-                                Spacer()
-                                if worker.isActive {
-                                    Button("Vào ca") {
-                                        quickCheckInWorker = worker
-                                    }
-                                    .buttonStyle(DSActionButtonStyle(variant: .compactSecondary))
-                                }
-                                Button(role: .destructive) {
-                                    workerPendingDelete = worker
+                    }
+                } else {
+                    // Compact 2-line inactive / non-working worker card (Section 4)
+                    // Line 1: Full Name · Year   [Vào ca] [•••]
+                    // Line 2: 📷 Gần đây: IL176 (omitted if no recent equipment — zero empty rows)
+                    DSCard(padding: 10) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(alignment: .center, spacing: 8) {
+                                NavigationLink {
+                                    WorkerDetailView(workerId: worker.id)
+                                        .environmentObject(store)
                                 } label: {
-                                    Image(systemName: "trash")
-                                        .font(.subheadline)
-                                        .foregroundStyle(DSColor.destructive)
-                                        .frame(width: 44, height: 44)
+                                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                        Text(worker.displayNameWithBirthYear)
+                                            .font(.subheadline.bold())
+                                            .foregroundStyle(worker.isActive ? DSColor.inkPrimary : DSColor.inkSecondary)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                        if !worker.isActive {
+                                            DSStatusPill(text: "Ngừng", tone: .neutral)
+                                        }
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .frame(minHeight: 40, alignment: .leading)
+                                    .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
-                                .accessibilityLabel("Xóa nhân công \(worker.fullName)")
+
+                                HStack(spacing: 6) {
+                                    if worker.isActive {
+                                        Button("Vào ca") {
+                                            DSHaptics.impactLight()
+                                            quickCheckInWorker = worker
+                                        }
+                                        .buttonStyle(DSActionButtonStyle(variant: .compactSecondary))
+                                        .frame(minHeight: 40)
+                                    }
+
+                                    Menu {
+                                        Button {
+                                            workerPendingEdit = worker
+                                        } label: {
+                                            Label("Sửa thông tin", systemImage: "pencil")
+                                        }
+                                        Divider()
+                                        Button(role: .destructive) {
+                                            workerPendingDelete = worker
+                                        } label: {
+                                            Label("Xóa nhân công", systemImage: "trash")
+                                        }
+                                    } label: {
+                                        Image(systemName: "ellipsis")
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(DSColor.inkSecondary)
+                                            .frame(width: 40, height: 40)
+                                            .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 8))
+                                    }
+                                    .accessibilityLabel("Thao tác khác cho \(worker.fullName)")
+                                }
+                            }
+
+                            if let recentEqCode {
+                                Label("Gần đây: \(recentEqCode)", systemImage: "camera")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(DSColor.inkSecondary)
                             }
                         }
                     }
@@ -493,50 +543,8 @@ struct WorkersTabView: View {
 
     @ViewBuilder
     private var sitesSection: some View {
-        let defaultId = store.resolvedDefaultSiteId
-        if sites.isEmpty {
-            DSEmptyState(
-                icon: "building.2",
-                title: "Chưa có Site",
-                message: "Thêm tên Site để chọn mặc định khi chấm công và lọc báo cáo.",
-                actionTitle: "Thêm Site"
-            ) {
-                showAddSite = true
-            }
-        } else {
-            DSSectionHeader(title: "Danh sách Site", trailingText: "\(sites.count)")
-            ForEach(sites) { site in
-                let isCurrent = (site.id == defaultId)
-                let wCount = store.db.workers.filter { !$0.isDeleted && $0.isActive && $0.siteId == site.id }.count
-                let eCount = store.db.equipment.filter { !$0.isDeleted && $0.isActive && $0.siteId == site.id }.count
-                DSCard(padding: DSSpacing.md, borderColor: isCurrent ? DSColor.primary.opacity(0.45) : DSColor.border) {
-                    HStack {
-                        Image(systemName: "building.2.fill")
-                            .foregroundStyle(DSColor.primaryText)
-                            .accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(site.name)
-                                .font(.headline)
-                                .foregroundStyle(DSColor.inkPrimary)
-                            Text("\(wCount) nhân công · \(eCount) mã máy")
-                                .font(.caption)
-                                .foregroundStyle(DSColor.inkSecondary)
-                        }
-                        Spacer()
-                        if isCurrent {
-                            DSStatusPill(text: "Đang làm việc", icon: "checkmark", tone: .completed)
-                        } else {
-                            Button("Chuyển sang") {
-                                DSHaptics.selection()
-                                store.setDefaultSite(id: site.id)
-                                store.showToast("Đã chuyển sang Site: \(site.name)")
-                            }
-                            .buttonStyle(DSActionButtonStyle(variant: .compactSecondary))
-                        }
-                    }
-                }
-            }
-        }
+        SiteManagementListContent(searchText: searchText)
+            .environmentObject(store)
     }
 }
 
@@ -758,27 +766,15 @@ struct WorkerDetailView: View {
                                 }
                             }
 
-                            HStack(spacing: DSSpacing.sm) {
-                                if let active = activeSession {
-                                    Button {
-                                        checkoutSession = active
-                                    } label: {
-                                        Label("Trả máy & ra ca", systemImage: "stop.circle.fill")
-                                    }
-                                    .buttonStyle(DSActionButtonStyle(variant: .destructive))
-                                } else if worker.isActive {
-                                    Button {
-                                        showQuickCheckIn = true
-                                    } label: {
-                                        Label("Vào ca ngay", systemImage: "play.circle.fill")
-                                    }
-                                    .buttonStyle(DSActionButtonStyle(variant: .primary))
+                            ViewThatFits(in: .horizontal) {
+                                HStack(spacing: DSSpacing.sm) {
+                                    workerDetailPrimaryAction(worker: worker)
+                                    workerDetailEditTodayAction
                                 }
-
-                                Button("Sửa chấm công hôm nay") {
-                                    editAttendanceDate = .today()
+                                VStack(spacing: DSSpacing.sm) {
+                                    workerDetailPrimaryAction(worker: worker)
+                                    workerDetailEditTodayAction
                                 }
-                                .buttonStyle(DSActionButtonStyle(variant: .secondary))
                             }
                         }
                     }
@@ -891,7 +887,7 @@ struct WorkerDetailView: View {
                             } label: {
                                 Label("Xóa nhân công", systemImage: "trash")
                             }
-                            .buttonStyle(DSActionButtonStyle(variant: .destructive))
+                            .buttonStyle(DSActionButtonStyle(variant: .destructiveSoft))
                         }
                     }
                 }
@@ -950,6 +946,41 @@ struct WorkerDetailView: View {
                     .environmentObject(store)
             }
         }
+    }
+
+    @ViewBuilder
+    private func workerDetailPrimaryAction(worker: Worker) -> some View {
+        if let active = activeSession {
+            Button {
+                DSHaptics.impactLight()
+                checkoutSession = active
+            } label: {
+                Label("Ra ca", systemImage: "stop.circle.fill")
+                    .lineLimit(1)
+            }
+            .buttonStyle(DSActionButtonStyle(variant: .destructiveSoft))
+            .accessibilityLabel("Trả máy và ra ca cho \(worker.fullName)")
+        } else if worker.isActive {
+            Button {
+                DSHaptics.impactLight()
+                showQuickCheckIn = true
+            } label: {
+                Label("Vào ca", systemImage: "play.fill")
+                    .lineLimit(1)
+            }
+            .buttonStyle(DSActionButtonStyle(variant: .primary))
+        }
+    }
+
+    private var workerDetailEditTodayAction: some View {
+        Button {
+            DSHaptics.selection()
+            editAttendanceDate = .today()
+        } label: {
+            Label("Sửa hôm nay", systemImage: "pencil")
+                .lineLimit(1)
+        }
+        .buttonStyle(DSActionButtonStyle(variant: .secondary))
     }
 }
 

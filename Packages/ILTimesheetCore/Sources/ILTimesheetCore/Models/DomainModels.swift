@@ -472,6 +472,48 @@ public struct WorkSite: Identifiable, Codable, Sendable, Equatable {
     }
 
     public var isDeleted: Bool { deletedAt != nil }
+    public var isArchived: Bool { !isDeleted && !isActive }
+}
+
+public struct SiteUsageStats: Sendable, Equatable {
+    public let activeWorkersCount: Int
+    public let activeEquipmentCount: Int
+    public let activeSessionsCount: Int
+    public let activeCustodyCount: Int
+    public let totalHistoricalReferences: Int
+    public let otherActiveSitesCount: Int
+
+    public init(
+        activeWorkersCount: Int,
+        activeEquipmentCount: Int,
+        activeSessionsCount: Int,
+        activeCustodyCount: Int,
+        totalHistoricalReferences: Int,
+        otherActiveSitesCount: Int
+    ) {
+        self.activeWorkersCount = activeWorkersCount
+        self.activeEquipmentCount = activeEquipmentCount
+        self.activeSessionsCount = activeSessionsCount
+        self.activeCustodyCount = activeCustodyCount
+        self.totalHistoricalReferences = totalHistoricalReferences
+        self.otherActiveSitesCount = otherActiveSitesCount
+    }
+
+    public var hasActiveBlockers: Bool {
+        activeSessionsCount > 0 || activeCustodyCount > 0
+    }
+
+    public var isGenuinelyEmpty: Bool {
+        totalHistoricalReferences == 0 && !hasActiveBlockers
+    }
+
+    public var canDeleteEmpty: Bool {
+        isGenuinelyEmpty && otherActiveSitesCount > 0
+    }
+
+    public var canArchive: Bool {
+        !hasActiveBlockers && otherActiveSitesCount > 0
+    }
 }
 
 public enum SessionState: String, Codable, Sendable, Equatable {

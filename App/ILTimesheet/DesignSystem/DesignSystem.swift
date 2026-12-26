@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 import ILTimesheetCore
 
-// MARK: - Design Tokens (Guided by ui-ux-pro-max MASTER.md + tokens.json)
+// MARK: - Design Tokens (Graphite / Industrial — Authoritative DESIGN.md)
 
 enum DSSpacing {
     static let xxs: CGFloat = 4
@@ -14,9 +14,11 @@ enum DSSpacing {
 }
 
 enum DSRadius {
+    static let xs: CGFloat = 6
     static let sm: CGFloat = 10
-    static let md: CGFloat = 14
-    static let lg: CGFloat = 18
+    static let md: CGFloat = 12
+    static let floating: CGFloat = 16
+    static let lg: CGFloat = 16
     static let pill: CGFloat = 999
 }
 
@@ -32,37 +34,47 @@ enum DSColor {
         })
     }
 
-    // Core Surfaces & Brand
-    static let primary = adaptive(light: 0x2563EB, dark: 0x3B82F6)
-    static let primaryText = adaptive(light: 0x1D4ED8, dark: 0x60A5FA)
-    static let primarySoft = adaptive(light: 0x2563EB, dark: 0x60A5FA, lightAlpha: 0.11, darkAlpha: 0.18)
+    // Core Graphite / Industrial Surfaces (Zero Navy Cast, WCAG 2.1 AA Verified)
+    static let primary = adaptive(light: 0x2563EB, dark: 0x3B6FD8)
+    static let primaryText = adaptive(light: 0x1E50B8, dark: 0x7CA5E8)
+    static let primarySoft = adaptive(light: 0x2563EB, dark: 0x7CA5E8, lightAlpha: 0.10, darkAlpha: 0.14)
+    static let primaryBorder = adaptive(light: 0x2563EB, dark: 0x7CA5E8, lightAlpha: 0.22, darkAlpha: 0.26)
 
-    static let canvas = adaptive(light: 0xF8FAFC, dark: 0x0B1120)
-    static let surface = adaptive(light: 0xFFFFFF, dark: 0x151F32)
-    static let surfaceMuted = adaptive(light: 0xEFF4FA, dark: 0x1E2B42)
-    static let border = adaptive(light: 0xE2E8F0, dark: 0x2A3B54)
+    // High-Contrast Monochrome Primary-Level Companion CTA (Kiểm tra kết nối, Xuất bảng ký nhận)
+    static let contrastFill = adaptive(light: 0x111318, dark: 0xF1F2F4)
+    static let contrastInk = adaptive(light: 0xFFFFFF, dark: 0x111214)
 
-    // Ink
-    static let inkPrimary = adaptive(light: 0x0F172A, dark: 0xF8FAFC)
-    static let inkSecondary = adaptive(light: 0x475569, dark: 0x94A3B8)
-    static let inkMuted = adaptive(light: 0x64748B, dark: 0x7C8DA6)
+    static let canvas = adaptive(light: 0xF4F5F7, dark: 0x111214)
+    static let surface = adaptive(light: 0xFFFFFF, dark: 0x1A1C20)
+    static let surfaceElevated = adaptive(light: 0xFFFFFF, dark: 0x22252A)
+    static let surfaceMuted = adaptive(light: 0xECEEF2, dark: 0x24272D)
+    static let surfaceSubtle = adaptive(light: 0xF7F8FA, dark: 0x16181B)
 
-    // Semantic Status
-    static let success = adaptive(light: 0x059669, dark: 0x34D399)
-    static let successBg = adaptive(light: 0xECFDF5, dark: 0x064E3B, lightAlpha: 1.0, darkAlpha: 0.55)
+    static let border = adaptive(light: 0x111318, dark: 0xFFFFFF, lightAlpha: 0.08, darkAlpha: 0.07)
+    static let borderStrong = adaptive(light: 0x111318, dark: 0x32353C, lightAlpha: 0.14, darkAlpha: 1.0)
 
-    static let warning = adaptive(light: 0xB45309, dark: 0xFBBF24)
-    static let warningBg = adaptive(light: 0xFFFBEB, dark: 0x78350F, lightAlpha: 1.0, darkAlpha: 0.48)
-    /// Bright amber/gold accent for static completed session durations (high readability in Light & Dark Mode).
-    static let durationAccent = adaptive(light: 0xC26A00, dark: 0xFBBF24)
+    // Neutral Ink Hierarchy (Verified >= 4.5:1 AA on surface, canvas, and surfaceMuted)
+    static let inkPrimary = adaptive(light: 0x111318, dark: 0xF1F2F4)
+    static let inkSecondary = adaptive(light: 0x4A505E, dark: 0xB4BAC6)
+    static let inkMuted = adaptive(light: 0x59606F, dark: 0x98A0AE)
 
-    static let destructive = adaptive(light: 0xDC2626, dark: 0xF87171)
-    static let destructiveBg = adaptive(light: 0xFEF2F2, dark: 0x7F1D1D, lightAlpha: 1.0, darkAlpha: 0.52)
+    // Preserved Operational Semantics (WCAG 2.1 AA Verified)
+    static let success = adaptive(light: 0x0E7A57, dark: 0x53B996)
+    static let successBg = adaptive(light: 0x0E7A57, dark: 0x53B996, lightAlpha: 0.10, darkAlpha: 0.14)
+
+    static let warning = adaptive(light: 0xA64B00, dark: 0xEAB34B)
+    static let warningBg = adaptive(light: 0xA64B00, dark: 0xEAB34B, lightAlpha: 0.10, darkAlpha: 0.14)
+    /// Static amber/gold accent for completed session durations (`7h–11h • 4h`).
+    static let durationAccent = adaptive(light: 0xA85600, dark: 0xF0B44C)
+
+    static let destructive = adaptive(light: 0xC43232, dark: 0xE47878)
+    static let destructiveBg = adaptive(light: 0xC43232, dark: 0xE47878, lightAlpha: 0.10, darkAlpha: 0.14)
+    static let destructiveBorder = adaptive(light: 0xC43232, dark: 0xE47878, lightAlpha: 0.22, darkAlpha: 0.26)
 
     static let evening = adaptive(light: 0x4338CA, dark: 0xA5B4FC)
-    static let eveningBg = adaptive(light: 0xEEF2FF, dark: 0x312E81, lightAlpha: 1.0, darkAlpha: 0.52)
+    static let eveningBg = adaptive(light: 0x4338CA, dark: 0xA5B4FC, lightAlpha: 0.10, darkAlpha: 0.14)
 
-    static let neutralBg = adaptive(light: 0xF1F5F9, dark: 0x1E293B)
+    static let neutralBg = adaptive(light: 0xECEEF2, dark: 0x24272D)
 }
 
 enum DSStatusTone {
@@ -125,10 +137,10 @@ struct DSCard<Content: View>: View {
         content()
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(DSColor.surface, in: RoundedRectangle(cornerRadius: DSRadius.md, style: .continuous))
+            .background(DSColor.surface, in: RoundedRectangle(cornerRadius: DSRadius.md))
             .overlay(
-                RoundedRectangle(cornerRadius: DSRadius.md, style: .continuous)
-                    .strokeBorder(borderColor, lineWidth: 1)
+                RoundedRectangle(cornerRadius: DSRadius.md)
+                    .strokeBorder(borderColor, lineWidth: 0.5)
             )
     }
 }
@@ -163,7 +175,7 @@ struct DSStatusPill: View {
         HStack(spacing: 4) {
             if let icon {
                 Image(systemName: icon)
-                    .font(.caption2.weight(.bold))
+                    .font(.caption.weight(.semibold))
                     .accessibilityHidden(true)
             }
             Text(text)
@@ -171,9 +183,9 @@ struct DSStatusPill: View {
                 .lineLimit(1)
         }
         .foregroundStyle(tone.foreground)
-        .padding(.horizontal, 9)
-        .padding(.vertical, 4)
-        .background(tone.background, in: Capsule())
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3.5)
+        .background(tone.background, in: RoundedRectangle(cornerRadius: DSRadius.xs))
     }
 }
 
@@ -221,42 +233,39 @@ struct DSFilterChip: View {
             DSHaptics.selection()
             action()
         } label: {
-            HStack(spacing: 5) {
+            HStack(spacing: 6) {
                 Text(title)
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
                 if let count {
                     Text("\(count)")
-                        .font(.caption.weight(.bold).monospacedDigit())
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1)
-                        .background(
-                            isSelected ? Color.white.opacity(0.22) : DSColor.border.opacity(0.7),
-                            in: Capsule()
-                        )
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .opacity(isSelected ? 0.78 : 0.85)
                 }
             }
-            .foregroundStyle(isSelected ? Color.white : DSColor.inkPrimary)
-            .padding(.horizontal, 14)
-            .frame(minHeight: 38)
+            .foregroundStyle(isSelected ? DSColor.contrastInk : DSColor.inkSecondary)
+            .padding(.horizontal, 12)
+            .frame(minHeight: 36)
             .background(
-                isSelected ? DSColor.primary : DSColor.surface,
-                in: Capsule()
+                isSelected ? DSColor.contrastFill : DSColor.surface,
+                in: RoundedRectangle(cornerRadius: DSRadius.sm)
             )
             .overlay(
-                Capsule()
-                    .strokeBorder(isSelected ? Color.clear : DSColor.border, lineWidth: 1)
+                RoundedRectangle(cornerRadius: DSRadius.sm)
+                    .strokeBorder(isSelected ? Color.clear : DSColor.border, lineWidth: 0.5)
             )
         }
         .buttonStyle(.plain)
-        .contentShape(Capsule())
+        .contentShape(Rectangle())
     }
 }
 
 enum DSButtonVariant {
     case primary
+    case primaryContrast
     case secondary
     case destructive
+    case destructiveSoft
     case subtle
     case compactPrimary
     case compactDestructive
@@ -274,9 +283,9 @@ struct DSActionButtonStyle: ButtonStyle {
             .padding(.horizontal, horizontalPadding)
             .frame(minHeight: minHeight)
             .frame(maxWidth: fillsWidth ? .infinity : nil)
-            .background(backgroundColor, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .background(backgroundColor, in: RoundedRectangle(cornerRadius: cornerRadius))
             .overlay(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                RoundedRectangle(cornerRadius: cornerRadius)
                     .strokeBorder(borderColor, lineWidth: borderWidth)
             )
             .opacity(isEnabled ? (configuration.isPressed ? 0.82 : 1.0) : 0.45)
@@ -285,7 +294,7 @@ struct DSActionButtonStyle: ButtonStyle {
 
     private var font: Font {
         switch variant {
-        case .primary, .secondary, .destructive, .subtle:
+        case .primary, .primaryContrast, .secondary, .destructive, .destructiveSoft, .subtle:
             return .subheadline.weight(.semibold)
         case .compactPrimary, .compactDestructive, .compactSecondary:
             return .footnote.weight(.semibold)
@@ -294,28 +303,28 @@ struct DSActionButtonStyle: ButtonStyle {
 
     private var minHeight: CGFloat {
         switch variant {
-        case .primary, .secondary, .destructive, .subtle: return 46
+        case .primary, .primaryContrast, .secondary, .destructive, .destructiveSoft, .subtle: return 46
         case .compactPrimary, .compactDestructive, .compactSecondary: return 36
         }
     }
 
     private var horizontalPadding: CGFloat {
         switch variant {
-        case .primary, .secondary, .destructive, .subtle: return 16
+        case .primary, .primaryContrast, .secondary, .destructive, .destructiveSoft, .subtle: return 14
         case .compactPrimary, .compactDestructive, .compactSecondary: return 12
         }
     }
 
     private var cornerRadius: CGFloat {
         switch variant {
-        case .primary, .secondary, .destructive, .subtle: return DSRadius.sm
-        case .compactPrimary, .compactDestructive, .compactSecondary: return 9
+        case .primary, .primaryContrast, .secondary, .destructive, .destructiveSoft, .subtle: return DSRadius.sm
+        case .compactPrimary, .compactDestructive, .compactSecondary: return 8
         }
     }
 
     private var fillsWidth: Bool {
         switch variant {
-        case .primary, .secondary, .destructive, .subtle: return true
+        case .primary, .primaryContrast, .secondary, .destructive, .destructiveSoft, .subtle: return true
         case .compactPrimary, .compactDestructive, .compactSecondary: return false
         }
     }
@@ -323,7 +332,10 @@ struct DSActionButtonStyle: ButtonStyle {
     private var foregroundColor: Color {
         switch variant {
         case .primary, .compactPrimary, .destructive, .compactDestructive: return .white
-        case .secondary, .compactSecondary: return DSColor.primaryText
+        case .primaryContrast: return DSColor.contrastInk
+        case .destructiveSoft: return DSColor.destructive
+        case .secondary: return DSColor.inkPrimary
+        case .compactSecondary: return DSColor.primaryText
         case .subtle: return DSColor.inkPrimary
         }
     }
@@ -331,23 +343,27 @@ struct DSActionButtonStyle: ButtonStyle {
     private var backgroundColor: Color {
         switch variant {
         case .primary, .compactPrimary: return DSColor.primary
+        case .primaryContrast: return DSColor.contrastFill
         case .destructive, .compactDestructive: return DSColor.destructive
-        case .secondary, .compactSecondary: return DSColor.primarySoft
+        case .destructiveSoft: return DSColor.destructiveBg
+        case .secondary: return DSColor.surfaceMuted
+        case .compactSecondary: return DSColor.primarySoft
         case .subtle: return DSColor.surfaceMuted
         }
     }
 
     private var borderColor: Color {
         switch variant {
-        case .secondary, .compactSecondary: return DSColor.primary.opacity(0.24)
-        case .subtle: return DSColor.border
+        case .secondary, .subtle: return DSColor.borderStrong
+        case .compactSecondary: return DSColor.primaryBorder
+        case .destructiveSoft: return DSColor.destructiveBorder
         default: return .clear
         }
     }
 
     private var borderWidth: CGFloat {
         switch variant {
-        case .secondary, .compactSecondary, .subtle: return 1
+        case .secondary, .compactSecondary, .subtle, .destructiveSoft: return 0.5
         default: return 0
         }
     }
@@ -448,7 +464,7 @@ enum DSIconButtonTone {
 
     var foreground: Color {
         switch self {
-        case .stopDestructive: return .white
+        case .stopDestructive: return DSColor.destructive
         case .editSubtle: return DSColor.inkSecondary
         case .primarySoft: return DSColor.primaryText
         }
@@ -456,7 +472,7 @@ enum DSIconButtonTone {
 
     var background: Color {
         switch self {
-        case .stopDestructive: return DSColor.destructive
+        case .stopDestructive: return DSColor.destructiveBg
         case .editSubtle: return DSColor.surfaceMuted
         case .primarySoft: return DSColor.primarySoft
         }
@@ -464,9 +480,9 @@ enum DSIconButtonTone {
 
     var border: Color {
         switch self {
-        case .stopDestructive: return .clear
-        case .editSubtle: return DSColor.border
-        case .primarySoft: return DSColor.primary.opacity(0.22)
+        case .stopDestructive: return DSColor.destructiveBorder
+        case .editSubtle: return .clear
+        case .primarySoft: return DSColor.primaryBorder
         }
     }
 }
@@ -484,13 +500,13 @@ struct DSIconButton: View {
             action()
         } label: {
             Image(systemName: systemName)
-                .font(.system(size: 16, weight: .semibold))
+                .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(tone.foreground)
                 .frame(width: size, height: size)
-                .background(tone.background, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .background(tone.background, in: RoundedRectangle(cornerRadius: DSRadius.sm))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .strokeBorder(tone.border, lineWidth: tone.border == .clear ? 0 : 1)
+                    RoundedRectangle(cornerRadius: DSRadius.sm)
+                        .strokeBorder(tone.border, lineWidth: tone.border == .clear ? 0 : 0.5)
                 )
         }
         .buttonStyle(.plain)
@@ -1160,27 +1176,29 @@ struct DSActiveSiteBar: View {
             }
         } label: {
             HStack(spacing: 8) {
-                Image(systemName: "building.2.fill")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(DSColor.primaryText)
-                Text("Site:")
-                    .font(.caption.weight(.medium))
+                Image(systemName: "building.2")
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(DSColor.inkSecondary)
+                    .accessibilityHidden(true)
+                Text("Site")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(DSColor.inkMuted)
                 Text(activeSiteName)
-                    .font(.subheadline.weight(.bold))
+                    .font(.subheadline.weight(.semibold))
                     .foregroundStyle(DSColor.inkPrimary)
                     .lineLimit(1)
                 Spacer(minLength: 4)
                 Image(systemName: "chevron.up.chevron.down")
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(DSColor.primaryText)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(DSColor.inkSecondary)
+                    .accessibilityHidden(true)
             }
             .padding(.horizontal, 12)
             .frame(minHeight: 40)
-            .background(DSColor.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .background(DSColor.surface, in: RoundedRectangle(cornerRadius: DSRadius.sm))
             .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(DSColor.primary.opacity(0.24), lineWidth: 1)
+                RoundedRectangle(cornerRadius: DSRadius.sm)
+                    .strokeBorder(DSColor.border, lineWidth: 0.5)
             )
         }
         .buttonStyle(.plain)
@@ -1188,9 +1206,9 @@ struct DSActiveSiteBar: View {
     }
 }
 
-/// Non-overlapping docked bottom action bar for daily attendance (`+ Vào ca`, `Vào loạt`, `Ra loạt (N)`).
-/// Attached via `.safeAreaInset(edge: .bottom)` so worker cards and their right-side Stop/Plus/Pencil
-/// buttons are NEVER obscured at any scroll position.
+/// Equal-sized compact floating attendance action bar (`Vào ca`, `Vào loạt`, `Ra loạt (N)`).
+/// Attached via `.safeAreaInset(edge: .bottom)` with horizontal margins and subtle elevation
+/// so it floats cleanly above the native tab bar without ever obscuring the final worker card.
 struct DSDockedAttendanceActionBar: View {
     let bulkCheckOutCount: Int
     let onSingleCheckIn: () -> Void
@@ -1198,83 +1216,89 @@ struct DSDockedAttendanceActionBar: View {
     let onBulkCheckOut: () -> Void
 
     var body: some View {
-        VStack(spacing: 0) {
-            Divider()
-            HStack(spacing: 8) {
-                Button {
-                    DSHaptics.impactLight()
-                    onSingleCheckIn()
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "plus")
-                            .font(.subheadline.weight(.bold))
-                        Text("Vào ca")
-                            .font(.subheadline.weight(.bold))
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity)
-                    .frame(minHeight: 44)
-                    .background(DSColor.primary, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        HStack(spacing: 6) {
+            Button {
+                DSHaptics.impactLight()
+                onSingleCheckIn()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "plus")
+                        .font(.footnote.weight(.bold))
+                    Text("Vào ca")
+                        .font(.footnote.weight(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Vào ca mới")
-
-                Button {
-                    DSHaptics.selection()
-                    onBulkCheckIn()
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "person.2.badge.plus")
-                            .font(.caption.weight(.bold))
-                        Text("Vào loạt")
-                            .font(.caption.weight(.bold))
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(DSColor.primaryText)
-                    .padding(.horizontal, 12)
-                    .frame(minHeight: 44)
-                    .background(DSColor.primarySoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(DSColor.primary.opacity(0.22), lineWidth: 1)
-                    )
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Vào hàng loạt")
-
-                Button {
-                    guard bulkCheckOutCount > 0 else { return }
-                    DSHaptics.selection()
-                    onBulkCheckOut()
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "stop.circle.fill")
-                            .font(.caption.weight(.bold))
-                        Text("Ra loạt (\(bulkCheckOutCount))")
-                            .font(.caption.weight(.bold).monospacedDigit())
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(bulkCheckOutCount > 0 ? DSColor.destructive : DSColor.inkMuted)
-                    .padding(.horizontal, 12)
-                    .frame(minHeight: 44)
-                    .background(
-                        bulkCheckOutCount > 0 ? DSColor.destructiveBg : DSColor.surfaceMuted,
-                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(bulkCheckOutCount > 0 ? DSColor.destructive.opacity(0.25) : DSColor.border, lineWidth: 1)
-                    )
-                }
-                .buttonStyle(.plain)
-                .disabled(bulkCheckOutCount == 0)
-                .accessibilityLabel("Ra hàng loạt (\(bulkCheckOutCount) người đang làm)")
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity)
+                .frame(minHeight: 44)
+                .background(DSColor.primary, in: RoundedRectangle(cornerRadius: DSRadius.sm))
             }
-            .padding(.horizontal, DSSpacing.lg)
-            .padding(.vertical, 8)
-            .background(DSColor.surface.opacity(0.97))
+            .buttonStyle(.plain)
+            .accessibilityLabel("Vào ca mới")
+
+            Button {
+                DSHaptics.selection()
+                onBulkCheckIn()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "person.2.badge.plus")
+                        .font(.footnote.weight(.semibold))
+                    Text("Vào loạt")
+                        .font(.footnote.weight(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
+                .foregroundStyle(DSColor.inkPrimary)
+                .frame(maxWidth: .infinity)
+                .frame(minHeight: 44)
+                .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: DSRadius.sm))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Vào hàng loạt")
+
+            Button {
+                guard bulkCheckOutCount > 0 else { return }
+                DSHaptics.selection()
+                onBulkCheckOut()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "stop.circle.fill")
+                        .font(.footnote.weight(.semibold))
+                    Text("Ra loạt (\(bulkCheckOutCount))")
+                        .font(.footnote.weight(.semibold).monospacedDigit())
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.82)
+                }
+                .foregroundStyle(bulkCheckOutCount > 0 ? DSColor.destructive : DSColor.inkMuted)
+                .frame(maxWidth: .infinity)
+                .frame(minHeight: 44)
+                .background(
+                    bulkCheckOutCount > 0 ? DSColor.destructiveBg : DSColor.surfaceMuted,
+                    in: RoundedRectangle(cornerRadius: DSRadius.sm)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: DSRadius.sm)
+                        .strokeBorder(bulkCheckOutCount > 0 ? DSColor.destructiveBorder : Color.clear, lineWidth: 0.5)
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(bulkCheckOutCount == 0)
+            .accessibilityLabel("Ra hàng loạt (\(bulkCheckOutCount) người đang làm)")
         }
+        .padding(6)
+        .background(
+            RoundedRectangle(cornerRadius: DSRadius.floating)
+                .fill(DSColor.surfaceElevated.opacity(0.96))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: DSRadius.floating)
+                .strokeBorder(DSColor.borderStrong, lineWidth: 0.5)
+        )
+        .shadow(color: Color.black.opacity(0.14), radius: 14, x: 0, y: 6)
+        .padding(.horizontal, 14)
+        .padding(.top, 4)
+        .padding(.bottom, 8)
     }
 }
 

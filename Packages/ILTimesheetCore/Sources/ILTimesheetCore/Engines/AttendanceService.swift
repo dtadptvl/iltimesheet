@@ -137,6 +137,8 @@ public enum AttendanceService {
             }
         }
 
+        try ensureOperationalSite(siteId, in: db)
+
         let duplicates = VietnameseSearch.potentialDuplicates(
             fullName: trimmed,
             birthYear: birthYear,
@@ -451,6 +453,7 @@ public enum AttendanceService {
         guard !normalized.isEmpty else {
             throw DomainError.invalidInput("Mã máy không được để trống.")
         }
+        try ensureOperationalSite(siteId, in: db)
         // Site-local equipment uniqueness: reuse active or restore soft-deleted record ONLY within the SAME Site.
         // Identical equipment codes in different Sites are completely independent records with distinct UUIDs.
         if let idx = db.equipment.firstIndex(where: {
@@ -615,8 +618,10 @@ public enum AttendanceService {
             throw DomainError.invalidInput("Tên Site không được để trống.")
         }
         if let idx = db.sites.firstIndex(where: { !$0.isDeleted && $0.normalizedName == normalized }) {
+            if !db.sites[idx].isActive {
+                throw DomainError.invalidInput("Site \"\(db.sites[idx].name)\" đang được lưu trữ. Vui lòng khôi phục trong Quản lý Site.")
+            }
             db.sites[idx].lastUsedAt = now
-            db.sites[idx].isActive = true
             return db.sites[idx]
         }
 
@@ -642,6 +647,250 @@ public enum AttendanceService {
             after: site
         )
         return site
+    }
+
+    // MARK: - Site Lifecycle Management (v2.7.0: Rename, Archive, Restore, Empty-Only Delete)
+
+    /// Verifies that a supplied `siteId` refers to an existing, non-deleted, non-archived operational Site.
+    public static func ensureOperationalSite(_ siteId: UUID?, in db: DatabaseSnapshot) throws {
+        guard let siteId else { return }
+        guard let site = db.sites.first(where: { $0.id == siteId && !$0.isDeleted }) else {
+            throw DomainError.invalidInput("Site đã chọn không tồn tại hoặc đã bị xóa.")
+        }
+        guard site.isActive else {
+            throw DomainError.invalidInput("Site \"\(site.name)\" đã được lưu trữ. Vui lòng khôi phục Site trước khi chấm công hoặc thêm mới.")
+        }
+    }
+
+    /// Computes live operational counts, active blockers, and complete historical references (including soft-deleted records)
+    /// for a Site so deletion is strictly restricted to genuinely empty Sites while archival preserves all history.
+    public static func siteUsageStats(for siteId: UUID, in db: DatabaseSnapshot) -> SiteUsageStats {
+        let isLegacyDefault = (canonicalLegacyDefaultSiteId(in: db.sites) == siteId)
+
+        let activeWorkersCount = db.workers.filter {
+            !$0.isDeleted && $0.isActive && ($0.siteId == siteId || (isLegacyDefault && $0.siteId == nil))
+        }.count
+        let activeEquipmentCount = db.equipment.filter {
+            !$0.isDeleted && $0.isActive && ($0.siteId == siteId || (isLegacyDefault && $0.siteId == nil))
+        }.count
+
+        let allWorkerIdsForSite = Set(db.workers.filter {
+            $0.siteId == siteId || (isLegacyDefault && $0.siteId == nil)
+        }.map(\.id))
+        let allEquipmentIdsForSite = Set(db.equipment.filter {
+            $0.siteId == siteId || (isLegacyDefault && $0.siteId == nil)
+        }.map(\.id))
+        let allSessionIdsForSite = Set(db.sessions.filter {
+            $0.siteId == siteId || (isLegacyDefault && $0.siteId == nil)
+        }.map(\.id))
+
+        let allAssignmentsForSite = db.equipmentAssignments.filter { a in
+            if let sid = a.sessionId, allSessionIdsForSite.contains(sid) { return true }
+            if allEquipmentIdsForSite.contains(a.equipmentId) { return true }
+            if a.siteId == siteId { return true }
+            return isLegacyDefault && a.siteId == nil && allWorkerIdsForSite.contains(a.workerId)
+        }
+        let allPaymentsForSite = db.payments.filter { p in
+            allWorkerIdsForSite.contains(p.workerId)
+        }
+
+        let activeSessionsCount = db.sessions.filter {
+            !$0.isDeleted && $0.state == .active && ($0.siteId == siteId || (isLegacyDefault && $0.siteId == nil))
+        }.count
+        let activeCustodyCount = allAssignmentsForSite.filter { $0.isActiveCustody }.count
+
+        let otherActiveSitesCount = db.sites.filter {
+            !$0.isDeleted && $0.isActive && $0.id != siteId
+        }.count
+
+        let totalHistoricalRefs =
+            allWorkerIdsForSite.count +
+            allEquipmentIdsForSite.count +
+            allSessionIdsForSite.count +
+            allAssignmentsForSite.count +
+            allPaymentsForSite.count
+
+        return SiteUsageStats(
+            activeWorkersCount: activeWorkersCount,
+            activeEquipmentCount: activeEquipmentCount,
+            activeSessionsCount: activeSessionsCount,
+            activeCustodyCount: activeCustodyCount,
+            totalHistoricalReferences: totalHistoricalRefs,
+            otherActiveSitesCount: otherActiveSitesCount
+        )
+    }
+
+    @discardableResult
+    public static func renameSite(
+        in db: inout DatabaseSnapshot,
+        siteId: UUID,
+        newName: String,
+        now: Date = Date(),
+        source: RecordSource = .iosApp
+    ) throws -> WorkSite {
+        guard let idx = db.sites.firstIndex(where: { $0.id == siteId && !$0.isDeleted }) else {
+            throw DomainError.invalidInput("Không tìm thấy Site để đổi tên.")
+        }
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw DomainError.invalidInput("Tên Site không được để trống.")
+        }
+        guard !trimmed.contains(","), !trimmed.contains(";") else {
+            throw DomainError.invalidInput("Tên Site không được chứa dấu phẩy hoặc chấm phẩy.")
+        }
+        let normalized = VietnameseSearch.fold(trimmed)
+        guard !normalized.isEmpty else {
+            throw DomainError.invalidInput("Tên Site không được để trống.")
+        }
+        if db.sites.contains(where: { !$0.isDeleted && $0.id != siteId && $0.normalizedName == normalized }) {
+            throw DomainError.invalidInput("Tên Site \"\(trimmed)\" đã tồn tại.")
+        }
+
+        let before = db.sites[idx]
+        if before.name == trimmed && before.normalizedName == normalized {
+            return before
+        }
+        var updated = before
+        updated.name = trimmed
+        updated.normalizedName = normalized
+        updated.updatedAt = now
+        updated.revision += 1
+        db.sites[idx] = updated
+        recordMutation(in: &db, entity: .workSite, entityId: updated.id, baseRevision: before.revision, now: now)
+        recordAudit(
+            in: &db,
+            entityType: "site",
+            entityId: updated.id.uuidString,
+            action: "rename",
+            now: now,
+            source: source,
+            summary: "Đổi tên Site \(before.name) → \(updated.name)",
+            before: before,
+            after: updated
+        )
+        return updated
+    }
+
+    @discardableResult
+    public static func archiveSite(
+        in db: inout DatabaseSnapshot,
+        siteId: UUID,
+        now: Date = Date(),
+        source: RecordSource = .iosApp
+    ) throws -> WorkSite {
+        guard let idx = db.sites.firstIndex(where: { $0.id == siteId && !$0.isDeleted }) else {
+            throw DomainError.invalidInput("Không tìm thấy Site để lưu trữ.")
+        }
+        let before = db.sites[idx]
+        if !before.isActive {
+            return before
+        }
+        let stats = siteUsageStats(for: siteId, in: db)
+        if stats.hasActiveBlockers {
+            throw DomainError.invalidInput("Không thể lưu trữ Site \"\(before.name)\" khi còn \(stats.activeSessionsCount) phiên đang làm hoặc \(stats.activeCustodyCount) máy đang giao. Vui lòng chốt ca và thu hồi máy trước.")
+        }
+        if stats.otherActiveSitesCount == 0 {
+            throw DomainError.invalidInput("Cần giữ ít nhất một Site đang hoạt động. Hãy tạo hoặc khôi phục Site khác trước.")
+        }
+
+        var updated = before
+        updated.isActive = false
+        updated.updatedAt = now
+        updated.revision += 1
+        db.sites[idx] = updated
+        recordMutation(in: &db, entity: .workSite, entityId: updated.id, baseRevision: before.revision, now: now)
+        recordAudit(
+            in: &db,
+            entityType: "site",
+            entityId: updated.id.uuidString,
+            action: "archive",
+            now: now,
+            source: source,
+            summary: "Lưu trữ Site \(updated.name)",
+            before: before,
+            after: updated
+        )
+        return updated
+    }
+
+    @discardableResult
+    public static func restoreSite(
+        in db: inout DatabaseSnapshot,
+        siteId: UUID,
+        now: Date = Date(),
+        source: RecordSource = .iosApp
+    ) throws -> WorkSite {
+        guard let idx = db.sites.firstIndex(where: { $0.id == siteId && !$0.isDeleted }) else {
+            throw DomainError.invalidInput("Site đã bị xóa vĩnh viễn hoặc không tồn tại nên không thể khôi phục.")
+        }
+        let before = db.sites[idx]
+        if before.isActive {
+            return before
+        }
+        if db.sites.contains(where: { !$0.isDeleted && $0.id != siteId && $0.normalizedName == before.normalizedName }) {
+            throw DomainError.invalidInput("Đã có Site khác trùng tên \"\(before.name)\".")
+        }
+        var updated = before
+        updated.isActive = true
+        updated.updatedAt = now
+        updated.revision += 1
+        db.sites[idx] = updated
+        recordMutation(in: &db, entity: .workSite, entityId: updated.id, baseRevision: before.revision, now: now)
+        recordAudit(
+            in: &db,
+            entityType: "site",
+            entityId: updated.id.uuidString,
+            action: "restore",
+            now: now,
+            source: source,
+            summary: "Khôi phục Site \(updated.name)",
+            before: before,
+            after: updated
+        )
+        return updated
+    }
+
+    @discardableResult
+    public static func deleteEmptySite(
+        in db: inout DatabaseSnapshot,
+        siteId: UUID,
+        now: Date = Date(),
+        source: RecordSource = .iosApp
+    ) throws -> WorkSite {
+        guard let idx = db.sites.firstIndex(where: { $0.id == siteId && !$0.isDeleted }) else {
+            throw DomainError.invalidInput("Không tìm thấy Site để xóa.")
+        }
+        let before = db.sites[idx]
+        let stats = siteUsageStats(for: siteId, in: db)
+        if stats.hasActiveBlockers {
+            throw DomainError.invalidInput("Không thể xóa Site \"\(before.name)\" khi còn nhân công đang làm hoặc máy đang được giao.")
+        }
+        if !stats.isGenuinelyEmpty {
+            throw DomainError.invalidInput("Site \"\(before.name)\" đã có dữ liệu lịch sử nên không thể xóa. Hãy dùng Lưu trữ để bảo toàn dữ liệu.")
+        }
+        if before.isActive && stats.otherActiveSitesCount == 0 {
+            throw DomainError.invalidInput("Cần giữ ít nhất một Site đang hoạt động. Hãy tạo hoặc khôi phục Site khác trước.")
+        }
+
+        var updated = before
+        updated.isActive = false
+        updated.deletedAt = now
+        updated.updatedAt = now
+        updated.revision += 1
+        db.sites[idx] = updated
+        recordMutation(in: &db, entity: .workSite, entityId: updated.id, baseRevision: before.revision, now: now)
+        recordAudit(
+            in: &db,
+            entityType: "site",
+            entityId: updated.id.uuidString,
+            action: "delete",
+            now: now,
+            source: source,
+            summary: "Xóa Site trống \(updated.name)",
+            before: before,
+            after: updated
+        )
+        return updated
     }
 
     /// Resolves the canonical default Site (defaulting to "Trịnh Xá"), reusing any existing record
@@ -1063,6 +1312,7 @@ public enum AttendanceService {
         }
         let worker = db.workers[workerIdx]
         let eq = db.equipment[eqIdx]
+        try ensureOperationalSite(siteId ?? worker.siteId, in: db)
 
         let effectiveStart = startTime ?? now
         let todayDate = WorkDate(date: now)
@@ -1934,6 +2184,9 @@ public enum AttendanceService {
         if source != .xlsxImport && workDate > todayDate {
             throw DomainError.invalidInput("Không thể chấm công cho ngày trong tương lai.")
         }
+        if source != .xlsxImport {
+            try ensureOperationalSite(siteId ?? db.workers[workerIdx].siteId, in: db)
+        }
 
         let parsed = SessionTextParser.parse(text)
         if !parsed.errors.isEmpty {
@@ -2408,6 +2661,9 @@ public enum AttendanceService {
 
         let worker = db.workers[workerIdx]
         let isActiveTarget = (endMinute == nil)
+        if sessionId == nil || isActiveTarget {
+            try ensureOperationalSite(siteId ?? worker.siteId, in: db)
+        }
 
         if isActiveTarget {
             let todayDate = WorkDate(date: now)

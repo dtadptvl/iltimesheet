@@ -2,23 +2,30 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   BarChart3,
   Building2,
+  CheckCircle2,
   Clock,
   LogOut,
   Moon,
   RefreshCw,
+  Settings,
+  ShieldCheck,
   Sun,
   Users,
-  Wallet
+  Wallet,
+  XCircle
 } from 'lucide-react';
 import type { AppDataset, SyncOperationGroup, SyncPushOperation, WorkerDayBaseline } from './core/types';
 import {
   ApiError,
   applyPullToDataset,
+  checkWebConnectionReadiness,
   checkWebSession,
   logoutWeb,
   pullWebDataset,
-  pushWebOperations
+  pushWebOperations,
+  type WebConnectionCheckReport
 } from './core/api';
+import { Modal } from './components/Modal';
 import { findDefaultSiteId } from './core/operations';
 import { compareSites } from './core/vietnamese';
 import { todayVN } from './core/time';
@@ -36,6 +43,10 @@ export const App: React.FC = () => {
   const [csrfToken, setCsrfToken] = useState('');
 
   const [activeTab, setActiveTab] = useState<NavTab>('attendance');
+  const [workersInitialSubTab, setWorkersInitialSubTab] = useState<'workers' | 'equipment' | 'sites'>('workers');
+  const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [checkingConn, setCheckingConn] = useState(false);
+  const [connReport, setConnReport] = useState<WebConnectionCheckReport | null>(null);
   const [selectedDate, setSelectedDate] = useState<string>(() => todayVN());
   const [selectedSiteId, setSelectedSiteId] = useState<string>(() => {
     if (typeof window === 'undefined') return '';
@@ -58,6 +69,38 @@ export const App: React.FC = () => {
     }
     return findDefaultSiteId(dataset);
   }, [dataset, selectedSiteId, activeSites]);
+
+  // Safely reconcile stored browser-local site selection if another device archived/deleted it
+  useEffect(() => {
+    if (!dataset || !selectedSiteId) return;
+    if (!activeSites.some((s) => s.id === selectedSiteId) && resolvedSiteId && resolvedSiteId !== selectedSiteId) {
+      setSelectedSiteId(resolvedSiteId);
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem('il_selected_site_id', resolvedSiteId);
+      }
+      const nextName = activeSites.find((s) => s.id === resolvedSiteId)?.name;
+      if (nextName) {
+        setToast(`Site trước đó không còn hoạt động · Đã chuyển sang ${nextName}`);
+      }
+    }
+  }, [dataset, selectedSiteId, activeSites, resolvedSiteId]);
+
+  const handleRunConnectionCheck = useCallback(async () => {
+    if (checkingConn) return;
+    setCheckingConn(true);
+    try {
+      const report = await checkWebConnectionReadiness();
+      setConnReport(report);
+    } finally {
+      setCheckingConn(false);
+    }
+  }, [checkingConn]);
+
+  const openSiteManagement = useCallback(() => {
+    setShowSettingsModal(false);
+    setWorkersInitialSubTab('sites');
+    setActiveTab('workers');
+  }, []);
 
   const handleSelectSite = useCallback((siteId: string) => {
     setSelectedSiteId(siteId);
@@ -211,7 +254,7 @@ export const App: React.FC = () => {
 
   if (!authChecked) {
     return (
-      <div className="min-h-[100dvh] flex items-center justify-center bg-slate-50 dark:bg-slate-950 text-sm text-slate-500">
+      <div className="min-h-[100dvh] flex items-center justify-center il-canvas text-sm text-[var(--color-ink-secondary)]">
         Đang tải IL Timesheet...
       </div>
     );
@@ -238,11 +281,11 @@ export const App: React.FC = () => {
   const tabTitle = navItems.find((n) => n.id === activeTab)?.label || 'IL Timesheet';
 
   return (
-    <div className="min-h-[100dvh] flex bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
-      {/* Desktop Sidebar */}
-      <aside className="hidden md:flex md:flex-col md:w-56 shrink-0 bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 sticky top-0 h-screen">
-        <div className="p-4 flex items-center gap-2.5 border-b border-slate-200 dark:border-slate-800">
-          <div className="w-9 h-9 rounded-xl bg-slate-900 dark:bg-blue-600 flex items-center justify-center shrink-0">
+    <div className="min-h-[100dvh] flex il-canvas">
+      {/* Desktop Sidebar — Neutral Graphite */}
+      <aside className="hidden md:flex md:flex-col md:w-56 shrink-0 bg-[var(--color-surface)] border-r border-[var(--color-border)] sticky top-0 h-screen">
+        <div className="p-4 flex items-center gap-2.5 border-b border-[var(--color-border)]">
+          <div className="w-9 h-9 rounded-xl bg-[#111318] dark:bg-[#24272D] flex items-center justify-center shrink-0">
             <svg viewBox="0 0 64 64" className="w-6 h-6" aria-hidden="true">
               <circle cx="30" cy="32" r="18" fill="none" stroke="#FFFFFF" strokeWidth="5" />
               <path d="M30 21v11l7 4" fill="none" stroke="#FFFFFF" strokeWidth="5" strokeLinecap="round" strokeLinejoin="round" />
@@ -251,24 +294,33 @@ export const App: React.FC = () => {
             </svg>
           </div>
           <div className="min-w-0">
-            <p className="text-sm font-bold leading-tight truncate">IL Timesheet</p>
-            <p className="text-[11px] text-slate-500">v2.6.4 Web</p>
+            <p className="text-sm font-bold leading-tight truncate text-[var(--color-ink-primary)]">IL Timesheet</p>
+            <p className="text-[11px] text-[var(--color-ink-muted)]">v2.7.0 Web</p>
           </div>
         </div>
 
         {/* Desktop Site Selector (Local Per-Browser Operational Scope) */}
         {activeSites.length > 0 && (
           <div className="px-2.5 pt-2.5">
-            <label className="text-[10px] font-semibold uppercase tracking-wider text-slate-500 px-1 block mb-1">
-              Site đang làm việc
-            </label>
+            <div className="flex items-center justify-between px-1 mb-1">
+              <label className="text-[10px] font-semibold uppercase tracking-wider text-[var(--color-ink-muted)]">
+                Site đang làm việc
+              </label>
+              <button
+                type="button"
+                onClick={openSiteManagement}
+                className="text-[11px] font-semibold text-[var(--color-primary-text)] hover:underline cursor-pointer"
+              >
+                Quản lý
+              </button>
+            </div>
             <div className="relative flex items-center">
-              <Building2 className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 absolute left-2.5 pointer-events-none" />
+              <Building2 className="w-3.5 h-3.5 text-[var(--color-ink-secondary)] absolute left-2.5 pointer-events-none" />
               <select
                 value={resolvedSiteId || ''}
                 onChange={(e) => handleSelectSite(e.target.value)}
                 aria-label="Chọn Site đang làm việc"
-                className="w-full min-h-9 pl-8 pr-2.5 rounded-xl border border-blue-200 dark:border-blue-900 bg-blue-50/70 dark:bg-blue-950/40 text-xs font-semibold text-blue-800 dark:text-blue-200 truncate cursor-pointer"
+                className="w-full min-h-9 pl-8 pr-2.5 rounded-[10px] border border-[var(--color-border-strong)] bg-[var(--color-surface-muted)] text-xs font-semibold text-[var(--color-ink-primary)] truncate cursor-pointer"
               >
                 {activeSites.map((s) => (
                   <option key={s.id} value={s.id}>
@@ -288,11 +340,14 @@ export const App: React.FC = () => {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setActiveTab(item.id)}
-                className={`w-full min-h-10 px-3 rounded-xl flex items-center gap-2.5 text-sm font-semibold transition-colors cursor-pointer ${
+                onClick={() => {
+                  if (item.id === 'workers') setWorkersInitialSubTab('workers');
+                  setActiveTab(item.id);
+                }}
+                className={`w-full min-h-10 px-3 rounded-[10px] flex items-center gap-2.5 text-sm font-semibold transition-colors cursor-pointer ${
                   active
-                    ? 'bg-blue-600 text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    ? 'il-btn-primary'
+                    : 'text-[var(--color-ink-secondary)] hover:bg-[var(--color-surface-muted)] hover:text-[var(--color-ink-primary)]'
                 }`}
               >
                 <Icon className="w-4 h-4 shrink-0" />
@@ -302,19 +357,30 @@ export const App: React.FC = () => {
           })}
         </nav>
 
-        <div className="p-2.5 border-t border-slate-200 dark:border-slate-800 space-y-1">
+        <div className="p-2.5 border-t border-[var(--color-border)] space-y-1">
+          <button
+            type="button"
+            onClick={() => {
+              setConnReport(null);
+              setShowSettingsModal(true);
+            }}
+            className="w-full min-h-9 px-3 rounded-[10px] text-xs font-semibold text-[var(--color-ink-primary)] hover:bg-[var(--color-surface-muted)] flex items-center gap-2 cursor-pointer"
+          >
+            <Settings className="w-3.5 h-3.5 text-[var(--color-ink-secondary)]" />
+            <span>Cài đặt & Kết nối</span>
+          </button>
           <button
             type="button"
             onClick={() => refreshData(false)}
-            className="w-full min-h-9 px-3 rounded-xl text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+            className="w-full min-h-9 px-3 rounded-[10px] text-xs font-medium text-[var(--color-ink-secondary)] hover:bg-[var(--color-surface-muted)] flex items-center gap-2 cursor-pointer"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin text-blue-600' : ''}`} />
+            <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin text-[var(--color-primary-text)]' : ''}`} />
             <span>{syncing ? 'Đang đồng bộ...' : 'Làm mới dữ liệu'}</span>
           </button>
           <button
             type="button"
             onClick={() => setDarkMode((v) => !v)}
-            className="w-full min-h-9 px-3 rounded-xl text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+            className="w-full min-h-9 px-3 rounded-[10px] text-xs font-medium text-[var(--color-ink-secondary)] hover:bg-[var(--color-surface-muted)] flex items-center gap-2 cursor-pointer"
           >
             {darkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
             <span>{darkMode ? 'Giao diện sáng' : 'Giao diện tối'}</span>
@@ -322,7 +388,7 @@ export const App: React.FC = () => {
           <button
             type="button"
             onClick={handleLogout}
-            className="w-full min-h-9 px-3 rounded-xl text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 flex items-center gap-2 cursor-pointer"
+            className="w-full min-h-9 px-3 rounded-[10px] text-xs font-medium text-[var(--color-destructive)] hover:bg-[var(--color-destructive-bg)] flex items-center gap-2 cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" />
             <span>Đăng xuất</span>
@@ -333,18 +399,15 @@ export const App: React.FC = () => {
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Mobile Top Bar */}
-        <header className="md:hidden sticky top-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-b border-slate-200 dark:border-slate-800 px-4 py-2.5 flex items-center justify-between gap-2">
+        <header className="md:hidden sticky top-0 z-30 bg-[var(--color-surface)]/95 backdrop-blur border-b border-[var(--color-border)] px-4 py-2.5 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
-            <div className="w-7 h-7 rounded-lg bg-slate-900 dark:bg-blue-600 flex items-center justify-center shrink-0">
-              <Clock className="w-4 h-4 text-white" />
-            </div>
-            <h1 className="text-base font-bold truncate">{tabTitle}</h1>
+            <h1 className="text-base font-bold truncate text-[var(--color-ink-primary)]">{tabTitle}</h1>
             {activeSites.length > 0 && (
               <select
                 value={resolvedSiteId || ''}
                 onChange={(e) => handleSelectSite(e.target.value)}
                 aria-label="Site đang làm việc"
-                className="max-w-[125px] min-h-8 px-2 rounded-lg border border-blue-200 dark:border-blue-900 bg-blue-50 dark:bg-blue-950/50 text-xs font-semibold text-blue-700 dark:text-blue-300 truncate"
+                className="max-w-[130px] min-h-8 px-2 rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-surface-muted)] text-xs font-semibold text-[var(--color-ink-primary)] truncate"
               >
                 {activeSites.map((s) => (
                   <option key={s.id} value={s.id}>
@@ -359,32 +422,35 @@ export const App: React.FC = () => {
               type="button"
               onClick={() => refreshData(false)}
               aria-label="Làm mới dữ liệu"
-              className="min-h-10 min-w-10 rounded-xl inline-flex items-center justify-center text-slate-600 dark:text-slate-300 cursor-pointer"
+              className="min-h-10 min-w-10 rounded-[10px] inline-flex items-center justify-center text-[var(--color-ink-secondary)] cursor-pointer"
             >
-              <RefreshCw className={`w-4 h-4 ${syncing ? 'animate-spin text-blue-600' : ''}`} />
+              <RefreshCw className={`w-4 h-4 ${syncing ? 'animate-spin text-[var(--color-primary-text)]' : ''}`} />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setConnReport(null);
+                setShowSettingsModal(true);
+              }}
+              aria-label="Cài đặt và kiểm tra kết nối"
+              className="min-h-10 min-w-10 rounded-[10px] inline-flex items-center justify-center text-[var(--color-ink-secondary)] cursor-pointer"
+            >
+              <Settings className="w-4 h-4" />
             </button>
             <button
               type="button"
               onClick={() => setDarkMode((v) => !v)}
               aria-label="Đổi giao diện sáng tối"
-              className="min-h-10 min-w-10 rounded-xl inline-flex items-center justify-center text-slate-600 dark:text-slate-300 cursor-pointer"
+              className="min-h-10 min-w-10 rounded-[10px] inline-flex items-center justify-center text-[var(--color-ink-secondary)] cursor-pointer"
             >
               {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-            </button>
-            <button
-              type="button"
-              onClick={handleLogout}
-              aria-label="Đăng xuất"
-              className="min-h-10 min-w-10 rounded-xl inline-flex items-center justify-center text-red-600 dark:text-red-400 cursor-pointer"
-            >
-              <LogOut className="w-4 h-4" />
             </button>
           </div>
         </header>
 
         <main className="flex-1 w-full max-w-7xl mx-auto px-3 sm:px-5 py-4 space-y-3">
           {bannerError && (
-            <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300 flex items-center justify-between gap-2">
+            <div className="p-3 rounded-[10px] bg-[var(--color-destructive-bg)] border border-[var(--color-destructive-border)] text-xs text-[var(--color-destructive)] flex items-center justify-between gap-2">
               <span>{bannerError}</span>
               <button
                 type="button"
@@ -397,7 +463,7 @@ export const App: React.FC = () => {
           )}
 
           {!dataset ? (
-            <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-8 text-center text-sm text-slate-500 animate-pulse">
+            <div className="il-card p-8 text-center text-sm text-[var(--color-ink-secondary)] animate-pulse">
               Đang tải dữ liệu từ máy chủ...
             </div>
           ) : (
@@ -414,9 +480,10 @@ export const App: React.FC = () => {
               )}
               {activeTab === 'workers' && (
                 <WorkersView
-                  key={`wrk-${resolvedSiteId || 'none'}`}
+                  key={`wrk-${resolvedSiteId || 'none'}-${workersInitialSubTab}`}
                   dataset={dataset}
                   selectedSiteId={resolvedSiteId}
+                  initialSubTab={workersInitialSubTab}
                   onSelectSite={handleSelectSite}
                   onCommit={handleCommit}
                 />
@@ -427,6 +494,7 @@ export const App: React.FC = () => {
                   dataset={dataset}
                   selectedSiteId={resolvedSiteId}
                   onCommit={handleCommit}
+                  onToast={showToast}
                 />
               )}
               {activeTab === 'reports' && (
@@ -441,10 +509,10 @@ export const App: React.FC = () => {
         </main>
       </div>
 
-      {/* Mobile Bottom Tab Bar */}
+      {/* Mobile Bottom Tab Bar — Neutral Graphite */}
       <nav
         aria-label="Điều hướng chính"
-        className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-t border-slate-200 dark:border-slate-800 pb-safe"
+        className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-[var(--color-surface)]/95 backdrop-blur border-t border-[var(--color-border)] pb-safe"
       >
         <div className="grid grid-cols-4">
           {navItems.map((item) => {
@@ -454,9 +522,12 @@ export const App: React.FC = () => {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setActiveTab(item.id)}
+                onClick={() => {
+                  if (item.id === 'workers') setWorkersInitialSubTab('workers');
+                  setActiveTab(item.id);
+                }}
                 className={`min-h-14 flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold cursor-pointer ${
-                  active ? 'text-blue-600 dark:text-blue-400' : 'text-slate-500 dark:text-slate-400'
+                  active ? 'text-[var(--color-primary-text)]' : 'text-[var(--color-ink-secondary)]'
                 }`}
               >
                 <Icon className="w-5 h-5" />
@@ -467,9 +538,98 @@ export const App: React.FC = () => {
         </div>
       </nav>
 
+      {/* Settings & Prominent Connection Check Modal */}
+      <Modal
+        open={showSettingsModal}
+        title="Cài đặt & Kết nối"
+        onClose={() => setShowSettingsModal(false)}
+        maxWidthClass="max-w-md"
+      >
+        <div className="space-y-4">
+          <div className="p-3 rounded-[10px] il-surface-subtle border border-[var(--color-border)] flex items-center justify-between gap-2">
+            <div>
+              <p className="text-sm font-semibold text-[var(--color-ink-primary)]">Quản lý Site</p>
+              <p className="text-xs text-[var(--color-ink-secondary)]">
+                {activeSites.length} Site đang hoạt động · Tạo, đổi tên, lưu trữ
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={openSiteManagement}
+              className="min-h-10 px-3 rounded-[10px] il-btn-secondary text-xs font-semibold cursor-pointer shrink-0"
+            >
+              Mở quản lý
+            </button>
+          </div>
+
+          <div className="space-y-2.5">
+            <p className="text-xs font-semibold uppercase tracking-wider text-[var(--color-ink-muted)]">
+              Đồng bộ & Kiểm tra kết nối
+            </p>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={syncing}
+                onClick={() => refreshData(false)}
+                className="min-h-11 px-3 rounded-[10px] il-btn-primary disabled:opacity-50 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <RefreshCw className={`w-4 h-4 ${syncing ? 'animate-spin' : ''}`} />
+                <span>{syncing ? 'Đang đồng bộ...' : 'Đồng bộ ngay'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={checkingConn}
+                onClick={handleRunConnectionCheck}
+                className="min-h-11 px-3 rounded-[10px] il-btn-contrast disabled:opacity-50 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <ShieldCheck className="w-4 h-4" />
+                <span>{checkingConn ? 'Đang kiểm tra...' : 'Kiểm tra kết nối'}</span>
+              </button>
+            </div>
+
+            {connReport && (
+              <div
+                className="p-3 rounded-[10px] flex items-start gap-2.5"
+                style={{
+                  backgroundColor: connReport.isSuccess ? 'var(--color-active-bg)' : 'var(--color-destructive-bg)'
+                }}
+              >
+                {connReport.isSuccess ? (
+                  <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-[var(--color-active)]" />
+                ) : (
+                  <XCircle className="w-4 h-4 shrink-0 mt-0.5 text-[var(--color-destructive)]" />
+                )}
+                <div className="min-w-0">
+                  <p
+                    className="text-xs font-bold"
+                    style={{
+                      color: connReport.isSuccess ? 'var(--color-active)' : 'var(--color-destructive)'
+                    }}
+                  >
+                    {connReport.title}
+                  </p>
+                  <p className="text-xs text-[var(--color-ink-secondary)] mt-0.5">{connReport.message}</p>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="pt-2 border-t border-[var(--color-border)] flex items-center justify-between">
+            <span className="text-xs text-[var(--color-ink-muted)]">IL Timesheet v2.7.0 Web</span>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="text-xs font-semibold text-[var(--color-destructive)] hover:underline cursor-pointer"
+            >
+              Đăng xuất
+            </button>
+          </div>
+        </div>
+      </Modal>
+
       {/* Toast */}
       {toast && (
-        <div className="fixed top-4 right-4 z-50 px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-blue-600 text-white text-xs font-semibold shadow-lg">
+        <div className="fixed top-4 right-4 z-50 px-4 py-2.5 rounded-[10px] il-btn-contrast text-xs font-semibold shadow-lg">
           {toast}
         </div>
       )}

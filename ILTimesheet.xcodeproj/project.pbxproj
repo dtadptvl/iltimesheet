@@ -19,6 +19,7 @@
 		5CF9720BCA23AB015A023FB4 /* PayrollTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC3F6907CD66A76F864FDDDF /* PayrollTabView.swift */; };
 		3914115C933FE5002CEAFD17 /* ReportsTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00CAE6C5618E1536624B0254 /* ReportsTabView.swift */; };
 		BC2D88785E0D18DA63A14B17 /* SettingsAndSyncSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 69A1A5DB8B5DA9F66EC30077 /* SettingsAndSyncSheet.swift */; };
+		741739190E92C86A46F8AC67 /* SiteManagementView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F7E8BE59D1B8A5693223598 /* SiteManagementView.swift */; };
 		6149A39442B44F0BC1165424 /* ILTimesheetUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F16D8BFDC0200CEDA214413 /* ILTimesheetUITests.swift */; };
 		BCDEA934D2501353B4C4CE9F /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 721A9129E5361D39FCF6C12F /* Assets.xcassets */; };
 		C11B7FB16D3F2B2C5CD3B9F0 /* ILTimesheetCore in Frameworks */ = {isa = PBXBuildFile; productRef = 033F87E269E70EF8623AA5AD /* ILTimesheetCore */; };
@@ -37,6 +38,7 @@
 		EC3F6907CD66A76F864FDDDF /* PayrollTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "PayrollTabView.swift"; path = "App/ILTimesheet/Views/PayrollTabView.swift"; sourceTree = SOURCE_ROOT; };
 		00CAE6C5618E1536624B0254 /* ReportsTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "ReportsTabView.swift"; path = "App/ILTimesheet/Views/ReportsTabView.swift"; sourceTree = SOURCE_ROOT; };
 		69A1A5DB8B5DA9F66EC30077 /* SettingsAndSyncSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SettingsAndSyncSheet.swift"; path = "App/ILTimesheet/Views/SettingsAndSyncSheet.swift"; sourceTree = SOURCE_ROOT; };
+		3F7E8BE59D1B8A5693223598 /* SiteManagementView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = "SiteManagementView.swift"; path = "App/ILTimesheet/Views/SiteManagementView.swift"; sourceTree = SOURCE_ROOT; };
 		9F342964DDA437CFDB2DC364 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; name = "Info.plist"; path = "App/ILTimesheet/Info.plist"; sourceTree = SOURCE_ROOT; };
 		721A9129E5361D39FCF6C12F /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; name = "Assets.xcassets"; path = "App/ILTimesheet/Assets.xcassets"; sourceTree = SOURCE_ROOT; };
 		0E635CACA2F87824FF944FE1 /* Default.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; name = "Default.xcconfig"; path = "Config/Default.xcconfig"; sourceTree = SOURCE_ROOT; };
@@ -101,6 +103,7 @@
 				EC3F6907CD66A76F864FDDDF,
 				00CAE6C5618E1536624B0254,
 				69A1A5DB8B5DA9F66EC30077,
+				3F7E8BE59D1B8A5693223598,
 			);
 			name = App;
 			sourceTree = "<group>";
@@ -247,6 +250,7 @@
 				5CF9720BCA23AB015A023FB4 /* PayrollTabView.swift in Sources */,
 				3914115C933FE5002CEAFD17 /* ReportsTabView.swift in Sources */,
 				BC2D88785E0D18DA63A14B17 /* SettingsAndSyncSheet.swift in Sources */,
+				741739190E92C86A46F8AC67 /* SiteManagementView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

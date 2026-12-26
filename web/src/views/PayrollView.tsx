@@ -2,16 +2,19 @@ import React, { useMemo, useState } from 'react';
 import {
   Calendar,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   CreditCard,
   FileSpreadsheet,
   FileText,
+  Loader2,
   RotateCcw,
   Search,
   Users,
   XCircle
 } from 'lucide-react';
+import { downloadPaymentSheet } from '../core/api';
 import type { AppDataset, SyncOperationGroup, SyncPushOperation } from '../core/types';
 import { compareWorkers, matchesSearch, workerDisplayName, workerSearchableText } from '../core/vietnamese';
 import {
@@ -44,15 +47,19 @@ interface PayrollViewProps {
     toastMessage?: string,
     options?: { groups?: SyncOperationGroup[] }
   ) => Promise<boolean>;
+  onToast?: (msg: string) => void;
 }
 
 type PayFilter = 'all' | 'unpaid' | 'partial' | 'paid';
 
-export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteId, onCommit }) => {
+export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteId, onCommit, onToast }) => {
   const defaultCycleStart = useMemo(() => defaultPayrollCycleStartISO(todayVN()), []);
   const [cycleStart, setCycleStart] = useState(defaultCycleStart);
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<PayFilter>('all');
+  const [showExportMenu, setShowExportMenu] = useState(false);
+  const [exportingFormat, setExportingFormat] = useState<'pdf' | 'xlsx' | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
 
   const [payTargetWorkerId, setPayTargetWorkerId] = useState<string | null>(null);
   const [payPresentedOutstanding, setPayPresentedOutstanding] = useState<number | null>(null);
@@ -123,10 +130,19 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
     );
   }, [allPayrolls]);
 
-  const paymentSheetUrl = (format: 'pdf' | 'xlsx') => {
-    const params = new URLSearchParams({ cycleStart });
-    if (selectedSiteId) params.set('siteId', selectedSiteId);
-    return `/api/web/export/payment-sheet/${format}?${params.toString()}`;
+  const handleExportPaymentSheet = async (format: 'pdf' | 'xlsx') => {
+    if (exportingFormat) return;
+    setShowExportMenu(false);
+    setExportError(null);
+    setExportingFormat(format);
+    try {
+      const filename = await downloadPaymentSheet(format, cycleStart, selectedSiteId);
+      onToast?.(`Đã xuất bảng ký nhận (${filename})`);
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : 'Không thể xuất bảng ký nhận.');
+    } finally {
+      setExportingFormat(null);
+    }
   };
 
   const payTarget = useMemo(
@@ -324,35 +340,71 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
-            <a
-              href={paymentSheetUrl('pdf')}
-              className={`min-h-10 px-3 rounded-xl border border-blue-200 dark:border-blue-900 bg-blue-50/80 hover:bg-blue-100 dark:bg-blue-950/50 dark:hover:bg-blue-900/60 text-blue-700 dark:text-blue-300 text-xs font-semibold inline-flex items-center gap-1.5 ${
-                allPayrolls.length === 0 ? 'pointer-events-none opacity-50' : ''
-              }`}
-            >
-              <FileText className="w-3.5 h-3.5" />
-              Xuất bảng ký nhận (PDF)
-            </a>
-            <a
-              href={paymentSheetUrl('xlsx')}
-              className={`min-h-10 px-3 rounded-xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/80 hover:bg-emerald-100 dark:bg-emerald-950/50 dark:hover:bg-emerald-900/60 text-emerald-700 dark:text-emerald-300 text-xs font-semibold inline-flex items-center gap-1.5 ${
-                allPayrolls.length === 0 ? 'pointer-events-none opacity-50' : ''
-              }`}
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5" />
-              Xuất Excel (.xlsx)
-            </a>
+            <div className="relative">
+              <button
+                type="button"
+                disabled={allPayrolls.length === 0 || exportingFormat !== null}
+                onClick={() => setShowExportMenu((v) => !v)}
+                aria-expanded={showExportMenu}
+                aria-haspopup="menu"
+                className="min-h-11 px-4 rounded-[10px] il-btn-contrast disabled:opacity-45 text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
+              >
+                {exportingFormat ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <FileText className="w-4 h-4" />
+                )}
+                <span>{exportingFormat ? 'Đang xuất bảng...' : 'Xuất bảng ký nhận'}</span>
+                <ChevronDown className="w-3.5 h-3.5 opacity-80" />
+              </button>
+
+              {showExportMenu && (
+                <div
+                  role="menu"
+                  className="absolute right-0 mt-1.5 w-56 rounded-xl il-surface-elevated shadow-xl p-1.5 z-40 space-y-1"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => handleExportPaymentSheet('pdf')}
+                    className="w-full min-h-10 px-3 rounded-lg hover:bg-[var(--color-surface-muted)] text-left text-xs font-semibold text-[var(--color-ink-primary)] inline-flex items-center gap-2 cursor-pointer"
+                  >
+                    <FileText className="w-4 h-4 text-[var(--color-primary-text)]" />
+                    <span>Xuất PDF (In A4 ngang)</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => handleExportPaymentSheet('xlsx')}
+                    className="w-full min-h-10 px-3 rounded-lg hover:bg-[var(--color-surface-muted)] text-left text-xs font-semibold text-[var(--color-ink-primary)] inline-flex items-center gap-2 cursor-pointer"
+                  >
+                    <FileSpreadsheet className="w-4 h-4 text-[var(--color-active)]" />
+                    <span>Xuất Excel (.xlsx)</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
             <button
               type="button"
               disabled={unpaidPayrolls.length === 0}
               onClick={openBulkPayModal}
-              className="min-h-10 px-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              className="min-h-11 px-4 rounded-[10px] il-btn-primary disabled:opacity-45 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
             >
-              <Users className="w-3.5 h-3.5" />
-              Trả hàng loạt ({unpaidPayrolls.length})
+              <Users className="w-4 h-4" />
+              <span>Trả hàng loạt ({unpaidPayrolls.length})</span>
             </button>
           </div>
         </div>
+
+        {exportError && (
+          <div className="p-2.5 rounded-[10px] bg-[var(--color-destructive-bg)] border border-[var(--color-destructive-border)] text-xs text-[var(--color-destructive)] flex items-center justify-between gap-2">
+            <span>{exportError}</span>
+            <button type="button" onClick={() => setExportError(null)} className="font-semibold underline cursor-pointer">
+              Đóng
+            </button>
+          </div>
+        )}
 
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 border-t border-slate-100 dark:border-slate-800 pt-2">
           <span>
