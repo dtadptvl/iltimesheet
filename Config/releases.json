@@ -172,6 +172,15 @@
       "gitCommit": "aca1f6895de2d7f01d58c621f7706c9900599b00",
       "ipaSha256": "fd6f2b17cfeb17534efa6fb03dae996b38b53690c2784e01840cc27e3b2a5a88",
       "notes": "P0 Web/iOS RecordSource wire compatibility ('server' emission/normalization + resilient Swift decoder), P1 atomic /api/web/sync/push transactions & per-worker atomic bulk groups, P1 backend attendance invariant enforcement & server-side quick-text baseline guard; live deployed to https://il.esma.eu.org; Telegram message_id 101"
+    },
+    {
+      "marketingVersion": "2.4.0",
+      "buildNumber": 20,
+      "releaseType": "minor",
+      "date": "2026-12-26",
+      "gitCommit": "6af560880d7dcd9c31b7f54a47163ef5571b45d4",
+      "ipaSha256": "117c46254e3901bb4bd3dce1d9707f0704e0471f594a9a452d0251559d02fb76",
+      "notes": "Compact bulk check-in/checkout & two-column daily attendance cards (no Site label on ordinary cards, Site kept in details), Site-based operational management (local per-device/browser Site switcher, Worker/Equipment siteId ownership, Build <=19 omission protection, Chuyển Site with active transfer & concurrency guards, cross-Site daily/weekly payroll & export reconciliation, production Trịnh Xá migration); live deployed to https://il.esma.eu.org; Telegram message_id 102"
     }
   ]
 }
