@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Archive,
   ArchiveRestore,
@@ -96,8 +97,38 @@ export const WorkersView: React.FC<WorkersViewProps> = ({
   const [editingWorker, setEditingWorker] = useState<Worker | 'new' | null>(null);
   const [viewingWorker, setViewingWorker] = useState<Worker | null>(null);
   const [revealCCCD, setRevealCCCD] = useState(false);
-  const [openWorkerMenuId, setOpenWorkerMenuId] = useState<string | null>(null);
-  const [openEquipmentMenuId, setOpenEquipmentMenuId] = useState<string | null>(null);
+  const [openWorkerMenu, setOpenWorkerMenu] = useState<{ worker: Worker; rect: DOMRect } | null>(null);
+  const [openEquipmentMenu, setOpenEquipmentMenu] = useState<{ equipment: AppDataset['equipment'][number]; rect: DOMRect } | null>(null);
+
+  useEffect(() => {
+    if (!openWorkerMenu && !openEquipmentMenu) return;
+    const dismiss = () => {
+      setOpenWorkerMenu(null);
+      setOpenEquipmentMenu(null);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') dismiss();
+    };
+    window.addEventListener('scroll', dismiss, true);
+    window.addEventListener('resize', dismiss);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('scroll', dismiss, true);
+      window.removeEventListener('resize', dismiss);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [openWorkerMenu, openEquipmentMenu]);
+
+  const computeFloatingMenuPos = (rect: DOMRect, menuWidth: number, menuHeight: number) => {
+    const pad = 12;
+    const bottomReserve = window.innerWidth < 768 ? 76 : 16;
+    const left = Math.max(pad, Math.min(rect.right - menuWidth, window.innerWidth - menuWidth - pad));
+    const maxTop = Math.max(pad, window.innerHeight - bottomReserve - menuHeight);
+    const fitsBelow = rect.bottom + 6 + menuHeight <= window.innerHeight - bottomReserve;
+    const rawTop = fitsBelow ? rect.bottom + 6 : rect.top - menuHeight - 6;
+    const top = Math.max(pad, Math.min(rawTop, maxTop));
+    return { left, top };
+  };
   const [quickCheckInWorker, setQuickCheckInWorker] = useState<Worker | null>(null);
   const [checkoutTarget, setCheckoutTarget] = useState<{ worker: Worker; session: AppDataset['sessions'][number] } | null>(null);
   const [editTodayWorker, setEditTodayWorker] = useState<Worker | null>(null);
@@ -651,7 +682,7 @@ export const WorkersView: React.FC<WorkersViewProps> = ({
                       <div className="il-grouped-card divide-y divide-[var(--color-hairline)]">
                         {restingMobile.map((w) => {
                           const recentEqCode = recentEqCodeByWorkerId.get(w.id) || null;
-                          const menuOpen = openWorkerMenuId === w.id;
+                          const menuOpen = openWorkerMenu?.worker.id === w.id;
                           return (
                             <div key={w.id} className="px-3.5 py-2.5 flex items-center justify-between gap-2">
                               <button
@@ -683,7 +714,7 @@ export const WorkersView: React.FC<WorkersViewProps> = ({
                                 )}
                               </button>
 
-                              <div className="flex items-center gap-0.5 shrink-0 relative -mr-1.5">
+                              <div className="flex items-center gap-0.5 shrink-0 -mr-1.5">
                                 {w.isActive && (
                                   <button
                                     type="button"
@@ -697,38 +728,18 @@ export const WorkersView: React.FC<WorkersViewProps> = ({
                                 )}
                                 <button
                                   type="button"
-                                  onClick={() => setOpenWorkerMenuId(menuOpen ? null : w.id)}
+                                  onClick={(e) => {
+                                    const rect = e.currentTarget.getBoundingClientRect();
+                                    setOpenEquipmentMenu(null);
+                                    setOpenWorkerMenu(menuOpen ? null : { worker: w, rect });
+                                  }}
                                   aria-label={`Thao tác khác cho ${w.fullName}`}
+                                  aria-expanded={menuOpen}
+                                  aria-haspopup="menu"
                                   className="min-h-10 min-w-9 rounded-lg text-[var(--color-ink-muted)] hover:text-[var(--color-ink-primary)] hover:bg-[var(--color-surface-muted)] inline-flex items-center justify-center cursor-pointer il-transition"
                                 >
                                   <MoreHorizontal className="w-4 h-4" />
                                 </button>
-                                {menuOpen && (
-                                  <div className="absolute right-0 top-11 w-44 rounded-xl il-surface-elevated border border-[var(--color-border)] shadow-xl p-1.5 z-30 space-y-1">
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setOpenWorkerMenuId(null);
-                                        openWorkerModal(w);
-                                      }}
-                                      className="w-full min-h-9 px-2.5 rounded-lg hover:bg-[var(--color-surface-muted)] text-left text-xs font-semibold text-[var(--color-ink-primary)] inline-flex items-center gap-2 cursor-pointer"
-                                    >
-                                      <Pencil className="w-3.5 h-3.5" /> Sửa thông tin
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setOpenWorkerMenuId(null);
-                                        if (window.confirm(`Xóa nhân công ${workerDisplayName(w)}? Lịch sử công và lương vẫn được giữ nguyên.`)) {
-                                          onCommit(buildSoftDeleteWorkerOps(dataset, w), `Đã xóa ${w.fullName}`);
-                                        }
-                                      }}
-                                      className="w-full min-h-9 px-2.5 rounded-lg hover:bg-[var(--color-destructive-bg)] text-left text-xs font-semibold text-[var(--color-destructive)] inline-flex items-center gap-2 cursor-pointer"
-                                    >
-                                      <Trash2 className="w-3.5 h-3.5" /> Xóa nhân công
-                                    </button>
-                                  </div>
-                                )}
                               </div>
                             </div>
                           );
@@ -915,11 +926,11 @@ export const WorkersView: React.FC<WorkersViewProps> = ({
               ) : (
                 <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
                   {availableItems.map((eq) => {
-                    const eqMenuOpen = openEquipmentMenuId === eq.id;
+                    const eqMenuOpen = openEquipmentMenu?.equipment.id === eq.id;
                     return (
                       <div
                         key={eq.id}
-                        className="il-card pl-3 pr-1.5 min-h-[44px] flex items-center justify-between gap-1 relative"
+                        className="il-card pl-3 pr-1.5 min-h-[44px] flex items-center justify-between gap-1"
                       >
                         <div className="min-w-0 flex items-center gap-2">
                           <span className="w-1.5 h-1.5 rounded-full bg-[var(--color-active)] shrink-0" aria-hidden="true" />
@@ -930,33 +941,18 @@ export const WorkersView: React.FC<WorkersViewProps> = ({
 
                         <button
                           type="button"
-                          onClick={() => setOpenEquipmentMenuId(eqMenuOpen ? null : eq.id)}
+                          onClick={(e) => {
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            setOpenWorkerMenu(null);
+                            setOpenEquipmentMenu(eqMenuOpen ? null : { equipment: eq, rect });
+                          }}
                           aria-label={`Thao tác cho mã máy ${eq.code}`}
+                          aria-expanded={eqMenuOpen}
+                          aria-haspopup="menu"
                           className="w-8 h-9 rounded-lg text-[var(--color-ink-muted)] hover:text-[var(--color-ink-primary)] hover:bg-[var(--color-surface-muted)] inline-flex items-center justify-center shrink-0 cursor-pointer il-transition"
                         >
                           <MoreHorizontal className="w-4 h-4" />
                         </button>
-
-                        {eqMenuOpen && (
-                          <div className="absolute right-1.5 top-11 w-40 rounded-xl il-surface-elevated border border-[var(--color-border)] shadow-xl p-1.5 z-30">
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                setOpenEquipmentMenuId(null);
-                                setInlineError(null);
-                                if (!window.confirm(`Xóa mã máy ${eq.code}? Lịch sử sử dụng vẫn được giữ nguyên.`)) return;
-                                try {
-                                  await onCommit(buildSoftDeleteEquipmentOps(dataset, eq), `Đã xóa mã máy ${eq.code}`);
-                                } catch (e) {
-                                  setInlineError(e instanceof Error ? e.message : 'Không thể xóa mã máy.');
-                                }
-                              }}
-                              className="w-full min-h-9 px-2.5 rounded-lg hover:bg-[var(--color-destructive-bg)] text-left text-xs font-semibold text-[var(--color-destructive)] inline-flex items-center gap-2 cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" /> Xóa mã máy
-                            </button>
-                          </div>
-                        )}
                       </div>
                     );
                   })}
@@ -1598,6 +1594,100 @@ export const WorkersView: React.FC<WorkersViewProps> = ({
           onCommit={onCommit}
         />
       )}
+
+      {/* Viewport-aware portaled contextual menus (immune to .il-grouped-card overflow:hidden & bottom tab bar clipping) */}
+      {openWorkerMenu &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <>
+            <div
+              className="fixed inset-0 z-50"
+              onClick={() => setOpenWorkerMenu(null)}
+              aria-hidden="true"
+            />
+            {(() => {
+              const w = openWorkerMenu.worker;
+              const pos = computeFloatingMenuPos(openWorkerMenu.rect, 176, 92);
+              return (
+                <div
+                  role="menu"
+                  aria-label={`Thao tác cho ${w.fullName}`}
+                  style={{ left: pos.left, top: pos.top, width: 176 }}
+                  className="fixed z-50 rounded-xl il-surface-elevated border border-[var(--color-border)] shadow-xl p-1.5 space-y-1"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setOpenWorkerMenu(null);
+                      openWorkerModal(w);
+                    }}
+                    className="w-full min-h-9 px-2.5 rounded-lg hover:bg-[var(--color-surface-muted)] text-left text-xs font-semibold text-[var(--color-ink-primary)] inline-flex items-center gap-2 cursor-pointer"
+                  >
+                    <Pencil className="w-3.5 h-3.5" /> Sửa thông tin
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setOpenWorkerMenu(null);
+                      if (window.confirm(`Xóa nhân công ${workerDisplayName(w)}? Lịch sử công và lương vẫn được giữ nguyên.`)) {
+                        onCommit(buildSoftDeleteWorkerOps(dataset, w), `Đã xóa ${w.fullName}`);
+                      }
+                    }}
+                    className="w-full min-h-9 px-2.5 rounded-lg hover:bg-[var(--color-destructive-bg)] text-left text-xs font-semibold text-[var(--color-destructive)] inline-flex items-center gap-2 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" /> Xóa nhân công
+                  </button>
+                </div>
+              );
+            })()}
+          </>,
+          document.body
+        )}
+
+      {openEquipmentMenu &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <>
+            <div
+              className="fixed inset-0 z-50"
+              onClick={() => setOpenEquipmentMenu(null)}
+              aria-hidden="true"
+            />
+            {(() => {
+              const eq = openEquipmentMenu.equipment;
+              const pos = computeFloatingMenuPos(openEquipmentMenu.rect, 164, 52);
+              return (
+                <div
+                  role="menu"
+                  aria-label={`Thao tác cho mã máy ${eq.code}`}
+                  style={{ left: pos.left, top: pos.top, width: 164 }}
+                  className="fixed z-50 rounded-xl il-surface-elevated border border-[var(--color-border)] shadow-xl p-1.5"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={async () => {
+                      setOpenEquipmentMenu(null);
+                      setInlineError(null);
+                      if (!window.confirm(`Xóa mã máy ${eq.code}? Lịch sử sử dụng vẫn được giữ nguyên.`)) return;
+                      try {
+                        await onCommit(buildSoftDeleteEquipmentOps(dataset, eq), `Đã xóa mã máy ${eq.code}`);
+                      } catch (e) {
+                        setInlineError(e instanceof Error ? e.message : 'Không thể xóa mã máy.');
+                      }
+                    }}
+                    className="w-full min-h-9 px-2.5 rounded-lg hover:bg-[var(--color-destructive-bg)] text-left text-xs font-semibold text-[var(--color-destructive)] inline-flex items-center gap-2 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" /> Xóa mã máy
+                  </button>
+                </div>
+              );
+            })()}
+          </>,
+          document.body
+        )}
     </div>
   );
 };

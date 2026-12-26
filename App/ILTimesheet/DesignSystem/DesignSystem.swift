@@ -1703,93 +1703,70 @@ extension View {
 }
 
 /// Compact independent floating attendance controls (`+ Vào ca` & `■ Ra ca (N)` — Option A).
-/// Removes the oversized enclosing glass capsule so it pairs cleanly above the native floating tab bar
-/// on iOS 26/27 with minimal vertical footprint while preserving comfortable 44pt touch targets,
-/// centered equal-width balance, clear disabled state, and full scroll access to the final row.
+/// Completely transparent surrounding area (no enclosing glass capsule, background scrim, or decorative shadows)
+/// so scrolling content remains unobstructed around the two opaque 44pt capsule buttons above the native tab bar.
 struct DSDockedAttendanceActionBar: View {
-    @Environment(\.colorScheme) private var colorScheme
     let bulkCheckOutCount: Int
     let onCheckIn: () -> Void
     let onCheckOut: () -> Void
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            LinearGradient(
-                colors: [DSColor.canvas.opacity(0), DSColor.canvas.opacity(0.88), DSColor.canvas],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .frame(height: 52)
-            .allowsHitTesting(false)
-
-            HStack(spacing: 10) {
-                Button {
-                    DSHaptics.impactLight()
-                    onCheckIn()
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 13.5, weight: .bold))
-                        Text("Vào ca")
-                            .font(.system(size: 14.5, weight: .semibold))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                    }
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: 148)
-                    .frame(height: 44)
-                    .background(DSColor.primary, in: Capsule())
-                    .shadow(
-                        color: DSColor.primary.opacity(colorScheme == .dark ? 0.34 : 0.24),
-                        radius: 10,
-                        x: 0,
-                        y: 3
-                    )
+        HStack(spacing: 10) {
+            Button {
+                DSHaptics.impactLight()
+                onCheckIn()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 13.5, weight: .bold))
+                    Text("Vào ca")
+                        .font(.system(size: 14.5, weight: .semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Vào ca")
-
-                Button {
-                    guard bulkCheckOutCount > 0 else { return }
-                    DSHaptics.selection()
-                    onCheckOut()
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "stop.fill")
-                            .font(.system(size: 10.5, weight: .bold))
-                        Text("Ra ca (\(bulkCheckOutCount))")
-                            .font(.system(size: 14.5, weight: .semibold).monospacedDigit())
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                    }
-                    .foregroundStyle(bulkCheckOutCount > 0 ? DSColor.destructive : DSColor.inkMuted)
-                    .frame(maxWidth: 148)
-                    .frame(height: 44)
-                    .background(
-                        Capsule().fill(bulkCheckOutCount > 0 ? DSColor.destructiveBg : DSColor.surfaceMuted)
-                    )
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(
-                                bulkCheckOutCount > 0 ? DSColor.destructiveBorder : DSColor.border,
-                                lineWidth: 0.75
-                            )
-                    )
-                }
-                .buttonStyle(.plain)
-                .disabled(bulkCheckOutCount == 0)
-                .background(DSColor.surface, in: Capsule())
-                .shadow(
-                    color: Color.black.opacity(colorScheme == .dark ? 0.32 : 0.08),
-                    radius: 10,
-                    x: 0,
-                    y: 3
-                )
-                .accessibilityLabel("Ra ca (\(bulkCheckOutCount) người đang làm)")
+                .foregroundStyle(.white)
+                .frame(maxWidth: 148)
+                .frame(height: 44)
+                .background(DSColor.primary, in: Capsule())
             }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 6)
+            .buttonStyle(.plain)
+            .accessibilityLabel("Vào ca")
+
+            Button {
+                guard bulkCheckOutCount > 0 else { return }
+                DSHaptics.selection()
+                onCheckOut()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "stop.fill")
+                        .font(.system(size: 10.5, weight: .bold))
+                    Text("Ra ca (\(bulkCheckOutCount))")
+                        .font(.system(size: 14.5, weight: .semibold).monospacedDigit())
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
+                .foregroundStyle(bulkCheckOutCount > 0 ? DSColor.destructive : DSColor.inkMuted)
+                .frame(maxWidth: 148)
+                .frame(height: 44)
+                .background(
+                    Capsule().fill(bulkCheckOutCount > 0 ? DSColor.destructiveBg : DSColor.surfaceMuted)
+                )
+                .overlay(
+                    Capsule()
+                        .strokeBorder(
+                            bulkCheckOutCount > 0 ? DSColor.destructiveBorder : DSColor.border,
+                            lineWidth: 0.75
+                        )
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(bulkCheckOutCount == 0)
+            .background(DSColor.surface, in: Capsule())
+            .accessibilityLabel("Ra ca (\(bulkCheckOutCount) người đang làm)")
         }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
     }
 }
 

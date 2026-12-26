@@ -784,39 +784,43 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
         </div>
       )}
 
-      {/* 4. Compact Independent Floating Attendance Controls on Mobile (Option A — No Outer Glass Capsule) */}
-      <div className="md:hidden fixed inset-x-0 bottom-[60px] z-30 pointer-events-none">
-        <div
-          className="h-16 flex items-end justify-center px-4 pb-2"
-          style={{
-            background: 'linear-gradient(to bottom, transparent 0%, var(--color-canvas) 84%)'
-          }}
-        >
-          <div className="pointer-events-auto w-full max-w-[312px] grid grid-cols-2 gap-2.5">
-            <button
-              type="button"
-              onClick={() => setShowCheckIn(true)}
-              aria-label="Vào ca"
-              className="h-11 px-3.5 rounded-full il-btn-primary text-[0.9375rem] font-semibold inline-flex items-center justify-center gap-1.5 shadow-md cursor-pointer"
-            >
-              <Plus className="w-4 h-4 stroke-[2.5] shrink-0" />
-              <span className="truncate">Vào ca</span>
-            </button>
-            <button
-              type="button"
-              disabled={counts.active === 0}
-              onClick={() => setShowBulkOut(true)}
-              aria-label="Ra ca"
-              className={`h-11 px-3.5 rounded-full disabled:opacity-55 text-[0.9375rem] font-semibold inline-flex items-center justify-center gap-1.5 tabular-nums shadow-md border cursor-pointer ${
-                counts.active > 0
-                  ? 'il-btn-destructive-soft border-[var(--color-destructive-border)]'
-                  : 'bg-[var(--color-surface)] border-[var(--color-border)] text-[var(--color-ink-muted)]'
-              }`}
-            >
-              <Square className="w-3 h-3 fill-current shrink-0" />
-              <span className="truncate">Ra ca ({counts.active})</span>
-            </button>
-          </div>
+      {/* 4. Compact Independent Floating Attendance Controls on Mobile (v2.8.3 — Transparent Surroundings, Zero Scrim/Shadows, Opaque Buttons) */}
+      <div className="md:hidden fixed inset-x-0 bottom-[68px] z-30 pointer-events-none flex justify-center px-4">
+        <div className="pointer-events-auto w-full max-w-[312px] grid grid-cols-2 gap-2.5">
+          <button
+            type="button"
+            onClick={() => setShowCheckIn(true)}
+            aria-label="Vào ca"
+            className="h-11 px-3.5 rounded-full il-btn-primary text-[0.9375rem] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <Plus className="w-4 h-4 stroke-[2.5] shrink-0" />
+            <span className="truncate">Vào ca</span>
+          </button>
+          <button
+            type="button"
+            disabled={counts.active === 0}
+            onClick={() => setShowBulkOut(true)}
+            aria-label="Ra ca"
+            style={
+              counts.active > 0
+                ? {
+                    backgroundColor: 'var(--color-surface)',
+                    backgroundImage: 'linear-gradient(var(--color-destructive-bg), var(--color-destructive-bg))',
+                    color: 'var(--color-destructive)',
+                    borderColor: 'var(--color-destructive-border)'
+                  }
+                : {
+                    backgroundColor: 'var(--color-surface)',
+                    backgroundImage: 'linear-gradient(var(--color-surface-muted), var(--color-surface-muted))',
+                    color: 'var(--color-ink-muted)',
+                    borderColor: 'var(--color-border)'
+                  }
+            }
+            className="h-11 px-3.5 rounded-full text-[0.9375rem] font-semibold inline-flex items-center justify-center gap-1.5 tabular-nums border cursor-pointer disabled:cursor-not-allowed"
+          >
+            <Square className="w-3 h-3 fill-current shrink-0" />
+            <span className="truncate">Ra ca ({counts.active})</span>
+          </button>
         </div>
       </div>
 
