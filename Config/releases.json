@@ -253,6 +253,15 @@
       "gitCommit": "18db6ec7bac90ae8419e9a81170e811ec6f09023",
       "ipaSha256": "30e03c5447c50aa489940717da8e13a7f14ab3da5c0ebf40199b7e4d23a412b3",
       "notes": "P1 hotfix preventing premature checkout or completion of approved future-start sessions before recorded start time arrives across iOS, Web, and Backend"
+    },
+    {
+      "marketingVersion": "2.7.0",
+      "buildNumber": 29,
+      "releaseType": "minor",
+      "date": "2026-12-26",
+      "gitCommit": "a402c7e59e6757d0aef359c7f0105ab85026f73b",
+      "ipaSha256": "5e04b78c868c5b7a96fab6b6941346607235cb95a0b3e93aa67ae51de9b3b569",
+      "notes": "Graphite / Industrial design system (DESIGN.md), compact worker cards & equal floating bar, prominent connection check & payment sheet export, authoritative Site management"
     }
   ]
 }
