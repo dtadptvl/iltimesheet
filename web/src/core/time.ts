@@ -2,8 +2,8 @@ import type { AttendanceSession } from './types';
 
 const VN_TZ = 'Asia/Ho_Chi_Minh';
 
-export function todayVN(): string {
-  return new Intl.DateTimeFormat('en-CA', { timeZone: VN_TZ }).format(new Date());
+export function todayVN(date: Date = new Date()): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: VN_TZ }).format(date);
 }
 
 export function nowMinuteOfDayVN(date: Date = new Date()): number {

@@ -34,21 +34,22 @@ body {
   padding-bottom: max(0.5rem, env(safe-area-inset-bottom, 0px));
 }
 
-@keyframes il-live-pulse {
-  0%, 100% {
+@keyframes il-casio-blink {
+  0%, 49.999% {
     opacity: 1;
   }
-  50% {
-    opacity: 0.45;
+  50%, 100% {
+    opacity: 0;
   }
 }
 
-.animate-live-pulse {
-  animation: il-live-pulse 2.2s ease-in-out infinite;
+.animate-casio-blink {
+  animation: il-casio-blink 1s steps(1, end) infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .animate-live-pulse {
+  .animate-casio-blink {
     animation: none;
+    opacity: 1;
   }
 }

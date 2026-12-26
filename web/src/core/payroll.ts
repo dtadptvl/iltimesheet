@@ -1,5 +1,5 @@
 import type { AttendanceSession, PaymentDayAllocation, PaymentRecord, PayrollRule, Worker } from './types';
-import { addDaysISO, cycleDaysISO } from './time.ts';
+import { addDaysISO, cycleDaysISO, liveElapsedMinutes, todayVN } from './time.ts';
 
 export const V1_PAYROLL_RULE: PayrollRule = {
   id: '00000000-0000-0000-0000-000000000001',
@@ -64,6 +64,47 @@ export function dailyWageVND(totalMinutes: number, rule: PayrollRule = V2_PAYROL
   const denominator = 60n * BigInt(step);
   const roundedSteps = (numerator + denominator - 1n) / denominator;
   return Number(roundedSteps * BigInt(step));
+}
+
+export interface LiveDailyEstimate {
+  activeElapsedMinutes: number;
+  cumulativeMinutes: number;
+  reachedThreshold: boolean;
+  estimatedWageVND: number;
+}
+
+/**
+ * Presentation-only live cumulative duration & estimated daily wage for an active worker.
+ * Reuses exact integer-minute effective-date payroll rules without ever mutating or persisting official payroll.
+ * Safely clamps invalid, future, or stale historical active timestamps to the selected calendar day (`<= 1440 - startMinute`).
+ */
+export function computeLiveDailyEstimate(
+  completedMinutes: number,
+  activeStartMinute: number | null | undefined,
+  workDateIso: string,
+  rule: PayrollRule,
+  now: Date = new Date()
+): LiveDailyEstimate {
+  const safeCompleted = Math.max(0, Math.floor(completedMinutes || 0));
+  let activeElapsed = 0;
+  if (
+    activeStartMinute != null &&
+    Number.isFinite(activeStartMinute) &&
+    activeStartMinute >= 0 &&
+    activeStartMinute < 1440
+  ) {
+    const raw = liveElapsedMinutes(activeStartMinute, workDateIso, now);
+    const today = todayVN(now);
+    activeElapsed = workDateIso < today ? Math.min(raw, Math.max(0, 1440 - activeStartMinute)) : raw;
+  }
+  const cumulativeMinutes = safeCompleted + activeElapsed;
+  const estimatedWageVND = dailyWageVND(cumulativeMinutes, rule);
+  return {
+    activeElapsedMinutes: activeElapsed,
+    cumulativeMinutes,
+    reachedThreshold: cumulativeMinutes >= rule.thresholdMinutes,
+    estimatedWageVND
+  };
 }
 
 export function sessionCompletedMinutes(session: AttendanceSession): number {

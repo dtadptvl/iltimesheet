@@ -116,6 +116,47 @@ public enum PayrollEngine {
             : rule.rateBelowThresholdVND
     }
 
+    /// Presentation-only live cumulative duration & estimated daily wage for a worker with an active session.
+    /// Reuses exact integer-minute effective-date payroll rules without ever mutating or persisting official payroll.
+    /// Safely clamps invalid, future, and stale historical active timestamps to the selected calendar day (`<= 1440 - startMinute`).
+    public struct LiveDailyEstimate: Sendable, Equatable {
+        public let activeElapsedMinutes: Int
+        public let cumulativeMinutes: Int
+        public let reachedThreshold: Bool
+        public let estimatedWageVND: Int
+    }
+
+    public static func liveDailyEstimate(
+        completedMinutes: Int,
+        activeStartMinute: Int?,
+        workDate: WorkDate,
+        rule: PayrollRule,
+        now: Date = Date()
+    ) -> LiveDailyEstimate {
+        let safeCompleted = max(0, completedMinutes)
+        let activeElapsed: Int
+        if let st = activeStartMinute, st >= 0, st < 1440 {
+            let rawElapsed = MinuteFormatter.liveElapsedMinutes(startMinute: st, workDate: workDate, now: now)
+            let today = WorkDate(date: now)
+            if workDate < today {
+                // Historical unclosed active session: bound live calendar-day estimate at midnight of `workDate`.
+                activeElapsed = min(rawElapsed, max(0, 1440 - st))
+            } else {
+                activeElapsed = rawElapsed
+            }
+        } else {
+            activeElapsed = 0
+        }
+        let cumulative = safeCompleted + activeElapsed
+        let wage = dailyWageVND(totalMinutes: cumulative, rule: rule)
+        return LiveDailyEstimate(
+            activeElapsedMinutes: activeElapsed,
+            cumulativeMinutes: cumulative,
+            reachedThreshold: cumulative >= rule.thresholdMinutes,
+            estimatedWageVND: wage
+        )
+    }
+
     /// Computes a worker's summary for a single calendar date by aggregating ALL sessions
     /// across equipment and work sites BEFORE applying the daily 8h threshold and upward rounding.
     public static func dailySummary(

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
   ChevronLeft,
@@ -25,11 +25,16 @@ import {
   formatLiveElapsed,
   formatSessionRangeVietnamese,
   formatVND,
-  liveElapsedMinutes,
   todayVN,
   weekdayVietnamese
 } from '../core/time';
-import { dailySiteSummaryForWorker, dailySummaryForWorker, ruleForDate, sessionCompletedMinutes } from '../core/payroll';
+import {
+  computeLiveDailyEstimate,
+  dailySiteSummaryForWorker,
+  dailySummaryForWorker,
+  ruleForDate,
+  sessionCompletedMinutes
+} from '../core/payroll';
 import { canonicalLegacyDefaultSiteId, sessionMatchesSite } from '../core/operations';
 import {
   BulkCheckInModal,
@@ -53,6 +58,22 @@ interface AttendanceViewProps {
 }
 
 type StatusFilter = 'all' | 'active' | 'completed' | 'incomplete';
+
+/**
+ * Casio LCD-style 500 ms binary blinking span synchronized to the UTC 1-second grid via negative CSS animationDelay.
+ * Zero JS interval ticks, zero fading/easing/layout shift, respects prefers-reduced-motion.
+ */
+const CasioBlinkSpan: React.FC<{ className?: string; children: React.ReactNode }> = ({ className = '', children }) => {
+  const delayRef = useRef<string | null>(null);
+  if (delayRef.current === null) {
+    delayRef.current = `-${Date.now() % 1000}ms`;
+  }
+  return (
+    <span className={`animate-casio-blink ${className}`} style={{ animationDelay: delayRef.current }}>
+      {children}
+    </span>
+  );
+};
 
 export const AttendanceView: React.FC<AttendanceViewProps> = ({
   dataset,
@@ -87,8 +108,8 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     };
   }, []);
 
-  const thresholdMinutes = useMemo(
-    () => ruleForDate(selectedDate, dataset.payrollRules).thresholdMinutes,
+  const dayRule = useMemo(
+    () => ruleForDate(selectedDate, dataset.payrollRules),
     [selectedDate, dataset.payrollRules]
   );
 
@@ -316,11 +337,14 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-sm">
                   {visibleRows.map(({ worker, summary, activeSession }) => {
-                    const activeElapsed = activeSession
-                      ? liveElapsedMinutes(activeSession.startMinute, summary.workDate, liveNow)
-                      : 0;
-                    const cumulativeMinutes = summary.totalCompletedMinutes + activeElapsed;
-                    const reachedEightHours = cumulativeMinutes >= thresholdMinutes;
+                    const liveEst = computeLiveDailyEstimate(
+                      summary.totalCompletedMinutes,
+                      activeSession?.startMinute,
+                      summary.workDate,
+                      dayRule,
+                      liveNow
+                    );
+                    const reachedEightHours = liveEst.reachedThreshold;
                     return (
                     <tr key={`${selectedDate}-${worker.id}`} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40">
                       <td className="py-2.5 px-4 font-semibold text-slate-900 dark:text-slate-100">
@@ -339,9 +363,11 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                                     {formatClockVietnamese(s.startMinute ?? 0)}
                                   </span>
                                   <span className="text-slate-400 dark:text-slate-500">•</span>
-                                  <span className="font-semibold text-emerald-600 dark:text-emerald-400 animate-live-pulse">
-                                    {formatLiveElapsed(liveElapsedMinutes(s.startMinute, summary.workDate, liveNow))}
-                                  </span>
+                                  <CasioBlinkSpan className="font-semibold text-emerald-600 dark:text-emerald-400">
+                                    {formatLiveElapsed(
+                                      computeLiveDailyEstimate(0, s.startMinute, summary.workDate, dayRule, liveNow).activeElapsedMinutes
+                                    )}
+                                  </CasioBlinkSpan>
                                 </span>
                               ) : s.state === 'completed' ? (
                                 <span className="inline-flex items-center gap-1">
@@ -375,9 +401,9 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                       <td className="py-2.5 px-3 text-right font-semibold tabular-nums text-slate-900 dark:text-slate-100">
                         <div className="inline-flex items-center justify-end gap-1">
                           {activeSession ? (
-                            <span className="text-emerald-600 dark:text-emerald-400 animate-live-pulse">
-                              {formatLiveElapsed(cumulativeMinutes)}
-                            </span>
+                            <CasioBlinkSpan className="text-emerald-600 dark:text-emerald-400">
+                              {formatLiveElapsed(liveEst.cumulativeMinutes)}
+                            </CasioBlinkSpan>
                           ) : (
                             <span>{formatDurationShortVietnamese(summary.totalCompletedMinutes)}</span>
                           )}
@@ -387,7 +413,20 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                         </div>
                       </td>
                       <td className="py-2.5 px-3 text-right font-semibold tabular-nums text-blue-600 dark:text-blue-400">
-                        {summary.dailyWageVND > 0 ? formatVND(summary.dailyWageVND) : '—'}
+                        {activeSession ? (
+                          liveEst.estimatedWageVND > 0 ? (
+                            <span aria-label={`Ước tính ${formatVND(liveEst.estimatedWageVND)}`}>
+                              <span>~</span>
+                              <CasioBlinkSpan>{formatVND(liveEst.estimatedWageVND)}</CasioBlinkSpan>
+                            </span>
+                          ) : (
+                            '—'
+                          )
+                        ) : summary.dailyWageVND > 0 ? (
+                          formatVND(summary.dailyWageVND)
+                        ) : (
+                          '—'
+                        )}
                       </td>
                       <td className="py-2.5 px-4">
                         <div className="flex items-center justify-end gap-1.5">
@@ -435,11 +474,15 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           <div className="md:hidden space-y-2">
             {visibleRows.map(({ worker, summary, activeSession }) => {
               const isSingleSession = summary.sessions.length <= 1;
-              const activeElapsed = activeSession
-                ? liveElapsedMinutes(activeSession.startMinute, summary.workDate, liveNow)
-                : 0;
-              const cumulativeMinutes = summary.totalCompletedMinutes + activeElapsed;
-              const reachedEightHours = cumulativeMinutes >= thresholdMinutes;
+              const liveEst = computeLiveDailyEstimate(
+                summary.totalCompletedMinutes,
+                activeSession?.startMinute,
+                summary.workDate,
+                dayRule,
+                liveNow
+              );
+              const reachedEightHours = liveEst.reachedThreshold;
+              const showDurationInTotals = summary.totalCompletedMinutes > 0 || summary.sessions.length > 1;
               return (
               <div
                 key={`${selectedDate}-${worker.id}`}
@@ -469,9 +512,11 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                               {formatClockVietnamese(s.startMinute ?? 0)}
                             </span>
                             <span className="text-slate-400 dark:text-slate-500">•</span>
-                            <span className="font-semibold text-emerald-600 dark:text-emerald-400 animate-live-pulse">
-                              {formatLiveElapsed(liveElapsedMinutes(s.startMinute, summary.workDate, liveNow))}
-                            </span>
+                            <CasioBlinkSpan className="font-semibold text-emerald-600 dark:text-emerald-400">
+                              {formatLiveElapsed(
+                                computeLiveDailyEstimate(0, s.startMinute, summary.workDate, dayRule, liveNow).activeElapsedMinutes
+                              )}
+                            </CasioBlinkSpan>
                           </span>
                         ) : s.state === 'completed' ? (
                           <span className="inline-flex items-center gap-1">
@@ -501,20 +546,28 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                   </div>
 
                   {activeSession ? (
-                    summary.totalCompletedMinutes > 0 || reachedEightHours ? (
+                    showDurationInTotals || liveEst.estimatedWageVND > 0 || reachedEightHours ? (
                       <div className="pl-4 pt-0.5 flex items-center gap-1.5 text-xs tabular-nums flex-wrap">
-                        <span className="font-semibold text-slate-600 dark:text-slate-400">Tổng</span>
-                        <span className="font-semibold text-emerald-600 dark:text-emerald-400 animate-live-pulse">
-                          {formatLiveElapsed(cumulativeMinutes)}
-                        </span>
+                        {showDurationInTotals && (
+                          <>
+                            <span className="font-semibold text-slate-600 dark:text-slate-400">Tổng</span>
+                            <CasioBlinkSpan className="font-semibold text-emerald-600 dark:text-emerald-400">
+                              {formatLiveElapsed(liveEst.cumulativeMinutes)}
+                            </CasioBlinkSpan>
+                          </>
+                        )}
                         {reachedEightHours && (
                           <Zap className="w-3.5 h-3.5 text-amber-500 fill-amber-500 shrink-0" aria-label="Đã đạt 8 giờ" />
                         )}
-                        {summary.dailyWageVND > 0 && (
+                        {liveEst.estimatedWageVND > 0 && (
                           <>
-                            <span className="text-slate-300 dark:text-slate-700">·</span>
-                            <span className="font-bold text-blue-600 dark:text-blue-400">
-                              {formatVND(summary.dailyWageVND)}
+                            {showDurationInTotals && <span className="text-slate-300 dark:text-slate-700">·</span>}
+                            <span
+                              className="font-bold text-blue-600 dark:text-blue-400"
+                              aria-label={`Ước tính ${formatVND(liveEst.estimatedWageVND)}`}
+                            >
+                              <span>~</span>
+                              <CasioBlinkSpan>{formatVND(liveEst.estimatedWageVND)}</CasioBlinkSpan>
                             </span>
                           </>
                         )}

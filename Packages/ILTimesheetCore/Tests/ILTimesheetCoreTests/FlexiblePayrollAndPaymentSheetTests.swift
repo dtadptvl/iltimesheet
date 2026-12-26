@@ -411,4 +411,69 @@ struct FlexiblePayrollAndPaymentSheetTests {
         // Server still holds ONLY payA + wB bulk payment (ZERO duplicate/corrupted Dec 23 payment!)
         #expect(restartedB.payments.contains(where: { $0.id == payA.id }))
     }
+
+    @Test("v2.6.2 Build 26: Live cumulative wage estimation matches all 7 examples, 7h59/8h/8h01 boundary, invalid/future/historical clamping & leaves official payroll untouched")
+    func liveCumulativeWageEstimateAndOfficialPayrollSeparation() throws {
+        let day = WorkDate(year: 2026, month: 12, day: 26)
+        let rule = PayrollRule.v2Default
+
+        // All 7 owner acceptance examples (single & multi-session cumulative totals):
+        // 4h = 100k, 6h15p = 157k, 7h30p = 188k, 7h59p = 200k, 8h = 240k, 8h01p = 241k, 9h = 270k
+        let cases: [(completed: Int, activeStart: Int, nowH: Int, nowM: Int, expectedMins: Int, expectedWage: Int, expected8h: Bool)] = [
+            (0,   8 * 60, 12, 0,  240, 100_000, false), // 4h
+            (240, 13 * 60, 15, 15, 375, 157_000, false), // 4h + 2h15p = 6h15p -> 157,000
+            (240, 13 * 60, 16, 30, 450, 188_000, false), // 7h30p -> 188,000
+            (240, 13 * 60, 16, 59, 479, 200_000, false), // 7h59p -> 200,000 (below 8h)
+            (240, 13 * 60, 17, 0,  480, 240_000, true),  // 8h -> 240,000 + lightning!
+            (240, 13 * 60, 17, 1,  481, 241_000, true),  // 8h01p -> 241,000 + lightning!
+            (240, 13 * 60, 18, 0,  540, 270_000, true),  // 9h -> 270,000 + lightning!
+        ]
+        for c in cases {
+            let est = PayrollEngine.liveDailyEstimate(
+                completedMinutes: c.completed,
+                activeStartMinute: c.activeStart,
+                workDate: day,
+                rule: rule,
+                now: makeVNDate(2026, 12, 26, c.nowH, c.nowM)
+            )
+            #expect(est.cumulativeMinutes == c.expectedMins)
+            #expect(est.estimatedWageVND == c.expectedWage)
+            #expect(est.reachedThreshold == c.expected8h)
+        }
+
+        // Invalid & future active timestamps clamp safely to 0 active minutes
+        let futureEst = PayrollEngine.liveDailyEstimate(
+            completedMinutes: 240, activeStartMinute: 15 * 60, workDate: day, rule: rule, now: makeVNDate(2026, 12, 26, 14, 0)
+        )
+        #expect(futureEst.activeElapsedMinutes == 0 && futureEst.cumulativeMinutes == 240 && futureEst.estimatedWageVND == 100_000)
+
+        let invalidEst = PayrollEngine.liveDailyEstimate(
+            completedMinutes: 0, activeStartMinute: -10, workDate: day, rule: rule, now: makeVNDate(2026, 12, 26, 14, 0)
+        )
+        #expect(invalidEst.activeElapsedMinutes == 0 && invalidEst.estimatedWageVND == 0)
+
+        // Historical unclosed active session (from Dec 23 while today is Dec 26) clamps safely to midnight of Dec 23 (1440 - 13*60 = 660m, NOT 72 hours!)
+        let historicalEst = PayrollEngine.liveDailyEstimate(
+            completedMinutes: 0,
+            activeStartMinute: 13 * 60,
+            workDate: WorkDate(year: 2026, month: 12, day: 23),
+            rule: rule,
+            now: makeVNDate(2026, 12, 26, 14, 0)
+        )
+        #expect(historicalEst.activeElapsedMinutes == 660 && historicalEst.estimatedWageVND == 330_000)
+
+        // Official daily/weekly payroll & cash payment sheet remain strictly based on completed payable sessions ONLY!
+        var db = DatabaseSnapshot()
+        let site = AttendanceService.ensureDefaultSite(in: &db, preferredName: "Trịnh Xá", now: makeVNDate(2026, 12, 26, 7, 0))
+        let w = try AttendanceService.createWorker(in: &db, fullName: "Nguyễn Văn An", birthYear: 1990, siteId: site.id).worker
+        let eq = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL01", siteId: site.id)
+        _ = try AttendanceService.upsertStructuredSession(in: &db, workerId: w.id, workDate: day, startMinute: 7 * 60, endMinute: 11 * 60, equipmentId: eq.id, siteId: site.id, now: makeVNDate(2026, 12, 26, 11, 5))
+        _ = try AttendanceService.startRealTimeSession(in: &db, workerId: w.id, equipmentId: eq.id, siteId: site.id, startTime: makeVNDate(2026, 12, 26, 13, 0), now: makeVNDate(2026, 12, 26, 13, 5))
+
+        let officialDay = PayrollEngine.dailySiteSummary(workerId: w.id, date: day, siteId: site.id, allSessions: db.sessions, rules: db.payrollRules)
+        #expect(officialDay.totalCompletedMinutes == 240)
+        #expect(officialDay.dailyWageVND == 100_000) // Still 100k official while live estimate at 15:15 is ~157k!
+        let weekly = PayrollEngine.weeklyPayroll(worker: w, weekStart: WorkDate(year: 2026, month: 12, day: 20), sessions: db.sessions, payments: db.payments, rules: db.payrollRules, siteId: site.id)
+        #expect(weekly.totalWageVND == 100_000 && weekly.outstandingVND == 100_000)
+    }
 }

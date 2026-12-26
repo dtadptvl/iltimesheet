@@ -495,7 +495,7 @@ struct AttendanceTabView: View {
 
     @ViewBuilder
     private func contentSection(snapshot: DailyAttendanceSnapshot, liveNow: Date) -> some View {
-        let thresholdMinutes = PayrollEngine.rule(for: snapshot.workDate, rules: store.db.payrollRules).thresholdMinutes
+        let dayRule = PayrollEngine.rule(for: snapshot.workDate, rules: store.db.payrollRules)
         VStack(spacing: 8) {
             if snapshot.rows.isEmpty {
                 DSEmptyState(
@@ -512,7 +512,7 @@ struct AttendanceTabView: View {
                         worker: entry.worker,
                         summary: entry.summary,
                         liveNow: liveNow,
-                        thresholdMinutes: thresholdMinutes,
+                        dayRule: dayRule,
                         equipmentLookup: { store.equipment(by: $0)?.code },
                         onCheckOut: { session in
                             openCheckoutSafely(worker: entry.worker, session: session, expectedDate: entry.workDate)
@@ -536,7 +536,7 @@ private struct DailyWorkerCard: View {
     let worker: Worker
     let summary: DailyAttendanceSummary
     let liveNow: Date
-    let thresholdMinutes: Int
+    let dayRule: PayrollRule
     let equipmentLookup: (UUID?) -> String?
     let onCheckOut: (AttendanceSession) -> Void
     let onAddReturnSession: () -> Void
@@ -554,19 +554,20 @@ private struct DailyWorkerCard: View {
         orderedSessions.count <= 1
     }
 
-    private var activeElapsedMinutes: Int {
-        guard let active = activeSession, let startMin = active.startMinute else { return 0 }
-        return MinuteFormatter.liveElapsedMinutes(startMinute: startMin, workDate: summary.workDate, now: liveNow)
-    }
-
-    /// Cumulative daily minutes in the selected Site (completed + live elapsed of active session).
-    /// Informational only for the 8-hour lightning indicator — never alters official payroll.
-    private var cumulativeDailyMinutes: Int {
-        summary.totalCompletedMinutes + activeElapsedMinutes
+    /// Presentation-only live cumulative estimate (completed + bounded live active elapsed) for the selected Site & day.
+    /// Updated on the outer 1-minute timer; never persists or alters official completed-session payroll.
+    private var liveEstimate: PayrollEngine.LiveDailyEstimate {
+        PayrollEngine.liveDailyEstimate(
+            completedMinutes: summary.totalCompletedMinutes,
+            activeStartMinute: activeSession?.startMinute,
+            workDate: summary.workDate,
+            rule: dayRule,
+            now: liveNow
+        )
     }
 
     private var reachedEightHours: Bool {
-        cumulativeDailyMinutes >= thresholdMinutes
+        liveEstimate.reachedThreshold
     }
 
     private var statusColor: Color {
@@ -613,9 +614,14 @@ private struct DailyWorkerCard: View {
     }
 
     private func activeDurationText(for session: AttendanceSession) -> String {
-        let st = session.startMinute ?? 0
-        let elapsed = MinuteFormatter.liveElapsedMinutes(startMinute: st, workDate: summary.workDate, now: liveNow)
-        return MinuteFormatter.formatLiveElapsed(elapsed)
+        let est = PayrollEngine.liveDailyEstimate(
+            completedMinutes: 0,
+            activeStartMinute: session.startMinute,
+            workDate: summary.workDate,
+            rule: dayRule,
+            now: liveNow
+        )
+        return MinuteFormatter.formatLiveElapsed(est.activeElapsedMinutes)
     }
 
     var body: some View {
@@ -667,7 +673,11 @@ private struct DailyWorkerCard: View {
                                 Text("•")
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(DSColor.inkMuted)
-                                PulsingLiveDurationText(text: activeDurationText(for: session))
+                                CasioBlinkText(
+                                    text: activeDurationText(for: session),
+                                    font: .footnote.weight(.semibold).monospacedDigit(),
+                                    color: DSColor.success
+                                )
                             }
                         } else if session.state == .completed, let durationText = completedDurationText(for: session) {
                             HStack(alignment: .firstTextBaseline, spacing: 4) {
@@ -722,33 +732,46 @@ private struct DailyWorkerCard: View {
     @ViewBuilder
     private var totalsLine: some View {
         if summary.hasActiveSession {
-            if summary.totalCompletedMinutes > 0 || reachedEightHours {
+            let est = liveEstimate
+            let showDurationInTotals = summary.totalCompletedMinutes > 0 || orderedSessions.count > 1
+            if showDurationInTotals || est.estimatedWageVND > 0 || est.reachedThreshold {
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text("Tổng")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(DSColor.inkSecondary)
-                    PulsingLiveDurationText(
-                        text: MinuteFormatter.formatLiveElapsed(cumulativeDailyMinutes),
-                        font: .caption.weight(.semibold).monospacedDigit()
-                    )
-                    if reachedEightHours {
+                    if showDurationInTotals {
+                        Text("Tổng")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(DSColor.inkSecondary)
+                        CasioBlinkText(
+                            text: MinuteFormatter.formatLiveElapsed(est.cumulativeMinutes),
+                            font: .caption.weight(.semibold).monospacedDigit(),
+                            color: DSColor.success
+                        )
+                    }
+                    if est.reachedThreshold {
                         Image(systemName: "bolt.fill")
                             .font(.caption2.weight(.bold))
                             .foregroundStyle(DSColor.warning)
                             .accessibilityLabel("Đã đạt 8 giờ")
                     }
-                    if summary.dailyWageVND > 0 {
-                        Text("·")
-                            .font(.caption)
-                            .foregroundStyle(DSColor.inkMuted)
-                        Text(CurrencyFormatter.formatVND(summary.dailyWageVND))
-                            .font(.caption.bold().monospacedDigit())
-                            .foregroundStyle(DSColor.primaryText)
+                    if est.estimatedWageVND > 0 {
+                        if showDurationInTotals {
+                            Text("·")
+                                .font(.caption)
+                                .foregroundStyle(DSColor.inkMuted)
+                        }
+                        HStack(alignment: .firstTextBaseline, spacing: 0) {
+                            Text("~")
+                                .font(.caption.bold())
+                                .foregroundStyle(DSColor.primaryText)
+                            CasioBlinkText(
+                                text: CurrencyFormatter.formatVND(est.estimatedWageVND),
+                                font: .caption.bold().monospacedDigit(),
+                                color: DSColor.primaryText
+                            )
+                        }
+                        .accessibilityLabel("Ước tính \(CurrencyFormatter.formatVND(est.estimatedWageVND))")
                     }
                 }
             }
-            // When 1 active session with 0 completed minutes and <8h, the live active row `17h • 1h`
-            // already displays the running cumulative duration cleanly without a redundant second line.
         } else {
             HStack(spacing: 5) {
                 Text("Tổng \(MinuteFormatter.formatDurationShortVietnamese(summary.totalCompletedMinutes))")
@@ -802,33 +825,34 @@ private struct DailyWorkerCard: View {
     }
 }
 
-/// Subtle opacity-only pulsing green duration for currently active sessions & live cumulative totals.
-/// Driven directly by a leaf `TimelineView(.animation)` cosine wave so it is completely immune to
-/// parent transaction suppression (`disablesAnimations`), synchronizes across active rows/totals,
-/// respects Reduce Motion (zero timeline ticks when enabled), and causes zero layout shift or DB/API calls.
-private struct PulsingLiveDurationText: View {
+/// Casio LCD-style sharp binary blinking (500 ms visible, 500 ms invisible) for active live values.
+/// Uses a lightweight 2 Hz periodic timeline anchored to a shared epoch (`timeIntervalSinceReferenceDate == 0`)
+/// so all blinking durations and estimated wages stay strictly phase-locked with instant binary transitions,
+/// zero fading/easing/layout shifts, zero wage/DB/API triggers, and full Reduce Motion compliance.
+private struct CasioBlinkText: View {
     let text: String
     var font: Font = .footnote.weight(.semibold).monospacedDigit()
+    var color: Color = DSColor.success
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private static let sharedEpoch = Date(timeIntervalSinceReferenceDate: 0)
 
     var body: some View {
         if reduceMotion {
             Text(text)
                 .font(font)
-                .foregroundStyle(DSColor.success)
+                .foregroundStyle(color)
                 .lineLimit(1)
         } else {
-            TimelineView(.animation(minimumInterval: 1.0 / 24.0, paused: false)) { context in
-                let period: TimeInterval = 2.2
-                let phase = context.date.timeIntervalSinceReferenceDate
-                    .truncatingRemainder(dividingBy: period) / period
-                let wave = 0.5 + 0.5 * cos(phase * 2.0 * .pi)
-                let opacity = 0.45 + 0.55 * wave
+            TimelineView(.periodic(from: Self.sharedEpoch, by: 0.5)) { context in
+                let halfSeconds = Int64(floor(context.date.timeIntervalSinceReferenceDate * 2.0 + 1e-6))
+                let isVisible = (halfSeconds % 2) == 0
                 Text(text)
                     .font(font)
-                    .foregroundStyle(DSColor.success)
+                    .foregroundStyle(color)
                     .lineLimit(1)
-                    .opacity(opacity)
+                    .opacity(isVisible ? 1.0 : 0.0)
+                    .transaction { $0.animation = nil }
             }
         }
     }

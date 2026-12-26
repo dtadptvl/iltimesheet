@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  computeLiveDailyEstimate,
   dailySiteSummaryForWorker,
   dailyWageVND,
   hourlyRateVND,
@@ -356,4 +357,30 @@ test('v2.6.1 Build 25: Web payment confirmation guards, stale balance rejection,
   assert.equal(overlapLegacy.totalWageVND, 100000);
   assert.equal(overlapLegacy.totalPaidVND, 100000);
   assert.equal(overlapLegacy.outstandingVND, 0);
+});
+
+test('v2.6.2 Build 26: Web live cumulative wage estimation matches all 7 examples, 7h59/8h/8h01 boundary & clamps invalid/future/historical timestamps', () => {
+  const vnTime = (d: string, hh: string, mm: string) => new Date(`${d}T${hh}:${mm}:00+07:00`);
+  const cases = [
+    { completed: 0,   start: 8 * 60,  now: vnTime('2026-12-26', '12', '00'), mins: 240, wage: 100000, reached: false },
+    { completed: 240, start: 13 * 60, now: vnTime('2026-12-26', '15', '15'), mins: 375, wage: 157000, reached: false },
+    { completed: 240, start: 13 * 60, now: vnTime('2026-12-26', '16', '30'), mins: 450, wage: 188000, reached: false },
+    { completed: 240, start: 13 * 60, now: vnTime('2026-12-26', '16', '59'), mins: 479, wage: 200000, reached: false },
+    { completed: 240, start: 13 * 60, now: vnTime('2026-12-26', '17', '00'), mins: 480, wage: 240000, reached: true },
+    { completed: 240, start: 13 * 60, now: vnTime('2026-12-26', '17', '01'), mins: 481, wage: 241000, reached: true },
+    { completed: 240, start: 13 * 60, now: vnTime('2026-12-26', '18', '00'), mins: 540, wage: 270000, reached: true }
+  ];
+  for (const c of cases) {
+    const est = computeLiveDailyEstimate(c.completed, c.start, '2026-12-26', V2_PAYROLL_RULE, c.now);
+    assert.equal(est.cumulativeMinutes, c.mins);
+    assert.equal(est.estimatedWageVND, c.wage);
+    assert.equal(est.reachedThreshold, c.reached);
+  }
+  // Future & invalid timestamps clamp safely to 0 active elapsed
+  assert.equal(computeLiveDailyEstimate(240, 15 * 60, '2026-12-26', V2_PAYROLL_RULE, vnTime('2026-12-26', '14', '00')).activeElapsedMinutes, 0);
+  assert.equal(computeLiveDailyEstimate(0, -5, '2026-12-26', V2_PAYROLL_RULE, vnTime('2026-12-26', '14', '00')).estimatedWageVND, 0);
+  // Historical active session clamps at midnight of that calendar day (1440 - 780 = 660m)
+  const hist = computeLiveDailyEstimate(0, 13 * 60, '2026-12-23', V2_PAYROLL_RULE, vnTime('2026-12-26', '14', '00'));
+  assert.equal(hist.activeElapsedMinutes, 660);
+  assert.equal(hist.estimatedWageVND, 330000);
 });

@@ -3,51 +3,53 @@
 Last updated: 2026-12-26 (Asia/Ho_Chi_Minh)
 
 ## 1. Current Implementation Status
-- **Phase**: M29 — IL Timesheet **v2.6.1 — Build 25**: Payroll Payment Integrity Hotfix (`D035`) — **COMPLETED, VERIFIED ACROSS SWIFT / LIVE SWIFT↔FASTIFY E2E / BACKEND / WEB, DEPLOYED LIVE AT `https://il.esma.eu.org`, PACKAGED LOCALLY WITH XCODE 26.3 & DELIVERED VIA TELEGRAM**.
-- **Completed & Verified in M29 (v2.6.1 — Build 25)**:
-  - **P1-1 Authoritative Server Daily Payment Allocations & Payment Immutability**:
-    - Exposed per-day `remainingByDay` from `computeOldestDayFirstAllocations` in [payroll.mjs](backend/server/src/payroll.mjs) and made [sync.mjs](backend/server/src/sync.mjs) strictly authoritative for every new active payment: rejects out-of-cycle dates, duplicate dates, non-positive/non-integer amounts, sums `!= amountVND`, any day exceeding its remaining unpaid obligation (closing the `50k Web + stale 100k iOS on Dec 23` corruption bug), and any mismatch against deterministic oldest-outstanding-day-first allocations (never silently reinterpreting stale payment intent).
-    - Removed the `totalWageVND > 0` and `allowOverpayment` escape hatches so zero-wage and overpayment submissions are unconditionally rejected.
-    - Enforced mandatory `expectedOutstandingVND` on new active payment creations (blocking older Build ≤24 payment bypasses without blocking unrelated attendance operations on Build 24 devices).
-    - Locked immutable accounting fields (`workerId`, `weekStart`, `cycleEnd`, `amountVND`, `idempotencyKey`, `allocations`) on existing payment updates and forbade un-voiding voided payments while preserving legitimate void workflows.
-    - Updated partial-overlap attribution for legacy unallocated payments to conservative `min(amountVND, overlapWage)` consistently across Swift ([PayrollEngine.swift](Packages/ILTimesheetCore/Sources/ILTimesheetCore/Engines/PayrollEngine.swift)), Backend ([payroll.mjs](backend/server/src/payroll.mjs)), and Web ([payroll.ts](web/src/core/payroll.ts)).
-  - **P1-2 Durable iOS Confirmation Guards & Confirmed-vs-Live UI Consistency**:
-    - Added transient `expectedOutstandingVND: Int?` onto `PendingMutation` ([DomainModels.swift](Packages/ILTimesheetCore/Sources/ILTimesheetCore/Models/DomainModels.swift)) persisted in the durable offline outbox (not permanent `PaymentRecord` history) for both single and bulk payments ([AttendanceService.swift](Packages/ILTimesheetCore/Sources/ILTimesheetCore/Engines/AttendanceService.swift)).
-    - Updated `WireEntityPayload` (`WirePaymentPushRecord`) and `prepareSyncBatch` in [SelfHostedSyncEngine.swift](Packages/ILTimesheetCore/Sources/ILTimesheetCore/Sync/SelfHostedSyncEngine.swift) to transmit the persisted `expectedOutstandingVND` verbatim on outbound sync JSON without recomputing before sync, enhanced `.payment` conflict cards with worker name, cycle dates, paid amount, and original confirmed expected balance for cash reconciliation, and fixed `entityOrder` to push `.workSite` (`0`) before `.worker`/`.equipment`/`.session`.
-    - Updated single and bulk payment confirmation modals on both iOS ([PayrollTabView.swift](App/ILTimesheet/Views/PayrollTabView.swift)) and Web ([PayrollView.tsx](web/src/views/PayrollView.tsx)) to snapshot presented amounts on open, detect live balance drift (`old → new`) and pause confirmation until reviewed, and keep partial bulk failures clearly separated from succeeded workers.
+- **Phase**: M30 — IL Timesheet **v2.6.2 — Build 26**: Casio-Style Blinking & Live Wage Accumulation (`D036`, Frontend-Only) — **COMPLETED, VERIFIED ACROSS SWIFT / WEB / SIMULATOR (LIGHT & DARK) / LIVE WEB, DEPLOYED TO `https://il.esma.eu.org`, PACKAGED LOCALLY WITH XCODE 26.3 & READY FOR TELEGRAM DELIVERY**.
+- **Completed & Verified in M30 (v2.6.2 — Build 26)**:
+  - **Casio-Style Sharp Binary Blinking (iOS & Web)**:
+    - Replaced 24 FPS smooth cosine opacity pulsing with lightweight synchronized binary blinking (`500 ms` visible at `opacity: 1` / `500 ms` invisible at `opacity: 0`, instant transitions, zero fade/easing/scaling, zero layout shift): `CasioBlinkText` on iOS (`TimelineView(.periodic(from: Date(timeIntervalSinceReferenceDate: 0), by: 0.5))` + `.transaction { $0.animation = nil }` in [AttendanceTabView.swift](App/ILTimesheet/Views/AttendanceTabView.swift)) and `.animate-casio-blink` (`@keyframes il-casio-blink`, `1s steps(1, end) infinite` in [index.css](web/src/index.css)) with mount-time wall-clock phase alignment (`CasioBlinkSpan` in [AttendanceView.tsx](web/src/views/AttendanceView.tsx)).
+    - Blinking applies exclusively to active-session elapsed duration (green), cumulative daily duration (green), and estimated cumulative daily wage (blue), all synchronized in lockstep.
+    - Kept strictly static: worker name/identity, green status dot beside worker name, start/end times, amber/gold completed durations, equipment codes, separators & labels (`Tổng`, `·`, `~`), amber 8-hour lightning icon (`⚡`), and action buttons.
+    - Respects `accessibilityReduceMotion` on iOS and `prefers-reduced-motion: reduce` on Web by displaying dynamic values continuously without blinking.
+  - **Presentation-Only Live Cumulative Wage Estimate (iOS & Web)**:
+    - Added `PayrollEngine.liveDailyEstimate` ([PayrollEngine.swift](Packages/ILTimesheetCore/Sources/ILTimesheetCore/Engines/PayrollEngine.swift)) and `computeLiveDailyEstimate` ([payroll.ts](web/src/core/payroll.ts), with `todayVN(date)` in [time.ts](web/src/core/time.ts)) reusing effective-date exact integer-minute rules (`<480m -> 25,000 VND/h`, `>=480m -> 30,000 VND/h`, upward rounding to `1,000 VND` effective `2026-12-20`, independent per Site & calendar day) and clamping invalid/future times to `0` and stale historical unclosed active sessions to `1440 - startMinute`.
+    - Multi-session active workers show `Tổng` (static) + blinking green cumulative duration + static `⚡` (at `>= 8h`) + static `· ~` + blinking blue estimated wage (e.g. `Tổng 6h15p · ~157.000 đ`); single active session workers suppress duplicate duration while still displaying static `~` + blinking blue estimate (and `⚡` at `>= 8h`).
+    - Updates every minute on the local timer; 500 ms blink ticks never recalculate wages, write to local storage/SQLite, or trigger network sync. Strictly presentation-only: official daily/weekly payroll, payments, cash payment sheets, and reports remain untouched; checking out immediately stops blinking, removes `~`, and returns to static official blue wage.
+    - Zero backend, SQLite schema, or sync protocol changes (preserving all Build 25 payment-integrity safeguards).
 
 ## 2. Repositories, Commits & Release Provenance
 - **Application & Backend Repo (`dtadptvl/iltimesheet`, `main`)**:
-  - Previous delivered release (`v2.6.0`, Build `24`): `87582b64327e51f9579943733bd5cb624f24309a` (provenance `1f8eae989235dced9c93bb51ebaa07fb7c70ff8c`)
-  - **Current delivered release (`v2.6.1`, Build `25`) implementation commit**: `90a8b9fed8fa53d55b8fef7401ceb4af52b1dcd6`
-- **Local Xcode 26.3 v2.6.1 (Build 25) Unsigned ARM64 IPA**:
+  - Previous delivered release (`v2.6.1`, Build `25`): `90a8b9fed8fa53d55b8fef7401ceb4af52b1dcd6` (provenance `a7eb4cdc65d0930ec5f6b9e29f0a91a927ced345`)
+  - **Current delivered release (`v2.6.2`, Build `26`) implementation commit**: *(recorded in provenance update immediately following push)*
+- **Local Xcode 26.3 v2.6.2 (Build 26) Unsigned ARM64 IPA**:
   - Local path: `dist/ILTimesheet-unsigned.ipa`
   - Toolchain: `Xcode 26.3 (17C529)`, `iphoneos26.2` SDK, persistent incremental `build/DerivedData` (`scripts/build_unsigned_ipa.sh --release patch`)
   - App name: `IL Timesheet` | Bundle ID: `com.dtadptvl.iltimesheet`
-  - Version / Build: **`2.6.1`** / **`25`** (`MinimumOSVersion = 17.0`)
+  - Version / Build: **`2.6.2`** / **`26`** (`MinimumOSVersion = 17.0`)
   - Default API URL: `https://il.esma.eu.org`
   - Architecture: `Mach-O 64-bit executable arm64` (non-fat) | Signing: unsigned (`code object is not signed at all`)
-  - File size: `2,473,144 bytes` (`2.36 MiB`)
-  - SHA-256: `d030d4a72dcdf2b9a3435a82207e66f82c4e63b4791b7d3c17562dcadab415f2`
+  - File size: `2,478,260 bytes` (`2.36 MiB`)
+  - SHA-256: `8143f02f867b40a054f0f11208999e2bff7e8592c312c666ebcfc8071ae36f9f`
 - **Telegram Delivery**:
-  - **v2.6.1 — Build 25 Unsigned IPA (`sendDocument`)**: **SUCCESS** (`ok: true`, `message_id: 107`, `file_name: ILTimesheet-unsigned.ipa`, `file_size: 2473144`).
-- **Production Audit, Deployment, Backups & Rollback (`minipc-il-timesheet`, `https://il.esma.eu.org`)**:
-  - Live URL: `https://il.esma.eu.org` (`index-C79r-nRX.js` / `v2.6.1 Web`, `index-CDy593Gd.css`; backend `GET /health/ready` → `{"ok":true,"db":"ok","service":"il-timesheet","version":"2.6.1","schemaVersion":3}`).
-  - Independent production audit (pre- and post-deploy): `integrity_check = ok`, `foreign_key_check = []`, `paymentsCount = 0` (zero existing payments before Sunday Dec 27 payroll), `127` attendance sessions & `latestSeq = 624` preserved untouched.
-  - Pre-deployment encrypted R2 backup: `runId: 20261226T055529Z`, `r2ObjectKey: hourly/il-timesheet-20261226T055529Z.tar.gz.enc`, `encryptedSha256: 876269c165f24f8e477de46ff3c798db83122c570f521e240452c209251e3827` (`146,288 bytes`).
-  - Post-deployment encrypted R2 backup: `runId: 20261226T055808Z`, `r2ObjectKey: hourly/il-timesheet-20261226T055808Z.tar.gz.enc`, `encryptedSha256: 1794bc7f55775794cd6413db1d7abac592cf0e7cd605c93722451d6d53120533` (`146,288 bytes`).
-  - Rollback path: pre-v2.6.1 backend + Web bundle preserved on MiniPC at `/home/home/il-timesheet-rollback-v2.6.0/`.
+  - **v2.6.2 — Build 26 Unsigned IPA (`sendDocument`)**: *(recorded immediately following delivery)*
+- **Production Deployment (`minipc-il-timesheet`, `https://il.esma.eu.org`)**:
+  - Frontend-only Web bundle update (`backend/server/public/` only; Docker reused cached `COPY src ./src` layer; backend `2.6.1` & SQLite schema `v3` completely untouched).
+  - Live URL verified: `https://il.esma.eu.org` serves `assets/index-BfY792fD.js` (`v2.6.2 Web`) & `assets/index-DSyqyQyj.css` (`il-casio-blink`, `steps(1, end)`); `GET /health/ready` → `{"ok":true,"db":"ok","service":"il-timesheet","version":"2.6.1","schemaVersion":3}`.
+  - Rollback path: pre-v2.6.2 static Web bundle preserved on MiniPC at `/home/home/il-timesheet-rollback-web-v2.6.1/`.
 - **Passcode Rotation Procedure (No Rebuild Required)**:
   - Run on MiniPC: `printf '%s' '<new_passcode>' | docker exec -i minipc-il-timesheet node src/cli.mjs hash-passcode > /srv/minipc/il-timesheet/secrets/web_passcode.hash && chmod 600 /srv/minipc/il-timesheet/secrets/web_passcode.hash`.
 
 ## 3. Actual Verification Results
-- **Backend Integration (`cd backend/server && npm test`)**: **15/15 PASS** (including `v2.6.1 Build 25` test verifying the exact `50k Web + stale 100k iOS on Dec 23` rejection, legitimate remaining 150k payment acceptance, out-of-period / duplicate / excessive / incomplete / out-of-order / missing allocations rejection, missing `expectedOutstandingVND` rejection, zero-wage & `allowOverpayment` bypass rejection, immutable existing-payment protection, concurrent iOS+Web payment serialization, idempotent retry, void + un-void rejection, and overlapping-cycle consistency).
-- **Swift Core (`swift test --package-path Packages/ILTimesheetCore`)**: **62/62 PASS** across 5 suites (including actual Swift single & bulk `expectedOutstandingVND` outbox persistence across `LocalDatabaseStore` restart, wire JSON inspection verifying original value is transmitted even after offline edits, and visible Vietnamese `SyncConflict` preservation).
-- **Live Swift `SelfHostedSyncEngine` ↔ Real Fastify+SQLite E2E (`liveSwiftToRealFastifyPaymentIntegrityE2E`)**: **PASS (`0.207s`)** against an isolated real Fastify+SQLite server over HTTP — real Swift Device A synced 50k partial payment + bulk 113k payment; outdated offline Swift Device B recorded 100k on Dec 23, restarted from disk, synced over real HTTP, and received a visible conflict preserving its original `100.000đ` / `200.000đ` evidence while server retained zero corrupted/duplicate payments.
-- **Web Unit Tests & Production Build (`cd web && npm test && npm run build`)**: **7/7 PASS** + clean `tsc --noEmit && vite build` (`index-C79r-nRX.js` `109.54 kB` gzip, `index-CDy593Gd.css` `8.18 kB` gzip).
-- **Intentionally Skipped (`D023`)**: Full XCUITest suites and GitHub Actions hosted runner waits.
+- **Swift Core Focused Test (`swift test --package-path Packages/ILTimesheetCore --filter liveCumulativeWageEstimateAndOfficialPayrollSeparation`)**: **PASS (`0.006s`)** — verified all 7 acceptance examples (`4h=100k`, `6h15p=157k`, `7h30p=188k`, `7h59p=200k`, `8h=240k`, `8h01p=241k`, `9h=270k`), invalid/future/historical clamping, and unchanged official completed-only payroll (`100,000 VND`).
+- **Web Unit Tests & Production Build (`cd web && npm test && npm run build`)**: **8/8 PASS** + clean `tsc --noEmit && vite build` (`index-BfY792fD.js` `109.87 kB` gzip, `index-DSyqyQyj.css` `8.19 kB` gzip).
+- **iOS Simulator Visual Multi-Frame Verification (`iPhone 17 Pro Max`)**:
+  - **Light Mode**: Byte-identical ON frames (`d53c4f4f16`) and byte-identical OFF frames (`145fc60ece`) — verified synchronized binary Casio blink on active session duration (`2h26p`, `3h11p`, `3h41p`), cumulative total (`6h26p`, `10h11p`), and blue estimated wage (`161.000 đ`, `306.000 đ`) with zero layout shift while `Tổng`, `·`, `~`, amber `⚡`, completed amber/gold durations (`4h`, `7h`), camera codes, status dots, and header official payroll (`375.000 đ`) remained 100% static.
+  - **Dark Mode**: `binaryUniformity = 1.000` (`0` or `10,114` changed pixels across 6 frames; byte-identical ON frames `664b570b6d`), crisp contrast, zero layout shift.
+  - **Zero Persistence Side Effects**: `il_timesheet_db.json` `mtime` unchanged (`1798260737` before & after).
+- **Web Desktop & Mobile Visual Verification**:
+  - Desktop OFF frame & Mobile ON frame confirmed zero-layout-shift synchronized binary blinking (`opacity` strictly `0` or `1`, zero intermediate fade values), single-session duplicate-duration suppression with `~` estimate visible, and static official header total (`388.000 đ`).
+- **Intentionally Skipped (`D023`)**: Backend/sync integration tests (backend/DB/sync untouched), full XCUITest suites, and GitHub Actions hosted runner waits.
 
 ## 4. Remaining Owner-Only Physical-Device Checks
-- Sign and install **IL Timesheet v2.6.1 (Build 25)** (`ILTimesheet-unsigned.ipa`) directly over the existing paired app on **iPhone 16 Pro Max (iOS 27.0)** before Sunday December 27 cash payroll (no reinstall/re-pair required; preserves pairing credentials and offline attendance) and confirm:
-  1. Single and bulk cash payment confirmations succeed cleanly and sync to `https://il.esma.eu.org` without creating duplicates.
-  2. Exporting PDF/XLSX `Xuất bảng ký nhận` remains read-only and matches the confirmed payment totals.
+- Sign and install **IL Timesheet v2.6.2 (Build 26)** (`ILTimesheet-unsigned.ipa`) directly over the existing paired app on **iPhone 16 Pro Max (iOS 27.0)** (preserves pairing credentials and all local/synced data) and confirm:
+  1. Active session elapsed duration, cumulative daily duration, and `~` estimated cumulative wage blink in lockstep with sharp 500 ms Casio LCD on/off cadence and zero layout shift in both Light and Dark Mode (and remain static if iOS Reduce Motion is enabled).
+  2. Single active session workers show `~` estimated wage without duplicating duration, and checking out immediately stops blinking, removes `~`, and displays the static official blue wage matching Payroll & Cash Payment Sheets.
