@@ -262,6 +262,15 @@
       "gitCommit": "a402c7e59e6757d0aef359c7f0105ab85026f73b",
       "ipaSha256": "5e04b78c868c5b7a96fab6b6941346607235cb95a0b3e93aa67ae51de9b3b569",
       "notes": "Graphite / Industrial design system (DESIGN.md), compact worker cards & equal floating bar, prominent connection check & payment sheet export, authoritative Site management"
+    },
+    {
+      "marketingVersion": "2.7.1",
+      "buildNumber": 30,
+      "releaseType": "patch",
+      "date": "2026-12-26",
+      "gitCommit": "eef3fabf40a0dd226cc30a538923b406e3401431",
+      "ipaSha256": "17c171cd6830f670a2eed77f330dbc06e3d5c22f72bd2a51d972a3536d407da4",
+      "notes": "v2.7.1 Build 30: Site lifecycle P1-1/P1-2 & future-start sync approval integrity hotfix (Telegram message_id 112)"
     }
   ]
 }
