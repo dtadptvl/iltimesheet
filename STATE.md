@@ -17,7 +17,10 @@ Last updated: 2026-12-27 (Asia/Ho_Chi_Minh)
 ## 2. Repositories, Commits & Release Provenance
 - **Application & Backend Repo (`dtadptvl/iltimesheet`, `main`)**:
   - Previous delivered release (`v2.7.6`, Build `35`): `865a77ca78dbe5769b9c580afb22c68450d3b168` (provenance `4aa6605dcd4e2b6cc938bd523f3678b6167f1d06`)
-  - **Current delivered release (`v2.8.0`, Build `36`)**: updated upon push & release provenance recording.
+  - **Current delivered release (`v2.8.0`, Build `36`) implementation commit**: `3f76f23a92dc8fd5c47e3592a720221cb33ac912`
+- **Telegram Delivery**:
+  - **v2.8.0 — Build 36 Unsigned IPA (`sendDocument`)**: **SUCCESS** (`ok: true`, `message_id: 120`, `file_name: ILTimesheet-unsigned.ipa`, `file_size: 2953205`).
+  - **Real Full-Resolution App Screenshots (`sendDocument`)**: Delivered uncompressed PNGs from actual running iOS Simulator (`ios_v280_attendance_light.png` `#121`, `ios_v280_attendance_dark.png` `#122`, `ios_v280_payroll_light.png` `#123`) and Web app (`web_v280_desktop_attendance_light.png` `#124`, `web_v280_desktop_attendance_dark.png` `#125`).
 - **Local Xcode 26.3 v2.8.0 (Build 36) Unsigned ARM64 IPA**:
   - Local path: `dist/ILTimesheet-unsigned.ipa`
   - Toolchain: `Xcode 26.3 (17C529)`, `iphoneos26.2` SDK, persistent incremental `build/DerivedData` (`scripts/build_unsigned_ipa.sh --release minor`)

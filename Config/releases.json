@@ -316,6 +316,15 @@
       "gitCommit": "865a77ca78dbe5769b9c580afb22c68450d3b168",
       "ipaSha256": "0b1526737c83121f6849353804049439d9c59a8222d43247e18c830989fc40b7",
       "notes": "Enforce universal 1,000 VND daily wage rounding invariant across all built-in and custom payroll rules (zero unapproved UI changes)"
+    },
+    {
+      "marketingVersion": "2.8.0",
+      "buildNumber": 36,
+      "releaseType": "minor",
+      "date": "2026-12-27",
+      "gitCommit": "3f76f23a92dc8fd5c47e3592a720221cb33ac912",
+      "ipaSha256": "0031a89bbc7ff9abb2c33a8d18d4f3d460a6cafa347fb2f06af400d49c550778",
+      "notes": "v2.8.0 Build 36: Application-wide native design overhaul across iOS & responsive Web based on approved Chấm công prototype; Telegram IPA message_id=120 (+ real full-res Light/Dark screenshots #121-#125); deployed live at https://il.esma.eu.org"
     }
   ]
 }
