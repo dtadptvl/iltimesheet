@@ -12,15 +12,15 @@ import {
 import type { AppDataset, AttendanceSession, CommitFn, Worker } from '../core/types';
 import {
   compareWorkers,
+  maskCCCD,
   matchesSearch,
-  workerDisplayName,
   workerSearchableText
 } from '../core/vietnamese';
 import {
   addDaysISO,
+  displayDDMM,
   displayDDMMYYYY,
   formatClockVietnamese,
-  formatDurationShortVietnamese,
   formatLiveElapsed,
   formatSessionRangeVietnamese,
   formatVND,
@@ -53,6 +53,18 @@ interface AttendanceViewProps {
 }
 
 type StatusFilter = 'all' | 'active' | 'completed' | 'incomplete';
+
+function compactWorkerIdentity(w: Worker): string | null {
+  const masked = w.cccd ? maskCCCD(w.cccd) : null;
+  if (w.birthYear && masked) return `${w.birthYear} · ${masked}`;
+  if (w.birthYear) return String(w.birthYear);
+  if (masked) return masked;
+  return null;
+}
+
+function formatNumberNoSymbol(vnd: number): string {
+  return Math.round(vnd).toLocaleString('vi-VN');
+}
 
 /**
  * Casio LCD-style gentler binary blinking span (1,500 ms visible / 500 ms invisible = 2,000 ms cycle),
@@ -127,6 +139,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       : allDaySessions;
     const workerIds = new Set(scopedSessions.map((s) => s.workerId));
     const workers = dataset.workers.filter((w) => workerIds.has(w.id)).sort(compareWorkers);
+    const q = search.trim();
 
     return workers
       .map((worker) => {
@@ -138,174 +151,258 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       })
       .filter((row) => {
         if (row.summary.sessions.length === 0) return false;
-        if (search.trim() && !matchesSearch(search, workerSearchableText(row.worker))) return false;
-        return true;
+        if (!q) return true;
+        if (matchesSearch(q, workerSearchableText(row.worker))) return true;
+        const eqCodes = row.summary.sessions
+          .map((s) => (s.equipmentId ? eqById.get(s.equipmentId) : ''))
+          .filter(Boolean)
+          .join(' ');
+        return Boolean(eqCodes && matchesSearch(q, eqCodes));
       });
-  }, [dataset, selectedDate, selectedSiteId, legacyDefaultSiteId, search]);
+  }, [dataset, selectedDate, selectedSiteId, legacyDefaultSiteId, search, eqById]);
 
   const counts = useMemo(() => {
     let active = 0;
     let completed = 0;
     let incomplete = 0;
-    let totalMinutes = 0;
-    let totalWage = 0;
+    let totalCompletedMinutes = 0;
+    let totalOfficialWage = 0;
+    let completedOnlyWage = 0;
+    let liveEstimatedMinutes = 0;
+    let liveEstimatedWage = 0;
+
     for (const r of dayRows) {
       if (r.summary.status === 'active') active++;
-      else if (r.summary.status === 'completed') completed++;
-      else if (r.summary.status === 'incomplete') incomplete++;
-      totalMinutes += r.summary.totalCompletedMinutes;
-      totalWage += r.summary.dailyWageVND;
-    }
-    return { total: dayRows.length, active, completed, incomplete, totalMinutes, totalWage };
-  }, [dayRows]);
+      else if (r.summary.status === 'completed') {
+        completed++;
+        completedOnlyWage += r.summary.dailyWageVND;
+      } else if (r.summary.status === 'incomplete') incomplete++;
 
-  const visibleRows = useMemo(() => {
-    if (statusFilter === 'all') return dayRows;
-    return dayRows.filter((r) => r.summary.status === statusFilter);
+      totalCompletedMinutes += r.summary.totalCompletedMinutes;
+      totalOfficialWage += r.summary.dailyWageVND;
+
+      if (r.activeSession) {
+        const est = computeLiveDailyEstimate(
+          r.summary.totalCompletedMinutes,
+          r.activeSession.startMinute,
+          r.summary.workDate,
+          dayRule,
+          liveNow
+        );
+        liveEstimatedMinutes += est.cumulativeMinutes;
+        liveEstimatedWage += est.estimatedWageVND;
+      } else {
+        liveEstimatedMinutes += r.summary.totalCompletedMinutes;
+        liveEstimatedWage += r.summary.dailyWageVND;
+      }
+    }
+
+    return {
+      total: dayRows.length,
+      active,
+      completed,
+      incomplete,
+      totalCompletedMinutes,
+      totalOfficialWage,
+      completedOnlyWage,
+      liveEstimatedMinutes,
+      liveEstimatedWage
+    };
+  }, [dayRows, dayRule, liveNow]);
+
+  const groupedVisible = useMemo(() => {
+    const activeRows = statusFilter === 'all' || statusFilter === 'active'
+      ? dayRows.filter((r) => r.summary.status === 'active')
+      : [];
+    const incompleteRows = statusFilter === 'all' || statusFilter === 'incomplete'
+      ? dayRows.filter((r) => r.summary.status === 'incomplete')
+      : [];
+    const completedRows = statusFilter === 'all' || statusFilter === 'completed'
+      ? dayRows.filter((r) => r.summary.status === 'completed')
+      : [];
+    return { activeRows, incompleteRows, completedRows };
   }, [dayRows, statusFilter]);
 
-  const renderStatusDot = (status: 'active' | 'completed' | 'incomplete' | 'empty') => {
-    if (status === 'active') {
-      return <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0 mt-1.5" title="Đang làm" aria-label="Đang làm" />;
-    }
-    if (status === 'completed') {
-      return <span className="w-2 h-2 rounded-full bg-blue-600 shrink-0 mt-1.5" title="Hoàn tất" aria-label="Hoàn tất" />;
-    }
-    if (status === 'incomplete') {
-      return <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0 mt-1.5" title="Chưa chốt giờ" aria-label="Chưa chốt giờ" />;
-    }
-    return <span className="w-2 h-2 rounded-full bg-slate-400 shrink-0 mt-1.5" title="Chưa có phiên" aria-label="Chưa có phiên" />;
-  };
+  const hasAnyVisible =
+    groupedVisible.activeRows.length > 0 ||
+    groupedVisible.incompleteRows.length > 0 ||
+    groupedVisible.completedRows.length > 0;
+
+  const isToday = selectedDate === today;
+  const headlineWageVND = counts.active > 0 ? counts.liveEstimatedWage : counts.totalOfficialWage;
+  const headlineMinutes = counts.active > 0 ? counts.liveEstimatedMinutes : counts.totalCompletedMinutes;
+  const headlineLabel = counts.active > 0 ? 'Lương ngày tạm tính' : 'Tổng lương ngày';
+
+  const activePct = counts.total > 0 ? (counts.active / counts.total) * 100 : 0;
+  const completedPct = counts.total > 0 ? (counts.completed / counts.total) * 100 : 0;
+  const incompletePct = counts.total > 0 ? (counts.incomplete / counts.total) * 100 : 0;
 
   return (
-    <div className="space-y-4 pb-36 md:pb-6">
-      {/* Top Toolbar: Date Nav + Primary Actions */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5 il-card p-2.5 md:px-3.5 md:py-3">
-        <div className="flex items-center justify-between md:justify-start gap-2 flex-wrap w-full md:w-auto">
-          <div className="flex-1 md:flex-initial inline-flex items-center justify-between rounded-[10px] il-surface-muted p-0.5">
+    <div className="space-y-3.5 pb-40 md:pb-8">
+      {/* 1. Apple-Health Hero Daily Summary Card (Exact Native Prototype Hierarchy) */}
+      <section className="il-hero-card px-4 py-3.5 sm:px-5 sm:py-4 space-y-3">
+        {/* Top Row: Date Scrubber + Desktop Action Pills */}
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div className="flex items-center justify-between w-full md:w-auto gap-2">
             <button
               type="button"
               onClick={() => onChangeDate(addDaysISO(selectedDate, -1))}
               aria-label="Ngày trước"
-              className="min-h-10 min-w-10 inline-flex items-center justify-center rounded-[8px] hover:bg-[var(--color-surface)] il-transition cursor-pointer"
+              className="w-8 h-8 rounded-full bg-[var(--color-surface-muted)] hover:opacity-85 inline-flex items-center justify-center text-[var(--color-ink-secondary)] il-transition cursor-pointer shrink-0"
             >
               <ChevronLeft className="w-4 h-4" />
             </button>
-            <input
-              type="date"
-              max={today}
-              value={selectedDate}
-              onChange={(e) => e.target.value && onChangeDate(e.target.value)}
-              aria-label="Chọn ngày chấm công"
-              className="bg-transparent px-2 py-1.5 text-[0.9375rem] font-semibold tabular-nums text-[var(--color-ink-primary)] focus:outline-none text-center"
-            />
+
+            <div className="flex items-center gap-2 min-w-0">
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <span className="text-[0.9375rem] font-semibold text-[var(--color-ink-primary)] whitespace-nowrap">
+                  {weekdayVietnamese(selectedDate)}, {displayDDMM(selectedDate)}
+                </span>
+                <input
+                  type="date"
+                  max={today}
+                  value={selectedDate}
+                  onChange={(e) => e.target.value && onChangeDate(e.target.value)}
+                  aria-label="Chọn ngày chấm công"
+                  className="w-5 h-5 opacity-60 hover:opacity-100 cursor-pointer bg-transparent"
+                />
+              </label>
+              {isToday ? (
+                <span className="text-[0.8125rem] font-semibold text-[var(--color-primary-text)] whitespace-nowrap">
+                  · Hôm nay
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => onChangeDate(today)}
+                  className="px-2.5 py-0.5 rounded-full il-btn-soft-primary text-[0.75rem] font-semibold whitespace-nowrap cursor-pointer"
+                >
+                  Hôm nay
+                </button>
+              )}
+            </div>
+
             <button
               type="button"
               disabled={selectedDate >= today}
               onClick={() => onChangeDate(addDaysISO(selectedDate, 1))}
               aria-label="Ngày sau"
-              className="min-h-10 min-w-10 inline-flex items-center justify-center rounded-[8px] hover:bg-[var(--color-surface)] disabled:opacity-30 il-transition cursor-pointer"
+              className="w-8 h-8 rounded-full bg-[var(--color-surface-muted)] hover:opacity-85 disabled:opacity-35 inline-flex items-center justify-center text-[var(--color-ink-secondary)] il-transition cursor-pointer shrink-0"
             >
               <ChevronRight className="w-4 h-4" />
             </button>
           </div>
-          {selectedDate !== today && (
+
+          {/* Desktop Primary Actions — Restrained Capsules */}
+          <div className="hidden md:flex items-center gap-2">
             <button
               type="button"
-              onClick={() => onChangeDate(today)}
-              className="min-h-10 px-3 rounded-[10px] il-btn-soft-primary text-[0.8125rem] font-semibold il-transition cursor-pointer"
+              disabled={counts.active === 0}
+              onClick={() => setShowBulkOut(true)}
+              className={`h-10 px-4 rounded-full text-[0.875rem] font-semibold inline-flex items-center gap-1.5 tabular-nums il-transition cursor-pointer disabled:opacity-40 ${
+                counts.active > 0
+                  ? 'il-btn-destructive-soft'
+                  : 'il-surface-muted text-[var(--color-ink-muted)]'
+              }`}
             >
-              Hôm nay
+              <Square className="w-3.5 h-3.5 fill-current" />
+              <span>Ra ca ({counts.active})</span>
             </button>
+            <button
+              type="button"
+              onClick={() => setShowCheckIn(true)}
+              className="h-10 px-4 rounded-full il-btn-primary text-[0.875rem] font-semibold inline-flex items-center gap-1.5 il-transition cursor-pointer"
+            >
+              <Plus className="w-4 h-4 stroke-[2.5]" />
+              <span>Vào ca</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Hero Metric + Live Workforce Snapshot */}
+        <div className="flex items-end justify-between gap-3">
+          <div className="min-w-0">
+            <p className="text-[0.8125rem] font-medium text-[var(--color-ink-secondary)]">{headlineLabel}</p>
+            <p className="il-font-rounded text-[1.875rem] leading-[1.1] font-bold tracking-[-0.03em] text-[var(--color-ink-primary)] mt-0.5">
+              {formatNumberNoSymbol(headlineWageVND)}{' '}
+              <span className="text-[1.0625rem] font-semibold text-[var(--color-ink-secondary)]">đ</span>
+            </p>
+          </div>
+
+          <div className="text-right space-y-1 shrink-0">
+            {counts.active > 0 ? (
+              <p className="inline-flex items-center justify-end gap-1.5 text-[0.8125rem] font-semibold tabular-nums text-[var(--color-active)]">
+                <span className="w-1.5 h-1.5 rounded-full bg-[var(--color-active)]" />
+                <span>{counts.active} đang làm</span>
+              </p>
+            ) : counts.incomplete > 0 ? (
+              <p className="inline-flex items-center justify-end gap-1.5 text-[0.8125rem] font-semibold tabular-nums text-[var(--color-warning)]">
+                <span className="w-1.5 h-1.5 rounded-full bg-[var(--color-warning)]" />
+                <span>{counts.incomplete} thiếu giờ</span>
+              </p>
+            ) : (
+              <p className="text-[0.8125rem] font-semibold tabular-nums text-[var(--color-ink-primary)]">
+                {counts.total} người đi làm
+              </p>
+            )}
+            <p className="text-[0.8125rem] font-medium tabular-nums text-[var(--color-ink-secondary)]">
+              {counts.completed} đã xong · {formatLiveElapsed(headlineMinutes)}
+            </p>
+          </div>
+        </div>
+
+        {/* Sleek Apple-Health Real-Data Proportion Capsule Bar */}
+        <div className="h-[5px] w-full rounded-full bg-[var(--color-surface-muted)] overflow-hidden flex gap-[3px]">
+          {activePct > 0 && (
+            <div
+              className="h-full rounded-full bg-[var(--color-active)]"
+              style={{ width: `${activePct}%` }}
+            />
           )}
-          <span className="text-[0.8125rem] font-medium text-[var(--color-ink-muted)] hidden lg:inline">
-            {weekdayVietnamese(selectedDate)}, {displayDDMMYYYY(selectedDate)}
-          </span>
+          {completedPct > 0 && (
+            <div
+              className="h-full rounded-full bg-[var(--color-primary)]/75"
+              style={{ width: `${completedPct}%` }}
+            />
+          )}
+          {incompletePct > 0 && (
+            <div
+              className="h-full rounded-full bg-[var(--color-warning)]"
+              style={{ width: `${incompletePct}%` }}
+            />
+          )}
         </div>
+      </section>
 
-        {/* Desktop primary actions — unified Vào ca & Ra ca (N) */}
-        <div className="hidden md:flex items-center gap-2 flex-wrap">
-          <button
-            type="button"
-            disabled={counts.active === 0}
-            onClick={() => setShowBulkOut(true)}
-            className={`min-h-10 px-3.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 tabular-nums cursor-pointer disabled:opacity-45 ${
-              counts.active > 0
-                ? 'il-btn-destructive-soft'
-                : 'il-surface-muted text-[var(--color-ink-muted)]'
-            }`}
-          >
-            <Square className="w-3.5 h-3.5 fill-current" />
-            Ra ca ({counts.active})
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowCheckIn(true)}
-            className="min-h-10 px-4 rounded-xl il-btn-primary text-xs font-semibold inline-flex items-center gap-1.5 shadow-xs cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            Vào ca
-          </button>
-        </div>
-      </div>
-
-      {/* Unified Architectural Summary Ledger Strip */}
-      <div className="il-card px-4 py-3 grid grid-cols-2 lg:grid-cols-4 gap-y-3 lg:gap-y-0 lg:divide-x divide-[var(--color-border)]">
-        <div className="lg:pr-4">
-          <p className="text-[0.8125rem] font-medium text-[var(--color-ink-muted)]">Nhân công</p>
-          <p className="text-[1.0625rem] font-bold tabular-nums text-[var(--color-ink-primary)] mt-0.5">{counts.total}</p>
-        </div>
-        <div className="lg:px-4">
-          <p className="text-[0.8125rem] font-medium text-[var(--color-ink-muted)]">Đang làm / Hoàn tất</p>
-          <p className="text-[1.0625rem] font-bold tabular-nums mt-0.5">
-            <span className="text-[var(--color-active)]">{counts.active}</span>
-            <span className="text-[var(--color-ink-muted)] mx-1.5">/</span>
-            <span className="text-[var(--color-primary-text)]">{counts.completed}</span>
-          </p>
-        </div>
-        <div className="lg:px-4">
-          <p className="text-[0.8125rem] font-medium text-[var(--color-ink-muted)]">Tổng giờ đã chốt</p>
-          <p className="text-[1.0625rem] font-bold tabular-nums text-[var(--color-ink-primary)] mt-0.5">
-            {formatDurationShortVietnamese(counts.totalMinutes)}
-          </p>
-        </div>
-        <div className="lg:pl-4">
-          <p className="text-[0.8125rem] font-medium text-[var(--color-ink-muted)]">Tổng tiền công ngày</p>
-          <p className="text-[1.0625rem] font-bold tabular-nums text-[var(--color-primary-text)] mt-0.5">
-            {formatVND(counts.totalWage)}
-          </p>
-        </div>
-      </div>
-
-      {/* Search + Connected Segmented Filters */}
-      <div className="flex flex-col sm:flex-row gap-2.5 items-stretch sm:items-center justify-between">
-        <div className="relative flex-1 max-w-sm">
-          <Search className="w-4 h-4 text-[var(--color-ink-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
+      {/* 2. Search & Connected Segmented Filter (Linear + Things 3) */}
+      <div className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-center justify-between">
+        <div className="relative flex-1 sm:max-w-sm">
+          <Search className="w-4 h-4 text-[var(--color-ink-muted)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="text"
-            placeholder="Tìm tên, năm sinh hoặc CCCD..."
+            placeholder="Tìm tên, năm sinh, CCCD, mã máy…"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            className="w-full min-h-10 pl-9 pr-3 rounded-[10px] border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[0.875rem] text-[var(--color-ink-primary)]"
+            className="w-full h-10 pl-10 pr-3 rounded-[12px] border border-[var(--color-border)] bg-[var(--color-surface)] text-[0.875rem] text-[var(--color-ink-primary)] placeholder:text-[var(--color-ink-muted)] focus:outline-none focus:border-[var(--color-primary-border)]"
           />
         </div>
 
         <div className="il-segmented w-full sm:w-auto overflow-x-auto">
           {(
             [
-              ['all', `Tất cả (${counts.total})`],
-              ['active', `Đang làm (${counts.active})`],
-              ['completed', `Hoàn tất (${counts.completed})`],
-              ...(counts.incomplete > 0 ? ([['incomplete', `Chưa chốt (${counts.incomplete})`]] as const) : [])
+              ['all', `Tất cả · ${counts.total}`],
+              ['active', `Đang làm · ${counts.active}`],
+              ['completed', `Đã xong · ${counts.completed}`],
+              ...(counts.incomplete > 0 ? ([['incomplete', `Thiếu giờ · ${counts.incomplete}`]] as const) : [])
             ] as ReadonlyArray<readonly [StatusFilter, string]>
           ).map(([key, label]) => (
             <button
               key={key}
               type="button"
               onClick={() => setStatusFilter(key)}
-              className={`flex-1 sm:flex-initial min-h-8 px-3 rounded-[8px] text-[0.8125rem] font-semibold whitespace-nowrap il-transition cursor-pointer ${
+              className={`flex-1 sm:flex-initial min-h-8.5 px-3 rounded-[8px] text-[0.8125rem] font-semibold tabular-nums whitespace-nowrap il-transition cursor-pointer ${
                 statusFilter === key
-                  ? 'bg-[var(--color-contrast-fill)] text-[var(--color-contrast-ink)]'
+                  ? 'il-segmented-active'
                   : 'text-[var(--color-ink-secondary)] hover:text-[var(--color-ink-primary)]'
               }`}
             >
@@ -315,329 +412,354 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
         </div>
       </div>
 
-      {/* Empty State */}
-      {visibleRows.length === 0 ? (
-        <div className="il-card p-8 text-center space-y-1.5">
-          <p className="text-[0.9375rem] font-semibold text-[var(--color-ink-primary)]">Chưa có dữ liệu chấm công</p>
+      {/* 3. Empty State */}
+      {!hasAnyVisible ? (
+        <div className="il-card p-8 text-center space-y-2">
+          <p className="text-[0.9375rem] font-semibold text-[var(--color-ink-primary)]">
+            Chưa có dữ liệu chấm công
+          </p>
           <p className="text-[0.8125rem] text-[var(--color-ink-secondary)]">
             Nhấn Vào ca để bắt đầu ghi nhận chấm công ngày {displayDDMMYYYY(selectedDate)}.
           </p>
         </div>
       ) : (
-        <>
-          {/* DESKTOP: Architectural Ledger Table */}
-          <div className="hidden md:block il-card overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-[var(--color-border)] il-surface-subtle text-[0.8125rem] font-semibold text-[var(--color-ink-secondary)]">
-                    <th className="py-3 px-4">Nhân công</th>
-                    <th className="py-3 px-3">Phiên làm việc & mã máy</th>
-                    <th className="py-3 px-3 text-right">Tổng giờ</th>
-                    <th className="py-3 px-3 text-right">Tiền công</th>
-                    <th className="py-3 px-4 text-right">Thao tác</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-sm">
-                  {visibleRows.map(({ worker, summary, activeSession }) => {
-                    const liveEst = computeLiveDailyEstimate(
-                      summary.totalCompletedMinutes,
-                      activeSession?.startMinute,
-                      summary.workDate,
-                      dayRule,
-                      liveNow
-                    );
-                    const reachedEightHours = liveEst.reachedThreshold;
-                    return (
-                    <tr key={`${selectedDate}-${worker.id}`} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40">
-                      <td className="py-2.5 px-4 font-semibold text-slate-900 dark:text-slate-100">
-                        <div className="flex items-start gap-2">
-                          {renderStatusDot(summary.status)}
-                          <span>{workerDisplayName(worker)}</span>
+        <div className="space-y-4">
+          {/* 3A. Active Workers — Timery + Copilot Money Individual Cards (Responsive 1-col Mobile / 2-col Desktop) */}
+          {groupedVisible.activeRows.length > 0 && (
+            <section className="space-y-2">
+              <div className="flex items-baseline justify-between px-1">
+                <h2 className="text-[0.8125rem] font-semibold tabular-nums text-[var(--color-ink-secondary)]">
+                  Đang làm · {groupedVisible.activeRows.length}
+                </h2>
+                <span className="text-[0.75rem] font-medium text-[var(--color-ink-muted)]">
+                  Cập nhật từng phút
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                {groupedVisible.activeRows.map(({ worker, summary, activeSession }) => {
+                  const liveEst = computeLiveDailyEstimate(
+                    summary.totalCompletedMinutes,
+                    activeSession?.startMinute,
+                    summary.workDate,
+                    dayRule,
+                    liveNow
+                  );
+                  const idText = compactWorkerIdentity(worker);
+                  return (
+                    <div
+                      key={`${selectedDate}-${worker.id}`}
+                      onClick={() => setDetailWorker(worker)}
+                      className="il-card flex items-stretch cursor-pointer hover:border-[var(--color-border-strong)] il-transition"
+                    >
+                      {/* Timery Leading Emerald Bar */}
+                      <div className="pl-2.5 py-3 flex items-stretch shrink-0">
+                        <div className="w-[3.5px] rounded-full bg-[var(--color-active)]" />
+                      </div>
+
+                      <div className="flex-1 min-w-0 pl-3 pr-3.5 py-3 space-y-2">
+                        {/* Identity + Soft Circular Stop Button */}
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0 flex items-baseline gap-1.5 flex-wrap">
+                            <span className="text-[0.9375rem] font-semibold text-[var(--color-ink-primary)] leading-snug">
+                              {worker.fullName}
+                            </span>
+                            {idText && (
+                              <span className="text-[0.8125rem] font-medium tabular-nums text-[var(--color-ink-muted)]">
+                                {idText}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+                            {activeSession && (
+                              <button
+                                type="button"
+                                onClick={() => setCheckoutTarget({ worker, session: activeSession })}
+                                aria-label={`Trả máy và ra ca cho ${worker.fullName}`}
+                                title="Ra ca"
+                                className="w-8.5 h-8.5 rounded-full il-btn-destructive-soft inline-flex items-center justify-center hover:opacity-85 il-transition cursor-pointer"
+                              >
+                                <Square className="w-3 h-3 fill-current" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setDetailWorker(worker)}
+                              aria-label={`Sửa chấm công của ${worker.fullName}`}
+                              title="Chi tiết & sửa"
+                              className="hidden md:inline-flex w-8.5 h-8.5 rounded-full bg-[var(--color-surface-muted)] text-[var(--color-ink-secondary)] items-center justify-center hover:opacity-85 il-transition cursor-pointer"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
                         </div>
-                      </td>
-                      <td className="py-2.5 px-3">
-                        <div className="flex flex-col gap-1">
+
+                        {/* Clean Session Lines with Quiet Right-Aligned Inline Equipment */}
+                        <div className="space-y-1">
                           {summary.sessions.map((s) => (
-                            <div key={s.id} className="flex items-center gap-2 text-xs tabular-nums">
+                            <div key={s.id} className="flex items-baseline justify-between gap-2 text-[0.8125rem] tabular-nums">
                               {s.state === 'active' ? (
-                                <span className="inline-flex items-center gap-1">
-                                  <span className="font-medium text-slate-800 dark:text-slate-200">
+                                <span className="inline-flex items-baseline gap-1.5">
+                                  <span className="font-medium text-[var(--color-ink-primary)]">
                                     {formatClockVietnamese(s.startMinute ?? 0)}
                                   </span>
-                                  <span className="text-slate-400 dark:text-slate-500">•</span>
-                                  <CasioBlinkSpan className="font-semibold text-emerald-600 dark:text-emerald-400">
+                                  <span className="text-[var(--color-ink-muted)]">•</span>
+                                  <CasioBlinkSpan className="il-font-rounded font-bold text-[var(--color-active)]">
                                     {formatLiveElapsed(
                                       computeLiveDailyEstimate(0, s.startMinute, summary.workDate, dayRule, liveNow).activeElapsedMinutes
                                     )}
                                   </CasioBlinkSpan>
                                 </span>
                               ) : s.state === 'completed' ? (
-                                <span className="inline-flex items-center gap-1">
-                                  <span className="font-medium text-slate-800 dark:text-slate-200">
+                                <span className="inline-flex items-baseline gap-1.5">
+                                  <span className="font-medium text-[var(--color-ink-primary)]">
                                     {formatSessionRangeVietnamese(s)}
                                   </span>
-                                  <span className="text-slate-400 dark:text-slate-500">•</span>
-                                  <span className="font-semibold text-[#C26A00] dark:text-amber-400">
+                                  <span className="text-[var(--color-ink-muted)]">•</span>
+                                  <span className="il-font-rounded font-semibold text-[var(--color-duration)]">
                                     {formatLiveElapsed(sessionCompletedMinutes(s))}
                                   </span>
                                 </span>
                               ) : (
-                                <span className="font-medium text-amber-600 dark:text-amber-400">
+                                <span className="font-medium text-[var(--color-warning)]">
                                   {formatSessionRangeVietnamese(s)}
                                 </span>
                               )}
+
                               {s.equipmentId && eqById.get(s.equipmentId) ? (
-                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-semibold text-[11px]">
-                                  <Camera className="w-3 h-3" />
+                                <span className="inline-flex items-center gap-1 text-[var(--color-ink-secondary)] il-font-rounded font-semibold shrink-0">
+                                  <Camera className="w-3 h-3 text-[var(--color-ink-muted)]" />
                                   {eqById.get(s.equipmentId)}
                                 </span>
                               ) : (
-                                <span className="px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 text-[11px]">
+                                <span className="text-[0.75rem] font-semibold text-[var(--color-warning)] shrink-0">
                                   Thiếu máy
                                 </span>
                               )}
                             </div>
                           ))}
                         </div>
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-                        <div className="inline-flex items-center justify-end gap-1">
-                          {activeSession ? (
-                            <CasioBlinkSpan className="text-emerald-600 dark:text-emerald-400">
+
+                        <div className="h-[1px] bg-[var(--color-hairline)]" />
+
+                        {/* Copilot-Money Balanced Footer */}
+                        <div className="flex items-baseline justify-between gap-2">
+                          <div className="inline-flex items-baseline gap-1.5 text-[0.8125rem]">
+                            <span className="font-medium text-[var(--color-ink-secondary)]">Tổng</span>
+                            <CasioBlinkSpan className="il-font-rounded text-[0.875rem] font-bold text-[var(--color-active)]">
                               {formatLiveElapsed(liveEst.cumulativeMinutes)}
                             </CasioBlinkSpan>
-                          ) : (
-                            <span>{formatLiveElapsed(summary.totalCompletedMinutes)}</span>
-                          )}
-                          {reachedEightHours && (
-                            <Zap className="w-3.5 h-3.5 text-amber-500 fill-amber-500 shrink-0" aria-label="Đã đạt 8 giờ" />
-                          )}
-                        </div>
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-semibold tabular-nums text-blue-600 dark:text-blue-400">
-                        {activeSession ? (
-                          <span aria-label={`Ước tính ${formatVND(liveEst.estimatedWageVND)}`}>
-                            <span>~</span>
+                            {liveEst.reachedThreshold && (
+                              <Zap className="w-3.5 h-3.5 text-[var(--color-warning)] fill-[var(--color-warning)] self-center shrink-0" aria-label="Đã đạt 8 giờ" />
+                            )}
+                          </div>
+
+                          <span
+                            className="il-font-rounded text-[0.9375rem] font-bold text-[var(--color-primary-text)]"
+                            aria-label={`Ước tính ${formatVND(liveEst.estimatedWageVND)}`}
+                          >
+                            <span className="text-[0.8125rem] font-medium text-[var(--color-ink-secondary)]">~</span>
                             <CasioBlinkSpan>{formatVND(liveEst.estimatedWageVND)}</CasioBlinkSpan>
                           </span>
-                        ) : (
-                          formatVND(summary.dailyWageVND)
-                        )}
-                      </td>
-                      <td className="py-2.5 px-4">
-                        <div className="flex items-center justify-end gap-1.5">
-                          {activeSession ? (
-                            <button
-                              type="button"
-                              onClick={() => setCheckoutTarget({ worker, session: activeSession })}
-                              title="Trả máy & kết thúc phiên"
-                              aria-label={`Trả máy và ra ca cho ${worker.fullName}`}
-                              className="w-9 h-9 rounded-lg bg-red-600 hover:bg-red-700 text-white inline-flex items-center justify-center cursor-pointer"
-                            >
-                              <Square className="w-3.5 h-3.5 fill-current" />
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => setQuickAddWorker(worker)}
-                              title="Vào lại / thêm phiên mới"
-                              aria-label={`Thêm phiên mới cho ${worker.fullName}`}
-                              className="w-9 h-9 rounded-lg bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 inline-flex items-center justify-center cursor-pointer"
-                            >
-                              <Plus className="w-4 h-4" />
-                            </button>
-                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* 3B. Incomplete Workers — Amber Leading Bar */}
+          {groupedVisible.incompleteRows.length > 0 && (
+            <section className="space-y-2">
+              <div className="flex items-baseline justify-between px-1">
+                <h2 className="text-[0.8125rem] font-semibold tabular-nums text-[var(--color-warning)]">
+                  Chưa chốt giờ · {groupedVisible.incompleteRows.length}
+                </h2>
+                <span className="text-[0.75rem] font-medium text-[var(--color-ink-muted)]">
+                  Chạm để bổ sung
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                {groupedVisible.incompleteRows.map(({ worker, summary }) => {
+                  const idText = compactWorkerIdentity(worker);
+                  return (
+                    <div
+                      key={`${selectedDate}-${worker.id}`}
+                      onClick={() => setDetailWorker(worker)}
+                      className="il-card flex items-stretch cursor-pointer border-[var(--color-warning)]/35"
+                    >
+                      <div className="pl-2.5 py-3 flex items-stretch shrink-0">
+                        <div className="w-[3.5px] rounded-full bg-[var(--color-warning)]" />
+                      </div>
+                      <div className="flex-1 min-w-0 pl-3 pr-3.5 py-3 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0 flex items-baseline gap-1.5 flex-wrap">
+                            <span className="text-[0.9375rem] font-semibold text-[var(--color-ink-primary)]">
+                              {worker.fullName}
+                            </span>
+                            {idText && (
+                              <span className="text-[0.8125rem] font-medium tabular-nums text-[var(--color-ink-muted)]">
+                                {idText}
+                              </span>
+                            )}
+                          </div>
                           <button
                             type="button"
-                            onClick={() => setDetailWorker(worker)}
-                            title="Chi tiết & sửa chấm công"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setDetailWorker(worker);
+                            }}
                             aria-label={`Sửa chấm công của ${worker.fullName}`}
-                            className="w-9 h-9 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 inline-flex items-center justify-center cursor-pointer"
+                            className="w-8 h-8 rounded-full bg-[var(--color-surface-muted)] text-[var(--color-ink-secondary)] inline-flex items-center justify-center cursor-pointer"
                           >
-                            <Pencil className="w-4 h-4" />
+                            <Pencil className="w-3.5 h-3.5" />
                           </button>
                         </div>
-                      </td>
-                    </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          {/* SMARTPHONE: Adaptive Compact Daily Cards (1-session horizontal actions, multi-session vertical actions, live timer, 8h lightning) */}
-          <div className="md:hidden space-y-2">
-            {visibleRows.map(({ worker, summary, activeSession }) => {
-              const isSingleSession = summary.sessions.length <= 1;
-              const liveEst = computeLiveDailyEstimate(
-                summary.totalCompletedMinutes,
-                activeSession?.startMinute,
-                summary.workDate,
-                dayRule,
-                liveNow
-              );
-              const reachedEightHours = liveEst.reachedThreshold;
-              return (
-              <div
-                key={`${selectedDate}-${worker.id}`}
-                className={`bg-white dark:bg-slate-900 rounded-2xl border p-2.5 shadow-xs flex ${isSingleSession ? 'items-center' : 'items-start'} justify-between gap-2 ${
-                  summary.status === 'active'
-                    ? 'border-emerald-300/70 dark:border-emerald-800/70'
-                    : summary.status === 'incomplete'
-                      ? 'border-amber-300/70 dark:border-amber-800/70'
-                      : 'border-slate-200 dark:border-slate-800'
-                }`}
-              >
-                {/* Left column: status dot + wrapping identity, compact sessions + camera, clear totals */}
-                <div className="min-w-0 flex-1 space-y-1">
-                  <div className="flex items-start gap-2">
-                    {renderStatusDot(summary.status)}
-                    <p className="text-[14px] font-bold text-slate-900 dark:text-slate-100 leading-snug break-words">
-                      {workerDisplayName(worker)}
-                    </p>
-                  </div>
-
-                  <div className="pl-4 space-y-0.5">
-                    {summary.sessions.map((s) => (
-                      <div key={s.id} className="flex items-center gap-2 text-xs tabular-nums flex-wrap">
-                        {s.state === 'active' ? (
-                          <span className="inline-flex items-center gap-1">
-                            <span className="font-medium text-slate-800 dark:text-slate-200">
-                              {formatClockVietnamese(s.startMinute ?? 0)}
-                            </span>
-                            <span className="text-slate-400 dark:text-slate-500">•</span>
-                            <CasioBlinkSpan className="font-semibold text-emerald-600 dark:text-emerald-400">
-                              {formatLiveElapsed(
-                                computeLiveDailyEstimate(0, s.startMinute, summary.workDate, dayRule, liveNow).activeElapsedMinutes
-                              )}
-                            </CasioBlinkSpan>
-                          </span>
-                        ) : s.state === 'completed' ? (
-                          <span className="inline-flex items-center gap-1">
-                            <span className="font-medium text-slate-800 dark:text-slate-200">
-                              {formatSessionRangeVietnamese(s)}
-                            </span>
-                            <span className="text-slate-400 dark:text-slate-500">•</span>
-                            <span className="font-semibold text-[#C26A00] dark:text-amber-400">
-                              {formatLiveElapsed(sessionCompletedMinutes(s))}
-                            </span>
-                          </span>
-                        ) : (
-                          <span className="font-medium text-amber-600 dark:text-amber-400">
-                            {formatSessionRangeVietnamese(s)}
-                          </span>
-                        )}
-                        {s.equipmentId && eqById.get(s.equipmentId) ? (
-                          <span className="inline-flex items-center gap-1 text-[var(--color-ink-secondary)] font-semibold">
-                            <Camera className="w-3 h-3 shrink-0" />
-                            {eqById.get(s.equipmentId)}
-                          </span>
-                        ) : (
-                          <span className="text-amber-600 dark:text-amber-400 font-medium">Thiếu máy</span>
-                        )}
+                        <div className="space-y-0.5 text-[0.8125rem] tabular-nums">
+                          {summary.sessions.map((s) => (
+                            <div key={s.id} className="flex items-baseline justify-between gap-2">
+                              <span className={s.state === 'incomplete' ? 'font-semibold text-[var(--color-warning)]' : 'text-[var(--color-ink-primary)]'}>
+                                {formatSessionRangeVietnamese(s)}
+                              </span>
+                              <span className="text-[var(--color-ink-secondary)] il-font-rounded">
+                                {s.equipmentId && eqById.get(s.equipmentId) ? eqById.get(s.equipmentId) : 'Thiếu máy'}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
                       </div>
-                    ))}
-                  </div>
-
-                  {activeSession ? (
-                    <div className="pl-4 pt-0.5 flex items-center gap-1.5 text-xs tabular-nums flex-wrap">
-                      <span className="font-semibold text-slate-600 dark:text-slate-400">Tổng</span>
-                      <CasioBlinkSpan className="font-semibold text-emerald-600 dark:text-emerald-400">
-                        {formatLiveElapsed(liveEst.cumulativeMinutes)}
-                      </CasioBlinkSpan>
-                      {reachedEightHours && (
-                        <Zap className="w-3.5 h-3.5 text-amber-500 fill-amber-500 shrink-0" aria-label="Đã đạt 8 giờ" />
-                      )}
-                      <span className="text-slate-300 dark:text-slate-700">·</span>
-                      <span
-                        className="font-bold text-blue-600 dark:text-blue-400"
-                        aria-label={`Ước tính ${formatVND(liveEst.estimatedWageVND)}`}
-                      >
-                        <span>~</span>
-                        <CasioBlinkSpan>{formatVND(liveEst.estimatedWageVND)}</CasioBlinkSpan>
-                      </span>
                     </div>
-                  ) : (
-                    <div className="pl-4 pt-0.5 flex items-center gap-1.5 text-xs tabular-nums flex-wrap">
-                      <span className="font-semibold text-slate-600 dark:text-slate-400">
-                        Tổng {formatLiveElapsed(summary.totalCompletedMinutes)}
-                      </span>
-                      {reachedEightHours && (
-                        <Zap className="w-3.5 h-3.5 text-amber-500 fill-amber-500 shrink-0" aria-label="Đã đạt 8 giờ" />
-                      )}
-                      <span className="text-slate-300 dark:text-slate-700">·</span>
-                      <span className="font-bold text-blue-600 dark:text-blue-400">
-                        {formatVND(summary.dailyWageVND)}
-                      </span>
-                    </div>
-                  )}
-                </div>
-
-                {/* Right column: adaptive compact actions (horizontal for 1-session, vertical for multi-session) */}
-                <div className={`flex ${isSingleSession ? 'flex-row' : 'flex-col'} items-center gap-1.5 shrink-0`}>
-                  {activeSession ? (
-                    <button
-                      type="button"
-                      onClick={() => setCheckoutTarget({ worker, session: activeSession })}
-                      aria-label={`Trả máy và ra ca cho ${worker.fullName}`}
-                      className="min-h-11 min-w-11 rounded-[10px] il-btn-destructive-soft inline-flex items-center justify-center cursor-pointer"
-                    >
-                      <Square className="w-3.5 h-3.5 fill-current" />
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setQuickAddWorker(worker)}
-                      aria-label={`Thêm phiên mới cho ${worker.fullName}`}
-                      className="min-h-11 min-w-11 rounded-[10px] il-btn-soft-primary inline-flex items-center justify-center cursor-pointer"
-                    >
-                      <Plus className="w-4 h-4" />
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setDetailWorker(worker)}
-                    aria-label={`Sửa chấm công của ${worker.fullName}`}
-                    className="min-h-11 min-w-11 rounded-[10px] il-surface-muted text-[var(--color-ink-secondary)] inline-flex items-center justify-center cursor-pointer"
-                  >
-                    <Pencil className="w-3.5 h-3.5" />
-                  </button>
-                </div>
+                  );
+                })}
               </div>
-              );
-            })}
-          </div>
-        </>
+            </section>
+          )}
+
+          {/* 3C. Completed Workers — Things 3 Calm Grouped Container */}
+          {groupedVisible.completedRows.length > 0 && (
+            <section className="space-y-2">
+              <div className="flex items-baseline justify-between px-1">
+                <h2 className="text-[0.8125rem] font-semibold tabular-nums text-[var(--color-ink-secondary)]">
+                  Đã hoàn tất · {groupedVisible.completedRows.length}
+                </h2>
+                <span className="il-font-rounded text-[0.8125rem] font-semibold text-[var(--color-ink-secondary)]">
+                  {formatVND(counts.completedOnlyWage)}
+                </span>
+              </div>
+
+              <div className="il-grouped-card divide-y divide-[var(--color-hairline)]">
+                {groupedVisible.completedRows.map(({ worker, summary }) => {
+                  const idText = compactWorkerIdentity(worker);
+                  const reachedEight = summary.totalCompletedMinutes >= 480;
+                  return (
+                    <div
+                      key={`${selectedDate}-${worker.id}`}
+                      onClick={() => setDetailWorker(worker)}
+                      className="px-4 py-3 hover:bg-[var(--color-surface-subtle)] il-transition cursor-pointer space-y-1.5"
+                    >
+                      <div className="flex items-baseline justify-between gap-3">
+                        <div className="min-w-0 flex items-baseline gap-1.5 flex-wrap">
+                          <span className="text-[0.9375rem] font-semibold text-[var(--color-ink-primary)]">
+                            {worker.fullName}
+                          </span>
+                          {idText && (
+                            <span className="text-[0.8125rem] font-medium tabular-nums text-[var(--color-ink-muted)]">
+                              {idText}
+                            </span>
+                          )}
+                        </div>
+
+                        <span className="il-font-rounded text-[0.9375rem] font-bold text-[var(--color-primary-text)] shrink-0">
+                          {formatVND(summary.dailyWageVND)}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="space-y-0.5 text-[0.8125rem] tabular-nums">
+                          {summary.sessions.map((s) => (
+                            <div key={s.id} className="flex items-baseline gap-1.5 flex-wrap">
+                              <span className="text-[var(--color-ink-secondary)]">
+                                {formatSessionRangeVietnamese(s)}
+                              </span>
+                              <span className="text-[var(--color-ink-muted)]">•</span>
+                              <span className="il-font-rounded font-semibold text-[var(--color-duration)]">
+                                {formatLiveElapsed(sessionCompletedMinutes(s))}
+                              </span>
+                              <span className="text-[var(--color-ink-muted)]">·</span>
+                              <span className="il-font-rounded text-[0.75rem] font-medium text-[var(--color-ink-muted)]">
+                                {s.equipmentId && eqById.get(s.equipmentId) ? eqById.get(s.equipmentId) : 'Thiếu máy'}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0" onClick={(e) => e.stopPropagation()}>
+                          <button
+                            type="button"
+                            onClick={() => setQuickAddWorker(worker)}
+                            aria-label={`Thêm phiên mới cho ${worker.fullName}`}
+                            title="Thêm phiên mới"
+                            className="w-7 h-7 rounded-full il-btn-soft-primary inline-flex items-center justify-center hover:opacity-85 il-transition cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
+                          </button>
+
+                          <span className="inline-flex items-center gap-1 il-font-rounded text-[0.8125rem] font-semibold text-[var(--color-ink-secondary)]">
+                            <span>{formatLiveElapsed(summary.totalCompletedMinutes)}</span>
+                            {reachedEight && (
+                              <Zap className="w-3 h-3 text-[var(--color-warning)] fill-[var(--color-warning)] shrink-0" aria-label="Đã đạt 8 giờ" />
+                            )}
+                          </span>
+
+                          <ChevronRight className="w-4 h-4 text-[var(--color-ink-muted)]" />
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+        </div>
       )}
 
-      {/* Equal-Sized 2-Button Floating Mobile Attendance Action Bar (Vào ca + Ra ca (N); zero card obstruction) */}
-      <div className="md:hidden fixed inset-x-3.5 bottom-[72px] z-30 pointer-events-none">
-        <div className="pointer-events-auto il-surface-elevated rounded-2xl p-1.5 shadow-xl grid grid-cols-2 gap-2 backdrop-blur-md">
-          <button
-            type="button"
-            onClick={() => setShowCheckIn(true)}
-            aria-label="Vào ca"
-            className="min-h-11 px-3 rounded-[10px] il-btn-primary text-sm font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-          >
-            <Plus className="w-4 h-4 shrink-0" />
-            <span className="truncate">Vào ca</span>
-          </button>
-          <button
-            type="button"
-            disabled={counts.active === 0}
-            onClick={() => setShowBulkOut(true)}
-            aria-label="Ra ca"
-            className={`min-h-11 px-3 rounded-[10px] disabled:opacity-45 text-sm font-semibold inline-flex items-center justify-center gap-1.5 tabular-nums cursor-pointer ${
-              counts.active > 0
-                ? 'il-btn-destructive-soft'
-                : 'il-surface-muted text-[var(--color-ink-muted)]'
-            }`}
-          >
-            <Square className="w-3.5 h-3.5 fill-current shrink-0" />
-            <span className="truncate">Ra ca ({counts.active})</span>
-          </button>
+      {/* 4. Floating Translucent Glass Action Dock on Mobile (Smooth Canvas Gradient Fade Underneath) */}
+      <div className="md:hidden fixed inset-x-0 bottom-[62px] z-30 pointer-events-none">
+        <div
+          className="h-24 flex items-end justify-center px-4 pb-2.5"
+          style={{
+            background: 'linear-gradient(to bottom, transparent 0%, var(--color-canvas) 82%)'
+          }}
+        >
+          <div className="pointer-events-auto w-full rounded-full p-1.5 bg-[var(--color-surface)]/85 backdrop-blur-xl border border-[var(--color-border-strong)] shadow-lg grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => setShowCheckIn(true)}
+              aria-label="Vào ca"
+              className="h-11 px-4 rounded-full il-btn-primary text-[0.9375rem] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <Plus className="w-4 h-4 stroke-[2.5] shrink-0" />
+              <span className="truncate">Vào ca</span>
+            </button>
+            <button
+              type="button"
+              disabled={counts.active === 0}
+              onClick={() => setShowBulkOut(true)}
+              aria-label="Ra ca"
+              className={`h-11 px-4 rounded-full disabled:opacity-45 text-[0.9375rem] font-semibold inline-flex items-center justify-center gap-1.5 tabular-nums cursor-pointer ${
+                counts.active > 0
+                  ? 'il-btn-destructive-soft'
+                  : 'il-surface-muted text-[var(--color-ink-muted)]'
+              }`}
+            >
+              <Square className="w-3.5 h-3.5 fill-current shrink-0" />
+              <span className="truncate">Ra ca ({counts.active})</span>
+            </button>
+          </div>
         </div>
       </div>
 

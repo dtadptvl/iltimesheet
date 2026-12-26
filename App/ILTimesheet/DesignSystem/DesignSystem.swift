@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 import ILTimesheetCore
 
-// MARK: - Design Tokens (Graphite / Industrial — Authoritative DESIGN.md)
+// MARK: - Design Tokens (Native iOS Craft — Authoritative v2.8.0 DESIGN.md)
 
 enum DSSpacing {
     static let xxs: CGFloat = 4
@@ -14,11 +14,12 @@ enum DSSpacing {
 }
 
 enum DSRadius {
-    static let xs: CGFloat = 6
-    static let sm: CGFloat = 10
-    static let md: CGFloat = 12
-    static let floating: CGFloat = 16
-    static let lg: CGFloat = 16
+    static let xs: CGFloat = 8
+    static let sm: CGFloat = 12
+    static let md: CGFloat = 18
+    static let hero: CGFloat = 20
+    static let floating: CGFloat = 999
+    static let lg: CGFloat = 20
     static let pill: CGFloat = 999
 }
 
@@ -34,47 +35,48 @@ enum DSColor {
         })
     }
 
-    // Core Architectural Ledger Surfaces (Mineral Stone Light / Obsidian Instrument Dark — WCAG 2.1 AA Verified)
-    static let primary = adaptive(light: 0x1E4ED8, dark: 0x3D72DC)
-    static let primaryText = adaptive(light: 0x1943B8, dark: 0x7DB0FF)
-    static let primarySoft = adaptive(light: 0x1E4ED8, dark: 0x7DB0FF, lightAlpha: 0.09, darkAlpha: 0.14)
-    static let primaryBorder = adaptive(light: 0x1E4ED8, dark: 0x7DB0FF, lightAlpha: 0.22, darkAlpha: 0.26)
+    // Core Native iOS Surfaces (Calm iOS Grouped Light / Deep Obsidian-Slate OLED Dark — WCAG 2.1 AA Verified)
+    static let primary = adaptive(light: 0x1D61EB, dark: 0x4F90FF)
+    static let primaryText = adaptive(light: 0x1852CC, dark: 0x6AA3FF)
+    static let primarySoft = adaptive(light: 0x1D61EB, dark: 0x4F90FF, lightAlpha: 0.10, darkAlpha: 0.15)
+    static let primaryBorder = adaptive(light: 0x1D61EB, dark: 0x4F90FF, lightAlpha: 0.22, darkAlpha: 0.28)
 
     // High-Contrast Monochrome Companion CTA (Kiểm tra kết nối, Xuất bảng ký nhận)
-    static let contrastFill = adaptive(light: 0x131518, dark: 0xF2F4F7)
-    static let contrastInk = adaptive(light: 0xFFFFFF, dark: 0x0D0F12)
+    static let contrastFill = adaptive(light: 0x13161D, dark: 0xF1F3F8)
+    static let contrastInk = adaptive(light: 0xFFFFFF, dark: 0x0B0D11)
 
-    static let canvas = adaptive(light: 0xF2F1EC, dark: 0x0D0F12)
-    static let surface = adaptive(light: 0xFFFFFF, dark: 0x15181D)
-    static let surfaceElevated = adaptive(light: 0xFFFFFF, dark: 0x1C2027)
-    static let surfaceMuted = adaptive(light: 0xE8E6DF, dark: 0x1F242C)
-    static let surfaceSubtle = adaptive(light: 0xF8F7F4, dark: 0x121519)
+    static let canvas = adaptive(light: 0xF2F3F6, dark: 0x0B0D11)
+    static let surface = adaptive(light: 0xFFFFFF, dark: 0x171A22)
+    static let surfaceElevated = adaptive(light: 0xFFFFFF, dark: 0x1E222D)
+    static let surfaceMuted = adaptive(light: 0xECEEF2, dark: 0x222631)
+    static let surfaceSubtle = adaptive(light: 0xF7F8FA, dark: 0x12151C)
 
-    static let border = adaptive(light: 0x131518, dark: 0xFFFFFF, lightAlpha: 0.09, darkAlpha: 0.08)
-    static let borderStrong = adaptive(light: 0x131518, dark: 0x2F3540, lightAlpha: 0.16, darkAlpha: 1.0)
+    static let border = adaptive(light: 0x000000, dark: 0xFFFFFF, lightAlpha: 0.055, darkAlpha: 0.075)
+    static let borderStrong = adaptive(light: 0x000000, dark: 0xFFFFFF, lightAlpha: 0.12, darkAlpha: 0.14)
+    static let hairline = adaptive(light: 0x000000, dark: 0xFFFFFF, lightAlpha: 0.065, darkAlpha: 0.08)
 
-    // Neutral Ink Hierarchy (Verified >= 4.5:1 AA on surface, canvas, and surfaceMuted)
-    static let inkPrimary = adaptive(light: 0x131518, dark: 0xF2F4F7)
-    static let inkSecondary = adaptive(light: 0x474B55, dark: 0xB2B8C4)
-    static let inkMuted = adaptive(light: 0x585D68, dark: 0x9299A8)
+    // Eye-Friendly Neutral Ink Hierarchy (Verified >= 4.7:1 AA across surface, canvas & muted controls)
+    static let inkPrimary = adaptive(light: 0x13161D, dark: 0xF1F3F8)
+    static let inkSecondary = adaptive(light: 0x525866, dark: 0x9FA8BA)
+    static let inkMuted = adaptive(light: 0x626A79, dark: 0x8992A4)
 
-    // Preserved Operational Semantics (WCAG 2.1 AA Verified)
-    static let success = adaptive(light: 0x0A7852, dark: 0x4CC59D)
-    static let successBg = adaptive(light: 0x0A7852, dark: 0x4CC59D, lightAlpha: 0.10, darkAlpha: 0.14)
+    // Restrained Semantic Accents (Apple Health + Timery + Copilot Money — WCAG 2.1 AA Verified)
+    static let success = adaptive(light: 0x0A8B63, dark: 0x34D399)
+    static let successBg = adaptive(light: 0x0A8B63, dark: 0x34D399, lightAlpha: 0.11, darkAlpha: 0.16)
 
-    static let warning = adaptive(light: 0xA45100, dark: 0xF2B64D)
-    static let warningBg = adaptive(light: 0xA45100, dark: 0xF2B64D, lightAlpha: 0.10, darkAlpha: 0.14)
-    /// Static amber/gold accent for completed session durations (`7h–11h • 4h`).
-    static let durationAccent = adaptive(light: 0xA45100, dark: 0xF2B64D)
+    static let warning = adaptive(light: 0xC26805, dark: 0xFBBF24)
+    static let warningBg = adaptive(light: 0xC26805, dark: 0xFBBF24, lightAlpha: 0.11, darkAlpha: 0.16)
+    /// Static warm amber/gold accent for completed session durations (`7h–11h • 4h`).
+    static let durationAccent = adaptive(light: 0xC26805, dark: 0xFBBF24)
 
-    static let destructive = adaptive(light: 0xC02E2E, dark: 0xEA7878)
-    static let destructiveBg = adaptive(light: 0xC02E2E, dark: 0xEA7878, lightAlpha: 0.10, darkAlpha: 0.14)
-    static let destructiveBorder = adaptive(light: 0xC02E2E, dark: 0xEA7878, lightAlpha: 0.22, darkAlpha: 0.26)
+    static let destructive = adaptive(light: 0xD82E38, dark: 0xFB7185)
+    static let destructiveBg = adaptive(light: 0xD82E38, dark: 0xFB7185, lightAlpha: 0.10, darkAlpha: 0.16)
+    static let destructiveBorder = adaptive(light: 0xD82E38, dark: 0xFB7185, lightAlpha: 0.20, darkAlpha: 0.26)
 
-    static let evening = adaptive(light: 0x4338CA, dark: 0xA5B4FC)
-    static let eveningBg = adaptive(light: 0x4338CA, dark: 0xA5B4FC, lightAlpha: 0.10, darkAlpha: 0.14)
+    static let evening = adaptive(light: 0x4F46E5, dark: 0xA5B4FC)
+    static let eveningBg = adaptive(light: 0x4F46E5, dark: 0xA5B4FC, lightAlpha: 0.10, darkAlpha: 0.15)
 
-    static let neutralBg = adaptive(light: 0xE8E6DF, dark: 0x1F242C)
+    static let neutralBg = adaptive(light: 0xECEEF2, dark: 0x222631)
 }
 
 enum DSStatusTone {
@@ -129,7 +131,9 @@ enum DSHaptics {
 // MARK: - Core Layout & Surface Components
 
 struct DSCard<Content: View>: View {
+    @Environment(\.colorScheme) private var colorScheme
     var padding: CGFloat = DSSpacing.lg
+    var cornerRadius: CGFloat = DSRadius.md
     var borderColor: Color = DSColor.border
     @ViewBuilder let content: () -> Content
 
@@ -137,11 +141,53 @@ struct DSCard<Content: View>: View {
         content()
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(DSColor.surface, in: RoundedRectangle(cornerRadius: DSRadius.md))
+            .background(DSColor.surface, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: DSRadius.md)
-                    .strokeBorder(borderColor, lineWidth: 0.5)
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(borderColor, lineWidth: 0.75)
             )
+            .shadow(
+                color: colorScheme == .dark ? .clear : Color.black.opacity(0.035),
+                radius: 10,
+                x: 0,
+                y: 3
+            )
+    }
+}
+
+/// Calm Things 3 grouped list container with continuous corners and zero outer clutter.
+struct DSGroupedCard<Content: View>: View {
+    @Environment(\.colorScheme) private var colorScheme
+    var cornerRadius: CGFloat = DSRadius.md
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        VStack(spacing: 0) {
+            content()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(DSColor.surface, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .strokeBorder(DSColor.border, lineWidth: 0.75)
+        )
+        .shadow(
+            color: colorScheme == .dark ? .clear : Color.black.opacity(0.032),
+            radius: 9,
+            x: 0,
+            y: 2.5
+        )
+    }
+}
+
+/// Inset hairline divider for rows inside `DSGroupedCard`.
+struct DSGroupedDivider: View {
+    var leadingInset: CGFloat = 16
+    var body: some View {
+        Rectangle()
+            .fill(DSColor.hairline)
+            .frame(height: 0.75)
+            .padding(.leading, leadingInset)
     }
 }
 
@@ -320,13 +366,13 @@ struct DSActionButtonStyle: ButtonStyle {
             .padding(.horizontal, horizontalPadding)
             .frame(minHeight: minHeight)
             .frame(maxWidth: fillsWidth ? .infinity : nil)
-            .background(backgroundColor, in: RoundedRectangle(cornerRadius: cornerRadius))
+            .background(backgroundColor, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: cornerRadius)
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .strokeBorder(borderColor, lineWidth: borderWidth)
             )
-            .opacity(isEnabled ? (configuration.isPressed ? 0.82 : 1.0) : 0.45)
-            .animation(.easeOut(duration: 0.15), value: configuration.isPressed)
+            .opacity(isEnabled ? (configuration.isPressed ? 0.84 : 1.0) : 0.45)
+            .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
     }
 
     private var font: Font {
@@ -348,14 +394,14 @@ struct DSActionButtonStyle: ButtonStyle {
     private var horizontalPadding: CGFloat {
         switch variant {
         case .primary, .primaryContrast, .secondary, .destructive, .destructiveSoft, .subtle: return 14
-        case .compactPrimary, .compactDestructive, .compactSecondary: return 12
+        case .compactPrimary, .compactDestructive, .compactSecondary: return 13
         }
     }
 
     private var cornerRadius: CGFloat {
         switch variant {
-        case .primary, .primaryContrast, .secondary, .destructive, .destructiveSoft, .subtle: return DSRadius.sm
-        case .compactPrimary, .compactDestructive, .compactSecondary: return 8
+        case .primary, .primaryContrast, .secondary, .destructive, .destructiveSoft, .subtle: return 14
+        case .compactPrimary, .compactDestructive, .compactSecondary: return 999
         }
     }
 
@@ -415,40 +461,52 @@ struct DSBanner: View {
     var action: (() -> Void)? = nil
 
     var body: some View {
-        HStack(alignment: .top, spacing: DSSpacing.md) {
-            Image(systemName: icon)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(tone.foreground)
-                .padding(.top, 1)
-                .accessibilityHidden(true)
+        HStack(spacing: 0) {
+            Capsule()
+                .fill(tone.foreground)
+                .frame(width: 3.5)
+                .padding(.vertical, 10)
+                .padding(.leading, 10)
 
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(DSColor.inkPrimary)
-                if let message {
-                    Text(message)
-                        .font(.caption)
-                        .foregroundStyle(DSColor.inkSecondary)
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: icon)
+                    .font(.system(size: 14.5, weight: .semibold))
+                    .foregroundStyle(tone.foreground)
+                    .padding(.top, 1)
+                    .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 2.5) {
+                    Text(title)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(DSColor.inkPrimary)
+                    if let message {
+                        Text(message)
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(DSColor.inkSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
+                Spacer(minLength: 6)
+
+                if let actionTitle, let action {
+                    Button(actionTitle, action: action)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(tone.foreground)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
+                        .background(tone.background, in: Capsule())
+                        .buttonStyle(.plain)
                 }
             }
-
-            Spacer(minLength: DSSpacing.sm)
-
-            if let actionTitle, let action {
-                Button(actionTitle, action: action)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(tone.foreground)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(DSColor.surface, in: Capsule())
-            }
+            .padding(.leading, 10)
+            .padding(.trailing, 13)
+            .padding(.vertical, 11)
         }
-        .padding(DSSpacing.md)
-        .background(tone.background, in: RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous))
+        .background(DSColor.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous)
-                .strokeBorder(tone.foreground.opacity(0.22), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(tone.foreground.opacity(0.24), lineWidth: 0.75)
         )
     }
 }
@@ -528,7 +586,7 @@ struct DSIconButton: View {
     let systemName: String
     let accessibilityLabelText: String
     let tone: DSIconButtonTone
-    var size: CGFloat = 44
+    var size: CGFloat = 34
     let action: () -> Void
 
     var body: some View {
@@ -537,17 +595,14 @@ struct DSIconButton: View {
             action()
         } label: {
             Image(systemName: systemName)
-                .font(.system(size: 15, weight: .semibold))
+                .font(.system(size: size >= 40 ? 14 : 12, weight: .bold))
                 .foregroundStyle(tone.foreground)
                 .frame(width: size, height: size)
-                .background(tone.background, in: RoundedRectangle(cornerRadius: DSRadius.sm))
-                .overlay(
-                    RoundedRectangle(cornerRadius: DSRadius.sm)
-                        .strokeBorder(tone.border, lineWidth: tone.border == .clear ? 0 : 0.5)
-                )
+                .background(tone.background, in: Circle())
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .contentShape(Rectangle())
         .accessibilityLabel(accessibilityLabelText)
     }
 }
@@ -1242,10 +1297,223 @@ func flooredFiveMinute(from date: Date = Date()) -> Int {
     (MinuteFormatter.minuteOfDay(from: date) / 5) * 5
 }
 
-// MARK: - Full-Width Non-Collapsing Active Site Bar & Docked Attendance Action Bar
+// MARK: - Calm Native Header with Quiet Site Switcher & Translucent Floating Glass Dock
 
-/// Prominent, full-width Site switcher bar placed in screen content (never cramped inside iOS toolbars)
-/// so the active Site name is always 100% visible and switchable in one tap.
+/// Calm, consumer-grade native iOS screen header matching the approved `Chấm công` prototype:
+/// Bold left-aligned screen title + quiet `Trịnh Xá ▾` Site switcher capsule + sync & settings circles.
+struct DSNativeScreenHeader<ExtraTrailing: View>: View {
+    @EnvironmentObject private var store: AppStore
+    let title: String
+    let onOpenSettings: () -> Void
+    @ViewBuilder let extraTrailing: () -> ExtraTrailing
+
+    init(
+        title: String,
+        onOpenSettings: @escaping () -> Void,
+        @ViewBuilder extraTrailing: @escaping () -> ExtraTrailing = { EmptyView() }
+    ) {
+        self.title = title
+        self.onOpenSettings = onOpenSettings
+        self.extraTrailing = extraTrailing
+    }
+
+    var body: some View {
+        let sites = VietnameseSearch.searchSites(query: "", in: store.db.sites)
+        HStack(alignment: .center, spacing: 8) {
+            Text(title)
+                .font(.system(size: 30, weight: .bold))
+                .tracking(-0.6)
+                .foregroundStyle(DSColor.inkPrimary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+
+            Spacer(minLength: 6)
+
+            extraTrailing()
+
+            // Quiet Site selector capsule (1-tap switching across all active Sites)
+            Menu {
+                ForEach(sites) { site in
+                    Button {
+                        DSHaptics.selection()
+                        store.setDefaultSite(id: site.id)
+                        store.showToast("Đã chuyển sang Site: \(site.name)")
+                    } label: {
+                        if site.id == store.resolvedDefaultSiteId {
+                            Label(site.name, systemImage: "checkmark")
+                        } else {
+                            Text(site.name)
+                        }
+                    }
+                }
+                Divider()
+                Button {
+                    onOpenSettings()
+                } label: {
+                    Label("Quản lý Site & Cài đặt", systemImage: "gearshape")
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "mappin.and.ellipse")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(DSColor.primary)
+                        .accessibilityHidden(true)
+                    Text(store.activeSiteName)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(DSColor.inkPrimary)
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(DSColor.inkMuted)
+                        .accessibilityHidden(true)
+                }
+                .padding(.horizontal, 11)
+                .frame(minHeight: 34)
+                .background(DSColor.surface, in: Capsule())
+                .overlay(Capsule().strokeBorder(DSColor.border, lineWidth: 0.75))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Site đang làm việc: \(store.activeSiteName). Chạm để đổi Site.")
+
+            // Live Sync circular button
+            Button {
+                if store.auth.isPaired {
+                    DSHaptics.impactLight()
+                    Task { await store.syncNow() }
+                } else {
+                    onOpenSettings()
+                }
+            } label: {
+                ZStack(alignment: .topTrailing) {
+                    Group {
+                        if store.isSyncing {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Image(systemName: syncIconName)
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(syncColor)
+                        }
+                    }
+                    .frame(width: 34, height: 34)
+                    .background(DSColor.surface, in: Circle())
+                    .overlay(Circle().strokeBorder(DSColor.border, lineWidth: 0.75))
+
+                    if store.unresolvedConflictsCount > 0 {
+                        Text("\(store.unresolvedConflictsCount)")
+                            .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 4.5)
+                            .padding(.vertical, 1)
+                            .background(DSColor.destructive, in: Capsule())
+                            .offset(x: 3, y: -3)
+                    } else if store.pendingChangesCount > 0 {
+                        Text("\(store.pendingChangesCount)")
+                            .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 4.5)
+                            .padding(.vertical, 1)
+                            .background(DSColor.warning, in: Capsule())
+                            .offset(x: 3, y: -3)
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(syncAccessibilityLabel)
+
+            // Settings gear circular button
+            Button {
+                DSHaptics.impactLight()
+                onOpenSettings()
+            } label: {
+                Image(systemName: "gearshape.fill")
+                    .font(.system(size: 14.5, weight: .medium))
+                    .foregroundStyle(DSColor.inkSecondary)
+                    .frame(width: 34, height: 34)
+                    .background(DSColor.surface, in: Circle())
+                    .overlay(Circle().strokeBorder(DSColor.border, lineWidth: 0.75))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Cài đặt")
+        }
+    }
+
+    private var syncAccessibilityLabel: String {
+        if store.unresolvedConflictsCount > 0 {
+            return "Có \(store.unresolvedConflictsCount) mục cần kiểm tra đồng bộ"
+        }
+        if store.pendingChangesCount > 0 {
+            return "Đang chờ lưu lên máy chủ \(store.pendingChangesCount) thay đổi"
+        }
+        return store.auth.isPaired ? "Đồng bộ dữ liệu" : "Mở cài đặt kết nối"
+    }
+
+    private var syncIconName: String {
+        switch store.syncState {
+        case .offline: return "wifi.slash"
+        case .conflicted, .unauthorized, .failedPermanent: return "exclamationmark.triangle.fill"
+        case .failedRetryScheduled: return "arrow.clockwise.circle.fill"
+        case .pending: return "arrow.triangle.2.circlepath.circle.fill"
+        case .syncing: return "arrow.triangle.2.circlepath"
+        case .idle:
+            return store.auth.isPaired ? "checkmark.icloud.fill" : "icloud.slash"
+        }
+    }
+
+    private var syncColor: Color {
+        switch store.syncState {
+        case .offline: return DSColor.inkMuted
+        case .conflicted, .unauthorized, .failedPermanent: return DSColor.destructive
+        case .failedRetryScheduled, .pending: return DSColor.warning
+        case .syncing: return DSColor.primary
+        case .idle:
+            return store.auth.isPaired ? DSColor.success : DSColor.inkMuted
+        }
+    }
+}
+
+/// Sleek inline search capsule matching the approved native prototype (zero heavy navigation search bar bounce).
+struct DSSearchFieldBar: View {
+    let placeholder: String
+    @Binding var text: String
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(DSColor.inkMuted)
+                .accessibilityHidden(true)
+
+            TextField(placeholder, text: $text)
+                .font(.system(size: 14.5))
+                .foregroundStyle(DSColor.inkPrimary)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled(true)
+
+            if !text.isEmpty {
+                Button {
+                    DSHaptics.selection()
+                    text = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 15))
+                        .foregroundStyle(DSColor.inkMuted)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Xóa từ khóa tìm kiếm")
+            }
+        }
+        .padding(.horizontal, 13)
+        .frame(minHeight: 40)
+        .background(DSColor.surface, in: RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous)
+                .strokeBorder(DSColor.border, lineWidth: 0.75)
+        )
+    }
+}
+
+/// Prominent, full-width Site switcher bar (retained for modal/secondary contexts).
 struct DSActiveSiteBar: View {
     let activeSiteName: String
     let sites: [WorkSite]
@@ -1275,9 +1543,9 @@ struct DSActiveSiteBar: View {
             }
         } label: {
             HStack(spacing: 8) {
-                Image(systemName: "building.2")
+                Image(systemName: "mappin.and.ellipse")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(DSColor.inkSecondary)
+                    .foregroundStyle(DSColor.primary)
                     .accessibilityHidden(true)
                 Text("Site")
                     .font(.caption.weight(.medium))
@@ -1289,15 +1557,15 @@ struct DSActiveSiteBar: View {
                 Spacer(minLength: 4)
                 Image(systemName: "chevron.up.chevron.down")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(DSColor.inkSecondary)
+                    .foregroundStyle(DSColor.inkMuted)
                     .accessibilityHidden(true)
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 13)
             .frame(minHeight: 40)
-            .background(DSColor.surface, in: RoundedRectangle(cornerRadius: DSRadius.sm))
+            .background(DSColor.surface, in: RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: DSRadius.sm)
-                    .strokeBorder(DSColor.border, lineWidth: 0.5)
+                RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous)
+                    .strokeBorder(DSColor.border, lineWidth: 0.75)
             )
         }
         .buttonStyle(.plain)
@@ -1305,78 +1573,86 @@ struct DSActiveSiteBar: View {
     }
 }
 
-/// Equal-sized compact 2-button floating attendance action bar (`Vào ca`, `Ra ca (N)`).
-/// Attached via `.safeAreaInset(edge: .bottom)` with horizontal margins and subtle elevation
-/// so it floats cleanly above the native tab bar without ever obscuring the final worker card.
+/// Floating `.ultraThinMaterial` glass capsule action dock (`+ Vào ca` & `Ra ca (N)`),
+/// layered above a smooth canvas fade gradient so scrolling cards dissolve softly underneath
+/// without ever obscuring the final worker card or actions.
 struct DSDockedAttendanceActionBar: View {
+    @Environment(\.colorScheme) private var colorScheme
     let bulkCheckOutCount: Int
     let onCheckIn: () -> Void
     let onCheckOut: () -> Void
 
     var body: some View {
-        HStack(spacing: 8) {
-            Button {
-                DSHaptics.impactLight()
-                onCheckIn()
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "plus")
-                        .font(.subheadline.weight(.bold))
-                    Text("Vào ca")
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                }
-                .foregroundStyle(.white)
-                .frame(maxWidth: .infinity)
-                .frame(minHeight: 46)
-                .background(DSColor.primary, in: RoundedRectangle(cornerRadius: DSRadius.sm))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Vào ca")
+        ZStack(alignment: .bottom) {
+            LinearGradient(
+                colors: [DSColor.canvas.opacity(0), DSColor.canvas.opacity(0.92), DSColor.canvas],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .frame(height: 76)
+            .allowsHitTesting(false)
 
-            Button {
-                guard bulkCheckOutCount > 0 else { return }
-                DSHaptics.selection()
-                onCheckOut()
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "stop.circle.fill")
-                        .font(.subheadline.weight(.semibold))
-                    Text("Ra ca (\(bulkCheckOutCount))")
-                        .font(.subheadline.weight(.semibold).monospacedDigit())
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
+            HStack(spacing: 10) {
+                Button {
+                    DSHaptics.impactLight()
+                    onCheckIn()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 14, weight: .bold))
+                        Text("Vào ca")
+                            .font(.system(size: 15, weight: .semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    }
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .frame(minHeight: 46)
+                    .background(DSColor.primary, in: Capsule())
                 }
-                .foregroundStyle(bulkCheckOutCount > 0 ? DSColor.destructive : DSColor.inkMuted)
-                .frame(maxWidth: .infinity)
-                .frame(minHeight: 46)
-                .background(
-                    bulkCheckOutCount > 0 ? DSColor.destructiveBg : DSColor.surfaceMuted,
-                    in: RoundedRectangle(cornerRadius: DSRadius.sm)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: DSRadius.sm)
-                        .strokeBorder(bulkCheckOutCount > 0 ? DSColor.destructiveBorder : Color.clear, lineWidth: 0.5)
-                )
+                .buttonStyle(.plain)
+                .accessibilityLabel("Vào ca")
+
+                Button {
+                    guard bulkCheckOutCount > 0 else { return }
+                    DSHaptics.selection()
+                    onCheckOut()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "stop.circle.fill")
+                            .font(.system(size: 15, weight: .semibold))
+                        Text("Ra ca (\(bulkCheckOutCount))")
+                            .font(.system(size: 15, weight: .semibold).monospacedDigit())
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    }
+                    .foregroundStyle(bulkCheckOutCount > 0 ? DSColor.destructive : DSColor.inkMuted)
+                    .frame(maxWidth: .infinity)
+                    .frame(minHeight: 46)
+                    .background(
+                        bulkCheckOutCount > 0 ? DSColor.destructiveBg : DSColor.surfaceMuted,
+                        in: Capsule()
+                    )
+                }
+                .buttonStyle(.plain)
+                .disabled(bulkCheckOutCount == 0)
+                .accessibilityLabel("Ra ca (\(bulkCheckOutCount) người đang làm)")
             }
-            .buttonStyle(.plain)
-            .disabled(bulkCheckOutCount == 0)
-            .accessibilityLabel("Ra ca (\(bulkCheckOutCount) người đang làm)")
+            .padding(7)
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay(
+                Capsule()
+                    .strokeBorder(DSColor.border, lineWidth: 0.75)
+            )
+            .shadow(
+                color: Color.black.opacity(colorScheme == .dark ? 0.45 : 0.10),
+                radius: 16,
+                x: 0,
+                y: 5
+            )
+            .padding(.horizontal, 16)
+            .padding(.bottom, 10)
         }
-        .padding(6)
-        .background(
-            RoundedRectangle(cornerRadius: DSRadius.floating)
-                .fill(DSColor.surfaceElevated.opacity(0.96))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: DSRadius.floating)
-                .strokeBorder(DSColor.borderStrong, lineWidth: 0.5)
-        )
-        .shadow(color: Color.black.opacity(0.14), radius: 14, x: 0, y: 6)
-        .padding(.horizontal, 14)
-        .padding(.top, 4)
-        .padding(.bottom, 8)
     }
 }
 

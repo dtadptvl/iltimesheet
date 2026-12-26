@@ -39,7 +39,7 @@ struct MainTabView: View {
             TabView(selection: $selectedTab) {
                 AttendanceTabView(onOpenSettings: { showSettings = true })
                     .tabItem {
-                        Label("Chấm công", systemImage: "clock.badge.checkmark")
+                        Label("Chấm công", systemImage: "clock.fill")
                     }
                     .tag(AppTab.attendance)
 
@@ -51,13 +51,13 @@ struct MainTabView: View {
 
                 PayrollTabView(onOpenSettings: { showSettings = true })
                     .tabItem {
-                        Label("Trả lương", systemImage: "banknote.fill")
+                        Label("Bảng lương", systemImage: "banknote.fill")
                     }
                     .tag(AppTab.payroll)
 
                 ReportsTabView(onOpenSettings: { showSettings = true })
                     .tabItem {
-                        Label("Báo cáo", systemImage: "chart.bar.doc.horizontal.fill")
+                        Label("Báo cáo", systemImage: "chart.bar.fill")
                     }
                     .tag(AppTab.reports)
             }

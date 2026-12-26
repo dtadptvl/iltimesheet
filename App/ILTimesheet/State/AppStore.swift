@@ -1311,7 +1311,7 @@ final class AppStore: ObservableObject {
 
         var workers: [Worker] = []
         for (name, year) in syntheticPeople {
-            if let w = try? AttendanceService.createWorker(in: &demo, fullName: name, birthYear: year, now: demoNow).worker {
+            if let w = try? AttendanceService.createWorker(in: &demo, fullName: name, birthYear: year, siteId: siteTrinhXa, now: demoNow).worker {
                 workers.append(w)
             }
         }
@@ -1400,6 +1400,7 @@ final class AppStore: ObservableObject {
                 _ = try? AttendanceService.recordPayment(in: &demo, workerId: workers[0].id, weekStart: monday, amountVND: 200_000, note: "Tạm ứng", now: demoNow)
             }
         }
+        demo.pendingMutations.removeAll()
         return demo
     }
     #endif

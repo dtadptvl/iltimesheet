@@ -3,6 +3,7 @@ import ILTimesheetCore
 
 struct ReportsTabView: View {
     @EnvironmentObject private var store: AppStore
+    @Environment(\.colorScheme) private var colorScheme
     let onOpenSettings: () -> Void
 
     @State private var periodKind: ReportPeriodKind = .week
@@ -33,16 +34,10 @@ struct ReportsTabView: View {
         let currentQuery = query
         let currentReport = ReportingEngine.generate(query: currentQuery, db: store.db)
         NavigationStack {
-            ScrollView {
-                LazyVStack(spacing: DSSpacing.md) {
-                    DSActiveSiteBar(
-                        activeSiteName: store.activeSiteName,
-                        sites: VietnameseSearch.searchSites(query: "", in: store.db.sites),
-                        activeSiteId: store.resolvedDefaultSiteId,
-                        onSelectSite: { site in
-                            store.setDefaultSite(id: site.id)
-                            store.showToast("Đã chuyển sang Site: \(site.name)")
-                        },
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 14) {
+                    DSNativeScreenHeader(
+                        title: "Báo cáo",
                         onOpenSettings: onOpenSettings
                     )
 
@@ -65,12 +60,12 @@ struct ReportsTabView: View {
                     workerBreakdownSection(report: currentReport)
                     exportSection(report: currentReport, query: currentQuery)
                 }
-                .padding(.horizontal, DSSpacing.lg)
-                .padding(.top, DSSpacing.sm)
-                .padding(.bottom, DSSpacing.xl)
+                .padding(.horizontal, 16)
+                .padding(.top, 4)
+                .padding(.bottom, 28)
             }
-            .background(DSColor.canvas)
-            .navigationTitle("Báo cáo")
+            .background(DSColor.canvas.ignoresSafeArea())
+            .toolbar(.hidden, for: .navigationBar)
             .onAppear {
                 if !didInitSiteFilter {
                     filterSiteId = store.resolvedDefaultSiteId
@@ -80,11 +75,6 @@ struct ReportsTabView: View {
             .onChange(of: store.defaultSiteId) { _, _ in
                 filterSiteId = store.resolvedDefaultSiteId
                 filterWorkerId = nil
-            }
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    SyncToolbarButton(onOpenSettings: onOpenSettings)
-                }
             }
             .sheet(isPresented: Binding(
                 get: { shareItems != nil },
@@ -102,7 +92,7 @@ struct ReportsTabView: View {
     private func periodAndFilterCard(report: ReportSummary) -> some View {
         DSCard(padding: DSSpacing.md) {
             VStack(spacing: DSSpacing.md) {
-                HStack(spacing: 4) {
+                HStack(spacing: 3) {
                     ForEach(ReportPeriodKind.allCases, id: \.self) { kind in
                         let isSelected = periodKind == kind
                         Button {
@@ -110,19 +100,32 @@ struct ReportsTabView: View {
                             periodKind = kind
                         } label: {
                             Text(kind.displayNameVietnamese)
-                                .font(.caption.weight(.semibold))
+                                .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
                                 .lineLimit(1)
-                                .minimumScaleFactor(0.8)
-                                .foregroundStyle(isSelected ? .white : DSColor.inkPrimary)
+                                .minimumScaleFactor(0.78)
+                                .foregroundStyle(isSelected ? DSColor.inkPrimary : DSColor.inkSecondary)
                                 .frame(maxWidth: .infinity)
-                                .frame(minHeight: 38)
-                                .background(isSelected ? DSColor.primary : Color.clear, in: RoundedRectangle(cornerRadius: 9))
+                                .frame(minHeight: 33)
+                                .background(
+                                    Group {
+                                        if isSelected {
+                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                                .fill(DSColor.surfaceElevated)
+                                                .shadow(
+                                                    color: colorScheme == .dark ? .clear : Color.black.opacity(0.06),
+                                                    radius: 3,
+                                                    x: 0,
+                                                    y: 1
+                                                )
+                                        }
+                                    }
+                                )
                         }
                         .buttonStyle(.plain)
                     }
                 }
-                .padding(4)
-                .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 12))
+                .padding(3)
+                .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
 
                 if periodKind == .custom {
                     VStack(spacing: DSSpacing.sm) {
@@ -152,17 +155,19 @@ struct ReportsTabView: View {
                             shiftPeriod(-1)
                         } label: {
                             Image(systemName: "chevron.left")
-                                .font(.subheadline.weight(.bold))
-                                .foregroundStyle(DSColor.primaryText)
-                                .frame(width: 38, height: 38)
-                                .background(DSColor.primarySoft, in: Circle())
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(DSColor.inkSecondary)
+                                .frame(width: 30, height: 30)
+                                .background(DSColor.surfaceMuted, in: Circle())
+                                .frame(minWidth: 40, minHeight: 40)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Kỳ trước")
 
                         Spacer()
                         Text(periodTitle)
-                            .font(.headline)
+                            .font(.system(size: 15, weight: .semibold).monospacedDigit())
                             .foregroundStyle(DSColor.inkPrimary)
                         Spacer()
 
@@ -171,10 +176,12 @@ struct ReportsTabView: View {
                             shiftPeriod(1)
                         } label: {
                             Image(systemName: "chevron.right")
-                                .font(.subheadline.weight(.bold))
-                                .foregroundStyle(DSColor.primaryText)
-                                .frame(width: 38, height: 38)
-                                .background(DSColor.primarySoft, in: Circle())
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(DSColor.inkSecondary)
+                                .frame(width: 30, height: 30)
+                                .background(DSColor.surfaceMuted, in: Circle())
+                                .frame(minWidth: 40, minHeight: 40)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Kỳ sau")
@@ -248,19 +255,90 @@ struct ReportsTabView: View {
     // MARK: - Headline Ledger Summary (Architectural Single Card with Hairlines)
 
     private func headlineLedgerCard(report: ReportSummary) -> some View {
-        DSCard(padding: DSSpacing.md) {
-            VStack(spacing: DSSpacing.sm) {
-                DSLedgerMetricStrip(items: [
-                    DSLedgerMetric(id: "workers", label: "Nhân công (\(report.attendanceDayCount) ngày)", value: "\(report.uniqueWorkerCount)", tone: .completed),
-                    DSLedgerMetric(id: "hours", label: report.isReconciled ? "Tổng giờ · Khớp" : "Tổng giờ · Kiểm tra", value: MinuteFormatter.formatDurationShortVietnamese(report.totalMinutes), tone: .neutral)
-                ])
-                Divider()
-                DSLedgerMetricStrip(items: [
-                    DSLedgerMetric(id: "payroll", label: "Tổng chi phí lương", value: CurrencyFormatter.formatVND(report.totalPayrollVND), tone: .completed),
-                    DSLedgerMetric(id: "outstanding", label: "Đã trả \(CurrencyFormatter.formatVND(report.totalPaidVND))", value: CurrencyFormatter.formatVND(report.outstandingVND), tone: report.outstandingVND > 0 ? .warning : .active)
-                ])
+        let paidRatio = report.totalPayrollVND > 0
+            ? min(1.0, max(0.0, Double(report.totalPaidVND) / Double(report.totalPayrollVND)))
+            : 0
+
+        return VStack(alignment: .leading, spacing: 11) {
+            HStack(alignment: .bottom, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Tổng chi phí lương")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(DSColor.inkSecondary)
+                    HStack(alignment: .firstTextBaseline, spacing: 3) {
+                        Text(CurrencyFormatter.formatVND(report.totalPayrollVND, includeSymbol: false))
+                            .font(.system(size: 29, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .tracking(-0.7)
+                            .foregroundStyle(DSColor.inkPrimary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.72)
+                        Text("đ")
+                            .font(.system(size: 16, weight: .semibold, design: .rounded))
+                            .foregroundStyle(DSColor.inkSecondary)
+                    }
+                }
+
+                Spacer(minLength: 6)
+
+                VStack(alignment: .trailing, spacing: 4) {
+                    Text("\(report.uniqueWorkerCount) người · \(report.attendanceDayCount) ngày")
+                        .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(DSColor.inkPrimary)
+                    Text(MinuteFormatter.formatLiveElapsed(report.totalMinutes) + (report.isReconciled ? " · Khớp" : " · Kiểm tra"))
+                        .font(.system(size: 12.5, weight: .medium).monospacedDigit())
+                        .foregroundStyle(report.isReconciled ? DSColor.success : DSColor.warning)
+                }
+            }
+
+            GeometryReader { geo in
+                if report.totalPayrollVND == 0 {
+                    Capsule().fill(DSColor.surfaceMuted)
+                } else {
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(DSColor.surfaceMuted)
+                        if paidRatio > 0 {
+                            Capsule()
+                                .fill(DSColor.success)
+                                .frame(width: max(6, geo.size.width * paidRatio))
+                        }
+                    }
+                }
+            }
+            .frame(height: 4.5)
+
+            Rectangle()
+                .fill(DSColor.hairline)
+                .frame(height: 0.75)
+
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Đã thanh toán")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(DSColor.inkMuted)
+                    Text(CurrencyFormatter.formatVND(report.totalPaidVND))
+                        .font(.system(size: 14, weight: .bold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(DSColor.success)
+                }
+                Spacer()
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text("Còn phải trả")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(DSColor.inkMuted)
+                    Text(CurrencyFormatter.formatVND(report.outstandingVND))
+                        .font(.system(size: 14, weight: .bold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(report.outstandingVND > 0 ? DSColor.warning : DSColor.success)
+                }
             }
         }
+        .padding(.horizontal, 15)
+        .padding(.vertical, 13)
+        .background(DSColor.surface, in: RoundedRectangle(cornerRadius: DSRadius.hero, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: DSRadius.hero, style: .continuous)
+                .strokeBorder(DSColor.border, lineWidth: 0.75)
+        )
+        .shadow(color: colorScheme == .dark ? .clear : Color.black.opacity(0.04), radius: 12, x: 0, y: 4)
     }
 
     // MARK: - Time Series Card
@@ -307,54 +385,59 @@ struct ReportsTabView: View {
 
     @ViewBuilder
     private func workerBreakdownSection(report: ReportSummary) -> some View {
-        DSSectionHeader(title: "Chi tiết theo nhân công", trailingText: "\(report.workerRows.count) người")
-        if report.workerRows.isEmpty {
-            DSEmptyState(
-                icon: "chart.bar.doc.horizontal",
-                title: "Chưa có dữ liệu kỳ này",
-                message: "Thay đổi kỳ báo cáo hoặc bộ lọc để xem dữ liệu chấm công và chi phí lương."
-            )
-        } else {
-            ForEach(report.workerRows) { row in
-                DSCard(padding: DSSpacing.md) {
-                    HStack(alignment: .top) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack(spacing: 6) {
-                                Text(row.worker.displayNameWithBirthYear)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(DSColor.inkPrimary)
-                                if row.worker.isDeleted {
-                                    DSStatusPill(text: "Đã xóa", tone: .neutral)
+        VStack(alignment: .leading, spacing: 8) {
+            DSSectionHeader(title: "Chi tiết theo nhân công · \(report.workerRows.count)")
+            if report.workerRows.isEmpty {
+                DSEmptyState(
+                    icon: "chart.bar.doc.horizontal",
+                    title: "Chưa có dữ liệu kỳ này",
+                    message: "Thay đổi kỳ báo cáo hoặc bộ lọc để xem dữ liệu chấm công và chi phí lương."
+                )
+            } else {
+                DSGroupedCard {
+                    ForEach(Array(report.workerRows.enumerated()), id: \.element.id) { idx, row in
+                        HStack(alignment: .top, spacing: 8) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                    Text(row.worker.displayNameWithBirthYear)
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundStyle(DSColor.inkPrimary)
+                                    if row.worker.isDeleted {
+                                        Text("Đã xóa")
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .foregroundStyle(DSColor.inkMuted)
+                                    }
+                                }
+                                Text("\(row.attendanceDayCount) ngày · \(MinuteFormatter.formatLiveElapsed(row.totalMinutes))")
+                                    .font(.system(size: 13, weight: .medium).monospacedDigit())
+                                    .foregroundStyle(DSColor.inkSecondary)
+                                if !row.equipmentCodes.isEmpty {
+                                    Label(row.equipmentCodes.joined(separator: ", "), systemImage: "camera.fill")
+                                        .font(.system(size: 12, weight: .medium, design: .rounded).monospacedDigit())
+                                        .foregroundStyle(DSColor.inkMuted)
                                 }
                             }
-                            Text("\(row.attendanceDayCount) ngày · \(MinuteFormatter.formatDurationShortVietnamese(row.totalMinutes))")
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(DSColor.inkSecondary)
-                            if !row.equipmentCodes.isEmpty {
-                                Label(row.equipmentCodes.joined(separator: ", "), systemImage: "camera.fill")
-                                    .font(.caption2)
+                            Spacer(minLength: 6)
+                            VStack(alignment: .trailing, spacing: 3) {
+                                Text(CurrencyFormatter.formatVND(row.totalPayrollVND))
+                                    .font(.system(size: 14.5, weight: .bold, design: .rounded).monospacedDigit())
                                     .foregroundStyle(DSColor.primaryText)
-                            }
-                            if !row.siteNames.isEmpty {
-                                Text(row.siteNames.joined(separator: ", "))
-                                    .font(.caption2)
-                                    .foregroundStyle(DSColor.inkMuted)
+                                if row.outstandingVND > 0 {
+                                    Text("Còn \(CurrencyFormatter.formatVND(row.outstandingVND))")
+                                        .font(.system(size: 12, weight: .semibold, design: .rounded).monospacedDigit())
+                                        .foregroundStyle(DSColor.warning)
+                                } else {
+                                    Text("Đã trả đủ")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(DSColor.success)
+                                }
                             }
                         }
-                        Spacer()
-                        VStack(alignment: .trailing, spacing: 3) {
-                            Text(CurrencyFormatter.formatVND(row.totalPayrollVND))
-                                .font(.subheadline.bold().monospacedDigit())
-                                .foregroundStyle(DSColor.primaryText)
-                            if row.outstandingVND > 0 {
-                                Text("Còn: \(CurrencyFormatter.formatVND(row.outstandingVND))")
-                                    .font(.caption2.weight(.semibold).monospacedDigit())
-                                    .foregroundStyle(DSColor.warning)
-                            } else {
-                                Text("Đã trả đủ")
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(DSColor.success)
-                            }
+                        .padding(.horizontal, 15)
+                        .padding(.vertical, 11)
+
+                        if idx < report.workerRows.count - 1 {
+                            DSGroupedDivider(leadingInset: 15)
                         }
                     }
                 }

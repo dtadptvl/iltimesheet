@@ -1,10 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
-  Building2,
   CheckCircle2,
   Clock,
   LogOut,
+  MapPin,
   Moon,
   RefreshCw,
   Settings,
@@ -323,7 +323,7 @@ export const App: React.FC = () => {
   const navItems: Array<{ id: NavTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
     { id: 'attendance', label: 'Chấm công', icon: Clock },
     { id: 'workers', label: 'Nhân công', icon: Users },
-    { id: 'payroll', label: 'Tiền lương', icon: Wallet },
+    { id: 'payroll', label: 'Bảng lương', icon: Wallet },
     { id: 'reports', label: 'Báo cáo', icon: BarChart3 }
   ];
 
@@ -331,17 +331,17 @@ export const App: React.FC = () => {
 
   return (
     <div className="min-h-[100dvh] flex flex-col il-canvas">
-      {/* Desktop Single-Line Architectural Top Navigation Bar */}
-      <header className="hidden md:block sticky top-0 z-30 bg-[var(--color-surface)]/95 backdrop-blur border-b border-[var(--color-border)]">
-        <div className="max-w-7xl mx-auto px-5 h-16 flex items-center justify-between gap-4">
-          {/* Brand Masthead + Site Scope */}
-          <div className="flex items-center gap-4 min-w-0">
+      {/* Desktop Single-Line Native Top Navigation Bar */}
+      <header className="hidden md:block sticky top-0 z-30 bg-[var(--color-surface)]/92 backdrop-blur-xl border-b border-[var(--color-border)]">
+        <div className="max-w-6xl mx-auto px-5 h-16 flex items-center justify-between gap-4">
+          {/* Brand Masthead + Quiet Site Capsule */}
+          <div className="flex items-center gap-3.5 min-w-0">
             <div className="flex items-center gap-2.5 shrink-0">
-              <div className="w-8 h-8 rounded-[9px] bg-[#131518] dark:bg-[#232833] flex items-center justify-center shrink-0">
+              <div className="w-8 h-8 rounded-[9px] bg-[#13161D] dark:bg-[#1E222D] flex items-center justify-center shrink-0">
                 <svg viewBox="0 0 64 64" className="w-5 h-5" aria-hidden="true">
                   <circle cx="30" cy="32" r="18" fill="none" stroke="#FFFFFF" strokeWidth="5" />
                   <path d="M30 21v11l7 4" fill="none" stroke="#FFFFFF" strokeWidth="5" strokeLinecap="round" strokeLinejoin="round" />
-                  <circle cx="47" cy="46" r="10" fill="#1E4ED8" />
+                  <circle cx="47" cy="46" r="10" fill="#1D61EB" />
                   <path d="M42.5 46l3 3 6-6.5" fill="none" stroke="#FFFFFF" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round" />
                 </svg>
               </div>
@@ -351,13 +351,13 @@ export const App: React.FC = () => {
             </div>
 
             {activeSites.length > 0 && (
-              <div className="flex items-center gap-1.5 pl-4 border-l border-[var(--color-border)] min-w-0">
-                <Building2 className="w-4 h-4 text-[var(--color-ink-muted)] shrink-0" />
+              <div className="flex items-center gap-1.5 pl-3 pr-2.5 h-8 rounded-full bg-[var(--color-surface-muted)] border border-[var(--color-border)] min-w-0">
+                <MapPin className="w-3.5 h-3.5 text-[var(--color-primary)] shrink-0" />
                 <select
                   value={resolvedSiteId || ''}
                   onChange={(e) => handleSelectSite(e.target.value)}
                   aria-label="Chọn Site đang làm việc"
-                  className="max-w-[170px] h-9 px-2 rounded-lg bg-transparent hover:bg-[var(--color-surface-muted)] text-[0.875rem] font-semibold text-[var(--color-ink-primary)] truncate cursor-pointer focus:outline-none il-transition"
+                  className="max-w-[160px] bg-transparent text-[0.8125rem] font-semibold text-[var(--color-ink-primary)] truncate cursor-pointer focus:outline-none"
                 >
                   {activeSites.map((s) => (
                     <option key={s.id} value={s.id}>
@@ -384,7 +384,7 @@ export const App: React.FC = () => {
                   }}
                   className={`h-9 px-3.5 rounded-[8px] inline-flex items-center gap-2 text-[0.875rem] font-semibold whitespace-nowrap il-transition cursor-pointer ${
                     active
-                      ? 'bg-[var(--color-surface)] text-[var(--color-ink-primary)] shadow-xs'
+                      ? 'il-segmented-active'
                       : 'text-[var(--color-ink-secondary)] hover:text-[var(--color-ink-primary)]'
                   }`}
                 >
@@ -395,14 +395,14 @@ export const App: React.FC = () => {
             })}
           </nav>
 
-          {/* Compact Utility Cluster */}
-          <div className="flex items-center gap-1 shrink-0">
+          {/* Compact Circular Utility Cluster */}
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={() => refreshData(false)}
               title={syncing ? 'Đang đồng bộ...' : 'Làm mới dữ liệu'}
               aria-label="Làm mới dữ liệu"
-              className="h-9 w-9 rounded-[9px] inline-flex items-center justify-center text-[var(--color-ink-secondary)] hover:bg-[var(--color-surface-muted)] hover:text-[var(--color-ink-primary)] il-transition cursor-pointer"
+              className="h-9 w-9 rounded-full bg-[var(--color-surface-muted)]/70 hover:bg-[var(--color-surface-muted)] inline-flex items-center justify-center text-[var(--color-active)] il-transition cursor-pointer"
             >
               <RefreshCw className={`w-4 h-4 ${syncing ? 'animate-spin text-[var(--color-primary-text)]' : ''}`} />
             </button>
@@ -411,7 +411,7 @@ export const App: React.FC = () => {
               onClick={() => setDarkMode((v) => !v)}
               title={darkMode ? 'Giao diện sáng' : 'Giao diện tối'}
               aria-label="Đổi giao diện sáng tối"
-              className="h-9 w-9 rounded-[9px] inline-flex items-center justify-center text-[var(--color-ink-secondary)] hover:bg-[var(--color-surface-muted)] hover:text-[var(--color-ink-primary)] il-transition cursor-pointer"
+              className="h-9 w-9 rounded-full bg-[var(--color-surface-muted)]/70 hover:bg-[var(--color-surface-muted)] inline-flex items-center justify-center text-[var(--color-ink-secondary)] hover:text-[var(--color-ink-primary)] il-transition cursor-pointer"
             >
               {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </button>
@@ -422,7 +422,7 @@ export const App: React.FC = () => {
                 setShowSettingsModal(true);
               }}
               aria-label="Cài đặt và kiểm tra kết nối"
-              className="h-9 px-3 rounded-[9px] inline-flex items-center gap-1.5 text-[0.8125rem] font-semibold text-[var(--color-ink-primary)] hover:bg-[var(--color-surface-muted)] il-transition cursor-pointer"
+              className="h-9 px-3 rounded-full bg-[var(--color-surface-muted)]/70 hover:bg-[var(--color-surface-muted)] inline-flex items-center gap-1.5 text-[0.8125rem] font-semibold text-[var(--color-ink-primary)] il-transition cursor-pointer"
             >
               <Settings className="w-4 h-4 text-[var(--color-ink-secondary)]" />
               <span>Cài đặt</span>
@@ -433,33 +433,36 @@ export const App: React.FC = () => {
 
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Mobile Top Bar */}
-        <header className="md:hidden sticky top-0 z-30 bg-[var(--color-surface)]/95 backdrop-blur border-b border-[var(--color-border)] px-4 py-2.5 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <h1 className="text-[1.0625rem] font-bold tracking-[-0.015em] truncate text-[var(--color-ink-primary)]">{tabTitle}</h1>
+        {/* Calm Mobile Native Header (Matches Approved iOS Prototype — Zero Title Truncation on 390px) */}
+        <header className="md:hidden sticky top-0 z-30 bg-[var(--color-canvas)]/92 backdrop-blur-xl px-4 pt-3 pb-2 flex items-center justify-between gap-2">
+          <h1 className="text-[1.4375rem] leading-tight font-bold tracking-[-0.025em] whitespace-nowrap shrink-0 text-[var(--color-ink-primary)]">
+            {tabTitle}
+          </h1>
+          <div className="flex items-center gap-1.5 min-w-0">
             {activeSites.length > 0 && (
-              <select
-                value={resolvedSiteId || ''}
-                onChange={(e) => handleSelectSite(e.target.value)}
-                aria-label="Site đang làm việc"
-                className="max-w-[136px] min-h-8 px-2 rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-surface-muted)] text-[0.8125rem] font-semibold text-[var(--color-ink-primary)] truncate"
-              >
-                {activeSites.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}
-                  </option>
-                ))}
-              </select>
+              <div className="inline-flex items-center gap-1 pl-2.5 pr-2 h-8.5 rounded-full bg-[var(--color-surface)] border border-[var(--color-border)] max-w-[126px] min-w-0">
+                <MapPin className="w-3 h-3 text-[var(--color-primary)] shrink-0" />
+                <select
+                  value={resolvedSiteId || ''}
+                  onChange={(e) => handleSelectSite(e.target.value)}
+                  aria-label="Site đang làm việc"
+                  className="bg-transparent text-[0.8125rem] font-semibold text-[var(--color-ink-primary)] truncate focus:outline-none min-w-0"
+                >
+                  {activeSites.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
             )}
-          </div>
-          <div className="flex items-center gap-1">
             <button
               type="button"
               onClick={() => refreshData(false)}
               aria-label="Làm mới dữ liệu"
-              className="min-h-10 min-w-10 rounded-[10px] inline-flex items-center justify-center text-[var(--color-ink-secondary)] cursor-pointer"
+              className="h-8.5 w-8.5 rounded-full bg-[var(--color-surface)] border border-[var(--color-border)] inline-flex items-center justify-center text-[var(--color-active)] shrink-0 cursor-pointer"
             >
-              <RefreshCw className={`w-4 h-4 ${syncing ? 'animate-spin text-[var(--color-primary-text)]' : ''}`} />
+              <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin text-[var(--color-primary-text)]' : ''}`} />
             </button>
             <button
               type="button"
@@ -468,22 +471,14 @@ export const App: React.FC = () => {
                 setShowSettingsModal(true);
               }}
               aria-label="Cài đặt và kiểm tra kết nối"
-              className="min-h-10 min-w-10 rounded-[10px] inline-flex items-center justify-center text-[var(--color-ink-secondary)] cursor-pointer"
+              className="h-8.5 w-8.5 rounded-full bg-[var(--color-surface)] border border-[var(--color-border)] inline-flex items-center justify-center text-[var(--color-ink-secondary)] shrink-0 cursor-pointer"
             >
-              <Settings className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setDarkMode((v) => !v)}
-              aria-label="Đổi giao diện sáng tối"
-              className="min-h-10 min-w-10 rounded-[10px] inline-flex items-center justify-center text-[var(--color-ink-secondary)] cursor-pointer"
-            >
-              {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+              <Settings className="w-3.5 h-3.5" />
             </button>
           </div>
         </header>
 
-        <main className="flex-1 w-full max-w-7xl mx-auto px-3.5 sm:px-5 py-4 space-y-3.5">
+        <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-5 pt-2 md:py-5 pb-4 space-y-3.5">
           {bannerError && (
             <div className="p-3 rounded-[10px] bg-[var(--color-destructive-bg)] border border-[var(--color-destructive-border)] text-[0.8125rem] text-[var(--color-destructive)] flex items-center justify-between gap-2">
               <span>{bannerError}</span>
@@ -585,6 +580,23 @@ export const App: React.FC = () => {
         <div className="space-y-4">
           <div className="flex items-center justify-between gap-3 pb-4 border-b border-[var(--color-border)]">
             <div>
+              <p className="text-[0.9375rem] font-semibold text-[var(--color-ink-primary)]">Giao diện hiển thị</p>
+              <p className="text-[0.8125rem] text-[var(--color-ink-secondary)]">
+                {darkMode ? 'Đang dùng chế độ tối (Dark Mode)' : 'Đang dùng chế độ sáng (Light Mode)'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setDarkMode((v) => !v)}
+              className="min-h-10 px-3.5 rounded-full il-btn-secondary text-[0.8125rem] font-semibold inline-flex items-center gap-1.5 il-transition cursor-pointer shrink-0"
+            >
+              {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+              <span>{darkMode ? 'Chế độ sáng' : 'Chế độ tối'}</span>
+            </button>
+          </div>
+
+          <div className="flex items-center justify-between gap-3 pb-4 border-b border-[var(--color-border)]">
+            <div>
               <p className="text-[0.9375rem] font-semibold text-[var(--color-ink-primary)]">Quản lý Site</p>
               <p className="text-[0.8125rem] text-[var(--color-ink-secondary)]">
                 {activeSites.length} Site đang hoạt động · Tạo, đổi tên, lưu trữ
@@ -652,7 +664,7 @@ export const App: React.FC = () => {
           </div>
 
           <div className="pt-3 border-t border-[var(--color-border)] flex items-center justify-between">
-            <span className="text-[0.8125rem] text-[var(--color-ink-muted)]">IL Timesheet v2.7.6 Web</span>
+            <span className="text-[0.8125rem] text-[var(--color-ink-muted)]">IL Timesheet v2.8.0 Web</span>
             <button
               type="button"
               onClick={handleLogout}

@@ -158,7 +158,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ dataset, selectedSiteI
   return (
     <div className="space-y-4 pb-20 md:pb-6">
       {/* Filters & Export Controls */}
-      <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-3">
+      <div className="il-card p-4 space-y-3">
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"

@@ -283,43 +283,44 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
     }
   };
 
+  const paidRatio = totals.wage > 0 ? Math.min(100, Math.max(0, Math.round((totals.paid / totals.wage) * 100))) : 0;
+
   return (
-    <div className="space-y-4 pb-20 md:pb-6">
-      {/* Flexible 7-Day Cycle Selector + Export Cash Payment Sheet + Bulk Pay */}
-      <div className="bg-white dark:bg-slate-900 p-3.5 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-3">
+    <div className="space-y-3.5 pb-24 md:pb-8">
+      {/* Apple-Health Hero Payroll Summary Card */}
+      <section className="il-hero-card px-4 py-3.5 sm:px-5 sm:py-4 space-y-3.5">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="flex items-center gap-2 flex-wrap">
-            <div className="inline-flex items-center rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 p-0.5">
+            <div className="inline-flex items-center gap-1">
               <button
                 type="button"
                 onClick={() => setCycleStart(addDaysISO(cycleStart, -7))}
                 aria-label="Kỳ 7 ngày trước"
-                className="min-h-10 min-w-10 inline-flex items-center justify-center rounded-lg hover:bg-white dark:hover:bg-slate-800 cursor-pointer"
+                className="w-8 h-8 rounded-full bg-[var(--color-surface-muted)] hover:opacity-85 inline-flex items-center justify-center text-[var(--color-ink-secondary)] il-transition cursor-pointer"
               >
                 <ChevronLeft className="w-4 h-4" />
               </button>
-              <span className="px-3 text-sm font-semibold tabular-nums">
+              <span className="px-2 text-[0.9375rem] font-semibold tabular-nums text-[var(--color-ink-primary)]">
                 {displayDDMM(cycleStart)} – {displayDDMMYYYY(cycleEnd)}
               </span>
               <button
                 type="button"
                 onClick={() => setCycleStart(addDaysISO(cycleStart, 7))}
                 aria-label="Kỳ 7 ngày sau"
-                className="min-h-10 min-w-10 inline-flex items-center justify-center rounded-lg hover:bg-white dark:hover:bg-slate-800 cursor-pointer"
+                className="w-8 h-8 rounded-full bg-[var(--color-surface-muted)] hover:opacity-85 inline-flex items-center justify-center text-[var(--color-ink-secondary)] il-transition cursor-pointer"
               >
                 <ChevronRight className="w-4 h-4" />
               </button>
             </div>
 
-            <label className="inline-flex items-center gap-1.5 px-2.5 min-h-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs font-medium text-slate-600 dark:text-slate-300">
-              <Calendar className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
-              <span>Bắt đầu:</span>
+            <label className="inline-flex items-center gap-1.5 px-3 h-8.5 rounded-full bg-[var(--color-surface-muted)] text-[0.8125rem] font-medium text-[var(--color-ink-secondary)]">
+              <Calendar className="w-3.5 h-3.5 text-[var(--color-primary-text)] shrink-0" />
               <input
                 type="date"
                 value={cycleStart}
                 onChange={(e) => e.target.value && setCycleStart(e.target.value)}
                 aria-label="Chọn ngày bắt đầu kỳ lương 7 ngày"
-                className="bg-transparent font-semibold text-slate-900 dark:text-slate-100 outline-none cursor-pointer"
+                className="bg-transparent font-semibold text-[var(--color-ink-primary)] outline-none cursor-pointer"
               />
             </label>
 
@@ -327,7 +328,7 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
               <button
                 type="button"
                 onClick={() => setCycleStart(defaultCycleStart)}
-                className="min-h-10 px-3 rounded-xl bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/60 dark:hover:bg-blue-900/60 text-blue-700 dark:text-blue-300 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                className="h-8.5 px-3 rounded-full il-btn-soft-primary text-[0.8125rem] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
                 Về kỳ mặc định
@@ -343,7 +344,7 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
                 onClick={() => setShowExportMenu((v) => !v)}
                 aria-expanded={showExportMenu}
                 aria-haspopup="menu"
-                className="min-h-11 px-4 rounded-[10px] il-btn-contrast disabled:opacity-45 text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
+                className="h-10 px-4 rounded-full il-btn-contrast disabled:opacity-45 text-[0.8125rem] font-semibold inline-flex items-center justify-center gap-2 il-transition cursor-pointer"
               >
                 {exportingFormat ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
@@ -357,13 +358,13 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
               {showExportMenu && (
                 <div
                   role="menu"
-                  className="absolute right-0 mt-1.5 w-56 rounded-xl il-surface-elevated shadow-xl p-1.5 z-40 space-y-1"
+                  className="absolute right-0 mt-1.5 w-56 rounded-2xl il-surface-elevated shadow-xl p-1.5 z-40 space-y-1"
                 >
                   <button
                     type="button"
                     role="menuitem"
                     onClick={() => handleExportPaymentSheet('pdf')}
-                    className="w-full min-h-10 px-3 rounded-lg hover:bg-[var(--color-surface-muted)] text-left text-xs font-semibold text-[var(--color-ink-primary)] inline-flex items-center gap-2 cursor-pointer"
+                    className="w-full min-h-10 px-3 rounded-xl hover:bg-[var(--color-surface-muted)] text-left text-[0.8125rem] font-semibold text-[var(--color-ink-primary)] inline-flex items-center gap-2 cursor-pointer"
                   >
                     <FileText className="w-4 h-4 text-[var(--color-primary-text)]" />
                     <span>Xuất PDF (In A4 ngang)</span>
@@ -372,7 +373,7 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
                     type="button"
                     role="menuitem"
                     onClick={() => handleExportPaymentSheet('xlsx')}
-                    className="w-full min-h-10 px-3 rounded-lg hover:bg-[var(--color-surface-muted)] text-left text-xs font-semibold text-[var(--color-ink-primary)] inline-flex items-center gap-2 cursor-pointer"
+                    className="w-full min-h-10 px-3 rounded-xl hover:bg-[var(--color-surface-muted)] text-left text-[0.8125rem] font-semibold text-[var(--color-ink-primary)] inline-flex items-center gap-2 cursor-pointer"
                   >
                     <FileSpreadsheet className="w-4 h-4 text-[var(--color-active)]" />
                     <span>Xuất Excel (.xlsx)</span>
@@ -385,7 +386,7 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
               type="button"
               disabled={unpaidPayrolls.length === 0}
               onClick={openBulkPayModal}
-              className="min-h-11 px-4 rounded-[10px] il-btn-primary disabled:opacity-45 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              className="h-10 px-4 rounded-full il-btn-primary disabled:opacity-45 text-[0.8125rem] font-semibold inline-flex items-center justify-center gap-1.5 il-transition cursor-pointer"
             >
               <Users className="w-4 h-4" />
               <span>Trả hàng loạt ({unpaidPayrolls.length})</span>
@@ -393,64 +394,80 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
           </div>
         </div>
 
+        {/* Hero Metric + Cycle Progress */}
+        <div className="flex items-end justify-between gap-3">
+          <div>
+            <p className="text-[0.8125rem] font-medium text-[var(--color-ink-secondary)]">
+              {totals.outstanding > 0 ? 'Còn phải trả' : 'Tổng lương kỳ'}
+            </p>
+            <p
+              className={`il-font-rounded text-[1.875rem] leading-[1.1] font-bold tracking-[-0.03em] mt-0.5 ${
+                totals.outstanding > 0 ? 'text-[var(--color-warning)]' : 'text-[var(--color-ink-primary)]'
+              }`}
+            >
+              {Math.round(totals.outstanding > 0 ? totals.outstanding : totals.wage).toLocaleString('vi-VN')}{' '}
+              <span className="text-[1.0625rem] font-semibold text-[var(--color-ink-secondary)]">đ</span>
+            </p>
+          </div>
+
+          <div className="text-right space-y-1">
+            <p className="text-[0.8125rem] font-semibold tabular-nums text-[var(--color-active)]">
+              {paidRatio}% đã trả
+            </p>
+            <p className="text-[0.8125rem] font-medium tabular-nums text-[var(--color-ink-secondary)]">
+              {allPayrolls.length} người · {formatDurationShortVietnamese(totals.minutes)}
+            </p>
+          </div>
+        </div>
+
+        <div className="h-[5px] w-full rounded-full bg-[var(--color-surface-muted)] overflow-hidden">
+          {paidRatio > 0 && (
+            <div
+              className="h-full rounded-full bg-[var(--color-active)]"
+              style={{ width: `${paidRatio}%` }}
+            />
+          )}
+        </div>
+
+        <div className="pt-2.5 border-t border-[var(--color-hairline)] flex flex-wrap items-center justify-between gap-3 text-[0.8125rem]">
+          <div className="flex items-center gap-5 tabular-nums">
+            <span>
+              <span className="text-[var(--color-ink-muted)]">Tổng lương kỳ: </span>
+              <strong className="il-font-rounded text-[var(--color-primary-text)]">{formatVND(totals.wage)}</strong>
+            </span>
+            <span>
+              <span className="text-[var(--color-ink-muted)]">Đã trả: </span>
+              <strong className="il-font-rounded text-[var(--color-active)]">{formatVND(totals.paid)}</strong>
+            </span>
+          </div>
+          <span className="text-[var(--color-ink-muted)]">
+            {isCustomCycle ? 'Kỳ tùy chọn 7 ngày' : 'CN–T7'} · Chi dự kiến{' '}
+            <strong className="text-[var(--color-ink-secondary)]">
+              {weekdayVietnamese(payday)}, {displayDDMMYYYY(payday)}
+            </strong>
+          </span>
+        </div>
+
         {exportError && (
-          <div className="p-2.5 rounded-[10px] bg-[var(--color-destructive-bg)] border border-[var(--color-destructive-border)] text-xs text-[var(--color-destructive)] flex items-center justify-between gap-2">
+          <div className="p-2.5 rounded-xl bg-[var(--color-destructive-bg)] border border-[var(--color-destructive-border)] text-[0.8125rem] text-[var(--color-destructive)] flex items-center justify-between gap-2">
             <span>{exportError}</span>
             <button type="button" onClick={() => setExportError(null)} className="font-semibold underline cursor-pointer">
               Đóng
             </button>
           </div>
         )}
-
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 border-t border-slate-100 dark:border-slate-800 pt-2">
-          <span>
-            {isCustomCycle ? 'Kỳ tùy chọn 7 ngày' : 'Chu kỳ mặc định: Chủ nhật – Thứ 7'} · Ngày chi dự kiến:{' '}
-            <strong className="text-slate-700 dark:text-slate-300">
-              {weekdayVietnamese(payday)}, {displayDDMMYYYY(payday)}
-            </strong>
-          </span>
-          <span>Xuất bảng ký nhận không tự động ghi nhận đã trả lương.</span>
-        </div>
-      </div>
-
-      {/* Unified Architectural Summary Ledger Strip */}
-      <div className="il-card px-4 py-3 grid grid-cols-2 lg:grid-cols-4 gap-y-3 lg:gap-y-0 lg:divide-x divide-[var(--color-border)]">
-        <div className="lg:pr-4">
-          <p className="text-[0.8125rem] font-medium text-[var(--color-ink-muted)]">Tổng giờ kỳ</p>
-          <p className="text-[1.0625rem] font-bold tabular-nums text-[var(--color-ink-primary)] mt-0.5">
-            {formatDurationShortVietnamese(totals.minutes)}
-          </p>
-        </div>
-        <div className="lg:px-4">
-          <p className="text-[0.8125rem] font-medium text-[var(--color-ink-muted)]">Tổng lương kỳ</p>
-          <p className="text-[1.0625rem] font-bold tabular-nums text-[var(--color-primary-text)] mt-0.5">
-            {formatVND(totals.wage)}
-          </p>
-        </div>
-        <div className="lg:px-4">
-          <p className="text-[0.8125rem] font-medium text-[var(--color-ink-muted)]">Đã thanh toán</p>
-          <p className="text-[1.0625rem] font-bold tabular-nums text-[var(--color-active)] mt-0.5">
-            {formatVND(totals.paid)}
-          </p>
-        </div>
-        <div className="lg:pl-4">
-          <p className="text-[0.8125rem] font-medium text-[var(--color-ink-muted)]">Còn phải trả</p>
-          <p className="text-[1.0625rem] font-bold tabular-nums text-[var(--color-warning)] mt-0.5">
-            {formatVND(totals.outstanding)}
-          </p>
-        </div>
-      </div>
+      </section>
 
       {/* Search & Connected Segmented Filter */}
-      <div className="flex flex-col sm:flex-row gap-2.5 items-stretch sm:items-center justify-between">
-        <div className="relative flex-1 max-w-sm">
-          <Search className="w-4 h-4 text-[var(--color-ink-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
+      <div className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-center justify-between">
+        <div className="relative flex-1 sm:max-w-sm">
+          <Search className="w-4 h-4 text-[var(--color-ink-muted)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="text"
-            placeholder="Tìm tên, năm sinh hoặc CCCD..."
+            placeholder="Tìm tên, năm sinh hoặc CCCD…"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            className="w-full min-h-10 pl-9 pr-3 rounded-[10px] border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[0.875rem] text-[var(--color-ink-primary)]"
+            className="w-full h-10 pl-10 pr-3 rounded-[12px] border border-[var(--color-border)] bg-[var(--color-surface)] text-[0.875rem] text-[var(--color-ink-primary)] placeholder:text-[var(--color-ink-muted)]"
           />
         </div>
         <div className="il-segmented w-full sm:w-auto overflow-x-auto">
@@ -458,7 +475,7 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
             [
               ['all', 'Tất cả'],
               ['unpaid', 'Chưa trả'],
-              ['partial', 'Trả một phần'],
+              ['partial', '1 phần'],
               ['paid', 'Đã trả']
             ] as const
           ).map(([k, label]) => (
@@ -466,9 +483,9 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
               key={k}
               type="button"
               onClick={() => setFilter(k)}
-              className={`flex-1 sm:flex-initial min-h-8 px-3 rounded-[8px] text-[0.8125rem] font-semibold whitespace-nowrap il-transition cursor-pointer ${
+              className={`flex-1 sm:flex-initial min-h-8.5 px-3 rounded-[8px] text-[0.8125rem] font-semibold whitespace-nowrap il-transition cursor-pointer ${
                 filter === k
-                  ? 'bg-[var(--color-contrast-fill)] text-[var(--color-contrast-ink)]'
+                  ? 'il-segmented-active'
                   : 'text-[var(--color-ink-secondary)] hover:text-[var(--color-ink-primary)]'
               }`}
             >
@@ -539,47 +556,37 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
             </div>
           </div>
 
-          {/* Mobile Cards */}
-          <div className="md:hidden space-y-2.5">
+          {/* Mobile Things-3 Grouped List */}
+          <div className="md:hidden il-grouped-card divide-y divide-[var(--color-hairline)]">
             {filtered.map((p) => (
               <div
                 key={p.worker.id}
-                className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 space-y-2.5"
+                onClick={() => openPayModal(p)}
+                className="px-4 py-3 hover:bg-[var(--color-surface-subtle)] il-transition cursor-pointer space-y-1.5"
               >
-                <div className="space-y-1">
-                  <p className="text-[15px] font-bold text-slate-900 dark:text-slate-100 break-words">
+                <div className="flex items-baseline justify-between gap-2">
+                  <p className="text-[0.9375rem] font-semibold text-[var(--color-ink-primary)] break-words">
                     {workerDisplayName(p.worker)}
                   </p>
-                  <div className="flex items-center gap-2">
+                  <span
+                    className={`il-font-rounded text-[0.9375rem] font-bold shrink-0 ${
+                      p.outstandingVND > 0 ? 'text-[var(--color-warning)]' : 'text-[var(--color-primary-text)]'
+                    }`}
+                  >
+                    {formatVND(p.outstandingVND > 0 ? p.outstandingVND : p.totalWageVND)}
+                  </span>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 text-[0.8125rem]">
+                  <span className="text-[var(--color-ink-secondary)] tabular-nums">
+                    {p.scopedAttendanceDayCount} ngày · {formatDurationShortVietnamese(p.scopedMinutes)}
+                    {p.totalPaidVND > 0 && p.outstandingVND > 0 ? ` · Đã trả ${formatVND(p.totalPaidVND)}` : ''}
+                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
                     {statusBadge(p.status)}
-                    <span className="text-xs text-slate-500 tabular-nums">
-                      {p.scopedAttendanceDayCount} ngày · {formatDurationShortVietnamese(p.scopedMinutes)}
-                    </span>
+                    <ChevronRight className="w-4 h-4 text-[var(--color-ink-muted)]" />
                   </div>
                 </div>
-
-                <div className="grid grid-cols-3 gap-2 text-xs tabular-nums pt-1">
-                  <div>
-                    <p className="text-slate-500">Lương kỳ</p>
-                    <p className="font-bold text-blue-600 dark:text-blue-400">{formatVND(p.totalWageVND)}</p>
-                  </div>
-                  <div>
-                    <p className="text-slate-500">Đã trả</p>
-                    <p className="font-bold text-emerald-600 dark:text-emerald-400">{formatVND(p.totalPaidVND)}</p>
-                  </div>
-                  <div>
-                    <p className="text-slate-500">Thực nhận</p>
-                    <p className="font-bold text-amber-600 dark:text-amber-400">{formatVND(p.outstandingVND)}</p>
-                  </div>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => openPayModal(p)}
-                  className="w-full min-h-10 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 text-xs font-semibold cursor-pointer"
-                >
-                  Xem chi tiết ngày & Thanh toán
-                </button>
               </div>
             ))}
           </div>

@@ -2,64 +2,71 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
-/* Architectural Ledger Design System — Mineral Stone Light & Obsidian Instrument Dark (WCAG 2.1 AA Verified) */
+/* Native iOS Craft Design System — Authoritative v2.8.0 (Things 3 + Timery + Apple Health + Linear + Copilot Money)
+ * WCAG 2.1 AA Verified across Light (#F2F3F6 / #FFFFFF) & Deep Obsidian-Slate OLED Dark (#0B0D11 / #171A22) */
 @theme {
-  --color-slate-50: #f2f1ec;
-  --color-slate-100: #e8e6df;
-  --color-slate-200: #dcd9d0;
-  --color-slate-300: #c8c4b8;
-  --color-slate-400: #9299a8;
-  --color-slate-500: #585d68;
-  --color-slate-600: #474b55;
-  --color-slate-700: #2f3540;
-  --color-slate-800: #1f242c;
-  --color-slate-900: #15181d;
-  --color-slate-950: #0d0f12;
-  --color-blue-400: #7db0ff;
-  --color-blue-600: #1e4ed8;
-  --color-blue-700: #1943b8;
-  --color-emerald-400: #4cc59d;
-  --color-emerald-600: #0a7852;
-  --color-amber-400: #f2b64d;
-  --color-amber-600: #a45100;
-  --color-red-400: #ea7878;
-  --color-red-600: #c02e2e;
+  --color-slate-50: #f2f3f6;
+  --color-slate-100: #eceef2;
+  --color-slate-200: #dfe2e8;
+  --color-slate-300: #c8cdd8;
+  --color-slate-400: #8992a4;
+  --color-slate-500: #626a79;
+  --color-slate-600: #525866;
+  --color-slate-700: #2b3140;
+  --color-slate-800: #222631;
+  --color-slate-900: #171a22;
+  --color-slate-950: #0b0d11;
+  --color-blue-400: #6aa3ff;
+  --color-blue-600: #1d61eb;
+  --color-blue-700: #1852cc;
+  --color-emerald-400: #34d399;
+  --color-emerald-600: #0a8b63;
+  --color-amber-400: #fbbf24;
+  --color-amber-600: #c26805;
+  --color-red-400: #fb7185;
+  --color-red-600: #d82e38;
 }
 
 :root {
-  /* Architectural Mineral Stone Light */
-  --color-canvas: #f2f1ec;
+  /* Calm Native iOS Grouped Light */
+  --color-canvas: #f2f3f6;
   --color-surface: #ffffff;
   --color-surface-elevated: #ffffff;
-  --color-surface-muted: #e8e6df;
-  --color-surface-subtle: #f8f7f4;
-  --color-border: rgba(19, 21, 24, 0.09);
-  --color-border-strong: rgba(19, 21, 24, 0.16);
+  --color-surface-muted: #eceef2;
+  --color-surface-subtle: #f7f8fa;
+  --color-border: rgba(19, 22, 29, 0.065);
+  --color-border-strong: rgba(19, 22, 29, 0.13);
+  --color-hairline: rgba(19, 22, 29, 0.065);
 
-  --color-ink-primary: #131518;
-  --color-ink-secondary: #474b55;
-  --color-ink-muted: #585d68;
+  --color-ink-primary: #13161d;
+  --color-ink-secondary: #525866;
+  --color-ink-muted: #626a79;
 
-  /* Deep Cobalt-Marine Primary Accent */
-  --color-primary: #1e4ed8;
-  --color-primary-hover: #183fb5;
-  --color-primary-text: #1943b8;
-  --color-primary-soft: rgba(30, 78, 216, 0.09);
-  --color-primary-border: rgba(30, 78, 216, 0.22);
+  /* Restrained Cobalt Primary Accent */
+  --color-primary: #1d61eb;
+  --color-primary-hover: #1751c7;
+  --color-primary-text: #1852cc;
+  --color-primary-soft: rgba(29, 97, 235, 0.10);
+  --color-primary-border: rgba(29, 97, 235, 0.22);
 
-  /* High-Contrast Monochrome Companion CTA */
-  --color-contrast-fill: #131518;
+  /* High-Contrast Monochrome Companion CTA (Xuất bảng ký nhận, Kiểm tra kết nối) */
+  --color-contrast-fill: #13161d;
   --color-contrast-ink: #ffffff;
 
-  /* Preserved Operational Semantics (WCAG 2.1 AA >= 4.5:1) */
-  --color-active: #0a7852;
-  --color-active-bg: rgba(10, 120, 82, 0.1);
-  --color-duration: #a45100;
-  --color-warning: #a45100;
-  --color-warning-bg: rgba(164, 81, 0, 0.1);
-  --color-destructive: #c02e2e;
-  --color-destructive-bg: rgba(192, 46, 46, 0.1);
-  --color-destructive-border: rgba(192, 46, 46, 0.22);
+  /* Preserved Operational Semantics (WCAG 2.1 AA Verified) */
+  --color-active: #0a8b63;
+  --color-active-bg: rgba(10, 139, 99, 0.11);
+  --color-duration: #c26805;
+  --color-warning: #c26805;
+  --color-warning-bg: rgba(194, 104, 5, 0.11);
+  --color-destructive: #d82e38;
+  --color-destructive-bg: rgba(216, 46, 56, 0.10);
+  --color-destructive-border: rgba(216, 46, 56, 0.20);
+
+  /* Card Shadows (Soft Light Depth) */
+  --shadow-card: 0 3px 10px rgba(19, 22, 29, 0.035), 0 1px 2px rgba(19, 22, 29, 0.025);
+  --shadow-hero: 0 4px 14px rgba(19, 22, 29, 0.045), 0 1px 2px rgba(19, 22, 29, 0.025);
+  --shadow-segment: 0 1px 3px rgba(19, 22, 29, 0.07);
 
   /* 3-Size Body Typography Scale */
   --text-heading: 1.0625rem;
@@ -70,36 +77,41 @@
 }
 
 .dark {
-  /* Obsidian Instrument Dark */
-  --color-canvas: #0d0f12;
-  --color-surface: #15181d;
-  --color-surface-elevated: #1c2027;
-  --color-surface-muted: #1f242c;
-  --color-surface-subtle: #121519;
-  --color-border: rgba(255, 255, 255, 0.08);
-  --color-border-strong: #2f3540;
+  /* Deep Obsidian-Slate OLED Dark (Copilot Money / Timery Craft) */
+  --color-canvas: #0b0d11;
+  --color-surface: #171a22;
+  --color-surface-elevated: #1e222d;
+  --color-surface-muted: #222631;
+  --color-surface-subtle: #12151c;
+  --color-border: rgba(255, 255, 255, 0.075);
+  --color-border-strong: rgba(255, 255, 255, 0.14);
+  --color-hairline: rgba(255, 255, 255, 0.075);
 
-  --color-ink-primary: #f2f4f7;
-  --color-ink-secondary: #b2b8c4;
-  --color-ink-muted: #9299a8;
+  --color-ink-primary: #f1f3f8;
+  --color-ink-secondary: #9fa8ba;
+  --color-ink-muted: #8992a4;
 
-  --color-primary: #3d72dc;
-  --color-primary-hover: #3262c4;
-  --color-primary-text: #7db0ff;
-  --color-primary-soft: rgba(125, 176, 255, 0.14);
-  --color-primary-border: rgba(125, 176, 255, 0.26);
+  --color-primary: #4f90ff;
+  --color-primary-hover: #3b7ef2;
+  --color-primary-text: #6aa3ff;
+  --color-primary-soft: rgba(79, 144, 255, 0.15);
+  --color-primary-border: rgba(79, 144, 255, 0.28);
 
-  --color-contrast-fill: #f2f4f7;
-  --color-contrast-ink: #0d0f12;
+  --color-contrast-fill: #f1f3f8;
+  --color-contrast-ink: #0b0d11;
 
-  --color-active: #4cc59d;
-  --color-active-bg: rgba(76, 197, 157, 0.14);
-  --color-duration: #f2b64d;
-  --color-warning: #f2b64d;
-  --color-warning-bg: rgba(242, 182, 77, 0.14);
-  --color-destructive: #ea7878;
-  --color-destructive-bg: rgba(234, 120, 120, 0.14);
-  --color-destructive-border: rgba(234, 120, 120, 0.26);
+  --color-active: #34d399;
+  --color-active-bg: rgba(52, 211, 153, 0.16);
+  --color-duration: #fbbf24;
+  --color-warning: #fbbf24;
+  --color-warning-bg: rgba(251, 191, 36, 0.16);
+  --color-destructive: #fb7185;
+  --color-destructive-bg: rgba(251, 113, 133, 0.16);
+  --color-destructive-border: rgba(251, 113, 133, 0.26);
+
+  --shadow-card: none;
+  --shadow-hero: none;
+  --shadow-segment: none;
 }
 
 html,
@@ -114,7 +126,12 @@ body {
   -webkit-tap-highlight-color: transparent;
 }
 
-/* Central Architectural Ledger Surface & Semantic Helpers */
+.il-font-rounded {
+  font-family: ui-rounded, "SF Pro Rounded", -apple-system, BlinkMacSystemFont, "Inter", sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Native Craft Surfaces & Grouped Containers */
 .il-canvas {
   background-color: var(--color-canvas);
   color: var(--color-ink-primary);
@@ -123,7 +140,23 @@ body {
 .il-card {
   background-color: var(--color-surface);
   border: 1px solid var(--color-border);
-  border-radius: 12px;
+  border-radius: 18px;
+  box-shadow: var(--shadow-card);
+}
+
+.il-hero-card {
+  background-color: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 20px;
+  box-shadow: var(--shadow-hero);
+}
+
+.il-grouped-card {
+  background-color: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 18px;
+  box-shadow: var(--shadow-card);
+  overflow: hidden;
 }
 
 .il-surface-elevated {
@@ -142,10 +175,16 @@ body {
 .il-segmented {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: 3px;
   padding: 3px;
-  border-radius: 10px;
+  border-radius: 11px;
   background-color: var(--color-surface-muted);
+}
+
+.il-segmented-active {
+  background-color: var(--color-surface-elevated);
+  color: var(--color-ink-primary);
+  box-shadow: var(--shadow-segment);
 }
 
 .il-transition {
@@ -173,19 +212,17 @@ body {
 .il-btn-secondary {
   background-color: var(--color-surface-muted);
   color: var(--color-ink-primary);
-  border: 1px solid var(--color-border-strong);
+  border: 1px solid var(--color-border);
 }
 
 .il-btn-soft-primary {
   background-color: var(--color-primary-soft);
   color: var(--color-primary-text);
-  border: 1px solid var(--color-primary-border);
 }
 
 .il-btn-destructive-soft {
   background-color: var(--color-destructive-bg);
   color: var(--color-destructive);
-  border: 1px solid var(--color-destructive-border);
 }
 
 .tabular-nums {

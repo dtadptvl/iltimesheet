@@ -33,18 +33,18 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onSuccess }) => {
 
   return (
     <div className="min-h-[100dvh] flex items-center justify-center px-4 py-10 il-canvas">
-      <div className="w-full max-w-[380px] il-card p-7 space-y-6 shadow-sm">
+      <div className="w-full max-w-[388px] il-hero-card p-7 space-y-6">
         <div className="flex items-center gap-3.5">
-          <div className="w-12 h-12 rounded-[12px] bg-[#131518] dark:bg-[#232833] flex items-center justify-center shrink-0">
+          <div className="w-12 h-12 rounded-[14px] bg-[#13161D] dark:bg-[#1E222D] flex items-center justify-center shrink-0">
             <svg viewBox="0 0 64 64" className="w-8 h-8" aria-hidden="true">
               <circle cx="30" cy="32" r="18" fill="none" stroke="#FFFFFF" strokeWidth="4.5" />
               <path d="M30 21v11l7 4" fill="none" stroke="#FFFFFF" strokeWidth="4.5" strokeLinecap="round" strokeLinejoin="round" />
-              <circle cx="47" cy="46" r="10" fill="#1E4ED8" />
+              <circle cx="47" cy="46" r="10" fill="#1D61EB" />
               <path d="M42.5 46l3 3 6-6.5" fill="none" stroke="#FFFFFF" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
           </div>
           <div className="min-w-0">
-            <h1 className="text-[1.25rem] font-bold tracking-[-0.02em] text-[var(--color-ink-primary)]">
+            <h1 className="text-[1.375rem] font-bold tracking-[-0.025em] text-[var(--color-ink-primary)]">
               IL Timesheet
             </h1>
             <p className="text-[0.8125rem] text-[var(--color-ink-secondary)] mt-0.5">
