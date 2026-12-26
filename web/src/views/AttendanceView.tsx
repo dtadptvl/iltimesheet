@@ -60,16 +60,25 @@ interface AttendanceViewProps {
 type StatusFilter = 'all' | 'active' | 'completed' | 'incomplete';
 
 /**
- * Casio LCD-style 500 ms binary blinking span synchronized to the UTC 1-second grid via negative CSS animationDelay.
+ * Casio LCD-style gentler binary blinking span (1,500 ms visible / 500 ms invisible = 2,000 ms cycle),
+ * synchronized to the UTC 2-second grid via negative CSS animationDelay.
  * Zero JS interval ticks, zero fading/easing/layout shift, respects prefers-reduced-motion.
  */
 const CasioBlinkSpan: React.FC<{ className?: string; children: React.ReactNode }> = ({ className = '', children }) => {
+  const spanRef = useRef<HTMLSpanElement | null>(null);
   const delayRef = useRef<string | null>(null);
   if (delayRef.current === null) {
-    delayRef.current = `-${Date.now() % 1000}ms`;
+    delayRef.current = `-${Math.floor(performance.now()) % 2000}ms`;
   }
+  useEffect(() => {
+    const el = spanRef.current;
+    if (!el || typeof el.getAnimations !== 'function') return;
+    for (const anim of el.getAnimations()) {
+      anim.startTime = 0;
+    }
+  }, []);
   return (
-    <span className={`animate-casio-blink ${className}`} style={{ animationDelay: delayRef.current }}>
+    <span ref={spanRef} className={`animate-casio-blink ${className}`} style={{ animationDelay: delayRef.current }}>
       {children}
     </span>
   );
@@ -405,7 +414,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                               {formatLiveElapsed(liveEst.cumulativeMinutes)}
                             </CasioBlinkSpan>
                           ) : (
-                            <span>{formatDurationShortVietnamese(summary.totalCompletedMinutes)}</span>
+                            <span>{formatLiveElapsed(summary.totalCompletedMinutes)}</span>
                           )}
                           {reachedEightHours && (
                             <Zap className="w-3.5 h-3.5 text-amber-500 fill-amber-500 shrink-0" aria-label="Đã đạt 8 giờ" />
@@ -414,18 +423,12 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                       </td>
                       <td className="py-2.5 px-3 text-right font-semibold tabular-nums text-blue-600 dark:text-blue-400">
                         {activeSession ? (
-                          liveEst.estimatedWageVND > 0 ? (
-                            <span aria-label={`Ước tính ${formatVND(liveEst.estimatedWageVND)}`}>
-                              <span>~</span>
-                              <CasioBlinkSpan>{formatVND(liveEst.estimatedWageVND)}</CasioBlinkSpan>
-                            </span>
-                          ) : (
-                            '—'
-                          )
-                        ) : summary.dailyWageVND > 0 ? (
-                          formatVND(summary.dailyWageVND)
+                          <span aria-label={`Ước tính ${formatVND(liveEst.estimatedWageVND)}`}>
+                            <span>~</span>
+                            <CasioBlinkSpan>{formatVND(liveEst.estimatedWageVND)}</CasioBlinkSpan>
+                          </span>
                         ) : (
-                          '—'
+                          formatVND(summary.dailyWageVND)
                         )}
                       </td>
                       <td className="py-2.5 px-4">
@@ -482,7 +485,6 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                 liveNow
               );
               const reachedEightHours = liveEst.reachedThreshold;
-              const showDurationInTotals = summary.totalCompletedMinutes > 0 || summary.sessions.length > 1;
               return (
               <div
                 key={`${selectedDate}-${worker.id}`}
@@ -546,49 +548,35 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                   </div>
 
                   {activeSession ? (
-                    showDurationInTotals || liveEst.estimatedWageVND > 0 || reachedEightHours ? (
-                      <div className="pl-4 pt-0.5 flex items-center gap-1.5 text-xs tabular-nums flex-wrap">
-                        {showDurationInTotals && (
-                          <>
-                            <span className="font-semibold text-slate-600 dark:text-slate-400">Tổng</span>
-                            <CasioBlinkSpan className="font-semibold text-emerald-600 dark:text-emerald-400">
-                              {formatLiveElapsed(liveEst.cumulativeMinutes)}
-                            </CasioBlinkSpan>
-                          </>
-                        )}
-                        {reachedEightHours && (
-                          <Zap className="w-3.5 h-3.5 text-amber-500 fill-amber-500 shrink-0" aria-label="Đã đạt 8 giờ" />
-                        )}
-                        {liveEst.estimatedWageVND > 0 && (
-                          <>
-                            {showDurationInTotals && <span className="text-slate-300 dark:text-slate-700">·</span>}
-                            <span
-                              className="font-bold text-blue-600 dark:text-blue-400"
-                              aria-label={`Ước tính ${formatVND(liveEst.estimatedWageVND)}`}
-                            >
-                              <span>~</span>
-                              <CasioBlinkSpan>{formatVND(liveEst.estimatedWageVND)}</CasioBlinkSpan>
-                            </span>
-                          </>
-                        )}
-                      </div>
-                    ) : null
+                    <div className="pl-4 pt-0.5 flex items-center gap-1.5 text-xs tabular-nums flex-wrap">
+                      <span className="font-semibold text-slate-600 dark:text-slate-400">Tổng</span>
+                      <CasioBlinkSpan className="font-semibold text-emerald-600 dark:text-emerald-400">
+                        {formatLiveElapsed(liveEst.cumulativeMinutes)}
+                      </CasioBlinkSpan>
+                      {reachedEightHours && (
+                        <Zap className="w-3.5 h-3.5 text-amber-500 fill-amber-500 shrink-0" aria-label="Đã đạt 8 giờ" />
+                      )}
+                      <span className="text-slate-300 dark:text-slate-700">·</span>
+                      <span
+                        className="font-bold text-blue-600 dark:text-blue-400"
+                        aria-label={`Ước tính ${formatVND(liveEst.estimatedWageVND)}`}
+                      >
+                        <span>~</span>
+                        <CasioBlinkSpan>{formatVND(liveEst.estimatedWageVND)}</CasioBlinkSpan>
+                      </span>
+                    </div>
                   ) : (
                     <div className="pl-4 pt-0.5 flex items-center gap-1.5 text-xs tabular-nums flex-wrap">
                       <span className="font-semibold text-slate-600 dark:text-slate-400">
-                        Tổng {formatDurationShortVietnamese(summary.totalCompletedMinutes)}
+                        Tổng {formatLiveElapsed(summary.totalCompletedMinutes)}
                       </span>
                       {reachedEightHours && (
                         <Zap className="w-3.5 h-3.5 text-amber-500 fill-amber-500 shrink-0" aria-label="Đã đạt 8 giờ" />
                       )}
-                      {summary.dailyWageVND > 0 && (
-                        <>
-                          <span className="text-slate-300 dark:text-slate-700">·</span>
-                          <span className="font-bold text-blue-600 dark:text-blue-400">
-                            {formatVND(summary.dailyWageVND)}
-                          </span>
-                        </>
-                      )}
+                      <span className="text-slate-300 dark:text-slate-700">·</span>
+                      <span className="font-bold text-blue-600 dark:text-blue-400">
+                        {formatVND(summary.dailyWageVND)}
+                      </span>
                     </div>
                   )}
                 </div>

@@ -524,7 +524,8 @@ final class AppStore: ObservableObject {
         shift: WorkShift? = nil,
         notes: String = "",
         startTime: Date? = nil,
-        allowEquipmentTimeOverlap: Bool = true
+        allowEquipmentTimeOverlap: Bool = true,
+        allowFutureStartToday: Bool = false
     ) -> Result<AttendanceSession, Error> {
         do {
             let session = try commitTransaction { candidate in
@@ -536,7 +537,8 @@ final class AppStore: ObservableObject {
                     shift: shift,
                     notes: notes,
                     startTime: startTime,
-                    allowEquipmentTimeOverlap: allowEquipmentTimeOverlap
+                    allowEquipmentTimeOverlap: allowEquipmentTimeOverlap,
+                    allowFutureStartToday: allowFutureStartToday
                 )
             }
             scheduleAutoSync()
@@ -555,7 +557,8 @@ final class AppStore: ObservableObject {
         shift: WorkShift? = nil,
         notes: String = "",
         startTime: Date? = nil,
-        allowEquipmentTimeOverlap: Bool = true
+        allowEquipmentTimeOverlap: Bool = true,
+        allowFutureStartToday: Bool = false
     ) -> Result<AttendanceSession, Error> {
         do {
             let session = try commitTransaction { candidate in
@@ -567,7 +570,8 @@ final class AppStore: ObservableObject {
                     shift: shift,
                     notes: notes,
                     startTime: startTime,
-                    allowEquipmentTimeOverlap: allowEquipmentTimeOverlap
+                    allowEquipmentTimeOverlap: allowEquipmentTimeOverlap,
+                    allowFutureStartToday: allowFutureStartToday
                 )
             }
             scheduleAutoSync()
@@ -684,7 +688,8 @@ final class AppStore: ObservableObject {
         endMinute: Int? = nil,
         startMinuteByWorker: [UUID: Int] = [:],
         endMinuteByWorker: [UUID: Int?] = [:],
-        allowEquipmentTimeOverlap: Bool = true
+        allowEquipmentTimeOverlap: Bool = true,
+        allowFutureStartToday: Bool = false
     ) -> BulkOperationResult {
         let res = AttendanceService.bulkRecordAttendance(
             in: &db,
@@ -698,7 +703,8 @@ final class AppStore: ObservableObject {
             endMinute: endMinute,
             startMinuteByWorker: startMinuteByWorker,
             endMinuteByWorker: endMinuteByWorker,
-            allowEquipmentTimeOverlap: allowEquipmentTimeOverlap
+            allowEquipmentTimeOverlap: allowEquipmentTimeOverlap,
+            allowFutureStartToday: allowFutureStartToday
         )
         persist()
         scheduleAutoSync()
@@ -749,6 +755,7 @@ final class AppStore: ObservableObject {
         siteId: UUID?,
         allowIncomplete: Bool = false,
         allowEquipmentTimeOverlap: Bool = true,
+        allowFutureStartToday: Bool = false,
         expectedBaselineRevisions: [UUID: Int]? = nil
     ) -> Result<[AttendanceSession], Error> {
         do {
@@ -762,6 +769,7 @@ final class AppStore: ObservableObject {
                     siteId: siteId,
                     allowIncomplete: allowIncomplete,
                     allowEquipmentTimeOverlap: allowEquipmentTimeOverlap,
+                    allowFutureStartToday: allowFutureStartToday,
                     expectedBaselineRevisions: expectedBaselineRevisions
                 )
             }
@@ -814,7 +822,8 @@ final class AppStore: ObservableObject {
         siteId: UUID? = nil,
         notes: String = "",
         requireEquipmentForNewActive: Bool = true,
-        allowEquipmentTimeOverlap: Bool = true
+        allowEquipmentTimeOverlap: Bool = true,
+        allowFutureStartToday: Bool = false
     ) -> Result<[AttendanceSession], Error> {
         do {
             let saved = try commitTransaction { candidate in
@@ -832,7 +841,8 @@ final class AppStore: ObservableObject {
                     siteId: siteId,
                     notes: notes,
                     requireEquipmentForNewActive: requireEquipmentForNewActive,
-                    allowEquipmentTimeOverlap: allowEquipmentTimeOverlap
+                    allowEquipmentTimeOverlap: allowEquipmentTimeOverlap,
+                    allowFutureStartToday: allowFutureStartToday
                 )
             }
             scheduleAutoSync()

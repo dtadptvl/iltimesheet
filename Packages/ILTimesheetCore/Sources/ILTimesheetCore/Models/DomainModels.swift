@@ -854,6 +854,10 @@ public struct PendingMutation: Identifiable, Codable, Sendable, Equatable {
     /// captures the exact outstanding balance confirmed by the operator so offline/restarted
     /// synchronization submits it intact to the server without polluting `PaymentRecord` history.
     public var expectedOutstandingVND: Int?
+    /// Transient outbox operator approval flag for same-day future-start `.session` records:
+    /// persists explicit operator authorization across offline storage and app restarts without
+    /// altering stored session schema or requiring global sync upgrades.
+    public var allowFutureStartToday: Bool?
 
     public init(
         id: UUID = UUID(),
@@ -864,7 +868,8 @@ public struct PendingMutation: Identifiable, Codable, Sendable, Equatable {
         localUpdatedAt: Date = Date(),
         workDate: WorkDate? = nil,
         workerId: UUID? = nil,
-        expectedOutstandingVND: Int? = nil
+        expectedOutstandingVND: Int? = nil,
+        allowFutureStartToday: Bool? = nil
     ) {
         self.id = id
         self.operationId = operationId
@@ -875,10 +880,11 @@ public struct PendingMutation: Identifiable, Codable, Sendable, Equatable {
         self.workDate = workDate
         self.workerId = workerId
         self.expectedOutstandingVND = expectedOutstandingVND
+        self.allowFutureStartToday = allowFutureStartToday
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, operationId, entity, entityId, baseRevision, localUpdatedAt, workDate, workerId, expectedOutstandingVND
+        case id, operationId, entity, entityId, baseRevision, localUpdatedAt, workDate, workerId, expectedOutstandingVND, allowFutureStartToday
     }
 
     public init(from decoder: Decoder) throws {
@@ -893,6 +899,7 @@ public struct PendingMutation: Identifiable, Codable, Sendable, Equatable {
         self.workDate = try c.decodeIfPresent(WorkDate.self, forKey: .workDate)
         self.workerId = try c.decodeIfPresent(UUID.self, forKey: .workerId)
         self.expectedOutstandingVND = try c.decodeIfPresent(Int.self, forKey: .expectedOutstandingVND)
+        self.allowFutureStartToday = try c.decodeIfPresent(Bool.self, forKey: .allowFutureStartToday)
     }
 }
 

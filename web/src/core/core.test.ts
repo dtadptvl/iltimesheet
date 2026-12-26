@@ -15,6 +15,7 @@ import {
   ruleForDate
 } from './payroll.ts';
 import {
+  addDaysISO,
   cycleDaysISO,
   cycleEndISO,
   defaultPayrollCycleStartISO,
@@ -22,10 +23,12 @@ import {
   formatDurationShortVietnamese,
   formatLiveElapsed,
   liveElapsedMinutes,
+  nowMinuteOfDayVN,
   suggestedPaydayISO,
   suggestedRoundedEndMinute,
   suggestedRoundedStartMinute,
-  parseQuickSessionsText
+  parseQuickSessionsText,
+  todayVN
 } from './time.ts';
 import {
   compareEquipmentCodes,
@@ -383,4 +386,75 @@ test('v2.6.2 Build 26: Web live cumulative wage estimation matches all 7 example
   const hist = computeLiveDailyEstimate(0, 13 * 60, '2026-12-23', V2_PAYROLL_RULE, vnTime('2026-12-26', '14', '00'));
   assert.equal(hist.activeElapsedMinutes, 660);
   assert.equal(hist.estimatedWageVND, 330000);
+});
+
+test('v2.6.3 Build 27: Future-start override rules, 2h30p duration formatting & future-start wage progression', () => {
+  const vnTime = (d: string, hh: string, mm: string) => new Date(`${d}T${hh}:${mm}:00+07:00`);
+  // Consistent 2h30p formatting on attendance cards
+  assert.equal(formatLiveElapsed(0), '0p');
+  assert.equal(formatLiveElapsed(54), '54p');
+  assert.equal(formatLiveElapsed(150), '2h30p');
+  assert.equal(formatLiveElapsed(294), '4h54p');
+
+  // Future-start progression examples (start = 14:00)
+  assert.deepEqual(
+    [
+      computeLiveDailyEstimate(0, 14 * 60, '2026-12-26', V2_PAYROLL_RULE, vnTime('2026-12-26', '13', '59')),
+      computeLiveDailyEstimate(0, 14 * 60, '2026-12-26', V2_PAYROLL_RULE, vnTime('2026-12-26', '14', '00')),
+      computeLiveDailyEstimate(0, 14 * 60, '2026-12-26', V2_PAYROLL_RULE, vnTime('2026-12-26', '14', '01')),
+      computeLiveDailyEstimate(0, 14 * 60, '2026-12-26', V2_PAYROLL_RULE, vnTime('2026-12-26', '14', '30'))
+    ].map((e) => [e.activeElapsedMinutes, e.estimatedWageVND]),
+    [
+      [0, 0],
+      [0, 0],
+      [1, 1000],
+      [30, 13000]
+    ]
+  );
+
+  // Operations validation for same-day future start & future dates
+  const today = todayVN();
+  const nowMin = nowMinuteOfDayVN();
+  const futureStart = Math.min(1439, nowMin + 20);
+  const tomorrow = addDaysISO(today, 1);
+  const ds: AppDataset = {
+    sites: [{ id: 'S1', name: 'Trịnh Xá', normalizedName: 'trinh xa', isActive: true, createdAt: '', updatedAt: '', revision: 1 }],
+    workers: [{ id: 'W1', fullName: 'Nguyễn Văn An', birthYear: 1990, cccd: null, siteId: 'S1', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 }],
+    equipment: [{ id: 'E1', code: 'IL75', normalizedCode: 'IL75', siteId: 'S1', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 }],
+    equipmentAssignments: [],
+    sessions: [],
+    payments: [],
+    payrollRules: [V1_PAYROLL_RULE, V2_PAYROLL_RULE],
+    latestSeq: 1
+  };
+
+  // Future calendar date ALWAYS throws even with allowFutureStartToday: true
+  assert.throws(
+    () => buildRecordSessionOps(ds, { workerId: 'W1', workDate: tomorrow, startMinute: 480, endMinute: null, equipmentId: 'E1', siteId: 'S1', allowFutureStartToday: true }),
+    DomainValidationError
+  );
+
+  if (futureStart > nowMin) {
+    // Unapproved same-day future start throws
+    assert.throws(
+      () => buildRecordSessionOps(ds, { workerId: 'W1', workDate: today, startMinute: futureStart, endMinute: null, equipmentId: 'E1', siteId: 'S1', allowFutureStartToday: false }),
+      DomainValidationError
+    );
+    // Completed session with future start ALWAYS throws
+    assert.throws(
+      () => buildRecordSessionOps(ds, { workerId: 'W1', workDate: today, startMinute: futureStart, endMinute: Math.min(1440, futureStart + 5), equipmentId: 'E1', siteId: 'S1', allowFutureStartToday: true }),
+      DomainValidationError
+    );
+    // Missing equipment ALWAYS throws even with approval
+    assert.throws(
+      () => buildRecordSessionOps(ds, { workerId: 'W1', workDate: today, startMinute: futureStart, endMinute: null, equipmentId: null, siteId: 'S1', allowFutureStartToday: true }),
+      DomainValidationError
+    );
+    // Approved active future start succeeds & emits wire allowFutureStartToday: true
+    const ops = buildRecordSessionOps(ds, { workerId: 'W1', workDate: today, startMinute: futureStart, endMinute: null, equipmentId: 'E1', siteId: 'S1', allowFutureStartToday: true });
+    assert.equal(ops.length, 2);
+    const sessionWire = (ops[0].payload as { session: { allowFutureStartToday?: boolean; startMinute: number } }).session;
+    assert.equal(sessionWire.startMinute, futureStart);
+    assert.equal(sessionWire.allowFutureStartToday, true);
+  }
 });

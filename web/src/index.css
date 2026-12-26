@@ -35,16 +35,16 @@ body {
 }
 
 @keyframes il-casio-blink {
-  0%, 49.999% {
+  0%, 74.999% {
     opacity: 1;
   }
-  50%, 100% {
+  75%, 100% {
     opacity: 0;
   }
 }
 
 .animate-casio-blink {
-  animation: il-casio-blink 1s steps(1, end) infinite;
+  animation: il-casio-blink 2s steps(1, end) infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {

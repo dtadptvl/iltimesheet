@@ -958,6 +958,7 @@ public enum AttendanceService {
         notes: String = "",
         startTime: Date? = nil,
         allowEquipmentTimeOverlap: Bool = true,
+        allowFutureStartToday: Bool = false,
         now: Date = Date(),
         source: RecordSource = .iosApp
     ) throws -> AttendanceSession {
@@ -1020,6 +1021,7 @@ public enum AttendanceService {
             notes: notes,
             startTime: startTime,
             allowEquipmentTimeOverlap: allowEquipmentTimeOverlap,
+            allowFutureStartToday: allowFutureStartToday,
             now: now,
             source: source
         )
@@ -1046,6 +1048,7 @@ public enum AttendanceService {
         notes: String = "",
         startTime: Date? = nil,
         allowEquipmentTimeOverlap: Bool = true,
+        allowFutureStartToday: Bool = false,
         now: Date = Date(),
         source: RecordSource = .iosApp
     ) throws -> AttendanceSession {
@@ -1062,10 +1065,16 @@ public enum AttendanceService {
         let eq = db.equipment[eqIdx]
 
         let effectiveStart = startTime ?? now
+        let todayDate = WorkDate(date: now)
         let workDate = WorkDate(date: effectiveStart)
         let startMinute = MinuteFormatter.minuteOfDay(from: effectiveStart)
-        if isFutureMinute(effectiveStart, relativeTo: now) {
-            throw DomainError.invalidInput("Giờ vào không được lớn hơn giờ hiện tại cho phiên đang làm.")
+        let nowMinute = MinuteFormatter.minuteOfDay(from: now)
+        if workDate > todayDate {
+            throw DomainError.invalidInput("Không thể chấm công cho ngày trong tương lai.")
+        }
+        let isSameDayFutureStart = (workDate == todayDate && startMinute > nowMinute)
+        if isSameDayFutureStart && !allowFutureStartToday {
+            throw DomainError.invalidInput("Giờ vào không được lớn hơn giờ hiện tại (\(MinuteFormatter.formatClockColon(nowMinute))).")
         }
 
         // 1. Check worker active sessions: stale previous-day sessions are transitioned cleanly on commit,
@@ -1177,7 +1186,7 @@ public enum AttendanceService {
             workerId: workerId,
             workDate: workDate,
             sessionId: session.id,
-            assignedAt: effectiveStart,
+            assignedAt: effectiveStart > now ? now : effectiveStart,
             returnedAt: nil,
             siteId: siteId,
             updatedAt: now,
@@ -1192,9 +1201,19 @@ public enum AttendanceService {
         }
         db.workers[workerIdx].lastUsedAt = now
 
-        recordMutation(in: &db, entity: .session, entityId: session.id, baseRevision: 0, now: now, workDate: workDate, workerId: workerId)
+        recordMutation(
+            in: &db,
+            entity: .session,
+            entityId: session.id,
+            baseRevision: 0,
+            now: now,
+            workDate: workDate,
+            workerId: workerId,
+            allowFutureStartToday: isSameDayFutureStart ? true : nil
+        )
         recordMutation(in: &db, entity: .equipmentAssignment, entityId: assignment.id, baseRevision: 0, now: now, workDate: workDate, workerId: workerId)
         let shiftTag = shift.map { " · \($0.displayNameVietnamese)" } ?? ""
+        let futureTag = isSameDayFutureStart ? " (xác nhận giờ vào sau hiện tại)" : ""
         recordAudit(
             in: &db,
             entityType: "session",
@@ -1202,7 +1221,7 @@ public enum AttendanceService {
             action: "check_in",
             now: now,
             source: source,
-            summary: "Vào ca \(worker.displayNameWithBirthYear)\(shiftTag) · máy \(eq.code) lúc \(MinuteFormatter.formatClockVietnamese(startMinute))",
+            summary: "Vào ca \(worker.displayNameWithBirthYear)\(shiftTag) · máy \(eq.code) lúc \(MinuteFormatter.formatClockVietnamese(startMinute))\(futureTag)",
             before: Optional<AttendanceSession>.none,
             after: session
         )
@@ -1514,6 +1533,7 @@ public enum AttendanceService {
         startTime: Date? = nil,
         startTimeByWorker: [UUID: Date] = [:],
         allowEquipmentTimeOverlap: Bool = true,
+        allowFutureStartToday: Bool = false,
         now: Date = Date(),
         source: RecordSource = .iosApp
     ) -> BulkOperationResult {
@@ -1535,6 +1555,7 @@ public enum AttendanceService {
                     shift: shift,
                     startTime: workerStart,
                     allowEquipmentTimeOverlap: allowEquipmentTimeOverlap,
+                    allowFutureStartToday: allowFutureStartToday,
                     now: now,
                     source: source
                 )
@@ -1572,6 +1593,7 @@ public enum AttendanceService {
         endMinuteByWorker: [UUID: Int?] = [:],
         requireEquipment: Bool = true,
         allowEquipmentTimeOverlap: Bool = true,
+        allowFutureStartToday: Bool = false,
         now: Date = Date(),
         source: RecordSource = .iosApp
     ) -> BulkOperationResult {
@@ -1638,6 +1660,7 @@ public enum AttendanceService {
                         shift: shift,
                         startTime: startDate,
                         allowEquipmentTimeOverlap: allowEquipmentTimeOverlap,
+                        allowFutureStartToday: allowFutureStartToday,
                         now: now,
                         source: source
                     )
@@ -1879,12 +1902,18 @@ public enum AttendanceService {
         allowIncomplete: Bool = false,
         treatStartOnlyAsActive: Bool? = nil,
         allowEquipmentTimeOverlap: Bool = true,
+        allowFutureStartToday: Bool = false,
         expectedBaselineRevisions: [UUID: Int]? = nil,
         now: Date = Date(),
         source: RecordSource = .iosApp
     ) throws -> [AttendanceSession] {
         guard let workerIdx = db.workers.firstIndex(where: { $0.id == workerId && !$0.isDeleted }) else {
             throw DomainError.workerNotFound(workerId)
+        }
+        let todayDate = WorkDate(date: now)
+        let nowMinute = MinuteFormatter.minuteOfDay(from: now)
+        if source != .xlsxImport && workDate > todayDate {
+            throw DomainError.invalidInput("Không thể chấm công cho ngày trong tương lai.")
         }
 
         let parsed = SessionTextParser.parse(text)
@@ -2013,9 +2042,18 @@ public enum AttendanceService {
         }
 
         // 3. Pre-validate worker overlaps & equipment conflicts BEFORE mutating anything
+        var futureStartApprovedTokenIndices = Set<Int>()
         for (idx, token) in parsed.tokens.enumerated() {
             let tokenEqId = resolvedTokenMetadata[idx].equipmentId
+            let matchedPrev = resolvedTokenMetadata[idx].matchedExisting
             if isActiveTokenAt(idx, token) {
+                if source != .xlsxImport && workDate == todayDate, let activeStart = token.startMinute, activeStart > nowMinute {
+                    let unchangedStart = matchedPrev != nil && matchedPrev!.workDate == workDate && matchedPrev!.startMinute == activeStart
+                    if !unchangedStart && !allowFutureStartToday {
+                        throw DomainError.invalidInput("Giờ vào không được lớn hơn giờ hiện tại (\(MinuteFormatter.formatClockColon(nowMinute))).")
+                    }
+                    futureStartApprovedTokenIndices.insert(idx)
+                }
                 if let eqId = tokenEqId,
                    let holderSession = db.sessions.first(where: { !$0.isDeleted && !previousIds.contains($0.id) && $0.state == .active && $0.equipmentId == eqId }) {
                     let code = db.equipment.first(where: { $0.id == eqId })?.code ?? "?"
@@ -2042,6 +2080,9 @@ public enum AttendanceService {
             }
             guard !token.isIncomplete, let s = token.startMinute, let e = token.endMinute else { continue }
             if source != .xlsxImport {
+                if workDate == todayDate && s > nowMinute {
+                    throw DomainError.invalidInput("Không thể tạo phiên hoàn tất với giờ vào lớn hơn giờ hiện tại (\(MinuteFormatter.formatClockColon(nowMinute))).")
+                }
                 let endDay = token.crossesMidnight ? workDate.addingDays(1) : workDate
                 let proposedEndDate = endDay.toStartOfDayDate().addingTimeInterval(TimeInterval(e * 60))
                 if isFuturePayableEnd(proposedEndDate, relativeTo: now) {
@@ -2125,7 +2166,16 @@ public enum AttendanceService {
                 db.sessions[dbIdx] = updated
                 resulting.append(updated)
 
-                recordMutation(in: &db, entity: .session, entityId: updated.id, baseRevision: existing.revision, now: now, workDate: workDate, workerId: workerId)
+                recordMutation(
+                    in: &db,
+                    entity: .session,
+                    entityId: updated.id,
+                    baseRevision: existing.revision,
+                    now: now,
+                    workDate: workDate,
+                    workerId: workerId,
+                    allowFutureStartToday: futureStartApprovedTokenIndices.contains(idx) ? true : nil
+                )
                 // Updates active or historical EquipmentAssignment IN PLACE so server session_id + equipment_id stay 100% consistent!
                 syncEquipmentAssignment(in: &db, for: updated, now: now, source: source)
             }
@@ -2185,7 +2235,16 @@ public enum AttendanceService {
                 )
                 db.sessions.append(active)
                 created.append(active)
-                recordMutation(in: &db, entity: .session, entityId: active.id, baseRevision: 0, now: now, workDate: workDate, workerId: workerId)
+                recordMutation(
+                    in: &db,
+                    entity: .session,
+                    entityId: active.id,
+                    baseRevision: 0,
+                    now: now,
+                    workDate: workDate,
+                    workerId: workerId,
+                    allowFutureStartToday: futureStartApprovedTokenIndices.contains(idx) ? true : nil
+                )
                 syncEquipmentAssignment(in: &db, for: active, now: now, source: source)
             } else if token.isIncomplete {
                 let inc = AttendanceSession(
@@ -2312,6 +2371,7 @@ public enum AttendanceService {
         notes: String = "",
         requireEquipmentForNewActive: Bool = true,
         allowEquipmentTimeOverlap: Bool = true,
+        allowFutureStartToday: Bool = false,
         now: Date = Date(),
         source: RecordSource = .iosApp
     ) throws -> [AttendanceSession] {
@@ -2333,9 +2393,18 @@ public enum AttendanceService {
         if isActiveTarget {
             let todayDate = WorkDate(date: now)
             let nowMinute = MinuteFormatter.minuteOfDay(from: now)
-            if workDate > todayDate || (workDate == todayDate && startMinute > nowMinute) {
-                throw DomainError.invalidInput("Giờ vào không được lớn hơn giờ hiện tại cho phiên đang làm.")
+            if workDate > todayDate {
+                throw DomainError.invalidInput("Không thể chấm công cho ngày trong tương lai.")
             }
+            let existingBeforeForStartCheck = sessionId.flatMap { sid in db.sessions.first(where: { $0.id == sid && !$0.isDeleted }) }
+            let startUnchangedOnEdit = existingBeforeForStartCheck != nil &&
+                existingBeforeForStartCheck!.workDate == workDate &&
+                existingBeforeForStartCheck!.startMinute == startMinute
+            let isSameDayFutureStart = (workDate == todayDate && startMinute > nowMinute)
+            if isSameDayFutureStart && !startUnchangedOnEdit && !allowFutureStartToday {
+                throw DomainError.invalidInput("Giờ vào không được lớn hơn giờ hiện tại (\(MinuteFormatter.formatClockColon(nowMinute))).")
+            }
+            let markFutureStartApproved: Bool? = isSameDayFutureStart ? true : nil
 
             // Require equipment for ordinary new active check-ins; allow nil when editing an existing imported/historical session
             if sessionId == nil && requireEquipmentForNewActive && equipmentId == nil {
@@ -2460,7 +2529,16 @@ public enum AttendanceService {
                 updated.revision += 1
                 db.sessions[idx] = updated
 
-                recordMutation(in: &db, entity: .session, entityId: updated.id, baseRevision: before.revision, now: now, workDate: workDate, workerId: workerId)
+                recordMutation(
+                    in: &db,
+                    entity: .session,
+                    entityId: updated.id,
+                    baseRevision: before.revision,
+                    now: now,
+                    workDate: workDate,
+                    workerId: workerId,
+                    allowFutureStartToday: markFutureStartApproved
+                )
                 syncEquipmentAssignment(in: &db, for: updated, now: now, source: source)
                 recordAudit(
                     in: &db,
@@ -2495,7 +2573,16 @@ public enum AttendanceService {
                     revision: 1
                 )
                 db.sessions.append(created)
-                recordMutation(in: &db, entity: .session, entityId: created.id, baseRevision: 0, now: now, workDate: workDate, workerId: workerId)
+                recordMutation(
+                    in: &db,
+                    entity: .session,
+                    entityId: created.id,
+                    baseRevision: 0,
+                    now: now,
+                    workDate: workDate,
+                    workerId: workerId,
+                    allowFutureStartToday: markFutureStartApproved
+                )
                 syncEquipmentAssignment(in: &db, for: created, now: now, source: source)
                 recordAudit(
                     in: &db,
@@ -2525,6 +2612,14 @@ public enum AttendanceService {
         }
 
         if source != .xlsxImport {
+            let todayDate = WorkDate(date: now)
+            let nowMinute = MinuteFormatter.minuteOfDay(from: now)
+            if workDate > todayDate {
+                throw DomainError.invalidInput("Không thể chấm công cho ngày trong tương lai.")
+            }
+            if workDate == todayDate && startMinute > nowMinute {
+                throw DomainError.invalidInput("Không thể tạo phiên hoàn tất với giờ vào lớn hơn giờ hiện tại (\(MinuteFormatter.formatClockColon(nowMinute))).")
+            }
             let endDay = crossesMidnight ? workDate.addingDays(1) : workDate
             let proposedEndDate = endDay.toStartOfDayDate().addingTimeInterval(TimeInterval(resolvedEndMinute * 60))
             if isFuturePayableEnd(proposedEndDate, relativeTo: now) {
@@ -3428,7 +3523,8 @@ public enum AttendanceService {
         if session.state == .active {
             let startTime: Date
             if let startMin = session.startMinute {
-                startTime = session.workDate.toStartOfDayDate().addingTimeInterval(TimeInterval(startMin * 60))
+                let scheduledStart = session.workDate.toStartOfDayDate().addingTimeInterval(TimeInterval(startMin * 60))
+                startTime = scheduledStart > now ? now : scheduledStart
             } else {
                 startTime = now
             }
@@ -3586,7 +3682,8 @@ public enum AttendanceService {
         now: Date,
         workDate: WorkDate? = nil,
         workerId: UUID? = nil,
-        expectedOutstandingVND: Int? = nil
+        expectedOutstandingVND: Int? = nil,
+        allowFutureStartToday: Bool? = nil
     ) {
         if let existingIdx = db.pendingMutations.firstIndex(where: { $0.entity == entity && $0.entityId == entityId }) {
             db.pendingMutations[existingIdx].operationId = UUID()
@@ -3595,6 +3692,9 @@ public enum AttendanceService {
             if let workerId { db.pendingMutations[existingIdx].workerId = workerId }
             if let expectedOutstandingVND, db.pendingMutations[existingIdx].expectedOutstandingVND == nil {
                 db.pendingMutations[existingIdx].expectedOutstandingVND = expectedOutstandingVND
+            }
+            if entity == .session {
+                db.pendingMutations[existingIdx].allowFutureStartToday = (allowFutureStartToday == true) ? true : nil
             }
         } else {
             db.pendingMutations.append(PendingMutation(
@@ -3605,7 +3705,8 @@ public enum AttendanceService {
                 localUpdatedAt: now,
                 workDate: workDate,
                 workerId: workerId,
-                expectedOutstandingVND: expectedOutstandingVND
+                expectedOutstandingVND: expectedOutstandingVND,
+                allowFutureStartToday: (entity == .session && allowFutureStartToday == true) ? true : nil
             ))
         }
     }

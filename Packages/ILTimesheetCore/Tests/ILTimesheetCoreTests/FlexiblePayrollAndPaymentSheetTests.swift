@@ -476,4 +476,197 @@ struct FlexiblePayrollAndPaymentSheetTests {
         let weekly = PayrollEngine.weeklyPayroll(worker: w, weekStart: WorkDate(year: 2026, month: 12, day: 20), sessions: db.sessions, payments: db.payments, rules: db.payrollRules, siteId: site.id)
         #expect(weekly.totalWageVND == 100_000 && weekly.outstandingVND == 100_000)
     }
+
+    @Test("v2.6.3 Build 27: Future-start override validation, progression, immediate custody, offline restart persistence, bulk/edit/checkout safety & 2h30p formatting")
+    func futureStartOverrideDomainPersistenceAndWireSafety() throws {
+        let day = WorkDate(year: 2026, month: 12, day: 26)
+        let tomorrow = day.addingDays(1)
+        let rule = PayrollRule.v2Default
+        let t1359 = makeVNDate(2026, 12, 26, 13, 59)
+        let t1400 = makeVNDate(2026, 12, 26, 14, 0)
+        let t1401 = makeVNDate(2026, 12, 26, 14, 1)
+        let t1430 = makeVNDate(2026, 12, 26, 14, 30)
+
+        // 1. Consistent card duration formatting (`2h30p`, `0p`, `54p`, `4h54p`)
+        #expect(MinuteFormatter.formatLiveElapsed(0) == "0p")
+        #expect(MinuteFormatter.formatLiveElapsed(54) == "54p")
+        #expect(MinuteFormatter.formatLiveElapsed(150) == "2h30p")
+        #expect(MinuteFormatter.formatLiveElapsed(294) == "4h54p")
+
+        // 2. Future-start live progression table (start = 14:00, no prior completed sessions)
+        let progCases: [(Date, Int, Int)] = [
+            (t1359, 0, 0),
+            (t1400, 0, 0),
+            (t1401, 1, 1_000),
+            (t1430, 30, 13_000)
+        ]
+        for (now, expMins, expWage) in progCases {
+            let est = PayrollEngine.liveDailyEstimate(completedMinutes: 0, activeStartMinute: 14 * 60, workDate: day, rule: rule, now: now)
+            #expect(est.activeElapsedMinutes == expMins)
+            #expect(est.cumulativeMinutes == expMins)
+            #expect(est.estimatedWageVND == expWage)
+        }
+        // With earlier 4h completed session: 13:59 -> 4h (100k), 14:30 -> 4h30p (113k)
+        let withPrior = PayrollEngine.liveDailyEstimate(completedMinutes: 240, activeStartMinute: 14 * 60, workDate: day, rule: rule, now: t1430)
+        #expect(withPrior.cumulativeMinutes == 270 && withPrior.estimatedWageVND == 113_000)
+
+        // 3. Domain validation & approval rules
+        var db = DatabaseSnapshot()
+        let site = AttendanceService.ensureDefaultSite(in: &db, preferredName: "Trịnh Xá", now: t1359)
+        let wA = try AttendanceService.createWorker(in: &db, fullName: "Nguyễn Văn An", birthYear: 1990, siteId: site.id, now: t1359).worker
+        let wB = try AttendanceService.createWorker(in: &db, fullName: "Trần Thị Bình", birthYear: 1988, siteId: site.id, now: t1359).worker
+        let wC = try AttendanceService.createWorker(in: &db, fullName: "Lê Văn Cường", birthYear: 1992, siteId: site.id, now: t1359).worker
+        let eq1 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL75", siteId: site.id, now: t1359)
+        let eq2 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL76", siteId: site.id, now: t1359)
+        let eq3 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL77", siteId: site.id, now: t1359)
+
+        // Unapproved 14:00 at 13:59 MUST be rejected
+        #expect(throws: Error.self) {
+            _ = try AttendanceService.startRealTimeSession(in: &db, workerId: wA.id, equipmentId: eq1.id, siteId: site.id, startTime: t1400, allowFutureStartToday: false, now: t1359)
+        }
+        // Future calendar date MUST remain rejected even with allowFutureStartToday = true
+        #expect(throws: Error.self) {
+            _ = try AttendanceService.startRealTimeSession(in: &db, workerId: wA.id, equipmentId: eq1.id, siteId: site.id, startTime: tomorrow.toStartOfDayDate().addingTimeInterval(8 * 3600), allowFutureStartToday: true, now: t1359)
+        }
+        // Missing equipment MUST remain blocked even with allowFutureStartToday = true
+        #expect(throws: Error.self) {
+            _ = try AttendanceService.startRealTimeSession(in: &db, workerId: wA.id, equipmentId: nil, siteId: site.id, startTime: t1400, allowFutureStartToday: true, now: t1359)
+        }
+        // Completed session with future start MUST remain blocked (no premature payable wages!)
+        #expect(throws: Error.self) {
+            _ = try AttendanceService.upsertStructuredSession(in: &db, workerId: wA.id, workDate: day, startMinute: 14 * 60, endMinute: 14 * 60 + 30, equipmentId: eq1.id, siteId: site.id, allowFutureStartToday: true, now: t1359)
+        }
+
+        // Explicitly approved 14:00 at 13:59 SUCCEEDS, records exact 14:00 start, immediate custody at 13:59, zero official wages!
+        let approvedSession = try AttendanceService.startRealTimeSession(
+            in: &db,
+            workerId: wA.id,
+            equipmentId: eq1.id,
+            siteId: site.id,
+            startTime: t1400,
+            allowFutureStartToday: true,
+            now: t1359
+        )
+        #expect(approvedSession.startMinute == 14 * 60)
+        #expect(approvedSession.endMinute == nil && approvedSession.state == .active)
+        let assign = try #require(db.equipmentAssignments.first { $0.sessionId == approvedSession.id })
+        #expect(assign.returnedAt == nil)
+        #expect(assign.assignedAt == t1359) // Immediate custody recorded when saved!
+
+        // Equipment is immediately unavailable to other active workers
+        #expect(throws: DomainError.self) {
+            _ = try AttendanceService.startRealTimeSession(in: &db, workerId: wB.id, equipmentId: eq1.id, siteId: site.id, startTime: t1359, now: t1359)
+        }
+        // Zero premature official payable wage
+        let officialDay = PayrollEngine.dailySiteSummary(workerId: wA.id, date: day, siteId: site.id, allSessions: db.sessions, rules: db.payrollRules)
+        #expect(officialDay.totalCompletedMinutes == 0 && officialDay.dailyWageVND == 0)
+
+        // Worker overlap remains blocked even with allowFutureStartToday = true
+        _ = try AttendanceService.upsertStructuredSession(in: &db, workerId: wB.id, workDate: day, startMinute: 8 * 60, endMinute: 11 * 60, equipmentId: eq2.id, siteId: site.id, now: t1359)
+        #expect(throws: Error.self) {
+            _ = try AttendanceService.startRealTimeSession(in: &db, workerId: wB.id, equipmentId: eq2.id, siteId: site.id, startTime: makeVNDate(2026, 12, 26, 10, 0), allowFutureStartToday: true, now: t1359)
+        }
+
+        // Checkout BEFORE 14:00 MUST fail (cannot create negative interval!)
+        #expect(throws: Error.self) {
+            _ = try AttendanceService.endRealTimeSession(in: &db, sessionId: approvedSession.id, endTime: t1359, now: t1359)
+        }
+
+        // 4. Offline persistence & app restart preserve `allowFutureStartToday == true` on PendingMutation and wire JSON
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("il-b27-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = LocalDatabaseStore(directoryURL: tempDir)
+        try store.save(db)
+        let reloaded = try store.load()
+        let pendingMut = try #require(reloaded.pendingMutations.first { $0.entity == .session && $0.entityId == approvedSession.id })
+        #expect(pendingMut.allowFutureStartToday == true)
+
+        let batch = SelfHostedSyncEngine.prepareSyncBatch(from: reloaded, deviceId: "DEV-B27")
+        let sessionOp = try #require(batch.operations.first { $0.entity == .session && $0.entityId == approvedSession.id })
+        #expect(sessionOp.payload.sessionAllowFutureStartToday == true)
+        let wireJSON = String(data: try SelfHostedJSONCodec.makeEncoder().encode(sessionOp), encoding: .utf8) ?? ""
+        #expect(wireJSON.contains("\"allowFutureStartToday\":true"))
+
+        // 5. Bulk check-in with approved future start (shared + individual override) succeeds
+        let bulkRes = AttendanceService.bulkRecordAttendance(
+            in: &db,
+            workerIds: [wB.id, wC.id],
+            workDate: day,
+            equipmentByWorker: [wB.id: eq2.id, wC.id: eq3.id],
+            siteId: site.id,
+            startMinute: 14 * 60,
+            startMinuteByWorker: [wC.id: 14 * 60 + 15],
+            allowFutureStartToday: true,
+            now: t1359
+        )
+        #expect(bulkRes.failures.isEmpty && bulkRes.succeededWorkerIds.count == 2)
+
+        // 6. Existing session edit (updating approved future start from 14:00 to 14:10) succeeds with approval and rejects without
+        #expect(throws: Error.self) {
+            _ = try AttendanceService.upsertStructuredSession(in: &db, sessionId: approvedSession.id, workerId: wA.id, workDate: day, startMinute: 14 * 60 + 10, endMinute: nil, equipmentId: eq1.id, siteId: site.id, allowFutureStartToday: false, now: t1359)
+        }
+        let edited = try AttendanceService.upsertStructuredSession(in: &db, sessionId: approvedSession.id, workerId: wA.id, workDate: day, startMinute: 14 * 60 + 10, endMinute: nil, equipmentId: eq1.id, siteId: site.id, allowFutureStartToday: true, now: t1359)
+        #expect(edited.first?.startMinute == 14 * 60 + 10)
+
+        // 7. Valid checkout after 14:10 (at 14:30) succeeds and immediately releases equipment custody
+        let ended = try AttendanceService.endRealTimeSession(in: &db, sessionId: approvedSession.id, endTime: t1430, now: t1430)
+        #expect(ended.first?.state == .completed && ended.first?.endMinute == 14 * 60 + 30)
+        let closedAssign = try #require(db.equipmentAssignments.first { $0.sessionId == approvedSession.id })
+        #expect(closedAssign.returnedAt != nil)
+    }
+
+    @Test("v2.6.3 Build 27 Live E2E (when IL_LIVE_FUTURE_TEST_URL is set): real Swift SyncEngine <-> real Fastify+SQLite approved future-start sync & restart recovery")
+    func liveSwiftToRealFastifyFutureStartOverrideE2E() async throws {
+        guard let urlStr = ProcessInfo.processInfo.environment["IL_LIVE_FUTURE_TEST_URL"],
+              let token = ProcessInfo.processInfo.environment["IL_LIVE_FUTURE_TOKEN"],
+              let baseURL = URL(string: urlStr) else {
+            return
+        }
+        struct StaticTokenProvider: BearerTokenProvider {
+            let token: String
+            func currentBearerToken() async throws -> String { token }
+        }
+        let api = SelfHostedAPIClient(baseURL: baseURL, tokenProvider: StaticTokenProvider(token: token))
+        let engine = SelfHostedSyncEngine(api: api)
+
+        let now = Date()
+        let today = WorkDate(date: now)
+        let nowMin = MinuteFormatter.minuteOfDay(from: now)
+        let futureMin = min(1439, nowMin + 20)
+        guard futureMin > nowMin + 1 else { return }
+        let futureStartDate = today.toStartOfDayDate().addingTimeInterval(TimeInterval(futureMin * 60))
+
+        // Device A creates offline approved future-start session, persists to disk, restarts, and syncs to real Fastify+SQLite!
+        var dbA = DatabaseSnapshot()
+        let site = AttendanceService.ensureDefaultSite(in: &dbA, preferredName: "Trịnh Xá", now: now)
+        let eq = try AttendanceService.findOrCreateEquipment(in: &dbA, code: "IL75", siteId: site.id, now: now)
+        let wA = try AttendanceService.createWorker(in: &dbA, fullName: "Nguyễn Văn An", birthYear: 1990, siteId: site.id, now: now).worker
+        let approved = try AttendanceService.startRealTimeSession(
+            in: &dbA,
+            workerId: wA.id,
+            equipmentId: eq.id,
+            siteId: site.id,
+            startTime: futureStartDate,
+            allowFutureStartToday: true,
+            now: now
+        )
+
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("il-b27-live-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let storeA = LocalDatabaseStore(directoryURL: tmpDir)
+        try storeA.save(dbA)
+        var restartedA = try storeA.load()
+        let outcomeA = try await engine.synchronize(db: &restartedA, deviceId: "iphone-b27-a", now: now)
+        #expect(outcomeA.conflictsDetected == 0, "Unexpected conflicts: \(restartedA.conflicts.map { "\($0.entity.rawValue): \($0.title)" })")
+        #expect(restartedA.pendingMutations.isEmpty)
+
+        // Fresh Device B pulls from real server and recovers exact approved future-start session & active custody!
+        var dbB = DatabaseSnapshot()
+        let outcomeB = try await engine.synchronize(db: &dbB, deviceId: "iphone-b27-b", now: now)
+        #expect(outcomeB.conflictsDetected == 0)
+        let recovered = try #require(dbB.sessions.first { $0.id == approved.id })
+        #expect(recovered.startMinute == futureMin && recovered.state == .active && recovered.endMinute == nil)
+        let recoveredAssign = try #require(dbB.equipmentAssignments.first { $0.sessionId == approved.id })
+        #expect(recoveredAssign.returnedAt == nil)
+    }
 }

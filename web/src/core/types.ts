@@ -68,6 +68,7 @@ export interface AttendanceSession {
   validationIssue?: string | null;
   notes: string;
   source: string;
+  allowFutureStartToday?: boolean; // Transient operator approval validated & stripped by server
   createdAt: string;
   updatedAt: string;
   deletedAt?: string | null;

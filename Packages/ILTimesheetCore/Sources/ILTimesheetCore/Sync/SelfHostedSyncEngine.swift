@@ -216,12 +216,89 @@ private struct WirePaymentPushRecord: Codable, Sendable, Equatable {
     }
 }
 
+/// Wire-only wrapper for pushing an `AttendanceSession` together with transient operator
+/// same-day future-start authorization without polluting stored `AttendanceSession` schema.
+private struct WireSessionPushRecord: Codable, Sendable, Equatable {
+    let id: UUID
+    let workerId: UUID
+    let workDate: WorkDate
+    let startMinute: Int?
+    let endMinute: Int?
+    let state: SessionState
+    let shift: WorkShift?
+    let shiftDate: WorkDate?
+    let equipmentId: UUID?
+    let siteId: UUID?
+    let rawInputText: String?
+    let validationIssue: String?
+    let splitGroupId: UUID?
+    let approvedEquipmentOverlaps: [EquipmentOverlapApproval]?
+    let source: RecordSource
+    let notes: String
+    let createdAt: Date
+    let updatedAt: Date
+    let deletedAt: Date?
+    let revision: Int
+    let allowFutureStartToday: Bool?
+
+    init(session: AttendanceSession, allowFutureStartToday: Bool?) {
+        self.id = session.id
+        self.workerId = session.workerId
+        self.workDate = session.workDate
+        self.startMinute = session.startMinute
+        self.endMinute = session.endMinute
+        self.state = session.state
+        self.shift = session.shift
+        self.shiftDate = session.shiftDate
+        self.equipmentId = session.equipmentId
+        self.siteId = session.siteId
+        self.rawInputText = session.rawInputText
+        self.validationIssue = session.validationIssue
+        self.splitGroupId = session.splitGroupId
+        self.approvedEquipmentOverlaps = session.approvedEquipmentOverlaps
+        self.source = session.source
+        self.notes = session.notes
+        self.createdAt = session.createdAt
+        self.updatedAt = session.updatedAt
+        self.deletedAt = session.deletedAt
+        self.revision = session.revision
+        self.allowFutureStartToday = allowFutureStartToday
+    }
+
+    var asSessionRecord: AttendanceSession {
+        AttendanceSession(
+            id: id,
+            workerId: workerId,
+            workDate: workDate,
+            startMinute: startMinute,
+            endMinute: endMinute,
+            state: state,
+            shift: shift,
+            shiftDate: shiftDate,
+            equipmentId: equipmentId,
+            siteId: siteId,
+            rawInputText: rawInputText,
+            validationIssue: validationIssue,
+            splitGroupId: splitGroupId,
+            approvedEquipmentOverlaps: approvedEquipmentOverlaps,
+            source: source,
+            notes: notes,
+            createdAt: createdAt,
+            updatedAt: updatedAt,
+            deletedAt: deletedAt,
+            revision: revision
+        )
+    }
+}
+
 public struct WireEntityPayload: Codable, Sendable, Equatable {
     public var worker: Worker?
     public var equipment: Equipment?
     public var equipmentAssignment: EquipmentAssignment?
     public var workSite: WorkSite?
     public var session: AttendanceSession?
+    /// Transient operator approval attached strictly during outbound sync push of approved same-day future-start active sessions.
+    public var sessionAllowFutureStartToday: Bool?
     public var payment: PaymentRecord?
     /// Transient confirmation guard attached strictly during outbound sync push of new payments.
     public var paymentExpectedOutstandingVND: Int?
@@ -234,6 +311,7 @@ public struct WireEntityPayload: Codable, Sendable, Equatable {
         equipmentAssignment: EquipmentAssignment? = nil,
         workSite: WorkSite? = nil,
         session: AttendanceSession? = nil,
+        sessionAllowFutureStartToday: Bool? = nil,
         payment: PaymentRecord? = nil,
         paymentExpectedOutstandingVND: Int? = nil,
         payrollRule: PayrollRule? = nil,
@@ -244,6 +322,7 @@ public struct WireEntityPayload: Codable, Sendable, Equatable {
         self.equipmentAssignment = equipmentAssignment
         self.workSite = workSite
         self.session = session
+        self.sessionAllowFutureStartToday = sessionAllowFutureStartToday
         self.payment = payment
         self.paymentExpectedOutstandingVND = paymentExpectedOutstandingVND
         self.payrollRule = payrollRule
@@ -260,7 +339,13 @@ public struct WireEntityPayload: Codable, Sendable, Equatable {
         self.equipment = try c.decodeIfPresent(Equipment.self, forKey: .equipment)
         self.equipmentAssignment = try c.decodeIfPresent(EquipmentAssignment.self, forKey: .equipmentAssignment)
         self.workSite = try c.decodeIfPresent(WorkSite.self, forKey: .workSite)
-        self.session = try c.decodeIfPresent(AttendanceSession.self, forKey: .session)
+        if let wireSession = try c.decodeIfPresent(WireSessionPushRecord.self, forKey: .session) {
+            self.session = wireSession.asSessionRecord
+            self.sessionAllowFutureStartToday = wireSession.allowFutureStartToday
+        } else {
+            self.session = nil
+            self.sessionAllowFutureStartToday = nil
+        }
         if let wirePayment = try c.decodeIfPresent(WirePaymentPushRecord.self, forKey: .payment) {
             self.payment = wirePayment.asPaymentRecord
             self.paymentExpectedOutstandingVND = wirePayment.expectedOutstandingVND
@@ -278,7 +363,13 @@ public struct WireEntityPayload: Codable, Sendable, Equatable {
         try c.encodeIfPresent(equipment, forKey: .equipment)
         try c.encodeIfPresent(equipmentAssignment, forKey: .equipmentAssignment)
         try c.encodeIfPresent(workSite, forKey: .workSite)
-        try c.encodeIfPresent(session, forKey: .session)
+        if let session {
+            if sessionAllowFutureStartToday == true {
+                try c.encode(WireSessionPushRecord(session: session, allowFutureStartToday: true), forKey: .session)
+            } else {
+                try c.encode(session, forKey: .session)
+            }
+        }
         if let payment {
             if let expected = paymentExpectedOutstandingVND {
                 try c.encode(WirePaymentPushRecord(payment: payment, expectedOutstandingVND: expected), forKey: .payment)
@@ -770,6 +861,9 @@ public final class SelfHostedSyncEngine: Sendable {
             }
             if m.entity == .payment && m.baseRevision == 0 {
                 payload.paymentExpectedOutstandingVND = m.expectedOutstandingVND
+            }
+            if m.entity == .session && m.allowFutureStartToday == true {
+                payload.sessionAllowFutureStartToday = true
             }
             ops.append(SyncPushOperation(
                 operationId: m.operationId,

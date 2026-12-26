@@ -1,6 +1,52 @@
 import SwiftUI
 import ILTimesheetCore
 
+// MARK: - Shared One-Tap Same-Day Future-Start Warning Card
+
+private struct DSFutureStartWarningCard: View {
+    let message: String
+    let actionTitle: String
+    let isEnabled: Bool
+    let onApprove: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "clock.badge.exclamationmark")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(DSColor.warning)
+                    .padding(.top, 1)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Giờ vào lớn hơn giờ hiện tại")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(DSColor.inkPrimary)
+                    Text(message)
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(DSColor.inkSecondary)
+                }
+            }
+            Button {
+                onApprove()
+            } label: {
+                Text(actionTitle)
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .frame(minHeight: 40)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(DSColor.warning)
+            .disabled(!isEnabled)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(DSColor.warning.opacity(0.12), in: RoundedRectangle(cornerRadius: DSRadius.md, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: DSRadius.md, style: .continuous)
+                .strokeBorder(DSColor.warning.opacity(0.45), lineWidth: 1)
+        )
+    }
+}
+
 // MARK: - 1. Simple Daily Check-In Sheet (`Vào ca`)
 
 struct ShiftCheckInSheet: View {
@@ -36,7 +82,7 @@ struct ShiftCheckInSheet: View {
     @State private var notes = ""
 
     // Interactive alerts & inline checkout
-    @State private var transferAlertInfo: (equipmentId: UUID, code: String, holder: String)? = nil
+    @State private var transferAlertInfo: (equipmentId: UUID, code: String, holder: String, allowFutureStartToday: Bool)? = nil
     @State private var checkoutTargetFromSheet: (worker: Worker, session: AttendanceSession)? = nil
     @State private var localErrorMessage: String? = nil
 
@@ -103,15 +149,24 @@ struct ShiftCheckInSheet: View {
         selectedWorkerId.flatMap { store.worker(by: $0) }
     }
 
+    private var effectiveStartMinute: Int {
+        (isToday && useCurrentTimeForStart) ? nowMinute : startMinute
+    }
+
+    private var futureStartWarning: (startMinute: Int, nowMinute: Int)? {
+        guard isToday, isActiveEntry, effectiveStartMinute > nowMinute else { return nil }
+        return (effectiveStartMinute, nowMinute)
+    }
+
     private var timeValidationError: String? {
         if selectedDate > .today() {
             return "Không thể chấm công cho ngày trong tương lai."
         }
-        let effStart = (isToday && useCurrentTimeForStart) ? nowMinute : startMinute
-        if isToday && effStart > nowMinute {
-            return "Giờ vào không được lớn hơn giờ hiện tại (\(MinuteFormatter.formatClockColon(nowMinute)))."
-        }
+        let effStart = effectiveStartMinute
         if let end = endMinute {
+            if isToday && effStart > nowMinute {
+                return "Không thể tạo phiên hoàn tất với giờ vào lớn hơn giờ hiện tại (\(MinuteFormatter.formatClockColon(nowMinute)))."
+            }
             if end <= effStart {
                 return "Giờ ra (\(MinuteFormatter.formatClockColon(end))) phải sau giờ vào (\(MinuteFormatter.formatClockColon(effStart)))."
             }
@@ -135,8 +190,12 @@ struct ShiftCheckInSheet: View {
         return nil
     }
 
-    private var canSubmit: Bool {
+    private var canApproveFutureStart: Bool {
         selectedWorkerId != nil && selectedEquipmentId != nil && timeValidationError == nil
+    }
+
+    private var canSubmit: Bool {
+        canApproveFutureStart && futureStartWarning == nil
     }
 
     private func dismissKeyboard() {
@@ -233,7 +292,7 @@ struct ShiftCheckInSheet: View {
                 Button("Chuyển máy & vào ca") {
                     if let info = transferAlertInfo {
                         transferAlertInfo = nil
-                        performTransfer(equipmentId: info.equipmentId)
+                        performTransfer(equipmentId: info.equipmentId, allowFutureStartToday: info.allowFutureStartToday)
                     }
                 }
                 Button("Chọn máy khác") {
@@ -561,7 +620,7 @@ struct ShiftCheckInSheet: View {
                                     if selectedWorkerId != nil {
                                         Button("Chuyển") {
                                             dismissKeyboard()
-                                            transferAlertInfo = (item.equipment.id, item.equipment.code, item.holder.displayNameWithBirthYear)
+                                            transferAlertInfo = (item.equipment.id, item.equipment.code, item.holder.displayNameWithBirthYear, false)
                                         }
                                         .font(.caption2.weight(.semibold))
                                         .foregroundStyle(DSColor.warning)
@@ -643,8 +702,18 @@ struct ShiftCheckInSheet: View {
             DSBanner(icon: "info.circle.fill", title: missing, tone: .warning)
         }
 
+        if let warn = futureStartWarning {
+            DSFutureStartWarningCard(
+                message: "Giờ vào: \(MinuteFormatter.formatClockColon(warn.startMinute)) — Hiện tại: \(MinuteFormatter.formatClockColon(warn.nowMinute)).",
+                actionTitle: "Vẫn thêm",
+                isEnabled: canApproveFutureStart
+            ) {
+                submit(allowFutureStartToday: true)
+            }
+        }
+
         Button {
-            submit()
+            submit(allowFutureStartToday: false)
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: isActiveEntry ? "play.circle.fill" : "checkmark.circle.fill")
@@ -701,7 +770,7 @@ struct ShiftCheckInSheet: View {
         }
     }
 
-    private func submit() {
+    private func submit(allowFutureStartToday: Bool = false) {
         guard let workerId = selectedWorkerId else { return }
         localErrorMessage = nil
 
@@ -720,7 +789,8 @@ struct ShiftCheckInSheet: View {
                 siteId: selectedSiteId,
                 notes: notes,
                 requireEquipmentForNewActive: true,
-                allowEquipmentTimeOverlap: true
+                allowEquipmentTimeOverlap: true,
+                allowFutureStartToday: false
             ) {
             case .success:
                 DSHaptics.success()
@@ -739,14 +809,15 @@ struct ShiftCheckInSheet: View {
                 shift: nil,
                 notes: notes,
                 startTime: startDate,
-                allowEquipmentTimeOverlap: true
+                allowEquipmentTimeOverlap: true,
+                allowFutureStartToday: allowFutureStartToday
             ) {
             case .success:
                 DSHaptics.success()
                 dismiss()
             case .failure(let error):
                 if case let DomainError.equipmentOccupied(code, holder) = error, let eqId = selectedEquipmentId {
-                    transferAlertInfo = (eqId, code, holder)
+                    transferAlertInfo = (eqId, code, holder, allowFutureStartToday)
                     return
                 }
                 localErrorMessage = error.localizedDescription
@@ -754,7 +825,7 @@ struct ShiftCheckInSheet: View {
         }
     }
 
-    private func performTransfer(equipmentId: UUID) {
+    private func performTransfer(equipmentId: UUID, allowFutureStartToday: Bool = false) {
         guard let workerId = selectedWorkerId else { return }
         localErrorMessage = nil
         let startDate: Date? = (isToday && useCurrentTimeForStart)
@@ -766,7 +837,9 @@ struct ShiftCheckInSheet: View {
             siteId: selectedSiteId,
             shift: nil,
             notes: notes,
-            startTime: startDate
+            startTime: startDate,
+            allowEquipmentTimeOverlap: true,
+            allowFutureStartToday: allowFutureStartToday
         ) {
         case .success:
             DSHaptics.success()
@@ -1028,15 +1101,36 @@ struct BulkShiftCheckInSheet: View {
         selectedIds.filter { equipmentByWorker[$0] == nil }.count
     }
 
+    private var bulkFutureStartSummary: (count: Int, latestStart: Int, nowMin: Int)? {
+        guard isToday else { return nil }
+        let effStart = (isToday && useCurrentTimeForStart) ? nowMinute : sharedStartMinute
+        var affectedStarts: [Int] = []
+        if selectedIds.isEmpty {
+            if sharedEndMinute == nil && effStart > nowMinute {
+                affectedStarts.append(effStart)
+            }
+        } else {
+            for wid in selectedIds {
+                let wStart = customStartOverrides[wid] ?? effStart
+                let wEnd: Int? = customEndOverrides.keys.contains(wid) ? (customEndOverrides[wid] ?? nil) : sharedEndMinute
+                if wEnd == nil && wStart > nowMinute {
+                    affectedStarts.append(wStart)
+                }
+            }
+        }
+        guard !affectedStarts.isEmpty else { return nil }
+        return (affectedStarts.count, affectedStarts.max() ?? effStart, nowMinute)
+    }
+
     private var timeValidationError: String? {
         if selectedDate > .today() {
             return "Không thể chấm công cho ngày trong tương lai."
         }
         let effStart = (isToday && useCurrentTimeForStart) ? nowMinute : sharedStartMinute
-        if isToday && effStart > nowMinute {
-            return "Giờ vào chung không được lớn hơn giờ hiện tại (\(MinuteFormatter.formatClockColon(nowMinute)))."
-        }
         if let end = sharedEndMinute {
+            if isToday && effStart > nowMinute {
+                return "Không thể tạo phiên hoàn tất với giờ vào chung lớn hơn giờ hiện tại (\(MinuteFormatter.formatClockColon(nowMinute)))."
+            }
             if end <= effStart {
                 return "Giờ ra chung phải sau giờ vào chung."
             }
@@ -1047,10 +1141,10 @@ struct BulkShiftCheckInSheet: View {
         for wid in selectedIds {
             let wStart = customStartOverrides[wid] ?? effStart
             let wEnd: Int? = customEndOverrides.keys.contains(wid) ? (customEndOverrides[wid] ?? nil) : sharedEndMinute
-            if isToday && wStart > nowMinute {
-                return "Có giờ vào riêng lớn hơn giờ hiện tại (\(MinuteFormatter.formatClockColon(nowMinute)))."
-            }
             if let we = wEnd {
+                if isToday && wStart > nowMinute {
+                    return "Có phiên hoàn tất có giờ vào riêng lớn hơn giờ hiện tại (\(MinuteFormatter.formatClockColon(nowMinute)))."
+                }
                 if we <= wStart {
                     return "Có giờ ra riêng không hợp lệ (phải sau giờ vào)."
                 }
@@ -1062,8 +1156,12 @@ struct BulkShiftCheckInSheet: View {
         return nil
     }
 
-    private var canSubmit: Bool {
+    private var canApproveFutureStart: Bool {
         !selectedIds.isEmpty && missingEquipmentCount == 0 && timeValidationError == nil
+    }
+
+    private var canSubmit: Bool {
+        canApproveFutureStart && bulkFutureStartSummary == nil
     }
 
     private func applyDefaults(forceReset: Bool) {
@@ -1211,6 +1309,20 @@ struct BulkShiftCheckInSheet: View {
                 message: "Mỗi nhân công cần một mã máy riêng.",
                 tone: .warning
             )
+        }
+        if let warn = bulkFutureStartSummary {
+            let msg = selectedIds.isEmpty
+                ? "Giờ vào: \(MinuteFormatter.formatClockColon(warn.latestStart)) — Hiện tại: \(MinuteFormatter.formatClockColon(warn.nowMin)). Chọn nhân công và mã máy để tiếp tục."
+                : (warn.count == 1
+                    ? "Giờ vào: \(MinuteFormatter.formatClockColon(warn.latestStart)) — Hiện tại: \(MinuteFormatter.formatClockColon(warn.nowMin))."
+                    : "Có \(warn.count) nhân công có giờ vào sau giờ hiện tại (\(MinuteFormatter.formatClockColon(warn.nowMin))).")
+            DSFutureStartWarningCard(
+                message: msg,
+                actionTitle: "Vẫn thêm",
+                isEnabled: canApproveFutureStart
+            ) {
+                submit(allowFutureStartToday: true)
+            }
         }
     }
 
@@ -1375,7 +1487,7 @@ struct BulkShiftCheckInSheet: View {
         }
     }
 
-    private func submit() {
+    private func submit(allowFutureStartToday: Bool = false) {
         let res = store.bulkRecordAttendance(
             workerIds: Array(selectedIds),
             workDate: selectedDate,
@@ -1387,7 +1499,8 @@ struct BulkShiftCheckInSheet: View {
             endMinute: sharedEndMinute,
             startMinuteByWorker: customStartOverrides,
             endMinuteByWorker: customEndOverrides,
-            allowEquipmentTimeOverlap: true
+            allowEquipmentTimeOverlap: true,
+            allowFutureStartToday: allowFutureStartToday
         )
         for sid in res.succeededWorkerIds {
             selectedIds.remove(sid)
@@ -1718,7 +1831,7 @@ struct QuickAddWorkerSessionSheet: View {
     @State private var selectedEquipmentId: UUID? = nil
     @State private var newEquipmentCode = ""
     @State private var selectedSiteId: UUID? = nil
-    @State private var transferAlertInfo: (equipmentId: UUID, code: String, holder: String)? = nil
+    @State private var transferAlertInfo: (equipmentId: UUID, code: String, holder: String, allowFutureStartToday: Bool)? = nil
     @State private var localErrorMessage: String? = nil
 
     private var isToday: Bool { workDate == .today() }
@@ -1762,12 +1875,24 @@ struct QuickAddWorkerSessionSheet: View {
         return VietnameseSearch.searchEquipment(query: "", in: store.db.equipment, siteId: effectiveSiteScopeId)
     }
 
+    private var effectiveStartMinute: Int {
+        (isToday && useCurrentTimeForStart) ? nowMinute : startMinute
+    }
+
+    private var futureStartWarning: (startMinute: Int, nowMinute: Int)? {
+        guard isToday, isActiveEntry, effectiveStartMinute > nowMinute else { return nil }
+        return (effectiveStartMinute, nowMinute)
+    }
+
     private var validationError: String? {
-        let effStart = (isToday && useCurrentTimeForStart) ? nowMinute : startMinute
-        if isToday && effStart > nowMinute {
-            return "Giờ vào không được lớn hơn giờ hiện tại (\(MinuteFormatter.formatClockColon(nowMinute)))."
+        if workDate > .today() {
+            return "Không thể chấm công cho ngày trong tương lai."
         }
+        let effStart = effectiveStartMinute
         if let end = endMinute {
+            if isToday && effStart > nowMinute {
+                return "Không thể tạo phiên hoàn tất với giờ vào lớn hơn giờ hiện tại (\(MinuteFormatter.formatClockColon(nowMinute)))."
+            }
             if end <= effStart {
                 return "Giờ ra phải sau giờ vào."
             }
@@ -1791,8 +1916,12 @@ struct QuickAddWorkerSessionSheet: View {
         return nil
     }
 
-    private var canSave: Bool {
+    private var canApproveFutureStart: Bool {
         validationError == nil && (!isActiveEntry || selectedEquipmentId != nil)
+    }
+
+    private var canSave: Bool {
+        canApproveFutureStart && futureStartWarning == nil
     }
 
     private func suggestedConcreteEnd(forStart startMin: Int) -> Int? {
@@ -1849,6 +1978,16 @@ struct QuickAddWorkerSessionSheet: View {
 
                     if let err = localErrorMessage ?? validationError {
                         DSBanner(icon: "exclamationmark.triangle.fill", title: err, tone: localErrorMessage != nil ? .destructive : .warning)
+                    }
+
+                    if let warn = futureStartWarning {
+                        DSFutureStartWarningCard(
+                            message: "Giờ vào: \(MinuteFormatter.formatClockColon(warn.startMinute)) — Hiện tại: \(MinuteFormatter.formatClockColon(warn.nowMinute)).",
+                            actionTitle: "Vẫn thêm",
+                            isEnabled: canApproveFutureStart
+                        ) {
+                            save(allowFutureStartToday: true)
+                        }
                     }
 
                     // Giờ vào + Giờ ra (two-column pickers)
@@ -1958,7 +2097,7 @@ struct QuickAddWorkerSessionSheet: View {
                                                     .font(.caption)
                                                     .foregroundStyle(DSColor.inkMuted)
                                                 Button("Chuyển") {
-                                                    transferAlertInfo = (item.equipment.id, item.equipment.code, item.holder.displayNameWithBirthYear)
+                                                    transferAlertInfo = (item.equipment.id, item.equipment.code, item.holder.displayNameWithBirthYear, false)
                                                 }
                                                 .font(.caption2.weight(.semibold))
                                                 .foregroundStyle(DSColor.warning)
@@ -2009,7 +2148,7 @@ struct QuickAddWorkerSessionSheet: View {
                 Button("Chuyển máy & vào ca") {
                     if let info = transferAlertInfo {
                         transferAlertInfo = nil
-                        performTransfer(equipmentId: info.equipmentId)
+                        performTransfer(equipmentId: info.equipmentId, allowFutureStartToday: info.allowFutureStartToday)
                     }
                 }
                 Button("Hủy", role: .cancel) { transferAlertInfo = nil }
@@ -2022,7 +2161,7 @@ struct QuickAddWorkerSessionSheet: View {
         .presentationDetents([.medium, .large])
     }
 
-    private func save() {
+    private func save(allowFutureStartToday: Bool = false) {
         localErrorMessage = nil
         if let concreteEnd = endMinute {
             let effStart = (isToday && useCurrentTimeForStart) ? MinuteFormatter.minuteOfDay(from: Date()) : startMinute
@@ -2038,7 +2177,8 @@ struct QuickAddWorkerSessionSheet: View {
                 equipmentId: selectedEquipmentId,
                 siteId: selectedSiteId,
                 requireEquipmentForNewActive: true,
-                allowEquipmentTimeOverlap: true
+                allowEquipmentTimeOverlap: true,
+                allowFutureStartToday: false
             ) {
             case .success:
                 DSHaptics.success()
@@ -2056,14 +2196,15 @@ struct QuickAddWorkerSessionSheet: View {
                 siteId: selectedSiteId,
                 shift: nil,
                 startTime: startDate,
-                allowEquipmentTimeOverlap: true
+                allowEquipmentTimeOverlap: true,
+                allowFutureStartToday: allowFutureStartToday
             ) {
             case .success:
                 DSHaptics.success()
                 dismiss()
             case .failure(let error):
                 if case let DomainError.equipmentOccupied(code, holder) = error, let eqId = selectedEquipmentId {
-                    transferAlertInfo = (eqId, code, holder)
+                    transferAlertInfo = (eqId, code, holder, allowFutureStartToday)
                     return
                 }
                 localErrorMessage = error.localizedDescription
@@ -2071,7 +2212,7 @@ struct QuickAddWorkerSessionSheet: View {
         }
     }
 
-    private func performTransfer(equipmentId: UUID) {
+    private func performTransfer(equipmentId: UUID, allowFutureStartToday: Bool = false) {
         localErrorMessage = nil
         let startDate: Date? = (isToday && useCurrentTimeForStart)
             ? nil
@@ -2081,7 +2222,9 @@ struct QuickAddWorkerSessionSheet: View {
             toWorkerId: worker.id,
             siteId: selectedSiteId,
             shift: nil,
-            startTime: startDate
+            startTime: startDate,
+            allowEquipmentTimeOverlap: true,
+            allowFutureStartToday: allowFutureStartToday
         ) {
         case .success:
             DSHaptics.success()
@@ -2191,11 +2334,19 @@ struct EditDayAttendanceSheet: View {
         !hasExistingActiveSession && DSTimeMenuCatalog.nextBlockedStart(after: startMinute, blocked: blockedIntervals) == nil
     }
 
+    private var structAddFutureStartWarning: (startMinute: Int, nowMinute: Int)? {
+        guard isToday, structIsActive, structStartMinute > nowMinute else { return nil }
+        return (structStartMinute, nowMinute)
+    }
+
     private var structAddValidationError: String? {
-        if isToday && structStartMinute > nowMinute {
-            return "Giờ vào không được lớn hơn giờ hiện tại (\(MinuteFormatter.formatClockColon(nowMinute)))."
+        if workDate > .today() {
+            return "Không thể chấm công cho ngày trong tương lai."
         }
         if let end = structEndMinute {
+            if isToday && structStartMinute > nowMinute {
+                return "Không thể tạo phiên hoàn tất với giờ vào lớn hơn giờ hiện tại (\(MinuteFormatter.formatClockColon(nowMinute)))."
+            }
             if end <= structStartMinute {
                 return "Giờ ra phải sau giờ vào."
             }
@@ -2214,6 +2365,19 @@ struct EditDayAttendanceSheet: View {
             }
             for b in blockedIntervals where structStartMinute < b.endMinute {
                 return "Giờ vào đang trùng với phiên \(MinuteFormatter.formatClockColon(b.startMinute))–\(MinuteFormatter.formatClockColon(b.endMinute))."
+            }
+        }
+        return nil
+    }
+
+    private var quickTextFutureStartWarning: (startMinute: Int, nowMinute: Int)? {
+        guard isToday, quickParsePreview.errors.isEmpty else { return nil }
+        for token in quickParsePreview.tokens where token.isStartOnlyOpen && !token.isExplicitIncompleteMarker {
+            if let st = token.startMinute, st > nowMinute {
+                let unchanged = orderedSessions.contains { $0.state == .active && $0.startMinute == st && $0.endMinute == nil }
+                if !unchanged {
+                    return (st, nowMinute)
+                }
             }
         }
         return nil
@@ -2443,16 +2607,17 @@ struct EditDayAttendanceSheet: View {
                                     .accessibilityLabel("Hủy thêm phiên")
 
                                     Button {
-                                        saveNewSessionImmediately()
+                                        saveNewSessionImmediately(allowFutureStartToday: false)
                                     } label: {
+                                        let canCheckSave = structAddValidationError == nil && structAddFutureStartWarning == nil
                                         Image(systemName: "checkmark")
                                             .font(.subheadline.weight(.bold))
                                             .foregroundStyle(Color.white)
                                             .frame(width: 36, height: 36)
-                                            .background(structAddValidationError == nil ? DSColor.primary : DSColor.inkMuted.opacity(0.4), in: Circle())
+                                            .background(canCheckSave ? DSColor.primary : DSColor.inkMuted.opacity(0.4), in: Circle())
                                     }
                                     .buttonStyle(.plain)
-                                    .disabled(structAddValidationError != nil)
+                                    .disabled(structAddValidationError != nil || structAddFutureStartWarning != nil)
                                     .accessibilityLabel("Lưu phiên mới")
                                 }
                             } else {
@@ -2560,6 +2725,16 @@ struct EditDayAttendanceSheet: View {
                                         tone: addErrorMessage != nil ? .destructive : .warning
                                     )
                                 }
+
+                                if let warn = structAddFutureStartWarning {
+                                    DSFutureStartWarningCard(
+                                        message: "Giờ vào: \(MinuteFormatter.formatClockColon(warn.startMinute)) — Hiện tại: \(MinuteFormatter.formatClockColon(warn.nowMinute)).",
+                                        actionTitle: "Vẫn thêm",
+                                        isEnabled: structAddValidationError == nil
+                                    ) {
+                                        saveNewSessionImmediately(allowFutureStartToday: true)
+                                    }
+                                }
                             }
                         }
                     }
@@ -2588,16 +2763,17 @@ struct EditDayAttendanceSheet: View {
                                     .accessibilityLabel("Hủy nhập nhanh")
 
                                     Button {
-                                        saveQuickTextImmediately()
+                                        saveQuickTextImmediately(allowFutureStartToday: false)
                                     } label: {
+                                        let canQuickSave = quickParsePreview.errors.isEmpty && quickTextFutureStartWarning == nil
                                         Image(systemName: "checkmark")
                                             .font(.subheadline.weight(.bold))
                                             .foregroundStyle(Color.white)
                                             .frame(width: 36, height: 36)
-                                            .background(quickParsePreview.errors.isEmpty ? DSColor.primary : DSColor.inkMuted.opacity(0.4), in: Circle())
+                                            .background(canQuickSave ? DSColor.primary : DSColor.inkMuted.opacity(0.4), in: Circle())
                                     }
                                     .buttonStyle(.plain)
-                                    .disabled(!quickParsePreview.errors.isEmpty)
+                                    .disabled(!quickParsePreview.errors.isEmpty || quickTextFutureStartWarning != nil)
                                     .accessibilityLabel("Lưu nhập nhanh")
                                 }
                             } else {
@@ -2720,6 +2896,16 @@ struct EditDayAttendanceSheet: View {
                                         }
                                     }
                                 }
+
+                                if let warn = quickTextFutureStartWarning {
+                                    DSFutureStartWarningCard(
+                                        message: "Giờ vào: \(MinuteFormatter.formatClockColon(warn.startMinute)) — Hiện tại: \(MinuteFormatter.formatClockColon(warn.nowMinute)).",
+                                        actionTitle: "Vẫn lưu",
+                                        isEnabled: quickParsePreview.errors.isEmpty && !isQuickTextBaselineStale
+                                    ) {
+                                        saveQuickTextImmediately(allowFutureStartToday: true)
+                                    }
+                                }
                             }
                         }
                     }
@@ -2771,7 +2957,7 @@ struct EditDayAttendanceSheet: View {
         }
     }
 
-    private func saveNewSessionImmediately() {
+    private func saveNewSessionImmediately(allowFutureStartToday: Bool = false) {
         addErrorMessage = nil
         if let err = structAddValidationError {
             addErrorMessage = err
@@ -2791,7 +2977,8 @@ struct EditDayAttendanceSheet: View {
                 equipmentId: structEquipmentId,
                 siteId: structSiteId,
                 requireEquipmentForNewActive: true,
-                allowEquipmentTimeOverlap: true
+                allowEquipmentTimeOverlap: true,
+                allowFutureStartToday: false
             ) {
             case .success: result = .success(())
             case .failure(let err): result = .failure(err)
@@ -2804,7 +2991,8 @@ struct EditDayAttendanceSheet: View {
                 siteId: structSiteId,
                 shift: nil,
                 startTime: startDate,
-                allowEquipmentTimeOverlap: true
+                allowEquipmentTimeOverlap: true,
+                allowFutureStartToday: allowFutureStartToday
             ) {
             case .success: result = .success(())
             case .failure(let err): result = .failure(err)
@@ -2821,7 +3009,7 @@ struct EditDayAttendanceSheet: View {
         }
     }
 
-    private func saveQuickTextImmediately() {
+    private func saveQuickTextImmediately(allowFutureStartToday: Bool = false) {
         quickTextErrorMessage = nil
         switch store.saveDaySessionsFromTextResult(
             workerId: worker.id,
@@ -2831,6 +3019,7 @@ struct EditDayAttendanceSheet: View {
             siteId: hasHeterogeneousMetadata ? nil : quickSiteId,
             allowIncomplete: true,
             allowEquipmentTimeOverlap: true,
+            allowFutureStartToday: allowFutureStartToday,
             expectedBaselineRevisions: quickTextBaselineRevisions
         ) {
         case .success:
@@ -2905,14 +3094,61 @@ struct EditSingleSessionSheet: View {
         return DSBlockedTimeInterval.from(sessions: sameDay, excludingSessionId: session.id)
     }
 
+    private var editFutureStartWarning: (startMinute: Int, nowMinute: Int)? {
+        guard isToday, endMinute == nil, startMinute > nowMinute else { return nil }
+        if session.state == .active && session.startMinute == startMinute {
+            return nil
+        }
+        return (startMinute, nowMinute)
+    }
+
+    private var editValidationError: String? {
+        if session.workDate > .today() {
+            return "Không thể chấm công cho ngày trong tương lai."
+        }
+        if let end = endMinute {
+            if isToday && startMinute > nowMinute {
+                return "Không thể tạo phiên hoàn tất với giờ vào lớn hơn giờ hiện tại (\(MinuteFormatter.formatClockColon(nowMinute)))."
+            }
+            if end <= startMinute {
+                return "Giờ ra phải sau giờ vào."
+            }
+            if isToday && end > maxAuthorizedEndMinute {
+                return "Giờ ra tối đa hiện tại là \(MinuteFormatter.formatClockColon(maxAuthorizedEndMinute))."
+            }
+            for b in effectiveBlockedIntervals where startMinute < b.endMinute && end > b.startMinute {
+                return "Khoảng giờ bị trùng với phiên \(MinuteFormatter.formatClockColon(b.startMinute))–\(MinuteFormatter.formatClockColon(b.endMinute))."
+            }
+        } else {
+            for b in effectiveBlockedIntervals where startMinute < b.endMinute {
+                return "Giờ vào bị trùng với phiên \(MinuteFormatter.formatClockColon(b.startMinute))–\(MinuteFormatter.formatClockColon(b.endMinute))."
+            }
+        }
+        return nil
+    }
+
     var body: some View {
         NavigationStack {
             Form {
-                if let err = localErrorMessage {
+                if let err = localErrorMessage ?? editValidationError {
                     Section {
                         Text(err)
                             .font(.caption)
                             .foregroundStyle(DSColor.destructive)
+                    }
+                }
+
+                if let warn = editFutureStartWarning {
+                    Section {
+                        DSFutureStartWarningCard(
+                            message: "Giờ vào: \(MinuteFormatter.formatClockColon(warn.startMinute)) — Hiện tại: \(MinuteFormatter.formatClockColon(warn.nowMinute)).",
+                            actionTitle: "Vẫn lưu",
+                            isEnabled: editValidationError == nil
+                        ) {
+                            saveEdit(allowFutureStartToday: true)
+                        }
+                        .listRowInsets(EdgeInsets(top: 6, leading: 6, bottom: 6, trailing: 6))
+                        .listRowBackground(Color.clear)
                     }
                 }
 
@@ -3027,39 +3263,25 @@ struct EditSingleSessionSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Hủy") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(onDraftCommit != nil ? "Xong" : "Lưu phiên") {
-                        saveEdit()
+                        saveEdit(allowFutureStartToday: false)
                     }
                     .fontWeight(.semibold)
+                    .disabled(editValidationError != nil || editFutureStartWarning != nil)
                 }
             }
         }
     }
 
-    private func saveEdit() {
+    private func saveEdit(allowFutureStartToday: Bool = false) {
         localErrorMessage = nil
 
-        if isToday && startMinute > nowMinute {
-            localErrorMessage = "Giờ vào không được lớn hơn giờ hiện tại (\(MinuteFormatter.formatClockColon(nowMinute)))."
+        if let err = editValidationError {
+            localErrorMessage = err
             return
         }
-        if let end = endMinute {
-            if end <= startMinute {
-                localErrorMessage = "Giờ ra phải sau giờ vào."
-                return
-            }
-            if isToday && end > maxAuthorizedEndMinute {
-                localErrorMessage = "Giờ ra tối đa hiện tại là \(MinuteFormatter.formatClockColon(maxAuthorizedEndMinute))."
-                return
-            }
-            for b in effectiveBlockedIntervals where startMinute < b.endMinute && end > b.startMinute {
-                localErrorMessage = "Khoảng giờ bị trùng với phiên \(MinuteFormatter.formatClockColon(b.startMinute))–\(MinuteFormatter.formatClockColon(b.endMinute))."
-                return
-            }
-        } else {
-            for b in effectiveBlockedIntervals where startMinute < b.endMinute {
-                localErrorMessage = "Giờ vào bị trùng với phiên \(MinuteFormatter.formatClockColon(b.startMinute))–\(MinuteFormatter.formatClockColon(b.endMinute))."
-                return
-            }
+        if editFutureStartWarning != nil && !allowFutureStartToday {
+            localErrorMessage = "Giờ vào lớn hơn giờ hiện tại (\(MinuteFormatter.formatClockColon(nowMinute)))."
+            return
         }
 
         if let onDraftCommit {
@@ -3088,7 +3310,8 @@ struct EditSingleSessionSheet: View {
             siteId: siteId,
             notes: notes,
             requireEquipmentForNewActive: true,
-            allowEquipmentTimeOverlap: true
+            allowEquipmentTimeOverlap: true,
+            allowFutureStartToday: allowFutureStartToday
         ) {
         case .success:
             DSHaptics.success()

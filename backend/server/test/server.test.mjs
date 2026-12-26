@@ -2575,3 +2575,192 @@ test('v2.6.1 Build 25: Authoritative daily payment allocations (exact 50k+100k r
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('v2.6.3 Build 27: Authoritative same-day future-start override, strict boolean enforcement, stripped wire flag & preserved safeguards', async () => {
+  const dir = makeTempDir();
+  const webPasscodeHash = hashWebPasscode('272727');
+  const app = buildApp({
+    dbPath: path.join(dir, 'v263.db'),
+    webPasscodeHash,
+    webPasscodeHashFile: '',
+    webLoginFailureDelayMs: 0,
+    forceSecureCookie: false
+  });
+  try {
+    const health = (await app.inject({ method: 'GET', url: '/health/ready' })).json();
+    assert.equal(health.version, '2.6.3');
+
+    const loginRes = await app.inject({ method: 'POST', url: '/api/web/auth/login', payload: { passcode: '272727' } });
+    const cookiePair = String(loginRes.headers['set-cookie']).split(';')[0];
+    const { csrfToken } = loginRes.json();
+    const webHeaders = { cookie: cookiePair, 'x-csrf-token': csrfToken };
+
+    const { pairingCode } = generatePairingCode(app.db, { label: 'iPhone B27', ttlMinutes: 10 });
+    const pair = (await app.inject({ method: 'POST', url: '/api/v1/auth/pair', payload: { pairingCode, deviceName: 'iPhone B27' } })).json();
+    const iosHeaders = {
+      authorization: `Bearer ${pair.token}`,
+      'x-il-capabilities': 'shift_schedules,independent_sites,flexible_payroll'
+    };
+
+    // Determine current Vietnam local date & minute so future-start assertions are exact at any test run time
+    const vnFmt = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Ho_Chi_Minh',
+      year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+    });
+    const parts = Object.fromEntries(vnFmt.formatToParts(new Date()).map((p) => [p.type, p.value]));
+    const todayISO = `${parts.year}-${parts.month}-${parts.day}`;
+    const nowMin = Number(parts.hour) * 60 + Number(parts.minute);
+    const futureStartMin = Math.min(1439, nowMin + 20);
+    const tomorrowDate = new Date(`${todayISO}T00:00:00Z`);
+    tomorrowDate.setUTCDate(tomorrowDate.getUTCDate() + 1);
+    const tomorrowISO = tomorrowDate.toISOString().slice(0, 10);
+    const nowIso = new Date().toISOString();
+
+    const siteId = crypto.randomUUID().toUpperCase();
+    const wA = crypto.randomUUID().toUpperCase();
+    const wB = crypto.randomUUID().toUpperCase();
+    const eq1 = crypto.randomUUID().toUpperCase();
+    const eq2 = crypto.randomUUID().toUpperCase();
+
+    // Seed Site, Workers, Equipment
+    const seedRes = (await app.inject({
+      method: 'POST', url: '/api/v1/sync/push', headers: iosHeaders,
+      payload: {
+        deviceId: pair.deviceId,
+        operations: [
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'workSite', entityId: siteId, baseRevision: 0, payload: { workSite: { id: siteId, name: 'Trịnh Xá', normalizedName: 'trinh xa', isActive: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'worker', entityId: wA, baseRevision: 0, payload: { worker: { id: wA, fullName: 'Nguyễn Văn An', birthYear: 1990, cccd: null, siteId, notes: '', isActive: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'worker', entityId: wB, baseRevision: 0, payload: { worker: { id: wB, fullName: 'Trần Thị Bình', birthYear: 1988, cccd: null, siteId, notes: '', isActive: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipment', entityId: eq1, baseRevision: 0, payload: { equipment: { id: eq1, code: 'IL75', normalizedCode: 'IL75', siteId, notes: '', isActive: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipment', entityId: eq2, baseRevision: 0, payload: { equipment: { id: eq2, code: 'IL76', normalizedCode: 'IL76', siteId, notes: '', isActive: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } } }
+        ]
+      }
+    })).json();
+    assert.ok(seedRes.results.every((r) => r.status === 'applied'));
+
+    if (futureStartMin > nowMin + 1) {
+      // 1. Same-day future start WITHOUT approval MUST be rejected
+      const sUnapproved = crypto.randomUUID().toUpperCase();
+      const unapprovedRes = (await app.inject({
+        method: 'POST', url: '/api/v1/sync/push', headers: iosHeaders,
+        payload: {
+          deviceId: pair.deviceId,
+          operations: [{
+            operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: sUnapproved, baseRevision: 0,
+            payload: { session: { id: sUnapproved, workerId: wA, workDate: todayISO, startMinute: futureStartMin, endMinute: null, state: 'active', equipmentId: eq1, siteId, notes: '', source: 'ios_app', createdAt: nowIso, updatedAt: nowIso, revision: 1 } }
+          }]
+        }
+      })).json();
+      assert.equal(unapprovedRes.results[0].status, 'conflict');
+
+      // 2. Non-boolean truthy value ("true") MUST NOT bypass validation
+      const sFakeFlag = crypto.randomUUID().toUpperCase();
+      const fakeFlagRes = (await app.inject({
+        method: 'POST', url: '/api/v1/sync/push', headers: iosHeaders,
+        payload: {
+          deviceId: pair.deviceId,
+          operations: [{
+            operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: sFakeFlag, baseRevision: 0,
+            payload: { session: { id: sFakeFlag, workerId: wA, workDate: todayISO, startMinute: futureStartMin, endMinute: null, state: 'active', equipmentId: eq1, siteId, notes: '', source: 'ios_app', allowFutureStartToday: 'true', createdAt: nowIso, updatedAt: nowIso, revision: 1 } }
+          }]
+        }
+      })).json();
+      assert.equal(fakeFlagRes.results[0].status, 'conflict');
+
+      // 3. Completed session with future start MUST be rejected even with allowFutureStartToday: true
+      const sCompletedFuture = crypto.randomUUID().toUpperCase();
+      const completedFutureRes = (await app.inject({
+        method: 'POST', url: '/api/web/sync/push', headers: webHeaders,
+        payload: {
+          operations: [{
+            operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: sCompletedFuture, baseRevision: 0,
+            payload: { session: { id: sCompletedFuture, workerId: wA, workDate: todayISO, startMinute: futureStartMin, endMinute: Math.min(1440, futureStartMin + 10), state: 'completed', equipmentId: eq1, siteId, notes: '', source: 'server', allowFutureStartToday: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } }
+          }]
+        }
+      })).json();
+      assert.equal(completedFutureRes.results[0].status, 'conflict');
+
+      // 4. Approved same-day future active start WITH allowFutureStartToday: true SUCCEEDS, strips flag, and starts custody immediately
+      const sApproved = crypto.randomUUID().toUpperCase();
+      const aApproved = crypto.randomUUID().toUpperCase();
+      const opIdApproved = crypto.randomUUID().toUpperCase();
+      const approvedRes = (await app.inject({
+        method: 'POST', url: '/api/v1/sync/push', headers: iosHeaders,
+        payload: {
+          deviceId: pair.deviceId,
+          operations: [
+            {
+              operationId: opIdApproved, entity: 'session', entityId: sApproved, baseRevision: 0,
+              payload: { session: { id: sApproved, workerId: wA, workDate: todayISO, startMinute: futureStartMin, endMinute: null, state: 'active', equipmentId: eq1, siteId, notes: '', source: 'ios_app', allowFutureStartToday: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } }
+            },
+            {
+              operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: aApproved, baseRevision: 0,
+              payload: { equipmentAssignment: { id: aApproved, equipmentId: eq1, workerId: wA, workDate: todayISO, sessionId: sApproved, assignedAt: nowIso, returnedAt: null, siteId, notes: '', updatedAt: nowIso, revision: 1 } }
+            }
+          ]
+        }
+      })).json();
+      assert.ok(approvedRes.results.every((r) => r.status === 'applied'), JSON.stringify(approvedRes.results));
+
+      const stored = JSON.parse(app.db.prepare('SELECT payload_json FROM attendance_sessions WHERE id = ?').get(sApproved).payload_json);
+      assert.equal(stored.startMinute, futureStartMin);
+      assert.equal(Object.prototype.hasOwnProperty.call(stored, 'allowFutureStartToday'), false, 'allowFutureStartToday MUST be stripped before persistence');
+
+      // Idempotent retry succeeds cleanly
+      const retryRes = (await app.inject({
+        method: 'POST', url: '/api/v1/sync/push', headers: iosHeaders,
+        payload: {
+          deviceId: pair.deviceId,
+          operations: [{
+            operationId: opIdApproved, entity: 'session', entityId: sApproved, baseRevision: 0,
+            payload: { session: { id: sApproved, workerId: wA, workDate: todayISO, startMinute: futureStartMin, endMinute: null, state: 'active', equipmentId: eq1, siteId, notes: '', source: 'ios_app', allowFutureStartToday: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } }
+          }]
+        }
+      })).json();
+      assert.equal(retryRes.results[0].status, 'duplicate');
+
+      // Equipment custody conflict remains blocked even with allowFutureStartToday: true
+      const sEqConflict = crypto.randomUUID().toUpperCase();
+      const eqConflictRes = (await app.inject({
+        method: 'POST', url: '/api/web/sync/push', headers: webHeaders,
+        payload: {
+          operations: [{
+            operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: sEqConflict, baseRevision: 0,
+            payload: { session: { id: sEqConflict, workerId: wB, workDate: todayISO, startMinute: futureStartMin, endMinute: null, state: 'active', equipmentId: eq1, siteId, notes: '', source: 'server', allowFutureStartToday: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } }
+          }]
+        }
+      })).json();
+      assert.equal(eqConflictRes.results[0].status, 'conflict');
+
+      // Checkout with endMinute <= startMinute MUST be rejected
+      const badCheckoutRes = (await app.inject({
+        method: 'POST', url: '/api/web/sync/push', headers: webHeaders,
+        payload: {
+          operations: [{
+            operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: sApproved, baseRevision: 1,
+            payload: { session: { id: sApproved, workerId: wA, workDate: todayISO, startMinute: futureStartMin, endMinute: Math.max(1, futureStartMin - 5), state: 'completed', equipmentId: eq1, siteId, notes: '', source: 'server', allowFutureStartToday: true, createdAt: nowIso, updatedAt: nowIso, revision: 2 } }
+          }]
+        }
+      })).json();
+      assert.equal(badCheckoutRes.results[0].status, 'conflict');
+    }
+
+    // 5. Future calendar date MUST remain unconditionally rejected even with allowFutureStartToday: true
+    const sTomorrow = crypto.randomUUID().toUpperCase();
+    const tomorrowRes = (await app.inject({
+      method: 'POST', url: '/api/v1/sync/push', headers: iosHeaders,
+      payload: {
+        deviceId: pair.deviceId,
+        operations: [{
+          operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: sTomorrow, baseRevision: 0,
+          payload: { session: { id: sTomorrow, workerId: wB, workDate: tomorrowISO, startMinute: 480, endMinute: null, state: 'active', equipmentId: eq2, siteId, notes: '', source: 'ios_app', allowFutureStartToday: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } }
+        }]
+      }
+    })).json();
+    assert.equal(tomorrowRes.results[0].status, 'conflict');
+  } finally {
+    await app.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

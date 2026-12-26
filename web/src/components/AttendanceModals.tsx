@@ -71,6 +71,35 @@ type CommitFn = (
   options?: { workerDayBaseline?: WorkerDayBaseline; groups?: SyncOperationGroup[] }
 ) => Promise<boolean>;
 
+const FutureStartWarningCard: React.FC<{
+  message: string;
+  actionTitle: string;
+  disabled: boolean;
+  onApprove: () => void;
+}> = ({ message, actionTitle, disabled, onApprove }) => (
+  <div
+    data-testid="future-start-warning"
+    className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 space-y-2"
+  >
+    <div className="flex items-start gap-2">
+      <Clock className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+      <div className="text-xs space-y-0.5">
+        <p className="font-semibold text-amber-900 dark:text-amber-100">Giờ vào lớn hơn giờ hiện tại</p>
+        <p className="text-amber-800 dark:text-amber-200 tabular-nums">{message}</p>
+      </div>
+    </div>
+    <button
+      type="button"
+      data-testid="future-start-override-btn"
+      disabled={disabled}
+      onClick={onApprove}
+      className="w-full min-h-10 px-3 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-45 text-white text-xs font-semibold cursor-pointer"
+    >
+      {actionTitle}
+    </button>
+  </div>
+);
+
 // ============================================================
 // 1. Single Check-In / Attendance Entry Modal ("Vào ca")
 // ============================================================
@@ -103,8 +132,17 @@ export const CheckInModal: React.FC<{
   const [notes, setNotes] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [transferConfirm, setTransferConfirm] = useState<{ code: string; holder: string } | null>(null);
+  const [transferConfirm, setTransferConfirm] = useState<{ code: string; holder: string; allowFutureStartToday: boolean } | null>(null);
   const [dupWorkerConfirm, setDupWorkerConfirm] = useState<Worker[] | null>(null);
+
+  const isFutureStartWarning = isToday && endMinute === null && startMinute > nowMin;
+  const checkInMissingPrereq = !workerId || (endMinute === null && !equipmentId);
+  const checkInDateError = workDate > today ? 'Không thể chấm công cho ngày trong tương lai.' : null;
+  const checkInCompletedFutureError =
+    isToday && endMinute !== null && startMinute > nowMin
+      ? `Không thể tạo phiên hoàn tất với giờ vào lớn hơn giờ hiện tại (${formatClockColon(nowMin)}).`
+      : null;
+  const checkInBlockingError = checkInDateError || checkInCompletedFutureError;
 
   const effectiveSiteId = selectedSiteId || findDefaultSiteId(dataset) || null;
 
@@ -177,7 +215,7 @@ export const CheckInModal: React.FC<{
     }
   };
 
-  const handleSubmit = async (allowTransfer = false) => {
+  const handleSubmit = async (allowTransfer = false, allowFutureStartToday = false) => {
     setError(null);
     setTransferConfirm(null);
     if (!workerId) {
@@ -193,7 +231,8 @@ export const CheckInModal: React.FC<{
         equipmentId: equipmentId || null,
         siteId: effectiveSiteId,
         notes,
-        transferOccupiedEquipment: allowTransfer
+        transferOccupiedEquipment: allowTransfer,
+        allowFutureStartToday
       });
       setSaving(true);
       const ok = await onCommit(ops, endMinute === null ? 'Đã ghi nhận vào ca' : 'Đã lưu chấm công');
@@ -202,7 +241,8 @@ export const CheckInModal: React.FC<{
       if (e instanceof DomainValidationError && e.code === 'equipment_occupied' && e.meta) {
         setTransferConfirm({
           code: String(e.meta.equipmentCode || ''),
-          holder: String(e.meta.holderName || '')
+          holder: String(e.meta.holderName || ''),
+          allowFutureStartToday
         });
       } else {
         setError(e instanceof Error ? e.message : 'Không thể lưu chấm công.');
@@ -229,8 +269,8 @@ export const CheckInModal: React.FC<{
           </button>
           <button
             type="button"
-            disabled={saving || !workerId}
-            onClick={() => handleSubmit(false)}
+            disabled={saving || !workerId || isFutureStartWarning || Boolean(checkInBlockingError)}
+            onClick={() => handleSubmit(false, false)}
             className="min-h-11 px-5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm font-semibold cursor-pointer"
           >
             {saving ? 'Đang lưu...' : 'Xong'}
@@ -428,7 +468,13 @@ export const CheckInModal: React.FC<{
       <TimePickerControl
         label="Giờ vào"
         value={startMinute}
-        onChange={(m) => m !== null && setStartMinute(m)}
+        onChange={(m) => {
+          if (m !== null) {
+            setStartMinute(m);
+            setTransferConfirm(null);
+            setError(null);
+          }
+        }}
         quickSuggestedMinute={isToday ? suggestedRoundedStartMinute(nowMin) : null}
         quickCurrentMinute={isToday ? nowMin : null}
       />
@@ -436,11 +482,24 @@ export const CheckInModal: React.FC<{
       <TimePickerControl
         label="Giờ ra"
         value={endMinute}
-        onChange={(m) => setEndMinute(m)}
+        onChange={(m) => {
+          setEndMinute(m);
+          setTransferConfirm(null);
+          setError(null);
+        }}
         allowActive={isToday}
         quickSuggestedMinute={isToday ? suggestedRoundedEndMinute(nowMin) : null}
         quickCurrentMinute={isToday ? nowMin : null}
       />
+
+      {isFutureStartWarning && (
+        <FutureStartWarningCard
+          message={`Giờ vào: ${formatClockColon(startMinute)} — Hiện tại: ${formatClockColon(nowMin)}.`}
+          actionTitle={saving ? 'Đang lưu...' : 'Vẫn thêm'}
+          disabled={saving || checkInMissingPrereq || Boolean(checkInBlockingError)}
+          onApprove={() => handleSubmit(false, true)}
+        />
+      )}
 
       {transferConfirm && (
         <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200 space-y-2">
@@ -454,7 +513,7 @@ export const CheckInModal: React.FC<{
             <button
               type="button"
               disabled={saving}
-              onClick={() => handleSubmit(true)}
+              onClick={() => handleSubmit(true, transferConfirm.allowFutureStartToday)}
               className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-semibold cursor-pointer"
             >
               Chuyển máy & vào ca
@@ -512,9 +571,18 @@ export const QuickAddSessionModal: React.FC<{
   const [newEqCode, setNewEqCode] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [transferConfirm, setTransferConfirm] = useState<{ code: string; holder: string } | null>(null);
+  const [transferConfirm, setTransferConfirm] = useState<{ code: string; holder: string; allowFutureStartToday: boolean } | null>(null);
 
   const effectiveSiteId = selectedSiteId || worker.siteId || daySessions[0]?.siteId || findDefaultSiteId(dataset) || null;
+  const isFutureStartWarning = isToday && endMinute === null && startMinute > nowMin;
+  const quickAddBlockingError =
+    workDate > today
+      ? 'Không thể chấm công cho ngày trong tương lai.'
+      : isToday && endMinute !== null && startMinute > nowMin
+        ? `Không thể tạo phiên hoàn tất với giờ vào lớn hơn giờ hiện tại (${formatClockColon(nowMin)}).`
+        : endMinute === null && !equipmentId
+          ? 'Vui lòng chọn mã máy.'
+          : null;
 
   const sortedEquipment = useMemo(
     () =>
@@ -524,7 +592,7 @@ export const QuickAddSessionModal: React.FC<{
     [dataset.equipment, effectiveSiteId]
   );
 
-  const handleSave = async (allowTransfer = false) => {
+  const handleSave = async (allowTransfer = false, allowFutureStartToday = false) => {
     setError(null);
     setTransferConfirm(null);
     try {
@@ -535,14 +603,19 @@ export const QuickAddSessionModal: React.FC<{
         endMinute,
         equipmentId: equipmentId || null,
         siteId: effectiveSiteId,
-        transferOccupiedEquipment: allowTransfer
+        transferOccupiedEquipment: allowTransfer,
+        allowFutureStartToday
       });
       setSaving(true);
       const ok = await onCommit(ops, 'Đã thêm phiên mới');
       if (ok) onClose();
     } catch (e) {
       if (e instanceof DomainValidationError && e.code === 'equipment_occupied' && e.meta) {
-        setTransferConfirm({ code: String(e.meta.equipmentCode || ''), holder: String(e.meta.holderName || '') });
+        setTransferConfirm({
+          code: String(e.meta.equipmentCode || ''),
+          holder: String(e.meta.holderName || ''),
+          allowFutureStartToday
+        });
       } else {
         setError(e instanceof Error ? e.message : 'Không thể lưu phiên mới.');
       }
@@ -561,8 +634,8 @@ export const QuickAddSessionModal: React.FC<{
       headerRight={
         <button
           type="button"
-          disabled={saving}
-          onClick={() => handleSave(false)}
+          disabled={saving || isFutureStartWarning || Boolean(quickAddBlockingError)}
+          onClick={() => handleSave(false, false)}
           aria-label="Lưu phiên mới"
           className="min-h-10 min-w-10 inline-flex items-center justify-center rounded-full bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white cursor-pointer"
         >
@@ -573,7 +646,13 @@ export const QuickAddSessionModal: React.FC<{
       <TimePickerControl
         label="Giờ vào"
         value={startMinute}
-        onChange={(m) => m !== null && setStartMinute(m)}
+        onChange={(m) => {
+          if (m !== null) {
+            setStartMinute(m);
+            setTransferConfirm(null);
+            setError(null);
+          }
+        }}
         quickSuggestedMinute={isToday ? suggestedRoundedStartMinute(nowMin) : null}
         quickCurrentMinute={isToday ? nowMin : null}
       />
@@ -581,7 +660,11 @@ export const QuickAddSessionModal: React.FC<{
       <TimePickerControl
         label="Giờ ra"
         value={endMinute}
-        onChange={setEndMinute}
+        onChange={(m) => {
+          setEndMinute(m);
+          setTransferConfirm(null);
+          setError(null);
+        }}
         allowActive={isToday && !hasActiveAlready}
         quickSuggestedMinute={isToday ? suggestedRoundedEndMinute(nowMin) : null}
         quickCurrentMinute={isToday ? nowMin : null}
@@ -636,6 +719,15 @@ export const QuickAddSessionModal: React.FC<{
         </div>
       </div>
 
+      {isFutureStartWarning && (
+        <FutureStartWarningCard
+          message={`Giờ vào: ${formatClockColon(startMinute)} — Hiện tại: ${formatClockColon(nowMin)}.`}
+          actionTitle={saving ? 'Đang lưu...' : 'Vẫn thêm'}
+          disabled={saving || Boolean(quickAddBlockingError)}
+          onApprove={() => handleSave(false, true)}
+        />
+      )}
+
       {transferConfirm && (
         <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 text-xs space-y-2">
           <p>
@@ -644,7 +736,7 @@ export const QuickAddSessionModal: React.FC<{
           <div className="flex gap-2">
             <button
               type="button"
-              onClick={() => handleSave(true)}
+              onClick={() => handleSave(true, transferConfirm.allowFutureStartToday)}
               className="px-3 py-1.5 rounded-lg bg-amber-600 text-white font-semibold cursor-pointer"
             >
               Chuyển máy
@@ -856,7 +948,7 @@ export const DayDetailModal: React.FC<{
     setGeneralError(null);
   };
 
-  const saveSingleEdit = async (s: AttendanceSession) => {
+  const saveSingleEdit = async (s: AttendanceSession, allowFutureStartToday = false) => {
     setGeneralError(null);
     try {
       const ops = buildUpdateSessionOps(dataset, s, {
@@ -864,7 +956,8 @@ export const DayDetailModal: React.FC<{
         endMinute: editEnd,
         equipmentId: editEqId || null,
         siteId: editSiteId || null,
-        notes: editNotes
+        notes: editNotes,
+        allowFutureStartToday
       });
       setSaving(true);
       const ok = await onCommit(ops, 'Đã cập nhật phiên');
@@ -895,7 +988,7 @@ export const DayDetailModal: React.FC<{
     }
   };
 
-  const handleSaveNewSession = async () => {
+  const handleSaveNewSession = async (allowFutureStartToday = false) => {
     setAddError(null);
     try {
       const ops = buildRecordSessionOps(dataset, {
@@ -904,7 +997,8 @@ export const DayDetailModal: React.FC<{
         startMinute: addStart,
         endMinute: addEnd,
         equipmentId: addEqId || null,
-        siteId: addSiteId || null
+        siteId: addSiteId || null,
+        allowFutureStartToday
       });
       setSaving(true);
       const ok = await onCommit(ops, 'Đã thêm phiên mới');
@@ -916,7 +1010,7 @@ export const DayDetailModal: React.FC<{
     }
   };
 
-  const handleSaveQuickText = async () => {
+  const handleSaveQuickText = async (allowFutureStartToday = false) => {
     setQuickError(null);
     try {
       const ops = buildQuickTextSaveOps(dataset, {
@@ -925,7 +1019,8 @@ export const DayDetailModal: React.FC<{
         text: quickText,
         defaultEquipmentId: quickEqId || null,
         defaultSiteId: quickSiteId || null,
-        expectedBaselineRevisions: quickBaselineRevs
+        expectedBaselineRevisions: quickBaselineRevs,
+        allowFutureStartToday
       });
       if (ops.length === 0) {
         setShowQuick(false);
@@ -955,6 +1050,18 @@ export const DayDetailModal: React.FC<{
 
   const eqMap = useMemo(() => new Map(dataset.equipment.map((e) => [e.id, e.code])), [dataset.equipment]);
   const siteMap = useMemo(() => new Map(dataset.sites.map((s) => [s.id, s.name])), [dataset.sites]);
+  const dayRule = useMemo(() => ruleForDate(workDate, dataset.payrollRules), [workDate, dataset.payrollRules]);
+  const addIsFutureStartWarning = isToday && addEnd === null && addStart > nowMin;
+  const quickFutureStartToken = useMemo(() => {
+    if (!isToday || quickPreview.errors.length > 0) return null;
+    for (const tok of quickPreview.tokens) {
+      if (tok.startMinute != null && tok.endMinute == null && !tok.isExplicitIncomplete && tok.startMinute > nowMin) {
+        const unchanged = sessions.some((s) => s.state === 'active' && s.startMinute === tok.startMinute && s.endMinute == null);
+        if (!unchanged) return tok.startMinute;
+      }
+    }
+    return null;
+  }, [isToday, quickPreview, nowMin, sessions]);
 
   return (
     <Modal
@@ -978,7 +1085,7 @@ export const DayDetailModal: React.FC<{
         <div className="p-3 rounded-xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200/70 dark:border-blue-900">
           <p className="text-[11px] font-medium text-blue-700 dark:text-blue-300">Tiền công ngày</p>
           <p className="text-lg font-bold text-blue-700 dark:text-blue-300 tabular-nums">{formatVND(summary.dailyWageVND)}</p>
-          <p className="text-[11px] text-blue-600/80 dark:text-blue-400">Làm tròn lên 5.000 đ</p>
+          <p className="text-[11px] text-blue-600/80 dark:text-blue-400">Làm tròn lên {formatVND(dayRule.roundingStepVND)}</p>
         </div>
       </div>
 
@@ -1002,6 +1109,8 @@ export const DayDetailModal: React.FC<{
           <div className="divide-y divide-slate-200 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
             {sessions.map((s) => {
               const isEditing = editingSessionId === s.id;
+              const editIsFutureStartWarning =
+                isEditing && isToday && editEnd === null && editStart > nowMin && !(s.state === 'active' && s.startMinute === editStart);
               return (
                 <div key={s.id} className="p-3 space-y-2.5">
                   {isEditing ? (
@@ -1019,10 +1128,10 @@ export const DayDetailModal: React.FC<{
                           </button>
                           <button
                             type="button"
-                            disabled={saving}
-                            onClick={() => saveSingleEdit(s)}
+                            disabled={saving || editIsFutureStartWarning}
+                            onClick={() => saveSingleEdit(s, false)}
                             aria-label="Lưu sửa phiên"
-                            className="w-9 h-9 rounded-full bg-blue-600 text-white inline-flex items-center justify-center cursor-pointer"
+                            className="w-9 h-9 rounded-full bg-blue-600 disabled:opacity-40 text-white inline-flex items-center justify-center cursor-pointer"
                           >
                             <Check className="w-4 h-4" />
                           </button>
@@ -1030,6 +1139,14 @@ export const DayDetailModal: React.FC<{
                       </div>
                       <TimePickerControl label="Giờ vào" value={editStart} onChange={(m) => m !== null && setEditStart(m)} />
                       <TimePickerControl label="Giờ ra" value={editEnd} onChange={setEditEnd} allowActive={isToday || s.state === 'active'} />
+                      {editIsFutureStartWarning && (
+                        <FutureStartWarningCard
+                          message={`Giờ vào: ${formatClockColon(editStart)} — Hiện tại: ${formatClockColon(nowMin)}.`}
+                          actionTitle={saving ? 'Đang lưu...' : 'Vẫn lưu'}
+                          disabled={saving}
+                          onApprove={() => saveSingleEdit(s, true)}
+                        />
+                      )}
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                         <select
                           value={editEqId}
@@ -1142,8 +1259,8 @@ export const DayDetailModal: React.FC<{
                 </button>
                 <button
                   type="button"
-                  disabled={saving}
-                  onClick={handleSaveNewSession}
+                  disabled={saving || addIsFutureStartWarning}
+                  onClick={() => handleSaveNewSession(false)}
                   aria-label="Lưu phiên mới"
                   className="w-9 h-9 rounded-full bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white inline-flex items-center justify-center cursor-pointer"
                 >
@@ -1192,6 +1309,14 @@ export const DayDetailModal: React.FC<{
                 ))}
               </select>
             </div>
+            {addIsFutureStartWarning && (
+              <FutureStartWarningCard
+                message={`Giờ vào: ${formatClockColon(addStart)} — Hiện tại: ${formatClockColon(nowMin)}.`}
+                actionTitle={saving ? 'Đang lưu...' : 'Vẫn thêm'}
+                disabled={saving || !addEqId}
+                onApprove={() => handleSaveNewSession(true)}
+              />
+            )}
             {addError && <p className="text-xs text-red-600 dark:text-red-400">{addError}</p>}
           </>
         ) : (
@@ -1240,8 +1365,8 @@ export const DayDetailModal: React.FC<{
                 </button>
                 <button
                   type="button"
-                  disabled={saving || quickPreview.errors.length > 0}
-                  onClick={handleSaveQuickText}
+                  disabled={saving || quickPreview.errors.length > 0 || quickFutureStartToken !== null}
+                  onClick={() => handleSaveQuickText(false)}
                   aria-label="Lưu nhập nhanh"
                   className="w-9 h-9 rounded-full bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white inline-flex items-center justify-center cursor-pointer"
                 >
@@ -1302,6 +1427,15 @@ export const DayDetailModal: React.FC<{
                   Tải lại giờ mới nhất
                 </button>
               </div>
+            )}
+
+            {quickFutureStartToken !== null && (
+              <FutureStartWarningCard
+                message={`Giờ vào: ${formatClockColon(quickFutureStartToken)} — Hiện tại: ${formatClockColon(nowMin)}.`}
+                actionTitle={saving ? 'Đang lưu...' : 'Vẫn lưu'}
+                disabled={saving || quickPreview.errors.length > 0 || isQuickBaselineStale}
+                onApprove={() => handleSaveQuickText(true)}
+              />
             )}
 
             {quickError && (
@@ -1383,8 +1517,40 @@ export const BulkCheckInModal: React.FC<{
   );
 
   const selectedIds = Object.keys(selectedMap);
-  const missingEquipmentCount = endMinute === null ? selectedIds.filter((id) => !selectedMap[id]).length : 0;
-  const canSubmit = selectedIds.length > 0 && missingEquipmentCount === 0 && !saving;
+  const missingEquipmentCount = selectedIds.filter((id) => {
+    const wEnd = id in customEndMap ? customEndMap[id] : endMinute;
+    return wEnd === null && !selectedMap[id];
+  }).length;
+  const bulkFutureStartStarts = useMemo(() => {
+    if (!isToday) return [] as number[];
+    if (selectedIds.length === 0) {
+      return endMinute === null && startMinute > nowMin ? [startMinute] : [];
+    }
+    const affected: number[] = [];
+    for (const wid of selectedIds) {
+      const wStart = wid in customStartMap ? customStartMap[wid] : startMinute;
+      const wEnd = wid in customEndMap ? customEndMap[wid] : endMinute;
+      if (wEnd === null && wStart > nowMin) affected.push(wStart);
+    }
+    return affected;
+  }, [isToday, selectedIds, customStartMap, customEndMap, startMinute, endMinute, nowMin]);
+  const hasBulkFutureStartWarning = bulkFutureStartStarts.length > 0;
+  const bulkBlockingError = useMemo(() => {
+    if (workDate > today) return 'Không thể chấm công cho ngày trong tương lai.';
+    if (isToday && endMinute !== null && startMinute > nowMin) {
+      return `Không thể tạo phiên hoàn tất với giờ vào lớn hơn giờ hiện tại (${formatClockColon(nowMin)}).`;
+    }
+    for (const wid of selectedIds) {
+      const wStart = wid in customStartMap ? customStartMap[wid] : startMinute;
+      const wEnd = wid in customEndMap ? customEndMap[wid] : endMinute;
+      if (wEnd !== null && isToday && wStart > nowMin) {
+        return `Có phiên hoàn tất có giờ vào lớn hơn giờ hiện tại (${formatClockColon(nowMin)}).`;
+      }
+    }
+    return null;
+  }, [workDate, today, isToday, endMinute, startMinute, nowMin, selectedIds, customStartMap, customEndMap]);
+  const canApproveBulkFutureStart = selectedIds.length > 0 && missingEquipmentCount === 0 && !bulkBlockingError && !saving;
+  const canSubmit = canApproveBulkFutureStart && !hasBulkFutureStartWarning;
 
   const toggleWorker = (id: string) => {
     setSelectedMap((prev) => {
@@ -1426,7 +1592,7 @@ export const BulkCheckInModal: React.FC<{
     }
   };
 
-  const handleSubmit = async () => {
+  const handleSubmit = async (allowFutureStartToday = false) => {
     setError(null);
     if (selectedIds.length === 0) {
       setError('Vui lòng chọn ít nhất một nhân công.');
@@ -1450,7 +1616,8 @@ export const BulkCheckInModal: React.FC<{
           startMinute: wStart,
           endMinute: wEnd,
           equipmentId: eqId,
-          siteId: effectiveSiteId
+          siteId: effectiveSiteId,
+          allowFutureStartToday
         });
         const w = dataset.workers.find((x) => x.id === wid);
         groups.push({ workerId: wid, label: w?.fullName || wid, operations: ops });
@@ -1484,7 +1651,7 @@ export const BulkCheckInModal: React.FC<{
           <button
             type="button"
             disabled={!canSubmit}
-            onClick={handleSubmit}
+            onClick={() => handleSubmit(false)}
             className="min-h-11 px-5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white text-sm font-semibold cursor-pointer"
           >
             {saving ? 'Đang lưu...' : 'Xong'}
@@ -1525,11 +1692,32 @@ export const BulkCheckInModal: React.FC<{
         quickCurrentMinute={isToday ? nowMin : null}
       />
 
+      {bulkBlockingError && (
+        <div className="p-2.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300">
+          {bulkBlockingError}
+        </div>
+      )}
+
       {missingEquipmentCount > 0 && (
         <div className="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-200 flex items-center gap-2">
           <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600" />
           <span>Còn <strong>{missingEquipmentCount}</strong> người chưa chọn mã máy.</span>
         </div>
+      )}
+
+      {hasBulkFutureStartWarning && (
+        <FutureStartWarningCard
+          message={
+            selectedIds.length === 0
+              ? `Giờ vào: ${formatClockColon(bulkFutureStartStarts[0])} — Hiện tại: ${formatClockColon(nowMin)}. Chọn nhân công và mã máy để tiếp tục.`
+              : bulkFutureStartStarts.length === 1
+                ? `Giờ vào: ${formatClockColon(bulkFutureStartStarts[0])} — Hiện tại: ${formatClockColon(nowMin)}.`
+                : `Có ${bulkFutureStartStarts.length} nhân công có giờ vào sau giờ hiện tại (${formatClockColon(nowMin)}).`
+          }
+          actionTitle={saving ? 'Đang lưu...' : 'Vẫn thêm'}
+          disabled={!canApproveBulkFutureStart}
+          onApprove={() => handleSubmit(true)}
+        />
       )}
 
       <div className="space-y-1.5">

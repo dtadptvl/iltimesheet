@@ -733,48 +733,39 @@ private struct DailyWorkerCard: View {
     private var totalsLine: some View {
         if summary.hasActiveSession {
             let est = liveEstimate
-            let showDurationInTotals = summary.totalCompletedMinutes > 0 || orderedSessions.count > 1
-            if showDurationInTotals || est.estimatedWageVND > 0 || est.reachedThreshold {
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    if showDurationInTotals {
-                        Text("Tổng")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(DSColor.inkSecondary)
-                        CasioBlinkText(
-                            text: MinuteFormatter.formatLiveElapsed(est.cumulativeMinutes),
-                            font: .caption.weight(.semibold).monospacedDigit(),
-                            color: DSColor.success
-                        )
-                    }
-                    if est.reachedThreshold {
-                        Image(systemName: "bolt.fill")
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(DSColor.warning)
-                            .accessibilityLabel("Đã đạt 8 giờ")
-                    }
-                    if est.estimatedWageVND > 0 {
-                        if showDurationInTotals {
-                            Text("·")
-                                .font(.caption)
-                                .foregroundStyle(DSColor.inkMuted)
-                        }
-                        HStack(alignment: .firstTextBaseline, spacing: 0) {
-                            Text("~")
-                                .font(.caption.bold())
-                                .foregroundStyle(DSColor.primaryText)
-                            CasioBlinkText(
-                                text: CurrencyFormatter.formatVND(est.estimatedWageVND),
-                                font: .caption.bold().monospacedDigit(),
-                                color: DSColor.primaryText
-                            )
-                        }
-                        .accessibilityLabel("Ước tính \(CurrencyFormatter.formatVND(est.estimatedWageVND))")
-                    }
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text("Tổng")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(DSColor.inkSecondary)
+                CasioBlinkText(
+                    text: MinuteFormatter.formatLiveElapsed(est.cumulativeMinutes),
+                    font: .caption.weight(.semibold).monospacedDigit(),
+                    color: DSColor.success
+                )
+                if est.reachedThreshold {
+                    Image(systemName: "bolt.fill")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(DSColor.warning)
+                        .accessibilityLabel("Đã đạt 8 giờ")
                 }
+                Text("·")
+                    .font(.caption)
+                    .foregroundStyle(DSColor.inkMuted)
+                HStack(alignment: .firstTextBaseline, spacing: 0) {
+                    Text("~")
+                        .font(.caption.bold())
+                        .foregroundStyle(DSColor.primaryText)
+                    CasioBlinkText(
+                        text: CurrencyFormatter.formatVND(est.estimatedWageVND),
+                        font: .caption.bold().monospacedDigit(),
+                        color: DSColor.primaryText
+                    )
+                }
+                .accessibilityLabel("Ước tính \(CurrencyFormatter.formatVND(est.estimatedWageVND))")
             }
         } else {
-            HStack(spacing: 5) {
-                Text("Tổng \(MinuteFormatter.formatDurationShortVietnamese(summary.totalCompletedMinutes))")
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text("Tổng \(MinuteFormatter.formatLiveElapsed(summary.totalCompletedMinutes))")
                     .font(.caption.weight(.semibold).monospacedDigit())
                     .foregroundStyle(DSColor.inkSecondary)
                 if reachedEightHours {
@@ -783,14 +774,12 @@ private struct DailyWorkerCard: View {
                         .foregroundStyle(DSColor.warning)
                         .accessibilityLabel("Đã đạt 8 giờ")
                 }
-                if summary.dailyWageVND > 0 {
-                    Text("·")
-                        .font(.caption)
-                        .foregroundStyle(DSColor.inkMuted)
-                    Text(CurrencyFormatter.formatVND(summary.dailyWageVND))
-                        .font(.footnote.bold().monospacedDigit())
-                        .foregroundStyle(DSColor.primaryText)
-                }
+                Text("·")
+                    .font(.caption)
+                    .foregroundStyle(DSColor.inkMuted)
+                Text(CurrencyFormatter.formatVND(summary.dailyWageVND))
+                    .font(.footnote.bold().monospacedDigit())
+                    .foregroundStyle(DSColor.primaryText)
             }
         }
     }
@@ -825,7 +814,7 @@ private struct DailyWorkerCard: View {
     }
 }
 
-/// Casio LCD-style sharp binary blinking (500 ms visible, 500 ms invisible) for active live values.
+/// Casio LCD-style gentler sharp binary blinking (1,500 ms visible, 500 ms invisible = 2,000 ms cycle) for active live values.
 /// Uses a lightweight 2 Hz periodic timeline anchored to a shared epoch (`timeIntervalSinceReferenceDate == 0`)
 /// so all blinking durations and estimated wages stay strictly phase-locked with instant binary transitions,
 /// zero fading/easing/layout shifts, zero wage/DB/API triggers, and full Reduce Motion compliance.
@@ -845,8 +834,9 @@ private struct CasioBlinkText: View {
                 .lineLimit(1)
         } else {
             TimelineView(.periodic(from: Self.sharedEpoch, by: 0.5)) { context in
-                let halfSeconds = Int64(floor(context.date.timeIntervalSinceReferenceDate * 2.0 + 1e-6))
-                let isVisible = (halfSeconds % 2) == 0
+                let step = Int64(floor(context.date.timeIntervalSinceReferenceDate * 2.0 + 1e-6))
+                let phase = ((step % 4) + 4) % 4
+                let isVisible = phase < 3
                 Text(text)
                     .font(font)
                     .foregroundStyle(color)

@@ -690,8 +690,13 @@ export function applyPushOperations(
       const startMin = startParsed.value;
       const endMin = endParsed.value;
 
+      // Transient operator authorization for same-day future-start active sessions (v2.6.3):
+      // require strict boolean `true` and strip before persisting to SQLite & change_log.
+      const allowFutureStartToday = record.allowFutureStartToday === true;
+      const { allowFutureStartToday: _stripFutureStart, ...cleanSessionRecord } = record;
+
       effectiveRecord = {
-        ...record,
+        ...cleanSessionRecord,
         workDate,
         startMinute: startMin,
         endMinute: endMin,
@@ -715,7 +720,8 @@ export function applyPushOperations(
           return rejectSession('Trạng thái phiên chấm công không hợp lệ');
         }
 
-        // Enforce no arbitrary future attendance while preserving worker-friendly rounding
+        // Enforce no arbitrary future attendance while preserving worker-friendly rounding,
+        // explicit operator-approved same-day future-start active sessions (v2.6.3),
         // and never retroactively rejecting unchanged historical fields.
         const timingChanged =
           !existingPayload ||
@@ -731,7 +737,12 @@ export function applyPushOperations(
           if (workDate === vnNow.todayISO) {
             const startChanged = !existingPayload || existingPayload.workDate !== workDate || existingPayload.startMinute !== startMin;
             if (startChanged && startMin !== null && startMin > vnNow.minuteOfDay + 1) {
-              return rejectSession(`Giờ vào không được lớn hơn giờ hiện tại (${formatClockColon(vnNow.minuteOfDay)})`);
+              if (record.state === 'completed') {
+                return rejectSession(`Không thể tạo phiên hoàn tất với giờ vào lớn hơn giờ hiện tại (${formatClockColon(vnNow.minuteOfDay)})`);
+              }
+              if (!allowFutureStartToday) {
+                return rejectSession(`Giờ vào không được lớn hơn giờ hiện tại (${formatClockColon(vnNow.minuteOfDay)})`);
+              }
             }
             const endChanged =
               !existingPayload ||
