@@ -325,6 +325,15 @@
       "gitCommit": "3f76f23a92dc8fd5c47e3592a720221cb33ac912",
       "ipaSha256": "0031a89bbc7ff9abb2c33a8d18d4f3d460a6cafa347fb2f06af400d49c550778",
       "notes": "v2.8.0 Build 36: Application-wide native design overhaul across iOS & responsive Web based on approved Chấm công prototype; Telegram IPA message_id=120 (+ real full-res Light/Dark screenshots #121-#125); deployed live at https://il.esma.eu.org"
+    },
+    {
+      "marketingVersion": "2.8.1",
+      "buildNumber": 37,
+      "releaseType": "patch",
+      "date": "2026-12-27",
+      "gitCommit": "a4d27e329027b9994e4650a1e57414cdaaa21b8e",
+      "ipaSha256": "46f68a3e55bb59f4ba5b7438fd06d0f2d0d34f8d3654c6a1f2d6ca4b4e146c1c",
+      "notes": "v2.8.1 Build 37: Preserve active state under Thiếu giờ filter (iOS & Web + Web checkout overlap fix), true iOS LazyVStack + DSGroupedLazyRow virtualization (200w/3,010s benchmarked), and restored Web quick-add (+) on incomplete cards + completed-row ChevronRight click."
     }
   ]
 }
