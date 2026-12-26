@@ -3,56 +3,46 @@
 Last updated: 2026-12-27 (Asia/Ho_Chi_Minh)
 
 ## 1. Current Implementation Status
-- **Phase**: M42 — IL Timesheet **v2.8.2 — Build 38** (`D049`: Layout & Density Polish Across iOS & Responsive Web) — **COMPLETED, VERIFIED ACROSS SWIFT CORE (88/88) + BACKEND (24/24) + WEB (17/17) + REAL iOS SIMULATOR SEQUENTIAL SCROLL & LAYOUT RENDERS + LIVE INTERACTIVE WEB E2E (`agent-browser`), DEPLOYED LIVE AT `https://il.esma.eu.org`, UNSIGNED ARM64 IPA (`#127`) & FULL-RESOLUTION BEFORE/AFTER SCREENSHOTS (`#128–#132`) DELIVERED VIA TELEGRAM**.
-- **Completed & Verified in M42 (v2.8.2 — Build 38)**:
-  - **Completed Attendance Rows (`AttendanceTabView.swift` & `web/src/views/AttendanceView.tsx`)**:
-    - Reorganized `CompletedWorkerAttendanceRow` into 3 clean areas: (1) Left — inline-composed worker name + compact identity (`1957`, masked CCCD, or `1985 · ••••••••4821` wrapping without clipping) + stacked session details (`7h–11h • 4h · IL11`); (2) Right — official daily wage paired directly with total working duration and adjacent `⚡` (`>= 8h`); (3) Far right — independent soft-cobalt `+` quick-add button (`44pt`-tall hit target), removing the redundant detail chevron while keeping the row tappable to open attendance details.
-  - **Worker Directory Row Actions (`WorkersTabView.swift` & `web/src/views/WorkersView.tsx`)**:
-    - Unified worker name, identity, and `Gần đây: IL82` into one coherent left block vertically centered against lightweight blue `+ Vào ca` text action (no heavy filled capsule) and borderless `···` contextual menu (no circular fill), preserving detail navigation, preselected check-in, direct checkout for active workers, and contextual edit/delete actions.
-  - **Equipment Directory Density & Section Spacing (`WorkersTabView.swift` & `web/src/views/WorkersView.tsx`)**:
-    - Corrected missing vertical spacing from Build 37's `LazyVStack(spacing: 0)` conversion across equipment summary, section headers, occupied cards, and adjacent unassigned/deleted sections.
-    - Omitted oversized empty-state card when 0 devices are occupied (the summary strip already reports `0`).
-    - Removed repetitive `Sẵn sàng` pills and inline red trash icons; upgraded available equipment to a higher-density 3-column adaptive grid on iOS (`2–4` cols on Web) with safe contextual `···` / long-press deletion while keeping occupied cards distinct with holder, check-in time, and direct Stop checkout.
-  - **Compact Attendance Action Bar — Owner-Approved Option A (`DesignSystem.swift` & `web/src/views/AttendanceView.tsx`)**:
-    - Replaced the oversized enclosing `.ultraThinMaterial` glass capsule with two compact, centered, equally sized independent `44pt` capsule buttons (`+ Vào ca` & opaque-backed `■ Ra ca (N)`) over a slim `52pt` gradient scrim, significantly reducing vertical footprint above the native floating tab bar while keeping zero text bleed-through and full scroll clearance for the final worker row.
-  - **Status Bar & Dynamic Island Overlap Fix (`DesignSystem.swift` & all 4 main tabs)**:
-    - Added `DSTopStatusBarShield` (`.dsTopStatusBarShield()`, using `.safeAreaInset(edge: .top, spacing: 0)` opaque `DSColor.canvas` cap covering `y = 0 .. safeAreaTop` + `10pt` feather dissolve) to `AttendanceTabView`, `WorkersTabView`, `PayrollTabView`, and `ReportsTabView`.
-    - Verified visually on booted iOS Simulator (iOS 26.3 runtime — iOS 27 Simulator runtime unavailable locally; physical iOS 27.0 checks documented below) across sequential Top, Mid-Scroll (Light & Dark), and Final-Row Bottom positions with zero text overlap behind the clock or Dynamic Island.
-  - **Build 37 Lazy Virtualization Preserved**: Confirmed on 200w / 200eq / 3,010s (`5` initial materialized attendance rows, `66/200` after scroll, `16.67 ms` p50 frame time, `3` frames >20ms, `129.37 ms` search, `3.93 ms` live tick).
+- **Phase**: M43 — IL Timesheet **v2.8.3 — Build 39** (`D050`: Final Visual Polish — Transparent Attendance Action Surroundings & Unclipped Mobile Web Contextual Menus) — **COMPLETED, VERIFIED ACROSS WEB (17/17) + BACKEND (24/24) + REAL iOS SIMULATOR LIGHT/DARK RENDERS + LIVE MOBILE WEB E2E (`agent-browser`), DEPLOYED LIVE AT `https://il.esma.eu.org`, UNSIGNED ARM64 IPA (`#133`) & SCREENSHOTS (`#134–#136`) DELIVERED VIA TELEGRAM**.
+- **Completed & Verified in M43 (v2.8.3 — Build 39)**:
+  - **Removed Background Scrim & Button Shadows (`App/ILTimesheet/DesignSystem/DesignSystem.swift`, `web/src/views/AttendanceView.tsx`)**:
+    - Removed the 52pt `LinearGradient` scrim and drop shadows behind both `+ Vào ca` and `■ Ra ca (N)` in `DSDockedAttendanceActionBar` and the equivalent gradient + `shadow-md` in Mobile Web `AttendanceView.tsx`.
+    - Surrounding area is now 100% visually transparent above the native tab bar while both individual `44pt` capsule buttons remain strictly opaque (zero bleed-through in active or disabled `Ra ca (0)` states), centered, equal-width, preserving safe-area scroll clearance for the final row and `DSTopStatusBarShield`.
+  - **Fixed Clipped Mobile Web Contextual Menus (`web/src/views/WorkersView.tsx`)**:
+    - Portaled both mobile Worker contextual menus (`Sửa thông tin`, `Xóa nhân công`) and Equipment contextual menus (`Xóa mã máy`) to `document.body` via `createPortal` with viewport-clamped `fixed` positioning (`computeFloatingMenuPos`), flipping cleanly upward above the trigger near the bottom tab bar and clamping within viewport edges while leaving `.il-grouped-card` `overflow: hidden` untouched.
 
 ## 2. Repositories, Commits & Release Provenance
 - **Application & Backend Repo (`dtadptvl/iltimesheet`, `main`)**:
-  - Previous delivered release (`v2.8.1`, Build `37`): `a4d27e329027b9994e4650a1e57414cdaaa21b8e` (provenance `1939e1b346e50deef966b355ce574492f3c523b1`)
-  - **Current delivered release (`v2.8.2`, Build `38`) implementation commit**: `5e3e85575ccb16cf777ba4cc1604c86b13cc8217`
+  - Previous delivered release (`v2.8.2`, Build `38`): `5e3e85575ccb16cf777ba4cc1604c86b13cc8217` (provenance `1ed376c5205e9c4ee3d187837b2db610ab9f6edf`)
+  - **Current delivered release (`v2.8.3`, Build `39`) implementation commit**: `6ab77327444e7ce32240bc02d8b0716b44b8be3c`
 - **Telegram Delivery**:
-  - **v2.8.2 — Build 38 Unsigned IPA (`sendDocument`)**: **SUCCESS** (`ok: true`, `message_id: 127`, `file_name: ILTimesheet-unsigned.ipa`, `file_size: 2995170`).
-  - **Full-Resolution Before/After Screenshots (`sendDocument`)**: **SUCCESS** (`#128` BEFORE overlap/dock, `#129` AFTER final-row bottom scroll Light, `#130` AFTER mid-scroll Dark, `#131` AFTER Worker Directory Light, `#132` AFTER Equipment Directory Light).
-- **Local Xcode 26.3 v2.8.2 (Build 38) Unsigned ARM64 IPA**:
+  - **v2.8.3 — Build 39 Unsigned IPA (`sendDocument`)**: **SUCCESS** (`ok: true`, `message_id: 133`, `file_name: ILTimesheet-unsigned.ipa`, `file_size: 2992513`).
+  - **Full-Resolution Verification Screenshots (`sendDocument`)**: **SUCCESS** (`#134` iOS Light top, `#135` iOS Dark scrolled mid-list, `#136` Mobile Web unclipped final-worker portaled menu).
+- **Local Xcode 26.3 v2.8.3 (Build 39) Unsigned ARM64 IPA**:
   - Local path: `dist/ILTimesheet-unsigned.ipa`
   - Toolchain: `Xcode 26.3 (17C529)`, `iphoneos26.2` SDK, persistent incremental `build/DerivedData` (`scripts/build_unsigned_ipa.sh --release patch`)
   - App name: `IL Timesheet` | Bundle ID: `com.dtadptvl.iltimesheet`
-  - Version / Build: **`2.8.2`** / **`38`** (`MinimumOSVersion = 17.0`)
+  - Version / Build: **`2.8.3`** / **`39`** (`MinimumOSVersion = 17.0`)
   - Default API URL: `https://il.esma.eu.org`
   - Architecture: `Mach-O 64-bit executable arm64` (non-fat) | Signing: unsigned (`code object is not signed at all`)
-  - File size: `2,995,170 bytes` (`2.86 MiB`)
-  - SHA-256: `fd05010c55c7fa35f35eccbb3eef4d6edf053296683f2f8384d215323e7b55bd`
+  - File size: `2,992,513 bytes` (`2.85 MiB`)
+  - SHA-256: `8abde9697942f7fc7ea6684ec7b929cf2e1e61ebaa2dbf3348055610caa444fe`
 - **Production Audit, Deployment, Backups & Rollback (`minipc-il-timesheet`, `https://il.esma.eu.org`)**:
-  - Live URL verified: `GET https://il.esma.eu.org/health/ready` → `{"ok":true,"db":"ok","service":"il-timesheet","version":"2.8.2","schemaVersion":3}`.
-  - Live Web bundle verified: `assets/index-VWL_x4K3.js`, `assets/index-BAW0UBei.css`.
+  - Live URL verified: `GET https://il.esma.eu.org/health/ready` → `{"ok":true,"db":"ok","service":"il-timesheet","version":"2.8.3","schemaVersion":3}`.
+  - Live Web bundle verified: `assets/index-D-sb6WUh.js`, `assets/index-ENPut6nA.css`.
   - Live post-deploy SQLite integrity & Dec 20–26 payroll parity: `integrity_check = ok`, `foreign_key_check = []`, `1` Site (`Trịnh Xá`), `29` workers, `20` equipment, `144` non-deleted sessions (`0` active), `0` payments, Dec 20–26 cycle `28` workers, `30,665` minutes, **`14,648,000 VND`** gross & net payable (100% identical pre/post deploy).
-  - Pre-deploy & post-deploy encrypted R2 backups completed via `il-timesheet-backup.service` (`Result=success`); rollback snapshot preserved on MiniPC at `/home/home/il-timesheet-rollback-v2.8.1/`.
+  - Pre-deploy & post-deploy encrypted R2 backups completed via `il-timesheet-backup.service` (`Result=success`); rollback snapshot preserved on MiniPC at `/home/home/il-timesheet-rollback-v2.8.2/`.
 
 ## 3. Actual Verification Results
-- **Swift Core (`swift test` full suite)**: **88/88 PASS in 8 suites (`5.71s`)**.
-- **Backend (`cd backend/server && npm test`)**: **24/24 PASS (`3.0s`)**.
-- **Web (`cd web && npm test && npm run build`)**: **17/17 PASS (`0.24s`)** + clean `tsc --noEmit && vite build`.
-- **Real Interactive iOS Simulator (iOS 26.3) & Web E2E Verification**:
-  - **iOS Simulator (`iPhone 17 Pro Max`, iOS 26.3)**: Verified BEFORE vs AFTER sequential Top, Mid-Scroll (Light & Dark), and Final-Row Bottom renders, `Ra ca (0)` disabled opaque state, Worker Directory (Light & Dark), Equipment Directory (occupied + 0-occupied, Light & Dark), and 200-worker lazy perf (`5` initial materialized rows, `16.67 ms` p50).
-  - **Web (`agent-browser`, Desktop `1440 × 900` & Mobile `390 × 844`)**: Verified 3-area completed rows (1/2/3 sessions, long name + masked CCCD, `8h` lightning, zero chevrons, independent row detail vs `+` quick-add), compact Option A mobile dock, Mobile Worker Directory (`+ Vào ca` & `···`), and Equipment Directory (summary strip, occupied card, dense grid, zero inline trash, contextual `···` → `Xóa mã máy`).
-- **Intentionally Skipped (`D023`)**: XCUITest suites and GitHub Actions hosted runner waits.
+- **Web (`cd web && npm test && npm run build`)**: **17/17 PASS (`0.32s`)** + clean `tsc --noEmit && vite build`.
+- **Backend (`cd backend/server && npm test`)**: **24/24 PASS (`3.07s`)**.
+- **iOS Simulator (`iPhone 17 Pro Max`, iOS 26.3 — no iOS 27 Simulator runtime installed locally)**:
+  - Verified Light & Dark Mode initial and scrolled renders (`0`, `2`, and `40` active workers): zero surrounding gradient scrim, zero shadows, solid opaque individual buttons, intact top `DSTopStatusBarShield`, and reachable final row.
+- **Live Mobile Web E2E (`agent-browser`, `390 × 844`)**:
+  - Verified computed styles (`backgroundImage: "none"`, `backgroundColor: "rgba(0, 0, 0, 0)"`, `boxShadow: "none"`, opaque button fill, `44px` height).
+  - Verified portaled Worker contextual menu (`document.body`) on middle worker (`Đặng Văn Giang`) and final worker near bottom of viewport (`Trịnh Thị Oanh` — flips upward cleanly to `top: 676, bottom: 766` above the `60px` tab bar; clicking `Sửa thông tin` opens `Sửa nhân công` modal) plus Equipment contextual menu on the last tile (`IL16` — `top: 716, bottom: 766`, `left: 20`).
+- **Intentionally Skipped (`D023`)**: Unchanged Swift Core unit re-run (0 Core files modified), XCUITest suites, and GitHub Actions hosted runner waits.
 
 ## 4. Remaining Owner-Only Actions (iOS 27.0 Physical-Device Acceptance)
-1. **Sign and install `ILTimesheet-unsigned.ipa` (`v2.8.2 — Build 38`, Telegram `#127`)** over the existing paired app on **iPhone 16 Pro Max (iOS 27.0)** (preserving pairing credentials and local data) and refresh `https://il.esma.eu.org`.
-2. **Physical iOS 27.0 Checks (since local Simulator only has iOS 26.3 runtime)**:
-   - Scroll `Chấm công`, `Nhân công`, `Bảng lương`, and `Báo cáo` smoothly in Light & Dark Mode to confirm the `DSTopStatusBarShield` keeps the iOS 27 clock & Dynamic Island completely unobstructed.
-   - Scroll to the final worker row in `Chấm công` to confirm the compact `+ Vào ca` / `■ Ra ca (N)` buttons pair cleanly above iOS 27's floating tab bar without obscuring the final row or keyboard/sheets.
+1. **Sign and install `ILTimesheet-unsigned.ipa` (`v2.8.3 — Build 39`, Telegram `#133`)** over the existing paired app on **iPhone 16 Pro Max (iOS 27.0)** and refresh `https://il.esma.eu.org`.
+2. **Physical iOS 27.0 Check**: Confirm in Light and Dark Mode that `+ Vào ca` and `■ Ra ca (N)` float cleanly with transparent surroundings above iOS 27's native floating tab bar, zero dark band/shadow halo, solid opaque buttons, intact top status-bar shield, and full scroll reachability of the final row.

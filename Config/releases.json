@@ -343,6 +343,15 @@
       "gitCommit": "5e3e85575ccb16cf777ba4cc1604c86b13cc8217",
       "ipaSha256": "fd05010c55c7fa35f35eccbb3eef4d6edf053296683f2f8384d215323e7b55bd",
       "notes": "v2.8.2 Build 38: 3-area completed attendance rows (iOS & Web), vertically centered lightweight worker directory actions, high-density equipment directory with fixed spacing & contextual deletion, Option A compact attendance buttons (+ Vào ca / ■ Ra ca (N)), and DSTopStatusBarShield eliminating status-bar/Dynamic Island scroll overlap."
+    },
+    {
+      "marketingVersion": "2.8.3",
+      "buildNumber": 39,
+      "releaseType": "patch",
+      "date": "2026-12-27",
+      "gitCommit": "6ab77327444e7ce32240bc02d8b0716b44b8be3c",
+      "ipaSha256": "8abde9697942f7fc7ea6684ec7b929cf2e1e61ebaa2dbf3348055610caa444fe",
+      "notes": "v2.8.3 Build 39: Removed background gradient scrim and shadows behind + Vào ca / ■ Ra ca (N) on iOS and Mobile Web (transparent surroundings, opaque 44pt buttons), and portaled Mobile Web Worker & Equipment contextual menus to document.body with viewport-aware positioning."
     }
   ]
 }
