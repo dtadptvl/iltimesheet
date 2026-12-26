@@ -226,6 +226,15 @@
       "gitCommit": "90a8b9fed8fa53d55b8fef7401ceb4af52b1dcd6",
       "ipaSha256": "d030d4a72dcdf2b9a3435a82207e66f82c4e63b4791b7d3c17562dcadab415f2",
       "notes": "v2.6.1 Build 25: Payroll payment integrity hotfix — server-authoritative daily allocation validation & payment immutability (P1-1), durable iOS PendingMutation expectedOutstandingVND guard & live balance drift review (P1-2)."
+    },
+    {
+      "marketingVersion": "2.6.2",
+      "buildNumber": 26,
+      "releaseType": "patch",
+      "date": "2026-12-26",
+      "gitCommit": "6a658da9b608cf305091c9ec21be26a17870288c",
+      "ipaSha256": "8143f02f867b40a054f0f11208999e2bff7e8592c312c666ebcfc8071ae36f9f",
+      "notes": "Frontend-only Casio-style sharp binary blinking (500ms ON/OFF, zero layout shift, Reduce Motion safe) and presentation-only live cumulative wage estimate (~...đ) on iOS and Web"
     }
   ]
 }

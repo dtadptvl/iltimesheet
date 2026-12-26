@@ -3,7 +3,7 @@
 Last updated: 2026-12-26 (Asia/Ho_Chi_Minh)
 
 ## 1. Current Implementation Status
-- **Phase**: M30 — IL Timesheet **v2.6.2 — Build 26**: Casio-Style Blinking & Live Wage Accumulation (`D036`, Frontend-Only) — **COMPLETED, VERIFIED ACROSS SWIFT / WEB / SIMULATOR (LIGHT & DARK) / LIVE WEB, DEPLOYED TO `https://il.esma.eu.org`, PACKAGED LOCALLY WITH XCODE 26.3 & READY FOR TELEGRAM DELIVERY**.
+- **Phase**: M30 — IL Timesheet **v2.6.2 — Build 26**: Casio-Style Blinking & Live Wage Accumulation (`D036`, Frontend-Only) — **COMPLETED, VERIFIED ACROSS SWIFT / WEB / SIMULATOR (LIGHT & DARK) / LIVE WEB, DEPLOYED TO `https://il.esma.eu.org`, PACKAGED LOCALLY WITH XCODE 26.3 & DELIVERED VIA TELEGRAM**.
 - **Completed & Verified in M30 (v2.6.2 — Build 26)**:
   - **Casio-Style Sharp Binary Blinking (iOS & Web)**:
     - Replaced 24 FPS smooth cosine opacity pulsing with lightweight synchronized binary blinking (`500 ms` visible at `opacity: 1` / `500 ms` invisible at `opacity: 0`, instant transitions, zero fade/easing/scaling, zero layout shift): `CasioBlinkText` on iOS (`TimelineView(.periodic(from: Date(timeIntervalSinceReferenceDate: 0), by: 0.5))` + `.transaction { $0.animation = nil }` in [AttendanceTabView.swift](App/ILTimesheet/Views/AttendanceTabView.swift)) and `.animate-casio-blink` (`@keyframes il-casio-blink`, `1s steps(1, end) infinite` in [index.css](web/src/index.css)) with mount-time wall-clock phase alignment (`CasioBlinkSpan` in [AttendanceView.tsx](web/src/views/AttendanceView.tsx)).
@@ -19,7 +19,7 @@ Last updated: 2026-12-26 (Asia/Ho_Chi_Minh)
 ## 2. Repositories, Commits & Release Provenance
 - **Application & Backend Repo (`dtadptvl/iltimesheet`, `main`)**:
   - Previous delivered release (`v2.6.1`, Build `25`): `90a8b9fed8fa53d55b8fef7401ceb4af52b1dcd6` (provenance `a7eb4cdc65d0930ec5f6b9e29f0a91a927ced345`)
-  - **Current delivered release (`v2.6.2`, Build `26`) implementation commit**: *(recorded in provenance update immediately following push)*
+  - **Current delivered release (`v2.6.2`, Build `26`) implementation commit**: `6a658da9b608cf305091c9ec21be26a17870288c`
 - **Local Xcode 26.3 v2.6.2 (Build 26) Unsigned ARM64 IPA**:
   - Local path: `dist/ILTimesheet-unsigned.ipa`
   - Toolchain: `Xcode 26.3 (17C529)`, `iphoneos26.2` SDK, persistent incremental `build/DerivedData` (`scripts/build_unsigned_ipa.sh --release patch`)
@@ -30,7 +30,7 @@ Last updated: 2026-12-26 (Asia/Ho_Chi_Minh)
   - File size: `2,478,260 bytes` (`2.36 MiB`)
   - SHA-256: `8143f02f867b40a054f0f11208999e2bff7e8592c312c666ebcfc8071ae36f9f`
 - **Telegram Delivery**:
-  - **v2.6.2 — Build 26 Unsigned IPA (`sendDocument`)**: *(recorded immediately following delivery)*
+  - **v2.6.2 — Build 26 Unsigned IPA (`sendDocument`)**: **SUCCESS** (`ok: true`, `message_id: 108`, `file_name: ILTimesheet-unsigned.ipa`, `file_size: 2478260`).
 - **Production Deployment (`minipc-il-timesheet`, `https://il.esma.eu.org`)**:
   - Frontend-only Web bundle update (`backend/server/public/` only; Docker reused cached `COPY src ./src` layer; backend `2.6.1` & SQLite schema `v3` completely untouched).
   - Live URL verified: `https://il.esma.eu.org` serves `assets/index-BfY792fD.js` (`v2.6.2 Web`) & `assets/index-DSyqyQyj.css` (`il-casio-blink`, `steps(1, end)`); `GET /health/ready` → `{"ok":true,"db":"ok","service":"il-timesheet","version":"2.6.1","schemaVersion":3}`.
