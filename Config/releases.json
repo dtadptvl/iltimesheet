@@ -361,6 +361,15 @@
       "gitCommit": "192ce1a9f0ed777d974319e3eef41a602b043bd5",
       "ipaSha256": "2d71cbd84b2dc45e075ef6c2db7a3189e1d58b7d7e2cb81974325c76b960a6dd",
       "notes": "Telegram #137 (3,194,938 bytes), #138 (colon-blink MP4), #139-#142 (Console screenshots). No-overnight rollover, durable check-in drafts, smart equipment picker, integrated Thêm người, H:MM + 1,000/500 ms colon-only blinking, Hallmark Console (Paper Light + Graphite Dark)."
+    },
+    {
+      "marketingVersion": "2.9.1",
+      "buildNumber": 41,
+      "releaseType": "patch",
+      "date": "2026-12-28",
+      "gitCommit": "5ea7cac3e2a4a19980c97f590c16b9f906423fd1",
+      "ipaSha256": "ccc38ed2371106ef2da5627c531a13d0cdf9ce619abd1d8cf8ebad947ba790e1",
+      "notes": "v2.9.1 Build 41: Crash-safe pre-commit native check-in submission & recovery (CheckInSubmissionCoordinator), zero-loop Web autosave & full unresolved operation durability, compact native bottom cancel sheet & untouched-form fix, prominent Cobalt Hero Draft Recovery card above daily stats, and Hallmark Cobalt palette (Paper Light + Graphite Dark, zero yellow primary)."
     }
   ]
 }
