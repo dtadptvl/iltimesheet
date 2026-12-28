@@ -70,7 +70,11 @@ final class AppStore: ObservableObject {
             _ = try? persistenceCoordinator.persist(loaded)
         }
         self.defaultSiteId = Self.resolveInitialDefaultSiteId(in: loaded)
-        self.activeCheckInDraft = self.checkInDraftStore.load(forSiteId: self.defaultSiteId)
+        self.activeCheckInDraft = CheckInSubmissionCoordinator.reconcilePersistedDraft(
+            siteId: self.defaultSiteId,
+            against: self.db,
+            draftStore: self.checkInDraftStore
+        ).draft
 
         self.syncCoordinator = SyncCoordinator(
             policy: .production,
@@ -99,6 +103,7 @@ final class AppStore: ObservableObject {
                     try self.persistenceCoordinator.persist(candidate)
                     self.db = candidate
                     self.ensureValidSelectedSiteSelection(notifyIfChanged: true)
+                    self.refreshActiveCheckInDraft()
                     self.syncCoordinator?.refreshDerivedState()
                 } catch {
                     self.errorBanner = "Lỗi lưu dữ liệu đồng bộ vào thiết bị: \(error.localizedDescription)"
@@ -285,6 +290,7 @@ final class AppStore: ObservableObject {
                 }
             }
             _ = reconcileStaleSessionsIfNeeded(now: Date(), triggerSyncIfChanged: false)
+            refreshActiveCheckInDraft()
             syncCoordinator.handleAppBecameActive()
             if auth.isPaired && (needsSiteOwnershipBackfill || dayChanged) {
                 syncCoordinator.scheduleSync(immediate: true)
@@ -479,11 +485,116 @@ final class AppStore: ObservableObject {
     // MARK: - Durable Check-In Draft Persistence (Site-Scoped)
 
     func refreshActiveCheckInDraft() {
-        activeCheckInDraft = checkInDraftStore.load(forSiteId: resolvedDefaultSiteId)
+        activeCheckInDraft = CheckInSubmissionCoordinator.reconcilePersistedDraft(
+            siteId: resolvedDefaultSiteId,
+            against: db,
+            draftStore: checkInDraftStore
+        ).draft
     }
 
     func loadCheckInDraft(forSiteId siteId: UUID?) -> CheckInDraft? {
-        checkInDraftStore.load(forSiteId: siteId)
+        let outcome = CheckInSubmissionCoordinator.reconcilePersistedDraft(
+            siteId: siteId,
+            against: db,
+            draftStore: checkInDraftStore
+        )
+        if siteId == resolvedDefaultSiteId {
+            activeCheckInDraft = outcome.draft
+        }
+        return outcome.draft
+    }
+
+    /// Crash-safe unified check-in submission: durably records planned submission identities into
+    /// `CheckInDraftStore` BEFORE committing attendance + outbox via `DurableSnapshotCoordinator`,
+    /// then reconciles & cleans/updates the draft atomically.
+    func submitCheckInDraft(
+        _ draft: CheckInDraft,
+        allowEquipmentTimeOverlap: Bool = true,
+        allowFutureStartToday: Bool = false,
+        now: Date = Date(),
+        faultHook: ((CheckInSubmissionFaultPoint) throws -> Void)? = nil
+    ) -> CheckInDraftSubmissionOutcome {
+        do {
+            let outcome = try CheckInSubmissionCoordinator.submitDraft(
+                draft,
+                allowEquipmentTimeOverlap: allowEquipmentTimeOverlap,
+                allowFutureStartToday: allowFutureStartToday,
+                currentSnapshot: db,
+                persistence: persistenceCoordinator,
+                draftStore: checkInDraftStore,
+                now: now,
+                source: .iosApp,
+                faultHook: faultHook
+            )
+            db = outcome.committedSnapshot
+            if draft.siteId == resolvedDefaultSiteId {
+                activeCheckInDraft = outcome.remainingDraft
+            }
+            syncCoordinator?.refreshDerivedState()
+            if !outcome.bulkResult.succeededWorkerIds.isEmpty {
+                scheduleAutoSync()
+                let verb = draft.sharedEndMinute == nil ? "chấm công vào" : "lưu chấm công"
+                showToast("Đã \(verb) cho \(outcome.bulkResult.succeededWorkerIds.count) nhân công")
+            }
+            if !outcome.bulkResult.failures.isEmpty {
+                let summary = outcome.bulkResult.failures.prefix(2).map(\.message).joined(separator: " • ")
+                errorBanner = "Không thể lưu cho \(outcome.bulkResult.failures.count) người: \(summary)"
+            }
+            return outcome
+        } catch {
+            let msg = error.localizedDescription
+            errorBanner = msg
+            return CheckInDraftSubmissionOutcome(
+                committedSnapshot: db,
+                bulkResult: BulkOperationResult(
+                    succeededWorkerIds: [],
+                    failures: draft.selectedWorkerIds.map { ($0, msg) }
+                ),
+                remainingDraft: draft,
+                didClearDraft: false,
+                draftStorageError: msg
+            )
+        }
+    }
+
+    /// Crash-safe explicit equipment transfer initiated from inside `Vào ca`.
+    func transferEquipmentInDraft(
+        _ draft: CheckInDraft,
+        equipmentId: UUID,
+        targetWorkerId: UUID,
+        startTime: Date?,
+        allowEquipmentTimeOverlap: Bool = true,
+        allowFutureStartToday: Bool = false,
+        now: Date = Date(),
+        faultHook: ((CheckInSubmissionFaultPoint) throws -> Void)? = nil
+    ) -> Result<(session: AttendanceSession, remainingDraft: CheckInDraft?, didClearDraft: Bool), Error> {
+        let eqCode = equipment(by: equipmentId)?.code ?? ""
+        do {
+            let res = try CheckInSubmissionCoordinator.transferEquipmentInDraft(
+                draft,
+                equipmentId: equipmentId,
+                targetWorkerId: targetWorkerId,
+                startTime: startTime,
+                allowEquipmentTimeOverlap: allowEquipmentTimeOverlap,
+                allowFutureStartToday: allowFutureStartToday,
+                currentSnapshot: db,
+                persistence: persistenceCoordinator,
+                draftStore: checkInDraftStore,
+                now: now,
+                source: .iosApp,
+                faultHook: faultHook
+            )
+            db = res.snapshot
+            if draft.siteId == resolvedDefaultSiteId {
+                activeCheckInDraft = res.remainingDraft
+            }
+            syncCoordinator?.refreshDerivedState()
+            scheduleAutoSync()
+            showToast(eqCode.isEmpty ? "Đã chuyển máy & vào ca" : "Đã chuyển máy \(eqCode) & vào ca")
+            return .success((res.session, res.remainingDraft, res.didClearDraft))
+        } catch {
+            return .failure(error)
+        }
     }
 
     @discardableResult

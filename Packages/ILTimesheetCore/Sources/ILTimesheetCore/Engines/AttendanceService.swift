@@ -1359,6 +1359,28 @@ public enum AttendanceService {
     /// Explicitly transfers an actively held equipment code from its current active holder to `toWorkerId`
     /// without fabricating a checkout time on the prior worker's session.
     /// Executes atomically on a working snapshot so validation failures never leave partial custody changes.
+    /// Pre-planned stable identities persisted into the durable check-in draft BEFORE committing
+    /// local attendance + outbox mutations so crashes at any boundary never create duplicates or
+    /// regenerate synchronization operation IDs.
+    public struct PlannedSubmissionIdentities: Sendable, Equatable {
+        public let sessionId: UUID
+        public let assignmentId: UUID?
+        public let sessionOperationId: UUID
+        public let assignmentOperationId: UUID?
+
+        public init(
+            sessionId: UUID = UUID(),
+            assignmentId: UUID? = UUID(),
+            sessionOperationId: UUID = UUID(),
+            assignmentOperationId: UUID? = UUID()
+        ) {
+            self.sessionId = sessionId
+            self.assignmentId = assignmentId
+            self.sessionOperationId = sessionOperationId
+            self.assignmentOperationId = assignmentOperationId
+        }
+    }
+
     @discardableResult
     public static func transferActiveEquipment(
         in db: inout DatabaseSnapshot,
@@ -1371,9 +1393,14 @@ public enum AttendanceService {
         startTime: Date? = nil,
         allowEquipmentTimeOverlap: Bool = true,
         allowFutureStartToday: Bool = false,
+        plannedIdentities: PlannedSubmissionIdentities? = nil,
         now: Date = Date(),
         source: RecordSource = .iosApp
     ) throws -> AttendanceSession {
+        if let planned = plannedIdentities,
+           let existing = db.sessions.first(where: { $0.id == planned.sessionId && !$0.isDeleted }) {
+            return existing
+        }
         var working = db
         guard let eq = working.equipment.first(where: { $0.id == equipmentId && !$0.isDeleted }) else {
             throw DomainError.equipmentNotFound(equipmentId)
@@ -1435,6 +1462,7 @@ public enum AttendanceService {
             startTime: startTime,
             allowEquipmentTimeOverlap: allowEquipmentTimeOverlap,
             allowFutureStartToday: allowFutureStartToday,
+            plannedIdentities: plannedIdentities,
             now: now,
             source: source
         )
@@ -1462,9 +1490,14 @@ public enum AttendanceService {
         startTime: Date? = nil,
         allowEquipmentTimeOverlap: Bool = true,
         allowFutureStartToday: Bool = false,
+        plannedIdentities: PlannedSubmissionIdentities? = nil,
         now: Date = Date(),
         source: RecordSource = .iosApp
     ) throws -> AttendanceSession {
+        if let planned = plannedIdentities,
+           let existing = db.sessions.first(where: { $0.id == planned.sessionId && !$0.isDeleted }) {
+            return existing
+        }
         guard let workerIdx = db.workers.firstIndex(where: { $0.id == workerId && !$0.isDeleted }) else {
             throw DomainError.workerNotFound(workerId)
         }
@@ -1583,6 +1616,7 @@ public enum AttendanceService {
 
         let resolvedShiftDate: WorkDate? = shiftDate ?? (shift != nil ? workDate : nil)
         let session = AttendanceSession(
+            id: plannedIdentities?.sessionId ?? UUID(),
             workerId: workerId,
             workDate: workDate,
             startMinute: startMinute,
@@ -1600,6 +1634,7 @@ public enum AttendanceService {
             revision: 1
         )
         let assignment = EquipmentAssignment(
+            id: plannedIdentities?.assignmentId ?? UUID(),
             equipmentId: eqId,
             workerId: workerId,
             workDate: workDate,
@@ -1630,9 +1665,19 @@ public enum AttendanceService {
             workerId: workerId,
             allowFutureStartToday: shouldPersistFutureApproval ? true : false,
             approvedFutureStartWorkDate: shouldPersistFutureApproval ? workDate : nil,
-            approvedFutureStartMinute: shouldPersistFutureApproval ? startMinute : nil
+            approvedFutureStartMinute: shouldPersistFutureApproval ? startMinute : nil,
+            operationId: plannedIdentities?.sessionOperationId
         )
-        recordMutation(in: &db, entity: .equipmentAssignment, entityId: assignment.id, baseRevision: 0, now: now, workDate: workDate, workerId: workerId)
+        recordMutation(
+            in: &db,
+            entity: .equipmentAssignment,
+            entityId: assignment.id,
+            baseRevision: 0,
+            now: now,
+            workDate: workDate,
+            workerId: workerId,
+            operationId: plannedIdentities?.assignmentOperationId
+        )
         let shiftTag = shift.map { " · \($0.displayNameVietnamese)" } ?? ""
         let futureTag = isSameDayFutureStart ? " (xác nhận giờ vào sau hiện tại)" : ""
         recordAudit(
@@ -2034,6 +2079,7 @@ public enum AttendanceService {
         requireEquipment: Bool = true,
         allowEquipmentTimeOverlap: Bool = true,
         allowFutureStartToday: Bool = false,
+        plannedIdentitiesByWorker: [UUID: PlannedSubmissionIdentities] = [:],
         now: Date = Date(),
         source: RecordSource = .iosApp
     ) -> BulkOperationResult {
@@ -2053,6 +2099,7 @@ public enum AttendanceService {
 
         for workerId in workerIds {
             do {
+                let planned = plannedIdentitiesByWorker[workerId]
                 let eqId = equipmentByWorker[workerId]
                 let hasCustomStart = startMinuteByWorker[workerId] != nil
                 let effectiveStartMin = startMinuteByWorker[workerId] ?? startMinute
@@ -2082,6 +2129,7 @@ public enum AttendanceService {
                         notes: "",
                         requireEquipmentForNewActive: requireEquipment,
                         allowEquipmentTimeOverlap: allowEquipmentTimeOverlap,
+                        plannedIdentities: planned,
                         now: now,
                         source: source
                     )
@@ -2101,6 +2149,7 @@ public enum AttendanceService {
                         startTime: startDate,
                         allowEquipmentTimeOverlap: allowEquipmentTimeOverlap,
                         allowFutureStartToday: allowFutureStartToday,
+                        plannedIdentities: planned,
                         now: now,
                         source: source
                     )
@@ -2823,9 +2872,15 @@ public enum AttendanceService {
         requireEquipmentForNewActive: Bool = true,
         allowEquipmentTimeOverlap: Bool = true,
         allowFutureStartToday: Bool = false,
+        plannedIdentities: PlannedSubmissionIdentities? = nil,
         now: Date = Date(),
         source: RecordSource = .iosApp
     ) throws -> [AttendanceSession] {
+        if sessionId == nil,
+           let planned = plannedIdentities,
+           let existing = db.sessions.first(where: { $0.id == planned.sessionId && !$0.isDeleted }) {
+            return [existing]
+        }
         guard let workerIdx = db.workers.firstIndex(where: { $0.id == workerId }) else {
             throw DomainError.workerNotFound(workerId)
         }
@@ -3257,6 +3312,7 @@ public enum AttendanceService {
                 mergeOverlapApprovals(existing: nil, newlyApprovedSessions: newlyApprovedCompletedConflicts, equipmentId: $0, now: now)
             }
             let created = AttendanceSession(
+                id: plannedIdentities?.sessionId ?? UUID(),
                 workerId: workerId,
                 workDate: workDate,
                 startMinute: startMinute,
@@ -3275,8 +3331,24 @@ public enum AttendanceService {
                 revision: 1
             )
             db.sessions.append(created)
-            recordMutation(in: &db, entity: .session, entityId: created.id, baseRevision: 0, now: now, workDate: workDate, workerId: workerId)
-            syncEquipmentAssignment(in: &db, for: created, now: now, source: source)
+            recordMutation(
+                in: &db,
+                entity: .session,
+                entityId: created.id,
+                baseRevision: 0,
+                now: now,
+                workDate: workDate,
+                workerId: workerId,
+                operationId: plannedIdentities?.sessionOperationId
+            )
+            syncEquipmentAssignment(
+                in: &db,
+                for: created,
+                now: now,
+                source: source,
+                plannedAssignmentId: plannedIdentities?.assignmentId,
+                plannedAssignmentOperationId: plannedIdentities?.assignmentOperationId
+            )
 
             var out = [created]
             if crossesMidnight {
@@ -3948,7 +4020,9 @@ public enum AttendanceService {
         in db: inout DatabaseSnapshot,
         for session: AttendanceSession,
         now: Date,
-        source: RecordSource
+        source: RecordSource,
+        plannedAssignmentId: UUID? = nil,
+        plannedAssignmentOperationId: UUID? = nil
     ) {
         let existingIdx = db.equipmentAssignments.firstIndex(where: { $0.sessionId == session.id && $0.deletedAt == nil })
 
@@ -4092,6 +4166,7 @@ public enum AttendanceService {
             }
         } else {
             let created = EquipmentAssignment(
+                id: plannedAssignmentId ?? UUID(),
                 equipmentId: eqId,
                 workerId: session.workerId,
                 workDate: session.workDate,
@@ -4104,7 +4179,16 @@ public enum AttendanceService {
                 revision: 1
             )
             db.equipmentAssignments.append(created)
-            recordMutation(in: &db, entity: .equipmentAssignment, entityId: created.id, baseRevision: 0, now: now, workDate: session.workDate, workerId: session.workerId)
+            recordMutation(
+                in: &db,
+                entity: .equipmentAssignment,
+                entityId: created.id,
+                baseRevision: 0,
+                now: now,
+                workDate: session.workDate,
+                workerId: session.workerId,
+                operationId: plannedAssignmentOperationId
+            )
         }
     }
 
@@ -4151,14 +4235,15 @@ public enum AttendanceService {
         allowFutureStartToday: Bool? = nil,
         approvedFutureStartWorkDate: WorkDate? = nil,
         approvedFutureStartMinute: Int? = nil,
-        explicitSiteRestore: Bool? = nil
+        explicitSiteRestore: Bool? = nil,
+        operationId: UUID? = nil
     ) {
         let resolvedSession = (entity == .session) ? db.sessions.first(where: { $0.id == entityId }) : nil
         let boundDate = approvedFutureStartWorkDate ?? resolvedSession?.workDate ?? workDate
         let boundMinute = approvedFutureStartMinute ?? resolvedSession?.startMinute
 
         if let existingIdx = db.pendingMutations.firstIndex(where: { $0.entity == entity && $0.entityId == entityId }) {
-            db.pendingMutations[existingIdx].operationId = UUID()
+            db.pendingMutations[existingIdx].operationId = operationId ?? UUID()
             db.pendingMutations[existingIdx].localUpdatedAt = now
             if let workDate { db.pendingMutations[existingIdx].workDate = workDate }
             if let workerId { db.pendingMutations[existingIdx].workerId = workerId }
@@ -4201,7 +4286,7 @@ public enum AttendanceService {
         } else {
             let grantFuture = (entity == .session && allowFutureStartToday == true)
             db.pendingMutations.append(PendingMutation(
-                operationId: UUID(),
+                operationId: operationId ?? UUID(),
                 entity: entity,
                 entityId: entityId,
                 baseRevision: baseRevision,

@@ -27,7 +27,7 @@ import {
 } from './core/api';
 import { Modal } from './components/Modal';
 import { findDefaultSiteId } from './core/operations';
-import { clearAllWebCheckInDrafts } from './core/checkInDraft';
+import { clearAllWebCheckInDrafts, countUnresolvedDraftsAcrossSites } from './core/checkInDraft';
 import { compareSites } from './core/vietnamese';
 import { todayVN } from './core/time';
 import { LoginScreen } from './components/LoginScreen';
@@ -274,9 +274,15 @@ export const App: React.FC = () => {
         const conflicts = resp.results.filter((r) => r.status === 'conflict');
         if (conflicts.length > 0 || resp.rolledBack) {
           const reasons = conflicts.map((c) => c.reason || 'Dữ liệu đã thay đổi trên thiết bị khác.').join(' ');
+          options?.onSingleOutcome?.({
+            ok: false,
+            networkError: null,
+            conflictReason: reasons || 'Thao tác đã được hoàn tác do xung đột dữ liệu.'
+          });
           setBannerError(reasons || 'Thao tác đã được hoàn tác do xung đột dữ liệu.');
           return false;
         }
+        options?.onSingleOutcome?.({ ok: true, networkError: null, conflictReason: null });
         if (toastMessage) showToast(toastMessage);
         return true;
       } catch (err) {
@@ -298,6 +304,8 @@ export const App: React.FC = () => {
             totalCount: options.groups.length,
             networkError: `${errMsg} Dữ liệu đã chọn vẫn được giữ nguyên — bạn có thể thử lại an toàn.`
           });
+        } else if (options?.onSingleOutcome) {
+          options.onSingleOutcome({ ok: false, networkError: errMsg, conflictReason: null });
         } else {
           setBannerError(errMsg);
         }
@@ -308,6 +316,13 @@ export const App: React.FC = () => {
   );
 
   const handleLogout = async () => {
+    const unresolvedCount = countUnresolvedDraftsAcrossSites();
+    if (unresolvedCount > 0) {
+      const proceed = window.confirm(
+        'Đang có thao tác chấm công đã gửi chưa rõ kết quả. Đăng xuất lúc này sẽ xóa bản nháp trên trình duyệt. Bạn vẫn muốn đăng xuất?'
+      );
+      if (!proceed) return;
+    }
     try {
       if (csrfToken) await logoutWeb(csrfToken);
     } finally {
@@ -682,7 +697,7 @@ export const App: React.FC = () => {
           </div>
 
           <div className="pt-3 border-t border-[var(--color-border)] flex items-center justify-between">
-            <span className="text-[0.8125rem] text-[var(--color-ink-muted)]">IL Timesheet v2.9.0 Web</span>
+            <span className="text-[0.8125rem] text-[var(--color-ink-muted)]">IL Timesheet v2.9.1 Web</span>
             <button
               type="button"
               onClick={handleLogout}

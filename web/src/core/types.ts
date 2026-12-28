@@ -189,10 +189,17 @@ export interface GroupedCommitOutcome {
   networkError?: string | null;
 }
 
+export interface SingleCommitOutcome {
+  ok: boolean;
+  networkError: string | null;
+  conflictReason: string | null;
+}
+
 export interface CommitOptions {
   workerDayBaseline?: WorkerDayBaseline;
   groups?: SyncOperationGroup[];
   onGroupOutcome?: (outcome: GroupedCommitOutcome) => void;
+  onSingleOutcome?: (outcome: SingleCommitOutcome) => void;
 }
 
 export type CommitFn = (

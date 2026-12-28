@@ -1,8 +1,11 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
+  ArrowRight,
   Camera,
   ChevronLeft,
   ChevronRight,
+  FileText,
   Pencil,
   Plus,
   Search,
@@ -29,10 +32,14 @@ import {
   weekdayVietnamese
 } from '../core/time';
 import {
+  applyWebDraftRevalidation,
   clearWebCheckInDraft,
   draftSummaryCounts,
   hasMeaningfulWebDraftChanges,
+  hasUnresolvedWebOperations,
   loadWebCheckInDraft,
+  revalidateWebCheckInDraft,
+  saveWebCheckInDraft,
   type WebCheckInDraft
 } from '../core/checkInDraft';
 import {
@@ -125,13 +132,37 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
 
   const [showCheckIn, setShowCheckIn] = useState(false);
   const [draftRev, setDraftRev] = useState(0);
+  const [showDiscardConfirm, setShowDiscardConfirm] = useState(false);
   const [showBulkOut, setShowBulkOut] = useState(false);
+
+  const handleDraftChanged = useCallback(() => {
+    setDraftRev((v) => v + 1);
+  }, []);
+
+  const handleCloseCheckIn = useCallback(() => {
+    setShowCheckIn(false);
+    setDraftRev((v) => v + 1);
+  }, []);
 
   const savedDraft: WebCheckInDraft | null = useMemo(() => {
     void draftRev;
     const loaded = loadWebCheckInDraft(selectedSiteId);
-    return loaded && hasMeaningfulWebDraftChanges(loaded) ? loaded : null;
-  }, [selectedSiteId, draftRev]);
+    if (!loaded || !hasMeaningfulWebDraftChanges(loaded)) return null;
+    // Reconcile persisted draft against authoritative dataset when check-in modal is closed
+    if (!showCheckIn && hasUnresolvedWebOperations(loaded)) {
+      const reval = revalidateWebCheckInDraft(loaded, dataset);
+      const { nextDraft, didChange } = applyWebDraftRevalidation(loaded, reval);
+      if (didChange) {
+        if (!nextDraft) {
+          clearWebCheckInDraft(selectedSiteId);
+          return null;
+        }
+        saveWebCheckInDraft(nextDraft);
+        return nextDraft;
+      }
+    }
+    return loaded;
+  }, [selectedSiteId, draftRev, showCheckIn, dataset]);
 
   const activeSiteName = useMemo(() => {
     if (!selectedSiteId) return 'Mặc định';
@@ -267,7 +298,118 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
 
   return (
     <div className="space-y-3.5 pb-28 md:pb-8">
-      {/* 1. Apple-Health Hero Daily Summary Card (Exact Native Prototype Hierarchy) */}
+      {/* 0. Prominent Operational Draft Recovery Hero Card — ABOVE daily stats (Hallmark Cobalt v2.9.1) */}
+      {savedDraft && (() => {
+        const summary = draftSummaryCounts(savedDraft);
+        const siteLabel =
+          (savedDraft.siteId && dataset.sites.find((s) => s.id === savedDraft.siteId)?.name) || activeSiteName;
+        const hasUnresolved = summary.unresolvedCount > 0;
+        const hasNested = Boolean(savedDraft.nestedNewWorker.fullName.trim());
+        return (
+          <section
+            data-testid="checkin-draft-recovery-banner"
+            className={`rounded-[10px] border overflow-hidden flex items-stretch ${
+              hasUnresolved
+                ? 'border-[var(--color-warning)]/50 bg-[var(--color-warning-bg)]'
+                : 'border-[var(--color-primary-border)] bg-[var(--color-primary-soft)]'
+            }`}
+          >
+            <div className={`w-1 shrink-0 ${hasUnresolved ? 'bg-[var(--color-warning)]' : 'bg-[var(--color-primary)]'}`} />
+            <div className="flex-1 min-w-0 px-4 py-3.5 space-y-2.5">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="inline-flex items-center gap-1.5 text-[0.9375rem] font-bold text-[var(--color-ink-primary)]">
+                    {hasUnresolved ? (
+                      <AlertTriangle className="w-4 h-4 text-[var(--color-warning)] shrink-0" />
+                    ) : (
+                      <FileText className="w-4 h-4 text-[var(--color-primary-text)] shrink-0" />
+                    )}
+                    <span>{hasUnresolved ? 'Vào ca cần đối chiếu' : 'Vào ca đang nhập dở'}</span>
+                  </p>
+                  <p className="text-[0.8125rem] font-medium text-[var(--color-ink-secondary)] tabular-nums mt-0.5">
+                    Ngày {displayDDMMYYYY(savedDraft.workDate)} · {siteLabel}
+                  </p>
+                </div>
+                {!hasUnresolved && !showDiscardConfirm && (
+                  <button
+                    type="button"
+                    data-testid="discard-checkin-draft-btn"
+                    onClick={() => setShowDiscardConfirm(true)}
+                    className="min-h-8 px-2.5 rounded-[7px] border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[0.75rem] font-semibold text-[var(--color-ink-secondary)] hover:text-[var(--color-destructive)] il-transition cursor-pointer shrink-0"
+                  >
+                    Xóa nháp
+                  </button>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 text-[0.75rem] font-semibold tabular-nums">
+                <span className="px-2 py-0.5 rounded-[6px] bg-[var(--color-surface)] border border-[var(--color-border)] text-[var(--color-ink-primary)]">
+                  {summary.selectedWorkers} nhân công
+                </span>
+                <span className="px-2 py-0.5 rounded-[6px] bg-[var(--color-surface)] border border-[var(--color-border)] text-[var(--color-ink-primary)]">
+                  {summary.assignedEquipment} máy đã gán
+                </span>
+                {hasNested && (
+                  <span className="px-2 py-0.5 rounded-[6px] bg-[var(--color-surface)] border border-[var(--color-primary-border)] text-[var(--color-primary-text)]">
+                    Đang thêm người
+                  </span>
+                )}
+                {hasUnresolved && (
+                  <span className="px-2 py-0.5 rounded-[6px] bg-[var(--color-surface)] border border-[var(--color-warning)]/40 text-[var(--color-warning)]">
+                    {summary.unresolvedCount} chờ đối chiếu
+                  </span>
+                )}
+              </div>
+
+              {showDiscardConfirm && !hasUnresolved ? (
+                <div
+                  data-testid="discard-draft-inline-confirm"
+                  className="p-2.5 rounded-[8px] bg-[var(--color-surface)] border border-[var(--color-destructive-border)] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[0.8125rem]"
+                >
+                  <span className="text-[var(--color-ink-secondary)]">
+                    Xóa bản nháp này? Nhân công & mã máy mới tạo vẫn giữ trong danh bạ.
+                  </span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setShowDiscardConfirm(false)}
+                      className="min-h-8 px-3 rounded-[6px] border border-[var(--color-border-strong)] text-[0.75rem] font-semibold text-[var(--color-ink-primary)] cursor-pointer"
+                    >
+                      Giữ lại
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="confirm-discard-checkin-draft-btn"
+                      onClick={() => {
+                        if (!hasUnresolvedWebOperations(savedDraft)) {
+                          clearWebCheckInDraft(savedDraft.siteId);
+                          setShowDiscardConfirm(false);
+                          setDraftRev((v) => v + 1);
+                        }
+                      }}
+                      className="min-h-8 px-3 rounded-[6px] il-btn-destructive-solid text-[0.75rem] font-semibold cursor-pointer"
+                    >
+                      Xác nhận xóa
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  data-testid="resume-checkin-draft-btn"
+                  onClick={() => setShowCheckIn(true)}
+                  className="w-full sm:w-auto min-h-10 px-4 rounded-[8px] il-btn-primary text-[0.875rem] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <span>{hasUnresolved ? 'Mở để đối chiếu & hoàn tất' : 'Tiếp tục vào ca'}</span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+          </section>
+        );
+      })()}
+
+      {/* 1. Hero Daily Summary Card */}
       <section className="il-hero-card px-4 py-3.5 sm:px-5 sm:py-4 space-y-3">
         {/* Top Row: Date Scrubber + Desktop Action Pills */}
         <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -402,53 +544,6 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
         </div>
       </section>
 
-      {/* 1B. Prominent Check-In Draft Recovery Banner (v2.9.0) */}
-      {savedDraft && (() => {
-        const summary = draftSummaryCounts(savedDraft);
-        const siteLabel =
-          (savedDraft.siteId && dataset.sites.find((s) => s.id === savedDraft.siteId)?.name) || activeSiteName;
-        return (
-          <div
-            data-testid="checkin-draft-recovery-banner"
-            className="il-card px-4 py-3 border-[var(--color-primary-border)] bg-[var(--color-primary-soft)] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
-          >
-            <div className="min-w-0 space-y-0.5">
-              <p className="text-[0.875rem] font-semibold text-[var(--color-ink-primary)]">
-                Bản nháp Vào ca ngày {displayDDMMYYYY(savedDraft.workDate)} ({siteLabel})
-              </p>
-              <p className="text-[0.8125rem] text-[var(--color-ink-secondary)] tabular-nums">
-                {summary.selectedWorkers} nhân công đã chọn, {summary.assignedEquipment} máy đã gán
-                {savedDraft.nestedNewWorker.fullName.trim() ? ', có hồ sơ đang nhập dở' : ''}
-                {summary.unresolvedCount > 0 ? `, ${summary.unresolvedCount} mục chưa rõ kết quả` : ''}
-              </p>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                data-testid="resume-checkin-draft-btn"
-                onClick={() => setShowCheckIn(true)}
-                className="min-h-9 px-3.5 rounded-[10px] il-btn-primary text-[0.8125rem] font-semibold cursor-pointer"
-              >
-                Tiếp tục nhập
-              </button>
-              {summary.unresolvedCount === 0 && (
-                <button
-                  type="button"
-                  data-testid="discard-checkin-draft-btn"
-                  onClick={() => {
-                    clearWebCheckInDraft(savedDraft.siteId);
-                    setDraftRev((v) => v + 1);
-                  }}
-                  className="min-h-9 px-3 rounded-[10px] border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[0.8125rem] font-medium text-[var(--color-ink-secondary)] hover:text-[var(--color-destructive)] cursor-pointer"
-                >
-                  Xóa nháp
-                </button>
-              )}
-            </div>
-          </div>
-        );
-      })()}
-
       {/* 2. Search & Connected Segmented Filter (Linear + Things 3) */}
       <div className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-center justify-between">
         <div className="relative flex-1 sm:max-w-sm">
@@ -489,12 +584,14 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
 
       {/* 3. Empty State */}
       {!hasAnyVisible ? (
-        <div className="il-card p-8 text-center space-y-2">
+        <div className="il-card p-6 text-center space-y-1.5">
           <p className="text-[0.9375rem] font-semibold text-[var(--color-ink-primary)]">
-            Chưa có dữ liệu chấm công
+            Chưa có chấm công hoàn tất ngày {displayDDMMYYYY(selectedDate)}
           </p>
           <p className="text-[0.8125rem] text-[var(--color-ink-secondary)]">
-            Nhấn Vào ca để bắt đầu ghi nhận chấm công ngày {displayDDMMYYYY(selectedDate)}.
+            {savedDraft
+              ? 'Tiếp tục bản nháp ở trên để hoàn tất vào ca.'
+              : 'Nhấn Vào ca để bắt đầu ghi nhận chấm công.'}
           </p>
         </div>
       ) : (
@@ -909,11 +1006,8 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           initialDate={selectedDate}
           selectedSiteId={selectedSiteId}
           restoredDraft={savedDraft}
-          onDraftChanged={() => setDraftRev((v) => v + 1)}
-          onClose={() => {
-            setShowCheckIn(false);
-            setDraftRev((v) => v + 1);
-          }}
+          onDraftChanged={handleDraftChanged}
+          onClose={handleCloseCheckIn}
           onCommit={onCommit}
           onRefresh={onRefresh}
         />

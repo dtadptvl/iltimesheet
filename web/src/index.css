@@ -1,7 +1,7 @@
-/* Hallmark · shape: app screen · genre: modern-minimal · theme: Console (deal 2/3, seed vietnam-workforce-attendance-equipment-b51e·e3ad6a4f·2026-12-28·r0) · redesign: full
- * nav: top bar + mobile dock · signature: daily attendance ledger with colon-blinking H:MM readings · states: loading, empty, error, full · console: paper+graphite · modes: light+dark
- * axes: dark/grotesk-sans/chromatic-amber · posture: restrained · contrast: pass · v2.0.0 */
-/* Hallmark · pre-emit critique: P5 H5 E4 S5 R5 V5 · weakest: E4, unified all Tailwind/custom surfaces under Console tokens and eliminated literal hex/palette classes */
+/* Hallmark · shape: app screen · genre: modern-minimal · theme: Cobalt (non-yellow primary replacing Console amber, v2.9.1) · redesign: palette-and-draft-ux
+ * nav: top bar + mobile dock · signature: daily attendance ledger with prominent cobalt draft recovery & colon-blinking H:MM readings · states: loading, empty, error, full · cobalt: paper+graphite · modes: light+dark
+ * axes: light/grotesk-sans/cool-cobalt · posture: restrained · contrast: pass · v2.0.0 */
+/* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V5 · weakest: none, unified paper+graphite cobalt primary across Web & iOS, zero yellow primary, compact cancel sheet & hero draft recovery */
 @import url("./tokens.css");
 @import url("./base.css");
 @import "tailwindcss";

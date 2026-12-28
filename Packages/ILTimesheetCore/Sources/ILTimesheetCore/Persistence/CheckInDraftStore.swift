@@ -356,15 +356,12 @@ public final class CheckInDraftStore: @unchecked Sendable {
             ))
         }
 
-        // Reconcile unresolved submissions against durable local DB (prevent duplicate creation after restart)
+        // Reconcile unresolved submissions against durable local DB (prevent duplicate creation after restart).
+        // A durably committed local session is committed whether synced OR awaiting sync in the durable outbox!
         let sessionsById = Dictionary(uniqueKeysWithValues: db.sessions.map { ($0.id, $0) })
-        let pendingSessionIds = Set(db.pendingMutations.filter { $0.entity == .session }.map(\.entityId))
         for sub in draft.unresolvedSubmissions {
             if let existing = sessionsById[sub.sessionId], !existing.isDeleted {
-                // Already durably committed locally (and either synced or in durable outbox)
-                if !pendingSessionIds.contains(sub.sessionId) || existing.revision >= 1 {
-                    confirmedWorkerIds.append(sub.workerId)
-                }
+                confirmedWorkerIds.append(sub.workerId)
             }
         }
 

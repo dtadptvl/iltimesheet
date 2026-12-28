@@ -92,6 +92,7 @@ struct AttendanceTabView: View {
     @State private var showDatePickerSheet = false
     @State private var checkInSheetTarget: CheckInSheetTarget? = nil
     @State private var showBulkCheckOut = false
+    @State private var showDiscardDraftAlert = false
     @State private var foregroundTick = Date()
 
     private static func initialFilterFromLaunchArgs() -> DailyStatusFilter {
@@ -352,6 +353,12 @@ struct AttendanceTabView: View {
                         )
                         .padding(.bottom, 14)
 
+                        // Prominent Operational Draft Recovery Hero Card — positioned ABOVE daily stats
+                        if let draft = store.activeCheckInDraft, draft.hasMeaningfulChanges {
+                            draftRecoveryHeroCard(draft: draft)
+                                .padding(.bottom, 12)
+                        }
+
                         heroDailySummaryCard(snapshot: snapshot, liveNow: liveNow, dayRule: dayRule)
                             .padding(.bottom, 14)
 
@@ -374,15 +381,35 @@ struct AttendanceTabView: View {
                                     title: "Không tìm thấy kết quả",
                                     message: "Không có nhân công hoặc mã máy khớp \"\(snapshot.searchText)\" trong Site \(store.activeSiteName)."
                                 )
+                            } else if let draft = store.activeCheckInDraft, draft.hasMeaningfulChanges {
+                                // Clean non-competing empty state when an unfinished check-in draft is already prominent above
+                                HStack(spacing: 10) {
+                                    Image(systemName: "clock")
+                                        .font(.system(size: 16, weight: .medium))
+                                        .foregroundStyle(DSColor.inkMuted)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("Chưa có chấm công hoàn tất ngày \(snapshot.workDate.displayDDMMYYYY)")
+                                            .font(.system(size: 14, weight: .semibold))
+                                            .foregroundStyle(DSColor.inkPrimary)
+                                        Text("Tiếp tục bản nháp ở trên để hoàn tất vào ca tại \(store.activeSiteName).")
+                                            .font(.system(size: 12.5))
+                                            .foregroundStyle(DSColor.inkSecondary)
+                                    }
+                                    Spacer(minLength: 0)
+                                }
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 13)
+                                .background(DSColor.surface, in: RoundedRectangle(cornerRadius: DSRadius.md, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: DSRadius.md, style: .continuous)
+                                        .strokeBorder(DSColor.border, lineWidth: 1)
+                                )
                             } else {
                                 DSEmptyState(
                                     icon: "clock",
                                     title: "Chưa có chấm công ngày \(snapshot.workDate.displayDDMMYYYY)",
-                                    message: "Site \(store.activeSiteName). Bấm \"+ Vào ca\" bên dưới để bắt đầu chấm công.",
-                                    actionTitle: "Vào ca"
-                                ) {
-                                    checkInSheetTarget = CheckInSheetTarget(preselectedWorker: nil)
-                                }
+                                    message: "Site \(store.activeSiteName). Chạm \"+ Vào ca\" bên dưới để bắt đầu chấm công."
+                                )
                             }
                         } else {
                             // Active Workers (Timery + Copilot Money individual cards — lazily materialized)
@@ -900,27 +927,143 @@ struct AttendanceTabView: View {
         )
     }
 
+    // MARK: - 0. Prominent Operational Draft Recovery Hero Card (Hallmark Cobalt v2.9.1)
+
+    private func draftRecoveryHeroCard(draft: CheckInDraft) -> some View {
+        let siteLabel = store.site(by: draft.siteId)?.name ?? store.activeSiteName
+        let workerCount = draft.selectedWorkerIds.count
+        let eqCount = draft.assignedEquipmentCount
+        let hasUnresolved = draft.hasUnresolvedSubmissions
+        let hasNested = draft.nestedNewWorker.hasContent
+
+        return HStack(spacing: 0) {
+            Rectangle()
+                .fill(hasUnresolved ? DSColor.warning : DSColor.primary)
+                .frame(width: 4)
+
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .top, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Image(systemName: hasUnresolved ? "exclamationmark.arrow.trianglehead.2.clockwise.rotate.90" : "doc.text.fill")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(hasUnresolved ? DSColor.warning : DSColor.primaryText)
+                            Text(hasUnresolved ? "Vào ca cần đối chiếu" : "Vào ca đang nhập dở")
+                                .font(.system(size: 15, weight: .bold))
+                                .foregroundStyle(DSColor.inkPrimary)
+                        }
+                        Text("Ngày \(draft.workDate.displayDDMMYYYY) · \(siteLabel)")
+                            .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(DSColor.inkSecondary)
+                    }
+                    Spacer(minLength: 4)
+                    if !hasUnresolved {
+                        Button {
+                            DSHaptics.selection()
+                            showDiscardDraftAlert = true
+                        } label: {
+                            Text("Xóa nháp")
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(DSColor.inkSecondary)
+                                .padding(.horizontal, 10)
+                                .frame(minHeight: 32)
+                                .background(DSColor.surface, in: RoundedRectangle(cornerRadius: DSRadius.xs, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: DSRadius.xs, style: .continuous)
+                                        .strokeBorder(DSColor.borderStrong, lineWidth: 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Xóa bản nháp vào ca")
+                    }
+                }
+
+                // Scannable operational context chips
+                HStack(spacing: 6) {
+                    Text("\(workerCount) nhân công")
+                        .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(DSColor.inkPrimary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(DSColor.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(DSColor.border, lineWidth: 0.75))
+
+                    Text("\(eqCount) máy đã gán")
+                        .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(DSColor.inkPrimary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(DSColor.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(DSColor.border, lineWidth: 0.75))
+
+                    if hasNested {
+                        Text("Đang thêm người")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(DSColor.primaryText)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(DSColor.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(DSColor.primaryBorder, lineWidth: 0.75))
+                    }
+
+                    if hasUnresolved {
+                        Text("\(draft.unresolvedSubmissions.count) chờ đối chiếu")
+                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(DSColor.warning)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(DSColor.warningBg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
+                }
+
+                Button {
+                    DSHaptics.impactLight()
+                    checkInSheetTarget = CheckInSheetTarget(preselectedWorker: nil, restoredDraft: draft)
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.uturn.forward.circle.fill")
+                            .font(.system(size: 14, weight: .semibold))
+                        Text(hasUnresolved ? "Mở để đối chiếu & hoàn tất" : "Tiếp tục vào ca")
+                            .font(.system(size: 14.5, weight: .semibold))
+                    }
+                    .foregroundStyle(DSColor.primaryInk)
+                    .frame(maxWidth: .infinity)
+                    .frame(minHeight: 42)
+                    .background(DSColor.primary, in: RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Tiếp tục bản nháp vào ca")
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+        }
+        .background(
+            ZStack {
+                DSColor.surface
+                (hasUnresolved ? DSColor.warningBg : DSColor.primarySoft)
+            }
+        )
+        .clipShape(RoundedRectangle(cornerRadius: DSRadius.hero, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: DSRadius.hero, style: .continuous)
+                .strokeBorder(hasUnresolved ? DSColor.warning.opacity(0.45) : DSColor.primaryBorder, lineWidth: 1.25)
+        )
+        .alert("Xóa bản nháp vào ca?", isPresented: $showDiscardDraftAlert) {
+            Button("Giữ lại", role: .cancel) {}
+            Button("Xóa bản nháp", role: .destructive) {
+                if let current = store.activeCheckInDraft, !current.hasUnresolvedSubmissions {
+                    _ = store.clearCheckInDraft(forSiteId: current.siteId)
+                }
+            }
+        } message: {
+            Text("Lựa chọn chấm công chưa lưu sẽ bị xóa. Nhân công và mã máy mới tạo trong danh bạ vẫn được giữ lại.")
+        }
+    }
+
     // MARK: - 2. Operational Banners (Non-Blocking)
 
     @ViewBuilder
     private func bannersStack(snapshot: DailyAttendanceSnapshot) -> some View {
-        if let draft = store.activeCheckInDraft, draft.hasMeaningfulChanges {
-            let siteLabel = store.site(by: draft.siteId)?.name ?? store.activeSiteName
-            let workerCount = draft.selectedWorkerIds.count
-            let eqCount = draft.assignedEquipmentCount
-            DSBanner(
-                icon: "doc.text.fill",
-                title: "Bản nháp Vào ca ngày \(draft.workDate.displayDDMMYYYY) · \(siteLabel)",
-                message: "\(workerCount) nhân công đã chọn, \(eqCount) máy đã gán\(draft.nestedNewWorker.hasContent ? ", có hồ sơ đang nhập dở" : "").",
-                tone: .completed,
-                actionTitle: "Tiếp tục"
-            ) {
-                DSHaptics.selection()
-                checkInSheetTarget = CheckInSheetTarget(preselectedWorker: nil, restoredDraft: draft)
-            }
-            .padding(.bottom, 10)
-        }
-
         if store.unresolvedConflictsCount > 0 {
             DSBanner(
                 icon: "exclamationmark.triangle.fill",

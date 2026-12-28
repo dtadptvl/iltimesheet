@@ -257,6 +257,8 @@ struct BulkShiftCheckInSheet: View {
     @State private var sharedEndMinute: Int? = nil
     @State private var didManuallyEditStart = false
     @State private var didManuallyEditEnd = false
+    @State private var initialDefaultStartMinute: Int? = nil
+    @State private var initialDefaultEndMinute: Int? = nil
     @State private var didInitializeDefaults = false
     @State private var didFinishOrDiscard = false
 
@@ -515,6 +517,10 @@ struct BulkShiftCheckInSheet: View {
                 sharedEndMinute = targetEnd > sharedStartMinute ? targetEnd : min(sharedStartMinute + 60, 23 * 60 + 55)
             }
         }
+        if forceReset {
+            initialDefaultStartMinute = sharedStartMinute
+            initialDefaultEndMinute = sharedEndMinute
+        }
     }
 
     private struct BulkCheckInRenderData {
@@ -652,26 +658,21 @@ struct BulkShiftCheckInSheet: View {
                             .disabled(!canSubmit)
                     }
                 }
-                .confirmationDialog(
-                    "Bạn đang có chấm công chưa hoàn tất",
-                    isPresented: $showCancelConfirm,
-                    titleVisibility: .visible
-                ) {
-                    Button("Tiếp tục nhập") {}
-                    Button("Lưu nháp và thoát") {
-                        saveDraftAndExit()
-                    }
-                    if unresolvedSubmissions.isEmpty {
-                        Button("Xóa bản nháp", role: .destructive) {
+                .sheet(isPresented: $showCancelConfirm) {
+                    CheckInCancelConfirmSheet(
+                        selectedCount: selectedIds.count,
+                        assignedEquipmentCount: selectedIds.filter { equipmentByWorker[$0] != nil }.count,
+                        hasUnresolvedSubmissions: !unresolvedSubmissions.isEmpty,
+                        onContinue: { showCancelConfirm = false },
+                        onSaveAndExit: {
+                            showCancelConfirm = false
+                            saveDraftAndExit()
+                        },
+                        onDiscard: {
+                            showCancelConfirm = false
                             discardDraftAndClose()
                         }
-                    }
-                } message: {
-                    if !unresolvedSubmissions.isEmpty {
-                        Text("Có thao tác đã gửi chưa rõ kết quả nên không thể xóa bản nháp. Bạn có thể lưu nháp để tiếp tục đối chiếu.")
-                    } else {
-                        Text("Các nhân công và mã máy mới tạo trong danh bạ vẫn được giữ lại ngay cả khi xóa bản nháp.")
-                    }
+                    )
                 }
                 .onAppear { handleOnAppear() }
                 .onChange(of: selectedDate) { _, _ in handleDateChanged() }
@@ -909,7 +910,7 @@ struct BulkShiftCheckInSheet: View {
                     },
                     onUserChanged: {
                         useCurrentTimeForStart = false
-                        didManuallyEditStart = true
+                        didManuallyEditStart = (sharedStartMinute != initialDefaultStartMinute)
                         localErrorMessage = nil
                         if let curEnd = sharedEndMinute, curEnd <= sharedStartMinute {
                             sharedEndMinute = nil
@@ -925,7 +926,7 @@ struct BulkShiftCheckInSheet: View {
                     quickCurrentMinute: isToday ? nowMinute : nil,
                     quickSuggestedMinute: isToday ? MinuteFormatter.safeSuggestedCheckoutMinute(fromMinute: nowMinute, startMinute: effSharedStart, maxAllowedMinute: 23 * 60 + 55) : nil,
                     onUserChanged: {
-                        didManuallyEditEnd = true
+                        didManuallyEditEnd = (sharedEndMinute != initialDefaultEndMinute)
                         localErrorMessage = nil
                         if sharedEndMinute != nil && useCurrentTimeForStart {
                             useCurrentTimeForStart = false
@@ -1271,22 +1272,18 @@ struct BulkShiftCheckInSheet: View {
 
     private func submit(allowFutureStartToday: Bool = false) {
         localErrorMessage = nil
+        draftStorageError = nil
         _ = store.reconcileStaleSessionsIfNeeded()
-        let res = store.bulkRecordAttendance(
-            workerIds: Array(selectedIds),
-            workDate: selectedDate,
-            equipmentByWorker: equipmentByWorker,
-            siteId: selectedSiteId,
-            shift: nil,
-            startMinute: sharedStartMinute,
-            useCurrentTimeForStart: isToday && useCurrentTimeForStart,
-            endMinute: sharedEndMinute,
-            startMinuteByWorker: customStartOverrides,
-            endMinuteByWorker: customEndOverrides,
+        let draftSnapshot = buildCurrentDraftSnapshot()
+        let outcome = store.submitCheckInDraft(
+            draftSnapshot,
             allowEquipmentTimeOverlap: true,
             allowFutureStartToday: allowFutureStartToday
         )
-        for sid in res.succeededWorkerIds {
+        if let storageErr = outcome.draftStorageError {
+            draftStorageError = storageErr
+        }
+        for sid in outcome.bulkResult.succeededWorkerIds {
             selectedIds.remove(sid)
             equipmentByWorker.removeValue(forKey: sid)
             customStartOverrides.removeValue(forKey: sid)
@@ -1294,53 +1291,152 @@ struct BulkShiftCheckInSheet: View {
             unresolvedSubmissions.removeAll { $0.workerId == sid }
             revalidationConflicts.removeAll { $0.workerId == sid }
         }
-        if res.failures.isEmpty {
+        if let remaining = outcome.remainingDraft {
+            unresolvedSubmissions = remaining.unresolvedSubmissions
+        } else {
+            unresolvedSubmissions = []
+        }
+        if outcome.bulkResult.failures.isEmpty && outcome.draftStorageError == nil {
             didFinishOrDiscard = true
-            _ = store.clearCheckInDraft(forSiteId: effectiveSiteScopeId)
             DSHaptics.success()
             dismiss()
-        } else {
-            localErrorMessage = res.failures.map { pair in
+        } else if !outcome.bulkResult.failures.isEmpty {
+            localErrorMessage = outcome.bulkResult.failures.map { pair in
                 let name = store.worker(by: pair.0)?.fullName ?? "Nhân công"
                 return "\(name): \(pair.1)"
             }.joined(separator: "\n")
-            persistDraftNow()
         }
     }
 
     private func performEquipmentTransfer(_ info: (equipmentId: UUID, code: String, holder: String, targetWorkerId: UUID, targetWorkerName: String)) {
         localErrorMessage = nil
+        draftStorageError = nil
         let wStart = customStartOverrides[info.targetWorkerId] ?? ((isToday && useCurrentTimeForStart) ? nowMinute : sharedStartMinute)
         let isFuture = isToday && wStart > nowMinute
         let startDate: Date? = (isToday && useCurrentTimeForStart && customStartOverrides[info.targetWorkerId] == nil)
             ? nil
             : selectedDate.toStartOfDayDate().addingTimeInterval(TimeInterval(wStart * 60))
-        switch store.transferActiveEquipmentResult(
+        let draftSnapshot = buildCurrentDraftSnapshot()
+        switch store.transferEquipmentInDraft(
+            draftSnapshot,
             equipmentId: info.equipmentId,
-            toWorkerId: info.targetWorkerId,
-            siteId: selectedSiteId,
-            shift: nil,
-            notes: "",
+            targetWorkerId: info.targetWorkerId,
             startTime: startDate,
             allowEquipmentTimeOverlap: true,
             allowFutureStartToday: isFuture
         ) {
-        case .success:
+        case .success(let res):
             selectedIds.remove(info.targetWorkerId)
             equipmentByWorker.removeValue(forKey: info.targetWorkerId)
             customStartOverrides.removeValue(forKey: info.targetWorkerId)
             customEndOverrides.removeValue(forKey: info.targetWorkerId)
+            unresolvedSubmissions = res.remainingDraft?.unresolvedSubmissions ?? []
             DSHaptics.success()
-            if selectedIds.isEmpty {
+            if res.didClearDraft || selectedIds.isEmpty {
                 didFinishOrDiscard = true
-                _ = store.clearCheckInDraft(forSiteId: effectiveSiteScopeId)
                 dismiss()
-            } else {
-                persistDraftNow()
             }
         case .failure(let error):
             localErrorMessage = error.localizedDescription
         }
+    }
+}
+
+// MARK: - 3a. Redesigned Compact Native Cancellation Bottom Sheet (Hallmark Cobalt v2.9.1)
+
+private struct CheckInCancelConfirmSheet: View {
+    let selectedCount: Int
+    let assignedEquipmentCount: Int
+    let hasUnresolvedSubmissions: Bool
+    let onContinue: () -> Void
+    let onSaveAndExit: () -> Void
+    let onDiscard: () -> Void
+
+    private var contextSubtitle: String {
+        if hasUnresolvedSubmissions {
+            return "Đang có thao tác đã gửi chờ đối chiếu kết quả"
+        }
+        if selectedCount > 0 {
+            return "\(selectedCount) nhân công · \(assignedEquipmentCount) máy đã chọn"
+        }
+        return "Đang có thông tin vào ca nhập dở"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Chưa hoàn tất vào ca")
+                    .font(.system(size: 18, weight: .bold))
+                    .foregroundStyle(DSColor.inkPrimary)
+                Text(contextSubtitle)
+                    .font(.system(size: 13.5, weight: .medium).monospacedDigit())
+                    .foregroundStyle(DSColor.inkSecondary)
+            }
+
+            VStack(spacing: 9) {
+                Button {
+                    DSHaptics.selection()
+                    onContinue()
+                } label: {
+                    Text("Tiếp tục nhập")
+                        .font(.system(size: 15.5, weight: .semibold))
+                        .foregroundStyle(DSColor.primaryInk)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 46)
+                        .background(DSColor.primary, in: RoundedRectangle(cornerRadius: DSRadius.md, style: .continuous))
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    DSHaptics.selection()
+                    onSaveAndExit()
+                } label: {
+                    Text("Lưu nháp và thoát")
+                        .font(.system(size: 15.5, weight: .semibold))
+                        .foregroundStyle(DSColor.inkPrimary)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 46)
+                        .background(DSColor.surface, in: RoundedRectangle(cornerRadius: DSRadius.md, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: DSRadius.md, style: .continuous)
+                                .strokeBorder(DSColor.borderStrong, lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+
+                if !hasUnresolvedSubmissions {
+                    Button {
+                        DSHaptics.selection()
+                        onDiscard()
+                    } label: {
+                        Text("Xóa bản nháp")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(DSColor.destructive)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 42)
+                            .background(DSColor.destructiveBg, in: RoundedRectangle(cornerRadius: DSRadius.md, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            Text(
+                hasUnresolvedSubmissions
+                    ? "Không thể xóa khi còn thao tác đã gửi chưa đối chiếu."
+                    : "Nhân công và mã máy mới tạo vẫn được giữ lại trong danh bạ."
+            )
+            .font(.system(size: 12))
+            .foregroundStyle(DSColor.inkMuted)
+            .frame(maxWidth: .infinity, alignment: .center)
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 20)
+        .padding(.bottom, 16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(DSColor.canvas.ignoresSafeArea())
+        .presentationDetents([.height(hasUnresolvedSubmissions ? 245 : 292)])
+        .presentationDragIndicator(.visible)
+        .presentationCornerRadius(20)
     }
 }
 

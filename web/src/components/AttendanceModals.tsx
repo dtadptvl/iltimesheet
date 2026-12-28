@@ -20,22 +20,27 @@ import type {
   CommitFn,
   Equipment,
   GroupedCommitOutcome,
+  SingleCommitOutcome,
   SyncOperationGroup,
   SyncPushOperation,
   Worker
 } from '../core/types';
 import { newUUID } from '../core/api';
 import {
+  applyWebDraftRevalidation,
   clearWebCheckInDraft,
   emptyNestedEquipmentDraft,
   emptyNestedNewWorkerDraft,
   hasMeaningfulWebDraftChanges,
+  hasUnresolvedWebOperations,
   loadWebCheckInDraft,
   revalidateWebCheckInDraft,
   saveWebCheckInDraft,
+  webDraftContentFingerprint,
   type CheckInDraftConflict,
   type NestedEquipmentDraft,
   type NestedNewWorkerDraft,
+  type UnresolvedDirectoryOperation,
   type WebCheckInDraft
 } from '../core/checkInDraft';
 import { SmartEquipmentPickerModal } from './SmartEquipmentPickerModal';
@@ -1171,6 +1176,21 @@ export const BulkCheckInModal: React.FC<{
     setUnresolvedMap(next);
   };
 
+  const [unresolvedDirectoryOps, setUnresolvedDirectoryOps] = useState<UnresolvedDirectoryOperation[]>(() =>
+    initialHasDraft && initialSavedDraft ? [...(initialSavedDraft.unresolvedDirectoryOps || [])] : []
+  );
+  const unresolvedDirectoryOpsRef = useRef<UnresolvedDirectoryOperation[]>(unresolvedDirectoryOps);
+  const syncUnresolvedDirectoryOps = (next: UnresolvedDirectoryOperation[]) => {
+    unresolvedDirectoryOpsRef.current = next;
+    setUnresolvedDirectoryOps(next);
+  };
+
+  const onDraftChangedRef = useRef(onDraftChanged);
+  onDraftChangedRef.current = onDraftChanged;
+  const lastSavedFingerprintRef = useRef<string | null>(
+    initialHasDraft && initialSavedDraft ? webDraftContentFingerprint(initialSavedDraft) : null
+  );
+
   const workerListRef = useRef<HTMLDivElement | null>(null);
   const finishedOrDiscardedRef = useRef(false);
 
@@ -1208,39 +1228,54 @@ export const BulkCheckInModal: React.FC<{
   } | null>(null);
   const [saving, setSaving] = useState(false);
 
-  // Revalidate restored draft once on open against current authoritative dataset (never silently drops work!)
-  useEffect(() => {
-    if (!open || !initialHasDraft || !initialSavedDraft) return;
-    const reval = revalidateWebCheckInDraft(initialSavedDraft, dataset);
+  // Revalidate restored draft on open AND whenever authoritative dataset updates while unresolved ops exist
+  // (never silently drops unsubmitted work; automatically recovers server-committed workers/equipment/sessions!)
+  const applyRevalidationFromDataset = (sourceDraft: WebCheckInDraft, targetDataset: AppDataset) => {
+    const reval = revalidateWebCheckInDraft(sourceDraft, targetDataset);
     setIsPreviousDayRestoredDraft(reval.isPreviousDayDraft);
     setRevalidationConflicts(reval.conflicts);
-    if (reval.confirmedSubmittedWorkerIds.length > 0) {
-      const confirmed = new Set(reval.confirmedSubmittedWorkerIds);
-      setSelectedMap((prev) => {
-        const next = { ...prev };
-        for (const wid of confirmed) delete next[wid];
-        return next;
-      });
-      setCustomStartMap((prev) => {
-        const next = { ...prev };
-        for (const wid of confirmed) delete next[wid];
-        return next;
-      });
-      setCustomEndMap((prev) => {
-        const next = { ...prev };
-        for (const wid of confirmed) delete next[wid];
-        return next;
-      });
-      const nextUnres = { ...unresolvedRef.current };
-      for (const wid of confirmed) delete nextUnres[wid];
-      syncUnresolved(nextUnres);
+    const { nextDraft, didChange } = applyWebDraftRevalidation(sourceDraft, reval);
+    if (didChange) {
+      if (!nextDraft) {
+        setSelectedMap({});
+        setCustomStartMap({});
+        setCustomEndMap({});
+        syncUnresolved({});
+        syncUnresolvedDirectoryOps([]);
+        clearWebCheckInDraft(effectiveSiteId);
+        lastSavedFingerprintRef.current = '__empty__';
+        onDraftChangedRef.current?.();
+      } else {
+        setSelectedMap(nextDraft.selectedMap);
+        setCustomStartMap(nextDraft.customStartMap);
+        setCustomEndMap(nextDraft.customEndMap);
+        setRecentlyCreatedIds(nextDraft.recentlyCreatedIds);
+        setNestedNewWorker(nextDraft.nestedNewWorker);
+        if (nextDraft.nestedNewWorker.isOpen !== showAddWorker && !nextDraft.nestedNewWorker.fullName) {
+          setShowAddWorker(false);
+        }
+        syncUnresolved(nextDraft.unresolvedMap);
+        syncUnresolvedDirectoryOps(nextDraft.unresolvedDirectoryOps);
+        const savedRes = saveWebCheckInDraft(nextDraft);
+        if (savedRes.ok) {
+          lastSavedFingerprintRef.current = webDraftContentFingerprint(nextDraft);
+        }
+        onDraftChangedRef.current?.();
+      }
     }
+    return reval;
+  };
+
+  useEffect(() => {
+    if (!open || !initialHasDraft || !initialSavedDraft) return;
+    applyRevalidationFromDataset(initialSavedDraft, dataset);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
-  const currentDraftSnapshot: WebCheckInDraft = useMemo(
+  // Build canonical draft content (WITHOUT updatedAt so unchanged state has a stable fingerprint!)
+  const currentDraftContent = useMemo(
     () => ({
-      version: 1,
+      version: 1 as const,
       draftId,
       siteId: effectiveSiteId,
       workDate,
@@ -1257,9 +1292,9 @@ export const BulkCheckInModal: React.FC<{
       nestedEquipment,
       approvedFutureStartWorkerIds,
       unresolvedMap,
+      unresolvedDirectoryOps,
       validationMessage: error,
-      createdAt: draftCreatedAt,
-      updatedAt: new Date().toISOString()
+      createdAt: draftCreatedAt
     }),
     [
       draftId,
@@ -1279,29 +1314,58 @@ export const BulkCheckInModal: React.FC<{
       nestedEquipment,
       approvedFutureStartWorkerIds,
       unresolvedMap,
+      unresolvedDirectoryOps,
       error,
       draftCreatedAt
     ]
   );
 
-  const hasMeaningfulChanges = useMemo(
-    () => hasMeaningfulWebDraftChanges(currentDraftSnapshot),
-    [currentDraftSnapshot]
+  const buildSnapshotNow = (overrides?: Partial<WebCheckInDraft>): WebCheckInDraft => ({
+    ...currentDraftContent,
+    ...(overrides || {}),
+    updatedAt: new Date().toISOString()
+  });
+
+  const currentFingerprint = useMemo(
+    () => JSON.stringify(currentDraftContent),
+    [currentDraftContent]
   );
 
-  // Continuous durable autosave throughout the entire Vào ca workflow
+  const hasMeaningfulChanges = useMemo(
+    () => hasMeaningfulWebDraftChanges({ ...currentDraftContent, updatedAt: draftCreatedAt }),
+    [currentDraftContent, draftCreatedAt]
+  );
+
+  const hasUnresolvedOps = useMemo(
+    () => hasUnresolvedWebOperations({ unresolvedMap, unresolvedDirectoryOps }),
+    [unresolvedMap, unresolvedDirectoryOps]
+  );
+
+  // Continuous durable autosave WITHOUT render/write feedback loops:
+  // - Never writes unchanged content (compares canonical content fingerprint excluding updatedAt)
+  // - Never depends on parent callback identity (uses onDraftChangedRef)
   useEffect(() => {
     if (!open || finishedOrDiscardedRef.current) return;
     if (hasMeaningfulChanges) {
-      const res = saveWebCheckInDraft(currentDraftSnapshot);
-      setDraftStorageError(res.ok ? null : res.error);
-      onDraftChanged?.();
+      if (lastSavedFingerprintRef.current === currentFingerprint) return;
+      const snap = buildSnapshotNow();
+      const res = saveWebCheckInDraft(snap);
+      if (res.ok) {
+        lastSavedFingerprintRef.current = currentFingerprint;
+        setDraftStorageError(null);
+        onDraftChangedRef.current?.();
+      } else {
+        setDraftStorageError(res.error);
+      }
     } else {
+      if (lastSavedFingerprintRef.current === '__empty__' || lastSavedFingerprintRef.current === null) return;
       clearWebCheckInDraft(effectiveSiteId);
+      lastSavedFingerprintRef.current = '__empty__';
       setDraftStorageError(null);
-      onDraftChanged?.();
+      onDraftChangedRef.current?.();
     }
-  }, [open, hasMeaningfulChanges, currentDraftSnapshot, effectiveSiteId, onDraftChanged]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, hasMeaningfulChanges, currentFingerprint, effectiveSiteId]);
 
   const requestClose = () => {
     if (hasMeaningfulChanges) {
@@ -1309,32 +1373,36 @@ export const BulkCheckInModal: React.FC<{
     } else {
       finishedOrDiscardedRef.current = true;
       clearWebCheckInDraft(effectiveSiteId);
-      onDraftChanged?.();
+      lastSavedFingerprintRef.current = '__empty__';
+      onDraftChangedRef.current?.();
       onClose();
     }
   };
 
   const handleSaveDraftAndExit = () => {
-    const res = saveWebCheckInDraft(currentDraftSnapshot);
+    const snap = buildSnapshotNow();
+    const res = saveWebCheckInDraft(snap);
     if (!res.ok) {
       setDraftStorageError(res.error);
       return;
     }
+    lastSavedFingerprintRef.current = currentFingerprint;
     setShowCancelConfirm(false);
-    onDraftChanged?.();
+    onDraftChangedRef.current?.();
     onClose();
   };
 
   const handleDiscardDraft = () => {
-    if (Object.keys(unresolvedRef.current).length > 0) {
+    if (hasUnresolvedWebOperations({ unresolvedMap: unresolvedRef.current, unresolvedDirectoryOps: unresolvedDirectoryOpsRef.current })) {
       setError('Đang có thao tác đã gửi chưa rõ kết quả nên không thể xóa bản nháp. Hãy lưu nháp để đối chiếu hoặc thử lại.');
       setShowCancelConfirm(false);
       return;
     }
     finishedOrDiscardedRef.current = true;
     clearWebCheckInDraft(effectiveSiteId);
+    lastSavedFingerprintRef.current = '__empty__';
     setShowCancelConfirm(false);
-    onDraftChanged?.();
+    onDraftChangedRef.current?.();
     onClose();
   };
 
@@ -1485,16 +1553,85 @@ export const BulkCheckInModal: React.FC<{
   const canSubmit = canApproveBulkFutureStart && !hasBulkFutureStartWarning;
 
   const handleSmartCreateOrRestoreEquipment = async (
-    canonicalCode: string
+    canonicalCode: string,
+    targetWorkerIdOverride?: string | null
   ): Promise<{ ok: true; equipment: Equipment } | { ok: false; error: string }> => {
+    const targetKey = targetWorkerIdOverride ?? (addWorkerEqPickerOpen ? '__nested_new_worker__' : pickerTargetWorker?.id || null);
     try {
       const { equipment, ops } = buildFindOrCreateEquipmentOps(dataset, canonicalCode, effectiveSiteId);
       if (ops.length > 0) {
-        setSaving(true);
-        const ok = await onCommit(ops, `Đã sẵn sàng mã máy ${equipment.code}`);
-        if (!ok) {
-          return { ok: false, error: 'Không thể lưu mã máy mới lên máy chủ. Vui lòng thử lại.' };
+        const isRestore = Boolean(dataset.equipment.find((e) => e.id === equipment.id && e.deletedAt));
+        const existingPending = unresolvedDirectoryOpsRef.current.find(
+          (op) =>
+            (op.kind === 'equipment_create' || op.kind === 'equipment_restore') &&
+            op.canonicalCode === equipment.normalizedCode &&
+            op.targetWorkerId === targetKey
+        );
+        const dirOp: UnresolvedDirectoryOperation = existingPending || {
+          id: ops[0].operationId,
+          kind: isRestore ? 'equipment_restore' : 'equipment_create',
+          entityId: equipment.id,
+          label: equipment.code,
+          canonicalCode: equipment.normalizedCode,
+          targetWorkerId: targetKey,
+          operations: ops,
+          submittedAt: new Date().toISOString()
+        };
+        const nextDirOps = existingPending
+          ? unresolvedDirectoryOpsRef.current
+          : [...unresolvedDirectoryOpsRef.current, dirOp];
+        const preSaved = saveWebCheckInDraft(buildSnapshotNow({ unresolvedDirectoryOps: nextDirOps }));
+        if (!preSaved.ok) {
+          setDraftStorageError(preSaved.error);
+          return { ok: false, error: `${preSaved.error} Đã dừng tạo mã máy để tránh trùng dữ liệu.` };
         }
+        syncUnresolvedDirectoryOps(nextDirOps);
+        lastSavedFingerprintRef.current = webDraftContentFingerprint(buildSnapshotNow({ unresolvedDirectoryOps: nextDirOps }));
+        onDraftChangedRef.current?.();
+
+        setSaving(true);
+        let singleOutcome: SingleCommitOutcome | null = null;
+        const ok = await onCommit(dirOp.operations, `Đã sẵn sàng mã máy ${equipment.code}`, {
+          onSingleOutcome: (o) => {
+            singleOutcome = o;
+          }
+        });
+        const resolvedSingle = singleOutcome as SingleCommitOutcome | null;
+        if (ok) {
+          const pruned = unresolvedDirectoryOpsRef.current.filter((x) => x.id !== dirOp.id);
+          syncUnresolvedDirectoryOps(pruned);
+          return { ok: true, equipment };
+        }
+        if (resolvedSingle && !resolvedSingle.networkError) {
+          // Authoritative server rejection (conflict) -> remove pending op & report reason
+          const pruned = unresolvedDirectoryOpsRef.current.filter((x) => x.id !== dirOp.id);
+          syncUnresolvedDirectoryOps(pruned);
+          return { ok: false, error: resolvedSingle.conflictReason || 'Không thể lưu mã máy mới lên máy chủ.' };
+        }
+        // Ambiguous network failure -> attempt immediate authoritative reconciliation
+        if (onRefresh) {
+          const latest = await onRefresh().catch(() => null);
+          if (latest) {
+            const matched =
+              latest.equipment.find((e) => !e.deletedAt && e.isActive && e.id === dirOp.entityId) ||
+              latest.equipment.find(
+                (e) =>
+                  !e.deletedAt &&
+                  e.isActive &&
+                  normalizeEquipmentCode(e.code) === equipment.normalizedCode &&
+                  (!effectiveSiteId || e.siteId === effectiveSiteId)
+              );
+            if (matched) {
+              const pruned = unresolvedDirectoryOpsRef.current.filter((x) => x.id !== dirOp.id);
+              syncUnresolvedDirectoryOps(pruned);
+              return { ok: true, equipment: matched };
+            }
+          }
+        }
+        return {
+          ok: false,
+          error: 'Mất kết nối khi lưu mã máy. Thao tác đã được giữ an toàn trong bản nháp — bấm thử lại hoặc tải lại để đối chiếu.'
+        };
       }
       return { ok: true, equipment };
     } catch (e) {
@@ -1558,23 +1695,54 @@ export const BulkCheckInModal: React.FC<{
         }
       }
       setDupWorkerConfirm(null);
-      setSaving(true);
-      const ok = await onCommit(ops, `Đã thêm ${worker.fullName}`);
-      if (ok) {
-        const chosenEq = nestedNewWorker.equipmentId || '';
-        const useCustom = nestedNewWorker.useCustomTime;
-        const cStart = nestedNewWorker.customStartMinute ?? startMinute;
-        const cEnd = nestedNewWorker.customEndMinute;
+      const chosenEq = nestedNewWorker.equipmentId || '';
+      const useCustom = nestedNewWorker.useCustomTime;
+      const cStart = nestedNewWorker.customStartMinute ?? startMinute;
+      const cEnd = nestedNewWorker.customEndMinute;
 
-        setRecentlyCreatedIds((prev) => [worker.id, ...prev.filter((id) => id !== worker.id)]);
-        setSelectedMap((prev) => ({ ...prev, [worker.id]: chosenEq }));
+      // Reuse exact original operationId & entityId if retrying an unresolved worker creation!
+      const existingPendingWorker = unresolvedDirectoryOpsRef.current.find(
+        (op) =>
+          op.kind === 'worker_create' &&
+          op.label.trim().toLowerCase() === worker.fullName.trim().toLowerCase()
+      );
+      const dirOp: UnresolvedDirectoryOperation = existingPendingWorker || {
+        id: ops[0].operationId,
+        kind: 'worker_create',
+        entityId: worker.id,
+        label: worker.fullName,
+        cccd: worker.cccd || null,
+        intendedEquipmentId: chosenEq || null,
+        intendedUseCustomTime: useCustom,
+        intendedCustomStartMinute: useCustom ? cStart : null,
+        intendedCustomEndMinute: useCustom ? cEnd : null,
+        operations: ops,
+        submittedAt: new Date().toISOString()
+      };
+      const nextDirOps = existingPendingWorker
+        ? unresolvedDirectoryOpsRef.current
+        : [...unresolvedDirectoryOpsRef.current, dirOp];
+      const preSaved = saveWebCheckInDraft(buildSnapshotNow({ unresolvedDirectoryOps: nextDirOps }));
+      if (!preSaved.ok) {
+        setDraftStorageError(preSaved.error);
+        setAddWorkerError(`${preSaved.error} Đã dừng gửi để tránh tạo trùng nhân công.`);
+        return;
+      }
+      syncUnresolvedDirectoryOps(nextDirOps);
+      lastSavedFingerprintRef.current = webDraftContentFingerprint(buildSnapshotNow({ unresolvedDirectoryOps: nextDirOps }));
+      onDraftChangedRef.current?.();
+
+      const applyCreatedWorkerToDraft = (resolvedWorkerId: string) => {
+        const pruned = unresolvedDirectoryOpsRef.current.filter((x) => x.id !== dirOp.id);
+        syncUnresolvedDirectoryOps(pruned);
+        setRecentlyCreatedIds((prev) => [resolvedWorkerId, ...prev.filter((id) => id !== resolvedWorkerId)]);
+        setSelectedMap((prev) => ({ ...prev, [resolvedWorkerId]: chosenEq }));
         if (useCustom) {
-          setCustomStartMap((prev) => ({ ...prev, [worker.id]: cStart }));
-          setCustomEndMap((prev) => ({ ...prev, [worker.id]: cEnd }));
+          setCustomStartMap((prev) => ({ ...prev, [resolvedWorkerId]: cStart }));
+          setCustomEndMap((prev) => ({ ...prev, [resolvedWorkerId]: cEnd }));
         }
         setQuery('');
         setCreatedWorkersInNestedSession((c) => c + 1);
-
         if (keepAdding) {
           setNestedNewWorker({
             ...emptyNestedNewWorkerDraft(),
@@ -1591,6 +1759,45 @@ export const BulkCheckInModal: React.FC<{
             workerListRef.current.scrollTop = 0;
           }
         });
+      };
+
+      setSaving(true);
+      let singleOutcome: SingleCommitOutcome | null = null;
+      const ok = await onCommit(dirOp.operations, `Đã thêm ${worker.fullName}`, {
+        onSingleOutcome: (o) => {
+          singleOutcome = o;
+        }
+      });
+      const resolvedSingle = singleOutcome as SingleCommitOutcome | null;
+      if (ok) {
+        applyCreatedWorkerToDraft(dirOp.entityId);
+      } else if (resolvedSingle && !resolvedSingle.networkError) {
+        // Authoritative conflict -> clear pending op & show exact error
+        syncUnresolvedDirectoryOps(unresolvedDirectoryOpsRef.current.filter((x) => x.id !== dirOp.id));
+        setAddWorkerError(resolvedSingle.conflictReason || 'Không thể thêm nhân công.');
+      } else {
+        // Network error / response lost -> attempt authoritative refresh & recovery!
+        let recoveredId: string | null = null;
+        if (onRefresh) {
+          const latest = await onRefresh().catch(() => null);
+          if (latest) {
+            const matched =
+              latest.workers.find((w) => !w.deletedAt && w.id === dirOp.entityId) ||
+              (dirOp.cccd
+                ? latest.workers.find(
+                    (w) => !w.deletedAt && w.cccd === dirOp.cccd && (!effectiveSiteId || w.siteId === effectiveSiteId)
+                  )
+                : undefined);
+            if (matched) recoveredId = matched.id;
+          }
+        }
+        if (recoveredId) {
+          applyCreatedWorkerToDraft(recoveredId);
+        } else {
+          setAddWorkerError(
+            'Mất kết nối khi lưu nhân công. Thao tác gốc đã được lưu an toàn trong bản nháp — hãy bấm Lưu lại hoặc tải lại để đối chiếu (không tạo trùng).'
+          );
+        }
       }
     } catch (e) {
       setAddWorkerError(e instanceof Error ? e.message : 'Không thể thêm nhân công.');
@@ -1602,23 +1809,53 @@ export const BulkCheckInModal: React.FC<{
   const handleConfirmTransfer = async () => {
     if (!transferConfirm) return;
     setError(null);
-    const { equipmentId, targetWorkerId } = transferConfirm;
+    const { equipmentId, targetWorkerId, code, targetWorkerName } = transferConfirm;
     const wStart = targetWorkerId in customStartMap ? customStartMap[targetWorkerId] : startMinute;
     const isFuture = isToday && wStart > nowMin;
     try {
-      const ops = buildRecordSessionOps(dataset, {
-        workerId: targetWorkerId,
-        workDate,
-        startMinute: wStart,
-        endMinute: null,
-        equipmentId,
-        siteId: effectiveSiteId,
-        transferOccupiedEquipment: true,
-        allowFutureStartToday: isFuture
-      });
-      setSaving(true);
-      const ok = await onCommit(ops, `Đã chuyển máy ${transferConfirm.code} & vào ca`);
-      if (ok) {
+      const existingPendingTransfer = unresolvedDirectoryOpsRef.current.find(
+        (op) => op.kind === 'equipment_transfer' && op.targetWorkerId === targetWorkerId && op.intendedEquipmentId === equipmentId
+      );
+      const ops = existingPendingTransfer
+        ? existingPendingTransfer.operations
+        : buildRecordSessionOps(dataset, {
+            workerId: targetWorkerId,
+            workDate,
+            startMinute: wStart,
+            endMinute: null,
+            equipmentId,
+            siteId: effectiveSiteId,
+            transferOccupiedEquipment: true,
+            allowFutureStartToday: isFuture
+          });
+      const sessionOp = ops.find((o) => o.entity === 'session');
+      const dirOp: UnresolvedDirectoryOperation = existingPendingTransfer || {
+        id: sessionOp?.operationId || ops[0].operationId,
+        kind: 'equipment_transfer',
+        entityId: sessionOp?.entityId || '',
+        label: `Chuyển máy ${code} → ${targetWorkerName}`,
+        canonicalCode: code,
+        targetWorkerId,
+        intendedEquipmentId: equipmentId,
+        operations: ops,
+        submittedAt: new Date().toISOString()
+      };
+      const nextDirOps = existingPendingTransfer
+        ? unresolvedDirectoryOpsRef.current
+        : [...unresolvedDirectoryOpsRef.current, dirOp];
+      const preSaved = saveWebCheckInDraft(buildSnapshotNow({ unresolvedDirectoryOps: nextDirOps }));
+      if (!preSaved.ok) {
+        setDraftStorageError(preSaved.error);
+        setError(`${preSaved.error} Đã dừng chuyển máy để tránh trùng dữ liệu.`);
+        return;
+      }
+      syncUnresolvedDirectoryOps(nextDirOps);
+      lastSavedFingerprintRef.current = webDraftContentFingerprint(buildSnapshotNow({ unresolvedDirectoryOps: nextDirOps }));
+      onDraftChangedRef.current?.();
+
+      const completeTransferLocally = () => {
+        const prunedDir = unresolvedDirectoryOpsRef.current.filter((x) => x.id !== dirOp.id);
+        syncUnresolvedDirectoryOps(prunedDir);
         setTransferConfirm(null);
         setSelectedMap((prev) => {
           const next = { ...prev };
@@ -1635,15 +1872,80 @@ export const BulkCheckInModal: React.FC<{
           delete next[targetWorkerId];
           return next;
         });
-        if (selectedIds.length <= 1) {
+        const remainingWorkers = selectedIds.filter((id) => id !== targetWorkerId);
+        if (remainingWorkers.length === 0 && Object.keys(unresolvedRef.current).length === 0 && prunedDir.length === 0) {
           finishedOrDiscardedRef.current = true;
           clearWebCheckInDraft(effectiveSiteId);
-          onDraftChanged?.();
+          lastSavedFingerprintRef.current = '__empty__';
+          onDraftChangedRef.current?.();
           onClose();
         }
+      };
+
+      setSaving(true);
+      let singleOutcome: SingleCommitOutcome | null = null;
+      const ok = await onCommit(dirOp.operations, `Đã chuyển máy ${code} & vào ca`, {
+        onSingleOutcome: (o) => {
+          singleOutcome = o;
+        }
+      });
+      const resolvedSingle = singleOutcome as SingleCommitOutcome | null;
+      if (ok) {
+        completeTransferLocally();
+      } else if (resolvedSingle && !resolvedSingle.networkError) {
+        syncUnresolvedDirectoryOps(unresolvedDirectoryOpsRef.current.filter((x) => x.id !== dirOp.id));
+        setError(resolvedSingle.conflictReason || 'Không thể chuyển máy.');
+      } else {
+        if (onRefresh) {
+          const latest = await onRefresh().catch(() => null);
+          if (latest && latest.sessions.some((s) => !s.deletedAt && s.id === dirOp.entityId)) {
+            completeTransferLocally();
+            return;
+          }
+        }
+        setError('Mất kết nối khi chuyển máy. Thao tác gốc đã được giữ an toàn trong bản nháp — bấm thử lại hoặc tải lại để đối chiếu.');
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Không thể chuyển máy.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleRetryPendingDirectoryOp = async (dirOp: UnresolvedDirectoryOperation) => {
+    setError(null);
+    setSaving(true);
+    try {
+      // Refresh first so if server already committed, we recover without re-pushing!
+      if (onRefresh) {
+        const latest = await onRefresh().catch(() => null);
+        if (latest) {
+          const reval = applyRevalidationFromDataset(buildSnapshotNow(), latest);
+          if (reval.recoveredDirectoryOps.some((r) => r.op.id === dirOp.id)) {
+            return;
+          }
+        }
+      }
+      let singleOutcome: SingleCommitOutcome | null = null;
+      const ok = await onCommit(dirOp.operations, `Đã hoàn tất ${dirOp.label}`, {
+        onSingleOutcome: (o) => {
+          singleOutcome = o;
+        }
+      });
+      const resolvedSingle = singleOutcome as SingleCommitOutcome | null;
+      if (ok) {
+        const latest = onRefresh ? await onRefresh().catch(() => null) : null;
+        if (latest) {
+          applyRevalidationFromDataset(buildSnapshotNow(), latest);
+        } else {
+          syncUnresolvedDirectoryOps(unresolvedDirectoryOpsRef.current.filter((x) => x.id !== dirOp.id));
+        }
+      } else if (resolvedSingle && !resolvedSingle.networkError) {
+        syncUnresolvedDirectoryOps(unresolvedDirectoryOpsRef.current.filter((x) => x.id !== dirOp.id));
+        setError(resolvedSingle.conflictReason || `Không thể thực hiện ${dirOp.label}.`);
+      } else {
+        setError(`Chưa thể kết nối lại để gửi "${dirOp.label}". Thao tác gốc vẫn được giữ an toàn.`);
+      }
     } finally {
       setSaving(false);
     }
@@ -1653,11 +1955,8 @@ export const BulkCheckInModal: React.FC<{
     setSelectedMap((prev) => {
       const next = { ...prev };
       if (id in next) {
-        if (id in unresolvedRef.current) {
-          const nextUnres = { ...unresolvedRef.current };
-          delete nextUnres[id];
-          syncUnresolved(nextUnres);
-        }
+        // NEVER delete unresolvedRef.current[id] when deselecting a worker!
+        // Unresolved submitted operations remain independently persisted until reconciled against server.
         delete next[id];
         setCustomStartMap((p) => {
           const c = { ...p };
@@ -1806,12 +2105,17 @@ export const BulkCheckInModal: React.FC<{
       }
 
       // Persist exact submitted operations & original operationIds BEFORE sending network request!
+      // Mandatory durability gate: if localStorage save fails, abort immediately without sending!
+      const preCommitSnap = buildSnapshotNow({ unresolvedMap: nextUnresolved });
+      const preSaved = saveWebCheckInDraft(preCommitSnap);
+      if (!preSaved.ok) {
+        setDraftStorageError(preSaved.error);
+        setError(`${preSaved.error} Đã dừng gửi chấm công để tránh ghi trùng khi mất kết nối.`);
+        return;
+      }
       syncUnresolved(nextUnresolved);
-      saveWebCheckInDraft({
-        ...currentDraftSnapshot,
-        unresolvedMap: nextUnresolved,
-        updatedAt: new Date().toISOString()
-      });
+      lastSavedFingerprintRef.current = webDraftContentFingerprint(preCommitSnap);
+      onDraftChangedRef.current?.();
 
       setSaving(true);
       let capturedOutcome: GroupedCommitOutcome | null = null;
@@ -1828,19 +2132,26 @@ export const BulkCheckInModal: React.FC<{
           submittedMeta,
           resolvedOutcome
         );
+        let nextPrunedUnres = unresolvedRef.current;
         if (!resolvedOutcome.networkError && resolvedOutcome.groupResults.length > 0) {
           const pruned = { ...unresolvedRef.current };
           for (const wid of reconciled.succeededKeys) delete pruned[wid];
           for (const item of reconciled.failedItems) delete pruned[item.key];
+          nextPrunedUnres = pruned;
           syncUnresolved(pruned);
         }
         setSelectedMap(reconciled.nextDraft.selectedMap);
         setCustomStartMap(reconciled.nextDraft.customStartMap);
         setCustomEndMap(reconciled.nextDraft.customEndMap);
-        if (reconciled.shouldClose) {
+        const stillHasUnresolved = hasUnresolvedWebOperations({
+          unresolvedMap: nextPrunedUnres,
+          unresolvedDirectoryOps: unresolvedDirectoryOpsRef.current
+        });
+        if (reconciled.shouldClose && !stillHasUnresolved) {
           finishedOrDiscardedRef.current = true;
           clearWebCheckInDraft(effectiveSiteId);
-          onDraftChanged?.();
+          lastSavedFingerprintRef.current = '__empty__';
+          onDraftChangedRef.current?.();
           setGroupFeedback(null);
           onClose();
         } else if (reconciled.summaryMessage) {
@@ -1851,12 +2162,16 @@ export const BulkCheckInModal: React.FC<{
           });
         }
       } else if (ok) {
-        finishedOrDiscardedRef.current = true;
+        const stillHasDir = unresolvedDirectoryOpsRef.current.length > 0;
         syncUnresolved({});
-        clearWebCheckInDraft(effectiveSiteId);
-        onDraftChanged?.();
-        setGroupFeedback(null);
-        onClose();
+        if (!stillHasDir) {
+          finishedOrDiscardedRef.current = true;
+          clearWebCheckInDraft(effectiveSiteId);
+          lastSavedFingerprintRef.current = '__empty__';
+          onDraftChangedRef.current?.();
+          setGroupFeedback(null);
+          onClose();
+        }
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Không thể lưu hàng loạt.');
@@ -2029,6 +2344,77 @@ export const BulkCheckInModal: React.FC<{
         </div>
       )}
 
+      {(unresolvedDirectoryOps.length > 0 || Object.keys(unresolvedMap).some((wid) => !(wid in selectedMap))) && (
+        <div
+          data-testid="unresolved-ops-panel"
+          className="p-3 rounded-[10px] bg-[var(--color-warning-bg)] border border-[var(--color-warning)]/40 text-xs space-y-2"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <p className="font-semibold text-[var(--color-warning)]">
+              Thao tác đã gửi đang chờ đối chiếu ({unresolvedDirectoryOps.length + Object.keys(unresolvedMap).filter((wid) => !(wid in selectedMap)).length})
+            </p>
+            {onRefresh && (
+              <button
+                type="button"
+                disabled={saving}
+                onClick={async () => {
+                  const latest = await onRefresh().catch(() => null);
+                  if (latest) applyRevalidationFromDataset(buildSnapshotNow(), latest);
+                }}
+                className="text-[0.75rem] font-semibold text-[var(--color-primary-text)] hover:underline inline-flex items-center gap-1 cursor-pointer"
+              >
+                <RefreshCw className="w-3 h-3" />
+                Đối chiếu ngay
+              </button>
+            )}
+          </div>
+          {unresolvedDirectoryOps.map((dirOp) => (
+            <div
+              key={dirOp.id}
+              className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[8px] bg-[var(--color-surface)] border border-[var(--color-border)]"
+            >
+              <span className="truncate font-medium text-[var(--color-ink-primary)]">
+                {dirOp.kind === 'worker_create'
+                  ? `Tạo nhân công: ${dirOp.label}`
+                  : dirOp.kind === 'equipment_transfer'
+                    ? dirOp.label
+                    : `Mã máy: ${dirOp.label}`}
+              </span>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => handleRetryPendingDirectoryOp(dirOp)}
+                className="shrink-0 min-h-7 px-2.5 rounded-[6px] il-btn-primary text-[0.75rem] font-semibold cursor-pointer"
+              >
+                Thử gửi lại
+              </button>
+            </div>
+          ))}
+          {Object.values(unresolvedMap)
+            .filter((u) => !(u.workerId in selectedMap))
+            .map((u) => (
+              <div
+                key={u.workerId}
+                className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[8px] bg-[var(--color-surface)] border border-[var(--color-border)]"
+              >
+                <span className="truncate font-medium text-[var(--color-ink-primary)]">
+                  Chấm công đã gửi: {u.label}
+                </span>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => {
+                    setSelectedMap((prev) => ({ ...prev, [u.workerId]: u.equipmentId || '' }));
+                  }}
+                  className="shrink-0 min-h-7 px-2.5 rounded-[6px] il-btn-soft-primary text-[0.75rem] font-semibold cursor-pointer"
+                >
+                  Hiện lại để gửi
+                </button>
+              </div>
+            ))}
+        </div>
+      )}
+
       {revalidationConflicts.length > 0 && (
         <div
           data-testid="draft-revalidation-conflicts"
@@ -2067,7 +2453,7 @@ export const BulkCheckInModal: React.FC<{
         label="Giờ vào chung"
         value={startMinute}
         onChange={(m) => {
-          if (m !== null) {
+          if (m !== null && m !== startMinute) {
             setStartMinute(m);
             setDidManuallyEditStart(true);
           }
@@ -2080,8 +2466,10 @@ export const BulkCheckInModal: React.FC<{
         label="Giờ ra chung"
         value={endMinute}
         onChange={(m) => {
-          setEndMinute(m);
-          setDidManuallyEditEnd(true);
+          if (m !== endMinute) {
+            setEndMinute(m);
+            setDidManuallyEditEnd(true);
+          }
         }}
         allowActive={isToday}
         quickSuggestedMinute={isToday ? safeSuggestedCheckoutMinute(nowMin, startMinute) : null}
@@ -2230,25 +2618,26 @@ export const BulkCheckInModal: React.FC<{
       {error && <p className="text-xs text-[var(--color-destructive)] font-medium">{error}</p>}
     </Modal>
 
-    {/* 3-Way Cancel Confirmation Modal */}
+    {/* Redesigned Compact 3-Way Cancel Confirmation Sheet/Dialog (Hallmark Cobalt v2.9.1) */}
     <Modal
       open={showCancelConfirm}
-      title="Bạn đang có chấm công chưa hoàn tất"
-      subtitle="Chọn cách xử lý bản nháp Vào ca hiện tại"
+      title="Chưa hoàn tất vào ca"
+      subtitle={
+        selectedIds.length > 0
+          ? `${selectedIds.length} nhân công · ${selectedIds.filter((id) => Boolean(selectedMap[id])).length} máy đã chọn`
+          : hasUnresolvedOps
+            ? 'Có thao tác đã gửi đang chờ đối chiếu'
+            : 'Có thông tin đang nhập dở'
+      }
       onClose={() => setShowCancelConfirm(false)}
       maxWidthClass="max-w-sm"
     >
-      <p className="text-[0.8125rem] text-[var(--color-ink-secondary)]">
-        {Object.keys(unresolvedMap).length > 0
-          ? 'Đang có thao tác đã gửi chưa rõ kết quả nên không thể xóa bản nháp. Bạn có thể lưu nháp để tiếp tục đối chiếu.'
-          : 'Các nhân công và mã máy mới tạo trong danh bạ vẫn được giữ nguyên ngay cả khi bạn xóa bản nháp.'}
-      </p>
-      <div className="space-y-2 pt-1">
+      <div className="space-y-2">
         <button
           type="button"
           data-testid="cancel-confirm-continue"
           onClick={() => setShowCancelConfirm(false)}
-          className="w-full min-h-10 px-4 rounded-xl il-btn-primary text-sm font-semibold cursor-pointer"
+          className="w-full min-h-11 px-4 rounded-[8px] il-btn-primary text-[0.9375rem] font-semibold cursor-pointer"
         >
           Tiếp tục nhập
         </button>
@@ -2256,21 +2645,26 @@ export const BulkCheckInModal: React.FC<{
           type="button"
           data-testid="cancel-confirm-save-exit"
           onClick={handleSaveDraftAndExit}
-          className="w-full min-h-10 px-4 rounded-xl border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-sm font-semibold text-[var(--color-ink-primary)] cursor-pointer"
+          className="w-full min-h-11 px-4 rounded-[8px] border border-[var(--color-border-strong)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-muted)] text-[0.9375rem] font-semibold text-[var(--color-ink-primary)] il-transition cursor-pointer"
         >
           Lưu nháp và thoát
         </button>
-        {Object.keys(unresolvedMap).length === 0 && (
+        {!hasUnresolvedOps && (
           <button
             type="button"
             data-testid="cancel-confirm-discard"
             onClick={handleDiscardDraft}
-            className="w-full min-h-10 px-4 rounded-xl border border-[var(--color-destructive-border)] bg-[var(--color-destructive-bg)] text-sm font-semibold text-[var(--color-destructive)] cursor-pointer"
+            className="w-full min-h-10 px-4 rounded-[8px] text-[0.875rem] font-semibold text-[var(--color-destructive)] hover:bg-[var(--color-destructive-bg)] il-transition cursor-pointer"
           >
             Xóa bản nháp
           </button>
         )}
       </div>
+      <p className="text-[0.75rem] text-[var(--color-ink-muted)] text-center pt-1">
+        {hasUnresolvedOps
+          ? 'Không thể xóa khi còn thao tác đã gửi chưa đối chiếu kết quả.'
+          : 'Nhân công và mã máy mới tạo vẫn được giữ lại trong danh bạ.'}
+      </p>
     </Modal>
 
     {/* Smart Equipment Picker for a Specific Worker in the Check-In Draft */}
@@ -2305,7 +2699,7 @@ export const BulkCheckInModal: React.FC<{
           setSelectedMap((p) => ({ ...p, [pickerTargetWorker.id]: chosenEqId || '' }));
           setRevalidationConflicts((prev) => prev.filter((c) => c.workerId !== pickerTargetWorker.id));
         }}
-        onCreateOrRestoreCode={handleSmartCreateOrRestoreEquipment}
+        onCreateOrRestoreCode={(code) => handleSmartCreateOrRestoreEquipment(code, pickerTargetWorker.id)}
         onRequestTransfer={(eq, holderName) => {
           setTransferConfirm({
             equipmentId: eq.id,
@@ -2516,7 +2910,7 @@ export const BulkCheckInModal: React.FC<{
         onSelect={(chosenEqId) => {
           setNestedNewWorker((p) => ({ ...p, equipmentId: chosenEqId || '' }));
         }}
-        onCreateOrRestoreCode={handleSmartCreateOrRestoreEquipment}
+        onCreateOrRestoreCode={(code) => handleSmartCreateOrRestoreEquipment(code, '__nested_new_worker__')}
         onClose={() => setAddWorkerEqPickerOpen(false)}
       />
     )}

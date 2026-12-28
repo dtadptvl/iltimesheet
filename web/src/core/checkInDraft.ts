@@ -1,6 +1,7 @@
-import type { AppDataset } from './types';
+import type { AppDataset, SyncPushOperation } from './types';
 import type { UnresolvedCheckInGroup } from './operations';
 import { activeSessionForEquipment, activeSessionForWorker } from './operations.ts';
+import { normalizeEquipmentCode } from './vietnamese.ts';
 import { todayVN } from './time.ts';
 
 export interface NestedNewWorkerDraft {
@@ -21,6 +22,34 @@ export interface NestedEquipmentDraft {
   isCustomExpanded: boolean;
 }
 
+export type UnresolvedDirectoryOpKind =
+  | 'worker_create'
+  | 'equipment_create'
+  | 'equipment_restore'
+  | 'equipment_transfer';
+
+/**
+ * Exact submitted directory / transfer operation persisted BEFORE sending a network request
+ * so response loss, reload, or browser close never creates duplicate workers/equipment or
+ * loses the operator's intended check-in association.
+ */
+export interface UnresolvedDirectoryOperation {
+  id: string; // stable id (e.g. primary operationId)
+  kind: UnresolvedDirectoryOpKind;
+  entityId: string; // workerId, equipmentId, or transferred sessionId
+  label: string;
+  canonicalCode?: string | null;
+  cccd?: string | null;
+  /** Target worker in the check-in draft (or '__nested_new_worker__' for nested worker form). */
+  targetWorkerId?: string | null;
+  intendedEquipmentId?: string | null;
+  intendedUseCustomTime?: boolean;
+  intendedCustomStartMinute?: number | null;
+  intendedCustomEndMinute?: number | null;
+  operations: SyncPushOperation[];
+  submittedAt: string;
+}
+
 export interface WebCheckInDraft {
   version: 1;
   draftId: string;
@@ -39,6 +68,7 @@ export interface WebCheckInDraft {
   nestedEquipment: NestedEquipmentDraft;
   approvedFutureStartWorkerIds: string[];
   unresolvedMap: Record<string, UnresolvedCheckInGroup>;
+  unresolvedDirectoryOps: UnresolvedDirectoryOperation[];
   validationMessage: string | null;
   createdAt: string;
   updatedAt: string;
@@ -50,10 +80,17 @@ export interface CheckInDraftConflict {
   message: string;
 }
 
+export interface RecoveredDirectoryOperation {
+  op: UnresolvedDirectoryOperation;
+  resolvedEntityId: string;
+}
+
 export interface CheckInDraftRevalidation {
   isPreviousDayDraft: boolean;
   requiresHistoricalEndTime: boolean;
   confirmedSubmittedWorkerIds: string[];
+  recoveredDirectoryOps: RecoveredDirectoryOperation[];
+  pendingDirectoryOps: UnresolvedDirectoryOperation[];
   conflicts: CheckInDraftConflict[];
 }
 
@@ -101,6 +138,13 @@ export function hasNestedNewWorkerContent(nested: NestedNewWorkerDraft): boolean
   );
 }
 
+export function hasUnresolvedWebOperations(draft: Pick<WebCheckInDraft, 'unresolvedMap' | 'unresolvedDirectoryOps'>): boolean {
+  return (
+    Object.keys(draft.unresolvedMap || {}).length > 0 ||
+    (draft.unresolvedDirectoryOps?.length || 0) > 0
+  );
+}
+
 export function hasMeaningfulWebDraftChanges(draft: WebCheckInDraft): boolean {
   return (
     Object.keys(draft.selectedMap).length > 0 ||
@@ -110,17 +154,34 @@ export function hasMeaningfulWebDraftChanges(draft: WebCheckInDraft): boolean {
     Object.keys(draft.customEndMap).length > 0 ||
     hasNestedNewWorkerContent(draft.nestedNewWorker) ||
     Boolean(draft.nestedEquipment.customCodeInput.trim() || draft.nestedEquipment.searchText.trim()) ||
-    Object.keys(draft.unresolvedMap).length > 0
+    hasUnresolvedWebOperations(draft)
   );
 }
 
-export function draftSummaryCounts(draft: WebCheckInDraft): { selectedWorkers: number; assignedEquipment: number; unresolvedCount: number } {
+/**
+ * Stable serialized content fingerprint excluding `updatedAt` so autosave NEVER writes
+ * unchanged draft snapshots or triggers idle parent/child render loops.
+ */
+export function webDraftContentFingerprint(draft: WebCheckInDraft): string {
+  const { updatedAt: _ignored, ...rest } = draft;
+  return JSON.stringify(rest);
+}
+
+export function draftSummaryCounts(draft: WebCheckInDraft): {
+  selectedWorkers: number;
+  assignedEquipment: number;
+  unresolvedCount: number;
+  unresolvedDirectoryCount: number;
+} {
   const selectedIds = Object.keys(draft.selectedMap);
   const assignedEquipment = selectedIds.filter((id) => Boolean(draft.selectedMap[id])).length;
+  const unresolvedCheckIns = Object.keys(draft.unresolvedMap || {}).length;
+  const unresolvedDir = draft.unresolvedDirectoryOps?.length || 0;
   return {
     selectedWorkers: selectedIds.length,
     assignedEquipment,
-    unresolvedCount: Object.keys(draft.unresolvedMap).length
+    unresolvedCount: unresolvedCheckIns + unresolvedDir,
+    unresolvedDirectoryCount: unresolvedDir
   };
 }
 
@@ -170,6 +231,7 @@ export function loadWebCheckInDraft(
       nestedEquipment: { ...emptyNestedEquipmentDraft(), ...(parsed.nestedEquipment || {}) },
       approvedFutureStartWorkerIds: Array.isArray(parsed.approvedFutureStartWorkerIds) ? parsed.approvedFutureStartWorkerIds : [],
       unresolvedMap: parsed.unresolvedMap && typeof parsed.unresolvedMap === 'object' ? parsed.unresolvedMap : {},
+      unresolvedDirectoryOps: Array.isArray(parsed.unresolvedDirectoryOps) ? parsed.unresolvedDirectoryOps : [],
       validationMessage: typeof parsed.validationMessage === 'string' ? parsed.validationMessage : null,
       createdAt: parsed.createdAt || new Date().toISOString(),
       updatedAt: parsed.updatedAt || new Date().toISOString()
@@ -189,6 +251,33 @@ export function clearWebCheckInDraft(
   } catch {
     // ignore
   }
+}
+
+/**
+ * Checks whether ANY persisted Site draft contains unresolved submitted operations
+ * (used before logout so submitted operations are never silently discarded).
+ */
+export function countUnresolvedDraftsAcrossSites(storage: DraftStorageAdapter | null = defaultStorage()): number {
+  if (!storage || typeof window === 'undefined' || !window.localStorage) return 0;
+  let total = 0;
+  try {
+    for (let i = 0; i < window.localStorage.length; i++) {
+      const k = window.localStorage.key(i);
+      if (!k || !k.startsWith(STORAGE_PREFIX)) continue;
+      const raw = storage.getItem(k);
+      if (!raw) continue;
+      const parsed = JSON.parse(raw) as Partial<WebCheckInDraft>;
+      if (parsed && hasUnresolvedWebOperations({
+        unresolvedMap: parsed.unresolvedMap || {},
+        unresolvedDirectoryOps: parsed.unresolvedDirectoryOps || []
+      })) {
+        total += 1;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return total;
 }
 
 export function clearAllWebCheckInDrafts(storage: DraftStorageAdapter | null = defaultStorage()): void {
@@ -221,6 +310,8 @@ export function revalidateWebCheckInDraft(
       : selectedIds.some((wid) => (wid in draft.customEndMap ? draft.customEndMap[wid] : draft.endMinute) === null));
 
   const confirmedSubmittedWorkerIds: string[] = [];
+  const recoveredDirectoryOps: RecoveredDirectoryOperation[] = [];
+  const pendingDirectoryOps: UnresolvedDirectoryOperation[] = [];
   const conflicts: CheckInDraftConflict[] = [];
 
   if (requiresHistoricalEndTime) {
@@ -232,16 +323,61 @@ export function revalidateWebCheckInDraft(
     });
   }
 
-  // Reconcile unresolved submissions against freshly pulled authoritative dataset
+  // 1. Reconcile unresolved check-in attendance submissions against freshly pulled authoritative dataset
   const liveSessionIds = new Set(dataset.sessions.filter((s) => !s.deletedAt).map((s) => s.id));
-  for (const [wid, sub] of Object.entries(draft.unresolvedMap)) {
+  for (const [wid, sub] of Object.entries(draft.unresolvedMap || {})) {
     if (sub.sessionId && liveSessionIds.has(sub.sessionId)) {
       confirmedSubmittedWorkerIds.push(wid);
     }
   }
 
+  // 2. Reconcile unresolved directory / transfer operations (worker create, equipment create/restore, transfer)
   const workersById = new Map(dataset.workers.map((w) => [w.id, w]));
   const eqById = new Map(dataset.equipment.map((e) => [e.id, e]));
+
+  for (const dirOp of draft.unresolvedDirectoryOps || []) {
+    if (dirOp.kind === 'worker_create') {
+      const matched =
+        dataset.workers.find((w) => !w.deletedAt && w.id === dirOp.entityId) ||
+        (dirOp.cccd
+          ? dataset.workers.find(
+              (w) => !w.deletedAt && w.cccd === dirOp.cccd && (!draft.siteId || w.siteId === draft.siteId)
+            )
+          : undefined);
+      if (matched) {
+        recoveredDirectoryOps.push({ op: dirOp, resolvedEntityId: matched.id });
+      } else {
+        pendingDirectoryOps.push(dirOp);
+      }
+    } else if (dirOp.kind === 'equipment_create' || dirOp.kind === 'equipment_restore') {
+      const targetNorm = dirOp.canonicalCode ? normalizeEquipmentCode(dirOp.canonicalCode) : null;
+      const matched =
+        dataset.equipment.find((e) => !e.deletedAt && e.isActive && e.id === dirOp.entityId) ||
+        (targetNorm
+          ? dataset.equipment.find(
+              (e) =>
+                !e.deletedAt &&
+                e.isActive &&
+                normalizeEquipmentCode(e.code) === targetNorm &&
+                (!draft.siteId || e.siteId === draft.siteId)
+            )
+          : undefined);
+      if (matched) {
+        recoveredDirectoryOps.push({ op: dirOp, resolvedEntityId: matched.id });
+      } else {
+        pendingDirectoryOps.push(dirOp);
+      }
+    } else if (dirOp.kind === 'equipment_transfer') {
+      if (liveSessionIds.has(dirOp.entityId)) {
+        recoveredDirectoryOps.push({ op: dirOp, resolvedEntityId: dirOp.entityId });
+        if (dirOp.targetWorkerId && !confirmedSubmittedWorkerIds.includes(dirOp.targetWorkerId)) {
+          confirmedSubmittedWorkerIds.push(dirOp.targetWorkerId);
+        }
+      } else {
+        pendingDirectoryOps.push(dirOp);
+      }
+    }
+  }
 
   for (const wid of selectedIds) {
     if (confirmedSubmittedWorkerIds.includes(wid)) continue;
@@ -255,12 +391,15 @@ export function revalidateWebCheckInDraft(
       continue;
     }
     const wEnd = wid in draft.customEndMap ? draft.customEndMap[wid] : draft.endMinute;
-    if (wEnd === null && !isPreviousDay && activeSessionForWorker(dataset, wid, undefined, now)) {
-      conflicts.push({
-        id: `already_active_${wid}`,
-        workerId: wid,
-        message: `${worker.fullName} đã có phiên đang làm hôm nay.`
-      });
+    if (wEnd === null && !isPreviousDay) {
+      const active = activeSessionForWorker(dataset, wid, today);
+      if (active && active.workDate >= today) {
+        conflicts.push({
+          id: `already_active_${wid}`,
+          workerId: wid,
+          message: `${worker.fullName} đã có phiên đang làm hôm nay.`
+        });
+      }
     }
     const eqId = draft.selectedMap[wid];
     if (eqId) {
@@ -272,13 +411,13 @@ export function revalidateWebCheckInDraft(
           message: `Mã máy gán cho ${worker.fullName} đã bị xóa.`
         });
       } else if (wEnd === null && !isPreviousDay) {
-        const holderSess = activeSessionForEquipment(dataset, eqId, undefined, now);
-        if (holderSess && holderSess.workerId !== wid) {
-          const holder = workersById.get(holderSess.workerId);
+        const occ = activeSessionForEquipment(dataset, eqId, today);
+        if (occ && occ.workDate >= today && occ.workerId !== wid) {
+          const holder = workersById.get(occ.workerId);
           conflicts.push({
             id: `occupied_eq_${wid}`,
             workerId: wid,
-            message: `Mã máy ${eq.code} (chọn cho ${worker.fullName}) hiện đang được ${holder?.fullName || 'nhân công khác'} giữ hôm nay.`
+            message: `Mã máy ${eq.code} (chọn cho ${worker.fullName}) hiện đang được ${holder?.fullName || 'người khác'} giữ hôm nay.`
           });
         }
       }
@@ -289,6 +428,99 @@ export function revalidateWebCheckInDraft(
     isPreviousDayDraft: isPreviousDay,
     requiresHistoricalEndTime,
     confirmedSubmittedWorkerIds,
+    recoveredDirectoryOps,
+    pendingDirectoryOps,
     conflicts
   };
+}
+
+/**
+ * Pure helper that applies a `CheckInDraftRevalidation` onto a `WebCheckInDraft`,
+ * removing confirmed submissions and re-associating recovered workers/equipment/transfers
+ * without dropping remaining unsubmitted work or pending unresolved operations.
+ */
+export function applyWebDraftRevalidation(
+  draft: WebCheckInDraft,
+  reval: CheckInDraftRevalidation,
+  nowIso: string = new Date().toISOString()
+): { nextDraft: WebCheckInDraft | null; didChange: boolean } {
+  let didChange = false;
+  const selectedMap = { ...draft.selectedMap };
+  const customStartMap = { ...draft.customStartMap };
+  const customEndMap = { ...draft.customEndMap };
+  let recentlyCreatedIds = [...draft.recentlyCreatedIds];
+  let nestedNewWorker = { ...draft.nestedNewWorker };
+  const unresolvedMap = { ...draft.unresolvedMap };
+  let unresolvedDirectoryOps = [...(draft.unresolvedDirectoryOps || [])];
+
+  // 1. Prune confirmed check-in submissions
+  for (const wid of reval.confirmedSubmittedWorkerIds) {
+    if (wid in selectedMap) {
+      delete selectedMap[wid];
+      didChange = true;
+    }
+    if (wid in customStartMap) {
+      delete customStartMap[wid];
+      didChange = true;
+    }
+    if (wid in customEndMap) {
+      delete customEndMap[wid];
+      didChange = true;
+    }
+    if (wid in unresolvedMap) {
+      delete unresolvedMap[wid];
+      didChange = true;
+    }
+  }
+
+  // 2. Apply recovered directory / transfer operations
+  const recoveredIds = new Set(reval.recoveredDirectoryOps.map((r) => r.op.id));
+  if (recoveredIds.size > 0) {
+    didChange = true;
+    unresolvedDirectoryOps = unresolvedDirectoryOps.filter((op) => !recoveredIds.has(op.id));
+    for (const { op, resolvedEntityId } of reval.recoveredDirectoryOps) {
+      if (op.kind === 'worker_create') {
+        recentlyCreatedIds = [resolvedEntityId, ...recentlyCreatedIds.filter((id) => id !== resolvedEntityId)];
+        if (!(resolvedEntityId in selectedMap)) {
+          selectedMap[resolvedEntityId] = op.intendedEquipmentId || '';
+        }
+        if (op.intendedUseCustomTime && op.intendedCustomStartMinute != null) {
+          customStartMap[resolvedEntityId] = op.intendedCustomStartMinute;
+          customEndMap[resolvedEntityId] = op.intendedCustomEndMinute ?? null;
+        }
+        // Clear matching nested new-worker draft if it matches the recovered worker
+        if (nestedNewWorker.fullName.trim() && nestedNewWorker.fullName.trim().toLowerCase() === op.label.trim().toLowerCase()) {
+          nestedNewWorker = emptyNestedNewWorkerDraft();
+        }
+      } else if (op.kind === 'equipment_create' || op.kind === 'equipment_restore') {
+        if (op.targetWorkerId === '__nested_new_worker__') {
+          nestedNewWorker = { ...nestedNewWorker, equipmentId: resolvedEntityId };
+        } else if (op.targetWorkerId && op.targetWorkerId in selectedMap) {
+          selectedMap[op.targetWorkerId] = resolvedEntityId;
+        }
+      } else if (op.kind === 'equipment_transfer' && op.targetWorkerId) {
+        delete selectedMap[op.targetWorkerId];
+        delete customStartMap[op.targetWorkerId];
+        delete customEndMap[op.targetWorkerId];
+        delete unresolvedMap[op.targetWorkerId];
+      }
+    }
+  }
+
+  const nextDraft: WebCheckInDraft = {
+    ...draft,
+    selectedMap,
+    customStartMap,
+    customEndMap,
+    recentlyCreatedIds,
+    nestedNewWorker,
+    unresolvedMap,
+    unresolvedDirectoryOps,
+    updatedAt: didChange ? nowIso : draft.updatedAt
+  };
+
+  if (!hasMeaningfulWebDraftChanges(nextDraft)) {
+    return { nextDraft: null, didChange: true };
+  }
+  return { nextDraft, didChange };
 }

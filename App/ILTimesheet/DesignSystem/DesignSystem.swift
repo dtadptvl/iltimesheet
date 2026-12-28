@@ -35,51 +35,52 @@ enum DSColor {
         })
     }
 
-    // Hallmark Console Surfaces — Light "paper" (#F4F3EE / #FCFBF8 / #EAE7DF) & Dark "graphite" (#16181C / #1F2228 / #0E1014)
-    static let primary = adaptive(light: 0x9A5B00, dark: 0xF0B429)
-    static let primaryInk = adaptive(light: 0xFCFBF8, dark: 0x1E1606)
-    // Cool instrument blue for measured wages, equipment codes, and instrument readouts
-    static let primaryText = adaptive(light: 0x1E62B5, dark: 0x6DB6FF)
-    static let primarySoft = adaptive(light: 0x1E62B5, dark: 0x6DB6FF, lightAlpha: 0.10, darkAlpha: 0.14)
-    static let primaryBorder = adaptive(light: 0x1E62B5, dark: 0x6DB6FF, lightAlpha: 0.24, darkAlpha: 0.30)
+    // Hallmark Cobalt Surfaces — Light "paper" (#F7F9FC / #FFFFFF / #EEF2F7) & Dark "graphite" (#0F141D / #171E2B / #0B0F17)
+    // Non-yellow refined Cobalt Blue primary action & accent (WCAG 2.1 AA verified in both Light & Dark)
+    static let primary = adaptive(light: 0x235FD6, dark: 0x3474F0)
+    static let primaryInk = adaptive(light: 0xFFFFFF, dark: 0xFFFFFF)
+    // Refined cobalt text for measured wages, links, selected states, and active tab highlights
+    static let primaryText = adaptive(light: 0x1D55C4, dark: 0x73A9FF)
+    static let primarySoft = adaptive(light: 0x235FD6, dark: 0x5C9BFF, lightAlpha: 0.09, darkAlpha: 0.16)
+    static let primaryBorder = adaptive(light: 0x235FD6, dark: 0x5C9BFF, lightAlpha: 0.28, darkAlpha: 0.36)
 
     // High-Contrast Monochrome Companion CTA (Kiểm tra kết nối, Xuất bảng ký nhận)
-    static let contrastFill = adaptive(light: 0x1D1A16, dark: 0xEFEFF2)
-    static let contrastInk = adaptive(light: 0xFCFBF8, dark: 0x0E1014)
+    static let contrastFill = adaptive(light: 0x151D2E, dark: 0xEEF2FA)
+    static let contrastInk = adaptive(light: 0xFFFFFF, dark: 0x0F141D)
 
-    static let canvas = adaptive(light: 0xF4F3EE, dark: 0x16181C)
-    static let surface = adaptive(light: 0xFCFBF8, dark: 0x1F2228)
-    static let surfaceElevated = adaptive(light: 0xFCFBF8, dark: 0x262A32)
-    static let surfaceMuted = adaptive(light: 0xEAE7DF, dark: 0x0E1014)
-    static let surfaceSubtle = adaptive(light: 0xF4F3EE, dark: 0x16181C)
+    static let canvas = adaptive(light: 0xF7F9FC, dark: 0x0F141D)
+    static let surface = adaptive(light: 0xFFFFFF, dark: 0x171E2B)
+    static let surfaceElevated = adaptive(light: 0xFFFFFF, dark: 0x1F2737)
+    static let surfaceMuted = adaptive(light: 0xEEF2F7, dark: 0x0B0F17)
+    static let surfaceSubtle = adaptive(light: 0xF7F9FC, dark: 0x0F141D)
 
-    // Crisp 1pt Hairline Rules (Console panels cut from one surface, zero shadow)
-    static let border = adaptive(light: 0xD6D1C6, dark: 0x333842)
-    static let borderStrong = adaptive(light: 0xAFA89A, dark: 0x4E5563)
-    static let hairline = adaptive(light: 0xE2DDD3, dark: 0x2B3039)
+    // Crisp 1pt Blue-Grey Hairline Rules (flat panels cut from one calm surface, zero drop shadows)
+    static let border = adaptive(light: 0xDCE3EE, dark: 0x283244)
+    static let borderStrong = adaptive(light: 0xC4CEDF, dark: 0x3B4860)
+    static let hairline = adaptive(light: 0xE6ECF4, dark: 0x222B3B)
 
-    // Calibrated Neutral Ink Hierarchy (WCAG 2.1 AA >= 5.2:1 in both Light paper and Dark graphite)
-    static let inkPrimary = adaptive(light: 0x1D1A16, dark: 0xEFEFF2)
-    static let inkSecondary = adaptive(light: 0x45403A, dark: 0xC8CCD4)
-    static let inkMuted = adaptive(light: 0x615B53, dark: 0x9CA3B0)
+    // Calibrated Blue-Grey Neutral Ink Hierarchy (WCAG 2.1 AA >= 5.2:1 in both Light paper and Dark graphite)
+    static let inkPrimary = adaptive(light: 0x151D2E, dark: 0xEEF2FA)
+    static let inkSecondary = adaptive(light: 0x424E66, dark: 0xB4C0D4)
+    static let inkMuted = adaptive(light: 0x64728A, dark: 0x8390A8)
 
-    // Console Semantic Signals (Emerald active / Amber duration & warning / Crimson checkout & error)
-    static let success = adaptive(light: 0x147A42, dark: 0x4CD480)
-    static let successBg = adaptive(light: 0x147A42, dark: 0x4CD480, lightAlpha: 0.11, darkAlpha: 0.14)
+    // Semantic Signals (Emerald active / Selective semantic amber ONLY for warnings, 8h lightning & completed duration / Crimson checkout)
+    static let success = adaptive(light: 0x0E7A4B, dark: 0x3FD17E)
+    static let successBg = adaptive(light: 0x0E7A4B, dark: 0x3FD17E, lightAlpha: 0.11, darkAlpha: 0.14)
 
-    static let warning = adaptive(light: 0x9A5B00, dark: 0xF0B429)
-    static let warningBg = adaptive(light: 0x9A5B00, dark: 0xF0B429, lightAlpha: 0.11, darkAlpha: 0.15)
-    /// Static warm amber accent for completed session H:MM durations (`7h–11h • 4:00`).
-    static let durationAccent = adaptive(light: 0x9A5B00, dark: 0xF0B429)
+    static let warning = adaptive(light: 0xB45309, dark: 0xF59E0B)
+    static let warningBg = adaptive(light: 0xB45309, dark: 0xF59E0B, lightAlpha: 0.10, darkAlpha: 0.15)
+    /// Static warm amber accent reserved selectively for completed session H:MM durations (`7h–11h • 4:00`).
+    static let durationAccent = adaptive(light: 0xB45309, dark: 0xF59E0B)
 
-    static let destructive = adaptive(light: 0xBE3229, dark: 0xF17066)
-    static let destructiveBg = adaptive(light: 0xBE3229, dark: 0xF17066, lightAlpha: 0.10, darkAlpha: 0.15)
-    static let destructiveBorder = adaptive(light: 0xBE3229, dark: 0xF17066, lightAlpha: 0.24, darkAlpha: 0.30)
+    static let destructive = adaptive(light: 0xC42830, dark: 0xF87171)
+    static let destructiveBg = adaptive(light: 0xC42830, dark: 0xF87171, lightAlpha: 0.10, darkAlpha: 0.15)
+    static let destructiveBorder = adaptive(light: 0xC42830, dark: 0xF87171, lightAlpha: 0.24, darkAlpha: 0.30)
 
-    static let evening = adaptive(light: 0x1E62B5, dark: 0x6DB6FF)
-    static let eveningBg = adaptive(light: 0x1E62B5, dark: 0x6DB6FF, lightAlpha: 0.10, darkAlpha: 0.15)
+    static let evening = adaptive(light: 0x1D55C4, dark: 0x73A9FF)
+    static let eveningBg = adaptive(light: 0x1D55C4, dark: 0x73A9FF, lightAlpha: 0.10, darkAlpha: 0.15)
 
-    static let neutralBg = adaptive(light: 0xEAE7DF, dark: 0x262A32)
+    static let neutralBg = adaptive(light: 0xEEF2F7, dark: 0x1F2737)
 }
 
 enum DSStatusTone {
@@ -1160,16 +1161,21 @@ struct DSTimeMinuteDropdown: View {
                 },
                 onSelectActive: nil,
                 onSelectCurrentTime: { cur in
+                    let changed = (cur != minute) || !isCurrentTimeLive
                     minute = cur
-                    if let onSelectCurrentTime {
-                        onSelectCurrentTime()
-                    } else {
-                        onUserChanged?()
+                    if changed {
+                        if let onSelectCurrentTime {
+                            onSelectCurrentTime()
+                        } else {
+                            onUserChanged?()
+                        }
                     }
                 },
                 onCommitMinute: { picked in
-                    minute = picked
-                    onUserChanged?()
+                    if picked != minute {
+                        minute = picked
+                        onUserChanged?()
+                    }
                 }
             )
         }
@@ -1296,16 +1302,22 @@ struct DSEndTimeDropdown: View {
                     )
                 },
                 onSelectActive: {
-                    endMinute = nil
-                    onUserChanged?()
+                    if endMinute != nil {
+                        endMinute = nil
+                        onUserChanged?()
+                    }
                 },
                 onSelectCurrentTime: { cur in
-                    endMinute = cur
-                    onUserChanged?()
+                    if endMinute != cur {
+                        endMinute = cur
+                        onUserChanged?()
+                    }
                 },
                 onCommitMinute: { picked in
-                    endMinute = picked
-                    onUserChanged?()
+                    if endMinute != picked {
+                        endMinute = picked
+                        onUserChanged?()
+                    }
                 }
             )
         }

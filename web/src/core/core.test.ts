@@ -49,13 +49,16 @@ import {
   validateNewEquipmentCode
 } from './equipmentSuggestions.ts';
 import {
+  applyWebDraftRevalidation,
   clearWebCheckInDraft,
   emptyNestedEquipmentDraft,
   emptyNestedNewWorkerDraft,
   hasMeaningfulWebDraftChanges,
+  hasUnresolvedWebOperations,
   loadWebCheckInDraft,
   revalidateWebCheckInDraft,
   saveWebCheckInDraft,
+  webDraftContentFingerprint,
   type DraftStorageAdapter,
   type WebCheckInDraft
 } from './checkInDraft.ts';
@@ -1277,6 +1280,7 @@ test('v2.9.0 Build 40: Smart equipment picker dynamic Site prefixes, durable che
         operations: [{ operationId: 'OP-ORIG-1', entity: 'session', entityId: 'S-PENDING', baseRevision: 0, payload: {} }]
       }
     },
+    unresolvedDirectoryOps: [],
     validationMessage: null,
     createdAt: '2026-12-27T06:00:00Z',
     updatedAt: '2026-12-27T06:05:00Z'
@@ -1316,4 +1320,135 @@ test('v2.9.0 Build 40: Smart equipment picker dynamic Site prefixes, durable che
 
   clearWebCheckInDraft('S1', memStorage);
   assert.equal(loadWebCheckInDraft('S1', memStorage), null);
+});
+
+test('v2.9.1 Build 41: Zero-loop content fingerprint, Build 40 draft backward-compat & unresolved directory op recovery (worker/equipment/transfer)', () => {
+  const backing = new Map<string, string>();
+  const storage: DraftStorageAdapter = {
+    getItem: (k) => backing.get(k) ?? null,
+    setItem: (k, v) => { backing.set(k, v); },
+    removeItem: (k) => { backing.delete(k); }
+  };
+
+  // 1. Build 40 draft without unresolvedDirectoryOps loads cleanly with backward compatibility
+  const build40Payload = {
+    version: 1,
+    draftId: 'B40-DRAFT',
+    siteId: 'S1',
+    workDate: '2026-12-28',
+    startMinute: 450,
+    endMinute: null,
+    didManuallyEditStart: false,
+    didManuallyEditEnd: false,
+    selectedMap: { W1: 'E1' },
+    customStartMap: {},
+    customEndMap: {},
+    recentlyCreatedIds: [],
+    query: '',
+    nestedNewWorker: emptyNestedNewWorkerDraft(),
+    nestedEquipment: emptyNestedEquipmentDraft(),
+    approvedFutureStartWorkerIds: [],
+    unresolvedMap: {},
+    validationMessage: null,
+    createdAt: '2026-12-28T01:00:00Z',
+    updatedAt: '2026-12-28T01:00:00Z'
+  };
+  backing.set('il_checkin_draft_v1_S1', JSON.stringify(build40Payload));
+  const migrated = loadWebCheckInDraft('S1', storage);
+  assert.ok(migrated);
+  assert.deepEqual(migrated!.unresolvedDirectoryOps, []);
+  assert.equal(migrated!.selectedMap.W1, 'E1');
+
+  // 2. Content fingerprint ignores updatedAt -> unchanged state never triggers redundant autosaves
+  const d1 = { ...migrated!, updatedAt: '2026-12-28T01:00:00.000Z' };
+  const d2 = { ...migrated!, updatedAt: '2026-12-28T02:30:00.000Z' };
+  assert.equal(webDraftContentFingerprint(d1), webDraftContentFingerprint(d2));
+
+  // 3. Nested worker_create + equipment_create + equipment_transfer recovery after server commit + response loss
+  const draftWithDirOps: WebCheckInDraft = {
+    ...d1,
+    selectedMap: { W1: '', W2: 'E2' },
+    nestedNewWorker: {
+      ...emptyNestedNewWorkerDraft(),
+      isOpen: true,
+      fullName: 'Nguyễn Tuấn Anh',
+      equipmentId: 'E-NEW',
+      useCustomTime: true,
+      customStartMinute: 480,
+      customEndMinute: null
+    },
+    unresolvedDirectoryOps: [
+      {
+        id: 'OP-W-NEW',
+        kind: 'worker_create',
+        entityId: 'W-NEW',
+        label: 'Nguyễn Tuấn Anh',
+        cccd: '001095001234',
+        intendedEquipmentId: 'E-NEW',
+        intendedUseCustomTime: true,
+        intendedCustomStartMinute: 480,
+        intendedCustomEndMinute: null,
+        operations: [{ operationId: 'OP-W-NEW', entity: 'worker', entityId: 'W-NEW', baseRevision: 0, payload: {} }],
+        submittedAt: '2026-12-28T01:05:00Z'
+      },
+      {
+        id: 'OP-EQ-NEW',
+        kind: 'equipment_create',
+        entityId: 'E-NEW',
+        label: 'IL88',
+        canonicalCode: 'IL88',
+        targetWorkerId: 'W1',
+        operations: [{ operationId: 'OP-EQ-NEW', entity: 'equipment', entityId: 'E-NEW', baseRevision: 0, payload: {} }],
+        submittedAt: '2026-12-28T01:04:00Z'
+      },
+      {
+        id: 'OP-TRF-1',
+        kind: 'equipment_transfer',
+        entityId: 'S-TRF-1',
+        label: 'Chuyển máy IL02 → Trần Văn B',
+        canonicalCode: 'IL02',
+        targetWorkerId: 'W2',
+        intendedEquipmentId: 'E2',
+        operations: [{ operationId: 'OP-TRF-1', entity: 'session', entityId: 'S-TRF-1', baseRevision: 0, payload: {} }],
+        submittedAt: '2026-12-28T01:06:00Z'
+      }
+    ]
+  };
+  assert.equal(hasUnresolvedWebOperations(draftWithDirOps), true);
+
+  // Authoritative server dataset already committed W-NEW, E-NEW, and S-TRF-1 before response dropped!
+  const dsAfterCommit: AppDataset = {
+    latestSeq: 12,
+    sites: [{ id: 'S1', name: 'Trịnh Xá', normalizedName: 'trinh xa', isActive: true, createdAt: '', updatedAt: '', revision: 1 }],
+    workers: [
+      { id: 'W1', fullName: 'Lê Văn A', birthYear: 1990, cccd: null, siteId: 'S1', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 },
+      { id: 'W2', fullName: 'Trần Văn B', birthYear: 1988, cccd: null, siteId: 'S1', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 },
+      { id: 'W-NEW', fullName: 'Nguyễn Tuấn Anh', birthYear: null, cccd: '001095001234', siteId: 'S1', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 }
+    ],
+    equipment: [
+      { id: 'E2', code: 'IL02', normalizedCode: 'IL02', siteId: 'S1', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 },
+      { id: 'E-NEW', code: 'IL88', normalizedCode: 'IL88', siteId: 'S1', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 }
+    ],
+    equipmentAssignments: [],
+    sessions: [
+      { id: 'S-TRF-1', workerId: 'W2', workDate: '2026-12-28', startMinute: 450, endMinute: null, state: 'active', equipmentId: 'E2', siteId: 'S1', notes: '', source: 'server', createdAt: '', updatedAt: '', revision: 1 }
+    ],
+    payments: [],
+    payrollRules: [V1_PAYROLL_RULE, V2_PAYROLL_RULE]
+  };
+
+  const reval = revalidateWebCheckInDraft(draftWithDirOps, dsAfterCommit, new Date('2026-12-28T08:30:00+07:00'));
+  assert.equal(reval.recoveredDirectoryOps.length, 3);
+  assert.equal(reval.pendingDirectoryOps.length, 0);
+
+  const applied = applyWebDraftRevalidation(draftWithDirOps, reval);
+  assert.equal(applied.didChange, true);
+  assert.ok(applied.nextDraft);
+  // W-NEW recovered & attached with its equipment + custom time; E-NEW assigned to W1; W2 pruned because transfer committed!
+  assert.equal(applied.nextDraft!.selectedMap['W-NEW'], 'E-NEW');
+  assert.equal(applied.nextDraft!.customStartMap['W-NEW'], 480);
+  assert.equal(applied.nextDraft!.selectedMap['W1'], 'E-NEW');
+  assert.equal('W2' in applied.nextDraft!.selectedMap, false);
+  assert.equal(applied.nextDraft!.unresolvedDirectoryOps.length, 0);
+  assert.equal(hasUnresolvedWebOperations(applied.nextDraft!), false);
 });
