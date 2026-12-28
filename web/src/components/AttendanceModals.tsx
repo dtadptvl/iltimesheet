@@ -1244,7 +1244,7 @@ export const BulkCheckInModal: React.FC<{
         setCustomEndMap({});
         syncUnresolved({});
         syncUnresolvedDirectoryOps([]);
-        clearWebCheckInDraft(effectiveSiteId);
+        clearWebCheckInDraft(effectiveSiteId, undefined, operatorScopeId);
         lastSavedFingerprintRef.current = '__empty__';
         onDraftChangedRef.current?.();
       } else {
@@ -1363,7 +1363,7 @@ export const BulkCheckInModal: React.FC<{
       }
     } else {
       if (lastSavedFingerprintRef.current === '__empty__' || lastSavedFingerprintRef.current === null) return;
-      clearWebCheckInDraft(effectiveSiteId);
+      clearWebCheckInDraft(effectiveSiteId, undefined, operatorScopeId);
       lastSavedFingerprintRef.current = '__empty__';
       setDraftStorageError(null);
       onDraftChangedRef.current?.();
@@ -1376,7 +1376,7 @@ export const BulkCheckInModal: React.FC<{
       setShowCancelConfirm(true);
     } else {
       finishedOrDiscardedRef.current = true;
-      clearWebCheckInDraft(effectiveSiteId);
+      clearWebCheckInDraft(effectiveSiteId, undefined, operatorScopeId);
       lastSavedFingerprintRef.current = '__empty__';
       onDraftChangedRef.current?.();
       onClose();
@@ -1403,7 +1403,7 @@ export const BulkCheckInModal: React.FC<{
       return;
     }
     finishedOrDiscardedRef.current = true;
-    clearWebCheckInDraft(effectiveSiteId);
+    clearWebCheckInDraft(effectiveSiteId, undefined, operatorScopeId);
     lastSavedFingerprintRef.current = '__empty__';
     setShowCancelConfirm(false);
     onDraftChangedRef.current?.();
@@ -1879,7 +1879,7 @@ export const BulkCheckInModal: React.FC<{
         const remainingWorkers = selectedIds.filter((id) => id !== targetWorkerId);
         if (remainingWorkers.length === 0 && Object.keys(unresolvedRef.current).length === 0 && prunedDir.length === 0) {
           finishedOrDiscardedRef.current = true;
-          clearWebCheckInDraft(effectiveSiteId);
+          clearWebCheckInDraft(effectiveSiteId, undefined, operatorScopeId);
           lastSavedFingerprintRef.current = '__empty__';
           onDraftChangedRef.current?.();
           onClose();
@@ -2153,7 +2153,7 @@ export const BulkCheckInModal: React.FC<{
         });
         if (reconciled.shouldClose && !stillHasUnresolved) {
           finishedOrDiscardedRef.current = true;
-          clearWebCheckInDraft(effectiveSiteId);
+          clearWebCheckInDraft(effectiveSiteId, undefined, operatorScopeId);
           lastSavedFingerprintRef.current = '__empty__';
           onDraftChangedRef.current?.();
           setGroupFeedback(null);
@@ -2170,7 +2170,7 @@ export const BulkCheckInModal: React.FC<{
         syncUnresolved({});
         if (!stillHasDir) {
           finishedOrDiscardedRef.current = true;
-          clearWebCheckInDraft(effectiveSiteId);
+          clearWebCheckInDraft(effectiveSiteId, undefined, operatorScopeId);
           lastSavedFingerprintRef.current = '__empty__';
           onDraftChangedRef.current?.();
           setGroupFeedback(null);

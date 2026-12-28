@@ -3,10 +3,11 @@ import { Lock, AlertCircle, Loader2 } from 'lucide-react';
 import { ApiError, loginWithPasscode } from '../core/api';
 
 interface LoginScreenProps {
+  notice?: string | null;
   onSuccess: (auth: { csrfToken: string; operatorScopeId?: string; recoveryKey?: string }) => void;
 }
 
-export const LoginScreen: React.FC<LoginScreenProps> = ({ onSuccess }) => {
+export const LoginScreen: React.FC<LoginScreenProps> = ({ notice = null, onSuccess }) => {
   const [passcode, setPasscode] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -81,6 +82,16 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onSuccess }) => {
               className="w-full min-h-12 px-4 py-2.5 il-input text-[1rem] tracking-[0.18em] text-center font-semibold il-transition"
             />
           </div>
+
+          {notice && (
+            <div
+              data-testid="login-session-notice"
+              className="flex items-start gap-2 p-3 rounded-[6px] il-badge-warn text-[0.8125rem]"
+            >
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{notice}</span>
+            </div>
+          )}
 
           {error && (
             <div className="flex items-start gap-2 p-3 rounded-[6px] il-badge-bad text-[0.8125rem]">

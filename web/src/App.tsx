@@ -49,6 +49,7 @@ export const App: React.FC = () => {
   const [operatorScopeId, setOperatorScopeId] = useState<string | null>(null);
   const [recoveryKey, setRecoveryKey] = useState<string | null>(null);
   const [vaultReconcileRev, setVaultReconcileRev] = useState(0);
+  const [loginNotice, setLoginNotice] = useState<string | null>(null);
   const operatorScopeIdRef = useRef<string | null>(null);
   const recoveryKeyRef = useRef<string | null>(null);
   operatorScopeIdRef.current = operatorScopeId;
@@ -155,14 +156,27 @@ export const App: React.FC = () => {
   }, []);
 
   const handleSessionExpired = useCallback(async () => {
-    await vaultUnresolvedWebOperationsOnLogout(operatorScopeIdRef.current, recoveryKeyRef.current);
+    const scope = operatorScopeIdRef.current;
+    const key = recoveryKeyRef.current;
+    // Always respect the expired session immediately — never retain authenticated access on vault failure.
+    // Vault safely under `scope` only; if storage fails, retain strictly `scope`-isolated data and surface a generic notice.
+    const vaultRes = scope
+      ? await vaultUnresolvedWebOperationsOnLogout(scope, key, undefined, { mode: 'session_expired' })
+      : null;
     setAuthenticated(false);
     setCsrfToken('');
     setOperatorScopeId(null);
     setRecoveryKey(null);
+    setShowSettingsModal(false);
+    setConnReport(null);
     datasetRef.current = null;
     setDataset(null);
     latestSeqRef.current = 0;
+    if (vaultRes && !vaultRes.ok) {
+      setLoginNotice(vaultRes.error);
+    } else {
+      setLoginNotice('Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại để tiếp tục.');
+    }
   }, []);
 
   const refreshData = useCallback(async (full = false): Promise<AppDataset | null> => {
@@ -222,8 +236,13 @@ export const App: React.FC = () => {
       if (!scope || !key) return;
       const res = await restoreAndReconcileVaultedUnresolvedOps(scope, key, freshDataset);
       if (cancelled) return;
-      if (res.reconciledCount > 0 || res.restoredPendingCount > 0) {
+      if (res.touchedSiteIds.length > 0 || res.reconciledCount > 0 || res.restoredPendingCount > 0) {
         setVaultReconcileRev((v) => v + 1);
+      }
+      if (res.error) {
+        setBannerError(res.error);
+      }
+      if (res.reconciledCount > 0 || res.restoredPendingCount > 0) {
         if (res.restoredPendingCount > 0 && res.reconciledCount > 0) {
           showToast(
             `Đã tự đối chiếu ${res.reconciledCount} thao tác; còn ${res.restoredPendingCount} thao tác chưa rõ kết quả cần kiểm tra.`
@@ -354,14 +373,17 @@ export const App: React.FC = () => {
   );
 
   const handleLogout = async () => {
-    const unresolvedCount = countUnresolvedDraftsAcrossSites();
+    const scope = operatorScopeIdRef.current;
+    const unresolvedCount = countUnresolvedDraftsAcrossSites(undefined, scope);
     if (unresolvedCount > 0) {
       const proceed = window.confirm(
         'Đang có thao tác đã gửi chưa rõ kết quả. Các thao tác này sẽ được lưu mã hóa để tự đối chiếu khi bạn đăng nhập lại (phần chọn nháp chưa gửi sẽ bị xóa). Tiếp tục đăng xuất?'
       );
       if (!proceed) return;
     }
-    const vaultRes = await vaultUnresolvedWebOperationsOnLogout(operatorScopeIdRef.current, recoveryKeyRef.current);
+    const vaultRes = await vaultUnresolvedWebOperationsOnLogout(scope, recoveryKeyRef.current, undefined, {
+      mode: 'explicit_logout'
+    });
     if (!vaultRes.ok) {
       setBannerError(vaultRes.error);
       return;
@@ -369,10 +391,13 @@ export const App: React.FC = () => {
     try {
       if (csrfToken) await logoutWeb(csrfToken);
     } finally {
+      setLoginNotice(null);
       setAuthenticated(false);
       setCsrfToken('');
       setOperatorScopeId(null);
       setRecoveryKey(null);
+      setShowSettingsModal(false);
+      setConnReport(null);
       datasetRef.current = null;
       setDataset(null);
       latestSeqRef.current = 0;
@@ -390,7 +415,9 @@ export const App: React.FC = () => {
   if (!authenticated) {
     return (
       <LoginScreen
+        notice={loginNotice}
         onSuccess={({ csrfToken: token, operatorScopeId: scope, recoveryKey: key }) => {
+          setLoginNotice(null);
           setCsrfToken(token);
           setOperatorScopeId(scope ?? null);
           setRecoveryKey(key ?? null);
@@ -746,7 +773,7 @@ export const App: React.FC = () => {
           </div>
 
           <div className="pt-3 border-t border-[var(--color-border)] flex items-center justify-between">
-            <span className="text-[0.8125rem] text-[var(--color-ink-muted)]">IL Timesheet v2.9.2 Web</span>
+            <span className="text-[0.8125rem] text-[var(--color-ink-muted)]">IL Timesheet v2.9.3 Web</span>
             <button
               type="button"
               onClick={handleLogout}

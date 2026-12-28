@@ -51,16 +51,20 @@ import {
 import {
   applyWebDraftRevalidation,
   clearWebCheckInDraft,
+  countUnownedLegacyDrafts,
+  countUnresolvedDraftsAcrossSites,
   emptyNestedEquipmentDraft,
   emptyNestedNewWorkerDraft,
   hasMeaningfulWebDraftChanges,
   hasUnresolvedWebOperations,
+  legacyCheckInDraftStorageKey,
   loadWebCheckInDraft,
   restoreAndReconcileVaultedUnresolvedOps,
   revalidateWebCheckInDraft,
   saveWebCheckInDraft,
   unresolvedVaultStorageKey,
   vaultUnresolvedWebOperationsOnLogout,
+  checkInDraftStorageKey,
   webDraftContentFingerprint,
   type DraftStorageAdapter,
   type WebCheckInDraft
@@ -1637,4 +1641,242 @@ test('v2.9.2 Build 42: Encrypted logout vault preserves unresolved ops across Si
 
   // Scope isolation check on live draft too: identity B cannot read identity A's live draft!
   assert.equal(loadWebCheckInDraft('S2', storage, scopeB), null);
+});
+
+test('v2.9.3 Web Recovery Isolation: Case A (session expiry + vault-write failure), Case B (same Site two identities), Case C (all 5 interrupted migration boundaries), and legacy Build 40–42 compatibility', async () => {
+  const scopeA = '111111111111111111111111';
+  const keyA = Buffer.alloc(32, 0x11).toString('base64');
+  const scopeB = '222222222222222222222222';
+  const keyB = Buffer.alloc(32, 0x22).toString('base64');
+
+  const makeMemStorage = (opts?: {
+    failSetPrefix?: string;
+    failRemovePrefix?: string;
+    failSetPredicate?: (k: string) => boolean;
+    failRemovePredicate?: (k: string) => boolean;
+  }) => {
+    const map = new Map<string, string>();
+    let setFilter = opts?.failSetPredicate ?? null;
+    let removeFilter = opts?.failRemovePredicate ?? null;
+    const adapter: DraftStorageAdapter & {
+      map: Map<string, string>;
+      setFailSet(fn: ((k: string) => boolean) | null): void;
+      setFailRemove(fn: ((k: string) => boolean) | null): void;
+    } = {
+      map,
+      setFailSet: (fn) => {
+        setFilter = fn;
+      },
+      setFailRemove: (fn) => {
+        removeFilter = fn;
+      },
+      getItem: (k) => map.get(k) ?? null,
+      setItem: (k, v) => {
+        if ((opts?.failSetPrefix && k.startsWith(opts.failSetPrefix)) || (setFilter && setFilter(k))) {
+          throw new Error('QuotaExceededError');
+        }
+        map.set(k, v);
+      },
+      removeItem: (k) => {
+        if ((opts?.failRemovePrefix && k.startsWith(opts.failRemovePrefix)) || (removeFilter && removeFilter(k))) {
+          throw new Error('RemoveDeniedError');
+        }
+        map.delete(k);
+      },
+      keys: () => Array.from(map.keys())
+    };
+    return adapter;
+  };
+
+  const makeDraft = (
+    siteId: string,
+    operatorScopeId: string | undefined,
+    opId: string,
+    workerId: string,
+    sessionId: string
+  ): WebCheckInDraft => ({
+    version: 1,
+    draftId: `DRAFT-${opId}`,
+    ...(operatorScopeId ? { operatorScopeId } : {}),
+    siteId,
+    workDate: '2026-12-28',
+    startMinute: 480,
+    endMinute: null,
+    didManuallyEditStart: false,
+    didManuallyEditEnd: false,
+    selectedMap: { [workerId]: 'E1' },
+    customStartMap: {},
+    customEndMap: {},
+    recentlyCreatedIds: [],
+    query: '',
+    nestedNewWorker: emptyNestedNewWorkerDraft(),
+    nestedEquipment: emptyNestedEquipmentDraft(),
+    approvedFutureStartWorkerIds: [],
+    unresolvedMap: {
+      [workerId]: {
+        workerId,
+        label: `Worker ${workerId}`,
+        sessionId,
+        intentFingerprint: `fp-${opId}`,
+        approvedFutureStartToday: false,
+        workDate: '2026-12-28',
+        startMinute: 480,
+        endMinute: null,
+        equipmentId: 'E1',
+        operations: [{ operationId: opId, entity: 'session', entityId: sessionId, baseRevision: 0, payload: {} }]
+      }
+    },
+    unresolvedDirectoryOps: [],
+    validationMessage: null,
+    createdAt: '2026-12-28T01:00:00Z',
+    updatedAt: '2026-12-28T01:05:00Z'
+  });
+
+  const baseDataset: AppDataset = {
+    latestSeq: 10,
+    sites: [
+      { id: 'S1', name: 'Trịnh Xá', normalizedName: 'trinh xa', isActive: true, createdAt: '', updatedAt: '', revision: 1 },
+      { id: 'S2', name: 'Site 2', normalizedName: 'site 2', isActive: true, createdAt: '', updatedAt: '', revision: 1 }
+    ],
+    workers: [
+      { id: 'WA', fullName: 'Nguyễn Văn A', birthYear: 1990, cccd: null, siteId: 'S1', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 },
+      { id: 'WB', fullName: 'Trần Thị B', birthYear: 1991, cccd: null, siteId: 'S1', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 }
+    ],
+    equipment: [
+      { id: 'E1', code: 'IL01', normalizedCode: 'IL01', siteId: 'S1', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 }
+    ],
+    equipmentAssignments: [],
+    sessions: [],
+    payments: [],
+    payrollRules: [V1_PAYROLL_RULE, V2_PAYROLL_RULE]
+  };
+
+  // --- CASE A: Session expires while vault write FAILS -> Operator B logs into SAME Site -> B cannot access, overwrite, vault, or delete A's op -> A logs back in & recovers! ---
+  const stA = makeMemStorage();
+  const draftA = makeDraft('S1', scopeA, 'OP-A-1', 'WA', 'SESS-A-1');
+  assert.equal(saveWebCheckInDraft(draftA, stA).ok, true);
+  assert.ok(stA.map.has(checkInDraftStorageKey('S1', scopeA)));
+
+  // Vault write fails during A's 401 session expiration!
+  stA.setFailSet((k) => k.startsWith('il_web_unresolved_recovery_v1_'));
+  const expRes = await vaultUnresolvedWebOperationsOnLogout(scopeA, keyA, stA, { mode: 'session_expired' });
+  assert.equal(expRes.ok, false);
+  assert.equal(expRes.failedVaultSites, 1);
+  // A's scoped draft MUST still exist intact (never deleted when vault failed!)
+  assert.ok(stA.map.has(checkInDraftStorageKey('S1', scopeA)));
+
+  // Storage recovers; Operator B logs into the SAME Site S1!
+  stA.setFailSet(null);
+  assert.equal(loadWebCheckInDraft('S1', stA, scopeB), null, 'B must NOT see A draft');
+  assert.equal(countUnresolvedDraftsAcrossSites(stA, scopeB), 0, 'B must NOT count A unresolved ops');
+
+  // B creates & saves their own draft on the SAME Site S1, then logs out!
+  const draftB = makeDraft('S1', scopeB, 'OP-B-1', 'WB', 'SESS-B-1');
+  assert.equal(saveWebCheckInDraft(draftB, stA).ok, true);
+  assert.ok(stA.map.has(checkInDraftStorageKey('S1', scopeA)), 'B save MUST NOT overwrite A draft key');
+  assert.ok(stA.map.has(checkInDraftStorageKey('S1', scopeB)));
+
+  const logoutB = await vaultUnresolvedWebOperationsOnLogout(scopeB, keyB, stA, { mode: 'explicit_logout' });
+  assert.equal(logoutB.ok, true);
+  if (logoutB.ok) {
+    assert.equal(logoutB.vaultedSites, 1);
+    assert.equal(logoutB.vaultedOperations, 1);
+  }
+  // A's draft MUST still exist untouched, and B's vault MUST NOT contain A's operation!
+  assert.ok(stA.map.has(checkInDraftStorageKey('S1', scopeA)), 'B logout MUST NOT delete or adopt A draft');
+  assert.equal(stA.map.has(checkInDraftStorageKey('S1', scopeB)), false);
+
+  // B logs back in -> gets ONLY OP-B-1, NEVER OP-A-1!
+  const loginB = await restoreAndReconcileVaultedUnresolvedOps(scopeB, keyB, baseDataset, stA);
+  assert.equal(loginB.restoredPendingCount, 1);
+  const restoredB = loadWebCheckInDraft('S1', stA, scopeB);
+  assert.ok(restoredB);
+  assert.deepEqual(Object.keys(restoredB!.unresolvedMap), ['WB']);
+  assert.equal(restoredB!.unresolvedMap.WB.operations[0].operationId, 'OP-B-1');
+
+  // A logs back in (now server HAS committed SESS-A-1) -> reconciles A's surviving draft cleanly without touching B's draft!
+  const dsWithACommitted: AppDataset = {
+    ...baseDataset,
+    sessions: [
+      { id: 'SESS-A-1', workerId: 'WA', workDate: '2026-12-28', startMinute: 480, endMinute: null, state: 'active', equipmentId: 'E1', siteId: 'S1', notes: '', source: 'ios_app', createdAt: '', updatedAt: '', revision: 1 }
+    ]
+  };
+  const loginA = await restoreAndReconcileVaultedUnresolvedOps(scopeA, keyA, dsWithACommitted, stA);
+  assert.equal(loginA.reconciledCount, 1);
+  assert.equal(loadWebCheckInDraft('S1', stA, scopeA), null, 'A draft reconciled & cleared');
+  assert.ok(loadWebCheckInDraft('S1', stA, scopeB), 'A reconciliation MUST NOT touch B live draft');
+
+  // --- CASE C: Interrupted migration across multiple Sites + plaintext removal failure + vault restoration failure ---
+  const stC = makeMemStorage();
+  const draftAS1 = makeDraft('S1', scopeA, 'OP-C-S1', 'WA', 'SESS-C-S1');
+  const draftAS2 = makeDraft('S2', scopeA, 'OP-C-S2', 'WB', 'SESS-C-S2');
+  saveWebCheckInDraft(draftAS1, stC);
+  saveWebCheckInDraft(draftAS2, stC);
+
+  // C1. Partial failure across 2 Sites: S1 vault succeeds, S2 vault fails -> S1 vaulted & cleaned, S2 plaintext preserved!
+  stC.setFailSet((k) => k === unresolvedVaultStorageKey(scopeA, 'S2'));
+  const partialRes = await vaultUnresolvedWebOperationsOnLogout(scopeA, keyA, stC, { mode: 'session_expired' });
+  assert.equal(partialRes.ok, false);
+  assert.equal(partialRes.vaultedSites, 1);
+  assert.equal(partialRes.failedVaultSites, 1);
+  assert.ok(stC.map.has(unresolvedVaultStorageKey(scopeA, 'S1')));
+  assert.equal(stC.map.has(checkInDraftStorageKey('S1', scopeA)), false);
+  assert.ok(stC.map.has(checkInDraftStorageKey('S2', scopeA)), 'Failed S2 must retain its scoped plaintext copy');
+
+  // C2. Plaintext removal failure AFTER vault write succeeded (now S2 vault succeeds, removeItem fails)
+  stC.setFailSet(null);
+  stC.setFailRemove((k) => k === checkInDraftStorageKey('S2', scopeA));
+  const cleanupFailRes = await vaultUnresolvedWebOperationsOnLogout(scopeA, keyA, stC, { mode: 'explicit_logout' });
+  assert.equal(cleanupFailRes.ok, false);
+  assert.equal(cleanupFailRes.failedVaultSites, 0);
+  assert.equal(cleanupFailRes.failedCleanupSites, 1);
+  assert.ok(stC.map.has(unresolvedVaultStorageKey(scopeA, 'S2')), 'Encrypted vault for S2 written durably');
+
+  // C3. Vault restoration storage-write failure MUST NOT delete the encrypted vault copy!
+  stC.setFailRemove(null);
+  stC.setFailSet((k) => k === checkInDraftStorageKey('S1', scopeA));
+  const restoreFail = await restoreAndReconcileVaultedUnresolvedOps(scopeA, keyA, baseDataset, stC);
+  assert.equal(restoreFail.failedRestoreSites, 1);
+  assert.ok(restoreFail.error);
+  assert.ok(stC.map.has(unresolvedVaultStorageKey(scopeA, 'S1')), 'Vault key MUST remain intact when live restore write fails');
+
+  // C4. Storage recovers -> A logs in again -> BOTH S1 & S2 recovered with exact original operationIds!
+  stC.setFailSet(null);
+  const restoreOk = await restoreAndReconcileVaultedUnresolvedOps(scopeA, keyA, baseDataset, stC);
+  assert.equal(restoreOk.failedRestoreSites, 0);
+  assert.equal(loadWebCheckInDraft('S1', stC, scopeA)?.unresolvedMap.WA.operations[0].operationId, 'OP-C-S1');
+  assert.equal(loadWebCheckInDraft('S2', stC, scopeA)?.unresolvedMap.WB.operations[0].operationId, 'OP-C-S2');
+
+  // --- COMPATIBILITY: Build 40–41 unowned legacy draft vs Build 42 identity-stamped v1 draft ---
+  const stLegacy = makeMemStorage();
+  // Unowned Build 40–41 draft (no operatorScopeId) on S1
+  const unownedLegacy = makeDraft('S1', undefined, 'OP-LEG-1', 'WA', 'SESS-LEG-1');
+  stLegacy.map.set(legacyCheckInDraftStorageKey('S1'), JSON.stringify(unownedLegacy));
+  // Build 42 identity-stamped v1 draft on S2 owned by scopeA
+  const build42Stamped = makeDraft('S2', scopeA, 'OP-B42-1', 'WB', 'SESS-B42-1');
+  stLegacy.map.set(legacyCheckInDraftStorageKey('S2'), JSON.stringify(build42Stamped));
+
+  assert.equal(countUnownedLegacyDrafts(stLegacy), 1);
+  // Neither A nor B silently adopts unowned Build 40–41 draft on S1, and neither overwrites or deletes it!
+  assert.equal(loadWebCheckInDraft('S1', stLegacy, scopeA), null);
+  assert.equal(loadWebCheckInDraft('S1', stLegacy, scopeB), null);
+  assert.equal(saveWebCheckInDraft(makeDraft('S1', scopeB, 'OP-B-NEW', 'WB', 'SESS-B-NEW'), stLegacy).ok, true);
+  assert.ok(stLegacy.map.has(legacyCheckInDraftStorageKey('S1')), 'Unowned legacy draft preserved untouched');
+
+  // Operator B CANNOT read or vault A's Build 42 stamped v1 draft on S2
+  assert.equal(loadWebCheckInDraft('S2', stLegacy, scopeB), null);
+  const bLogoutLegacy = await vaultUnresolvedWebOperationsOnLogout(scopeB, keyB, stLegacy, { mode: 'explicit_logout' });
+  assert.equal(bLogoutLegacy.ok, true);
+  assert.ok(stLegacy.map.has(legacyCheckInDraftStorageKey('S2')), 'B logout MUST NOT touch A Build 42 v1 draft');
+  assert.ok(stLegacy.map.has(legacyCheckInDraftStorageKey('S1')), 'B logout MUST NOT touch unowned legacy v1 draft');
+
+  // Operator A CAN load and migrate their own Build 42 stamped v1 draft on S2 into scoped v2!
+  const loadedB42 = loadWebCheckInDraft('S2', stLegacy, scopeA);
+  assert.ok(loadedB42);
+  assert.equal(loadedB42!.unresolvedMap.WB.operations[0].operationId, 'OP-B42-1');
+  const migratedA = await restoreAndReconcileVaultedUnresolvedOps(scopeA, keyA, baseDataset, stLegacy);
+  assert.equal(migratedA.failedRestoreSites, 0);
+  assert.ok(stLegacy.map.has(checkInDraftStorageKey('S2', scopeA)), 'Build 42 stamped v1 draft migrated to scoped v2');
+  assert.equal(stLegacy.map.has(legacyCheckInDraftStorageKey('S2')), false, 'Old Build 42 v1 key removed after v2 migration');
+  assert.ok(stLegacy.map.has(legacyCheckInDraftStorageKey('S1')), 'Unowned legacy v1 draft STILL preserved untouched');
 });

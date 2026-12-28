@@ -159,7 +159,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       const { nextDraft, didChange } = applyWebDraftRevalidation(loaded, reval);
       if (didChange) {
         if (!nextDraft) {
-          clearWebCheckInDraft(selectedSiteId);
+          clearWebCheckInDraft(selectedSiteId, undefined, operatorScopeId);
           return null;
         }
         saveWebCheckInDraft(nextDraft);
@@ -387,7 +387,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                       data-testid="confirm-discard-checkin-draft-btn"
                       onClick={() => {
                         if (!hasUnresolvedWebOperations(savedDraft)) {
-                          clearWebCheckInDraft(savedDraft.siteId);
+                          clearWebCheckInDraft(savedDraft.siteId, undefined, operatorScopeId);
                           setShowDiscardConfirm(false);
                           setDraftRev((v) => v + 1);
                         }
