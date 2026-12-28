@@ -352,6 +352,15 @@
       "gitCommit": "6ab77327444e7ce32240bc02d8b0716b44b8be3c",
       "ipaSha256": "8abde9697942f7fc7ea6684ec7b929cf2e1e61ebaa2dbf3348055610caa444fe",
       "notes": "v2.8.3 Build 39: Removed background gradient scrim and shadows behind + Vào ca / ■ Ra ca (N) on iOS and Mobile Web (transparent surroundings, opaque 44pt buttons), and portaled Mobile Web Worker & Equipment contextual menus to document.body with viewport-aware positioning."
+    },
+    {
+      "marketingVersion": "2.9.0",
+      "buildNumber": 40,
+      "releaseType": "minor",
+      "date": "2026-12-28",
+      "gitCommit": "192ce1a9f0ed777d974319e3eef41a602b043bd5",
+      "ipaSha256": "2d71cbd84b2dc45e075ef6c2db7a3189e1d58b7d7e2cb81974325c76b960a6dd",
+      "notes": "Telegram #137 (3,194,938 bytes), #138 (colon-blink MP4), #139-#142 (Console screenshots). No-overnight rollover, durable check-in drafts, smart equipment picker, integrated Thêm người, H:MM + 1,000/500 ms colon-only blinking, Hallmark Console (Paper Light + Graphite Dark)."
     }
   ]
 }
