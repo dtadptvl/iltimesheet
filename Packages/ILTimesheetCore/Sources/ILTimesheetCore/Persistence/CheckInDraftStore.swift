@@ -119,6 +119,72 @@ public struct UnresolvedCheckInSubmission: Codable, Sendable, Equatable, Identif
     }
 }
 
+public enum PendingDraftDirectoryOperationKind: String, Codable, Sendable, Equatable {
+    case createWorker
+    case createOrRestoreEquipment
+}
+
+/// Pre-committed directory registration intent persisted into `CheckInDraftStore` BEFORE mutating
+/// `DatabaseSnapshot` so crashes between durable worker/equipment creation (or restoration) and
+/// parent draft association recover the exact original identity without duplicates.
+public struct PendingDraftDirectoryOperation: Codable, Sendable, Equatable, Identifiable {
+    public let id: UUID
+    public let kind: PendingDraftDirectoryOperationKind
+    public let plannedEntityId: UUID
+    public let siteId: UUID?
+    public let workerFullName: String?
+    public let workerBirthYear: Int?
+    public let workerCCCD: String?
+    public let workerNotes: String?
+    public let intendedEquipmentId: UUID?
+    public let intendedUseCustomTime: Bool
+    public let intendedCustomStartMinute: Int?
+    public let intendedCustomEndMinute: Int?
+    public let keepAdding: Bool
+    public let canonicalEquipmentCode: String?
+    public let targetWorkerId: UUID?
+    public let targetsNestedNewWorker: Bool
+    public let createdAt: Date
+
+    public init(
+        id: UUID = UUID(),
+        kind: PendingDraftDirectoryOperationKind,
+        plannedEntityId: UUID = UUID(),
+        siteId: UUID?,
+        workerFullName: String? = nil,
+        workerBirthYear: Int? = nil,
+        workerCCCD: String? = nil,
+        workerNotes: String? = nil,
+        intendedEquipmentId: UUID? = nil,
+        intendedUseCustomTime: Bool = false,
+        intendedCustomStartMinute: Int? = nil,
+        intendedCustomEndMinute: Int? = nil,
+        keepAdding: Bool = false,
+        canonicalEquipmentCode: String? = nil,
+        targetWorkerId: UUID? = nil,
+        targetsNestedNewWorker: Bool = false,
+        createdAt: Date = Date()
+    ) {
+        self.id = id
+        self.kind = kind
+        self.plannedEntityId = plannedEntityId
+        self.siteId = siteId
+        self.workerFullName = workerFullName
+        self.workerBirthYear = workerBirthYear
+        self.workerCCCD = workerCCCD
+        self.workerNotes = workerNotes
+        self.intendedEquipmentId = intendedEquipmentId
+        self.intendedUseCustomTime = intendedUseCustomTime
+        self.intendedCustomStartMinute = intendedCustomStartMinute
+        self.intendedCustomEndMinute = intendedCustomEndMinute
+        self.keepAdding = keepAdding
+        self.canonicalEquipmentCode = canonicalEquipmentCode
+        self.targetWorkerId = targetWorkerId
+        self.targetsNestedNewWorker = targetsNestedNewWorker
+        self.createdAt = createdAt
+    }
+}
+
 /// Complete durable check-in draft persisted locally per Site so unfinished `Vào ca` work
 /// survives app crash, force-kill, restart, accidental dismissal, and backgrounding.
 public struct CheckInDraft: Codable, Sendable, Equatable, Identifiable {
@@ -143,11 +209,50 @@ public struct CheckInDraft: Codable, Sendable, Equatable, Identifiable {
     public var nestedEquipment: NestedEquipmentDraft
     public var approvedFutureStartWorkerIds: [UUID]
     public var unresolvedSubmissions: [UnresolvedCheckInSubmission]
+    public var pendingDirectoryOperations: [PendingDraftDirectoryOperation]
     public var validationMessage: String?
     public var createdAt: Date
     public var updatedAt: Date
 
     public var id: UUID { draftId }
+
+    private enum CodingKeys: String, CodingKey {
+        case draftId, siteId, workDate, selectedWorkerIds, equipmentByWorkerId
+        case sharedStartMinute, useCurrentTimeForStart, sharedEndMinute
+        case didManuallyEditStart, didManuallyEditEnd
+        case customStartOverrides, customEndOverrideKeys, customEndOverrideMinutes
+        case recentlyCreatedWorkerIds, workerSearchQuery
+        case nestedNewWorker, nestedEquipment, approvedFutureStartWorkerIds
+        case unresolvedSubmissions, pendingDirectoryOperations
+        case validationMessage, createdAt, updatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.draftId = try c.decode(UUID.self, forKey: .draftId)
+        self.siteId = try c.decodeIfPresent(UUID.self, forKey: .siteId)
+        self.workDate = try c.decode(WorkDate.self, forKey: .workDate)
+        self.selectedWorkerIds = try c.decodeIfPresent([UUID].self, forKey: .selectedWorkerIds) ?? []
+        self.equipmentByWorkerId = try c.decodeIfPresent([UUID: UUID].self, forKey: .equipmentByWorkerId) ?? [:]
+        self.sharedStartMinute = try c.decodeIfPresent(Int.self, forKey: .sharedStartMinute) ?? (7 * 60 + 30)
+        self.useCurrentTimeForStart = try c.decodeIfPresent(Bool.self, forKey: .useCurrentTimeForStart) ?? false
+        self.sharedEndMinute = try c.decodeIfPresent(Int.self, forKey: .sharedEndMinute)
+        self.didManuallyEditStart = try c.decodeIfPresent(Bool.self, forKey: .didManuallyEditStart) ?? false
+        self.didManuallyEditEnd = try c.decodeIfPresent(Bool.self, forKey: .didManuallyEditEnd) ?? false
+        self.customStartOverrides = try c.decodeIfPresent([UUID: Int].self, forKey: .customStartOverrides) ?? [:]
+        self.customEndOverrideKeys = try c.decodeIfPresent([UUID].self, forKey: .customEndOverrideKeys) ?? []
+        self.customEndOverrideMinutes = try c.decodeIfPresent([UUID: Int].self, forKey: .customEndOverrideMinutes) ?? [:]
+        self.recentlyCreatedWorkerIds = try c.decodeIfPresent([UUID].self, forKey: .recentlyCreatedWorkerIds) ?? []
+        self.workerSearchQuery = try c.decodeIfPresent(String.self, forKey: .workerSearchQuery) ?? ""
+        self.nestedNewWorker = try c.decodeIfPresent(NestedNewWorkerDraft.self, forKey: .nestedNewWorker) ?? NestedNewWorkerDraft()
+        self.nestedEquipment = try c.decodeIfPresent(NestedEquipmentDraft.self, forKey: .nestedEquipment) ?? NestedEquipmentDraft()
+        self.approvedFutureStartWorkerIds = try c.decodeIfPresent([UUID].self, forKey: .approvedFutureStartWorkerIds) ?? []
+        self.unresolvedSubmissions = try c.decodeIfPresent([UnresolvedCheckInSubmission].self, forKey: .unresolvedSubmissions) ?? []
+        self.pendingDirectoryOperations = try c.decodeIfPresent([PendingDraftDirectoryOperation].self, forKey: .pendingDirectoryOperations) ?? []
+        self.validationMessage = try c.decodeIfPresent(String.self, forKey: .validationMessage)
+        self.createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        self.updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+    }
 
     public init(
         draftId: UUID = UUID(),
@@ -169,6 +274,7 @@ public struct CheckInDraft: Codable, Sendable, Equatable, Identifiable {
         nestedEquipment: NestedEquipmentDraft = NestedEquipmentDraft(),
         approvedFutureStartWorkerIds: [UUID] = [],
         unresolvedSubmissions: [UnresolvedCheckInSubmission] = [],
+        pendingDirectoryOperations: [PendingDraftDirectoryOperation] = [],
         validationMessage: String? = nil,
         createdAt: Date = Date(),
         updatedAt: Date = Date()
@@ -192,6 +298,7 @@ public struct CheckInDraft: Codable, Sendable, Equatable, Identifiable {
         self.nestedEquipment = nestedEquipment
         self.approvedFutureStartWorkerIds = approvedFutureStartWorkerIds
         self.unresolvedSubmissions = unresolvedSubmissions
+        self.pendingDirectoryOperations = pendingDirectoryOperations
         self.validationMessage = validationMessage
         self.createdAt = createdAt
         self.updatedAt = updatedAt
@@ -202,7 +309,7 @@ public struct CheckInDraft: Codable, Sendable, Equatable, Identifiable {
     }
 
     public var hasUnresolvedSubmissions: Bool {
-        !unresolvedSubmissions.isEmpty
+        !unresolvedSubmissions.isEmpty || !pendingDirectoryOperations.isEmpty
     }
 
     /// True whenever the operator has entered meaningful unfinished work that requires
@@ -216,7 +323,8 @@ public struct CheckInDraft: Codable, Sendable, Equatable, Identifiable {
         !customEndOverrideKeys.isEmpty ||
         nestedNewWorker.hasContent ||
         nestedEquipment.hasContent ||
-        !unresolvedSubmissions.isEmpty
+        !unresolvedSubmissions.isEmpty ||
+        !pendingDirectoryOperations.isEmpty
     }
 
     /// Reconstructs `[UUID: Int?]` matching `BulkShiftCheckInSheet.customEndOverrides`.
@@ -276,15 +384,18 @@ public final class CheckInDraftStore: @unchecked Sendable {
     private let fileManager: FileManager
     private let queue = DispatchQueue(label: "com.dtadptvl.iltimesheet.checkindraft.serial")
     private let writeHandler: (@Sendable (Data, URL) throws -> Void)?
+    private let clearHandler: (@Sendable (URL) throws -> Void)?
 
     public init(
         directoryURL: URL,
         fileManager: FileManager = .default,
-        writeHandler: (@Sendable (Data, URL) throws -> Void)? = nil
+        writeHandler: (@Sendable (Data, URL) throws -> Void)? = nil,
+        clearHandler: (@Sendable (URL) throws -> Void)? = nil
     ) {
         self.directoryURL = directoryURL.appendingPathComponent("Drafts", isDirectory: true)
         self.fileManager = fileManager
         self.writeHandler = writeHandler
+        self.clearHandler = clearHandler
     }
 
     public func fileURL(forSiteId siteId: UUID?) -> URL {
@@ -316,7 +427,9 @@ public final class CheckInDraftStore: @unchecked Sendable {
     public func clear(forSiteId siteId: UUID?) throws {
         try queue.sync {
             let target = fileURL(forSiteId: siteId)
-            if fileManager.fileExists(atPath: target.path) {
+            if let clearHandler {
+                try clearHandler(target)
+            } else if fileManager.fileExists(atPath: target.path) {
                 try fileManager.removeItem(at: target)
             }
         }

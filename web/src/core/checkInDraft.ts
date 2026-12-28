@@ -53,6 +53,7 @@ export interface UnresolvedDirectoryOperation {
 export interface WebCheckInDraft {
   version: 1;
   draftId: string;
+  operatorScopeId?: string | null;
   siteId: string | null;
   workDate: string; // YYYY-MM-DD
   startMinute: number;
@@ -98,12 +99,34 @@ export interface DraftStorageAdapter {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
   removeItem(key: string): void;
+  length?: number;
+  key?(index: number): string | null;
+  keys?(): string[];
 }
 
 const STORAGE_PREFIX = 'il_checkin_draft_v1_';
+const VAULT_PREFIX = 'il_web_unresolved_recovery_v1_';
+
+function listStorageKeys(storage: DraftStorageAdapter): string[] {
+  if (typeof storage.keys === 'function') {
+    return storage.keys();
+  }
+  const out: string[] = [];
+  if (typeof storage.length === 'number' && typeof storage.key === 'function') {
+    for (let i = 0; i < storage.length; i++) {
+      const k = storage.key(i);
+      if (k) out.push(k);
+    }
+  }
+  return out;
+}
 
 export function checkInDraftStorageKey(siteId: string | null): string {
   return `${STORAGE_PREFIX}${siteId || 'default'}`;
+}
+
+export function unresolvedVaultStorageKey(operatorScopeId: string, siteId: string | null): string {
+  return `${VAULT_PREFIX}${operatorScopeId}_${siteId || 'default'}`;
 }
 
 export function emptyNestedNewWorkerDraft(): NestedNewWorkerDraft {
@@ -205,7 +228,8 @@ export function saveWebCheckInDraft(
 
 export function loadWebCheckInDraft(
   siteId: string | null,
-  storage: DraftStorageAdapter | null = defaultStorage()
+  storage: DraftStorageAdapter | null = defaultStorage(),
+  expectedOperatorScopeId: string | null = null
 ): WebCheckInDraft | null {
   if (!storage) return null;
   try {
@@ -213,9 +237,15 @@ export function loadWebCheckInDraft(
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<WebCheckInDraft>;
     if (!parsed || parsed.version !== 1 || !parsed.draftId || !parsed.workDate) return null;
+    // Strict identity isolation: never expose a draft stamped for a different operator identity
+    // (legacy Build 40/41 drafts with null/undefined operatorScopeId remain upgrade-compatible).
+    if (expectedOperatorScopeId && parsed.operatorScopeId && parsed.operatorScopeId !== expectedOperatorScopeId) {
+      return null;
+    }
     return {
       version: 1,
       draftId: parsed.draftId,
+      ...(typeof parsed.operatorScopeId === 'string' ? { operatorScopeId: parsed.operatorScopeId } : {}),
       siteId: parsed.siteId ?? siteId ?? null,
       workDate: parsed.workDate,
       startMinute: typeof parsed.startMinute === 'number' ? parsed.startMinute : 7 * 60 + 30,
@@ -258,12 +288,11 @@ export function clearWebCheckInDraft(
  * (used before logout so submitted operations are never silently discarded).
  */
 export function countUnresolvedDraftsAcrossSites(storage: DraftStorageAdapter | null = defaultStorage()): number {
-  if (!storage || typeof window === 'undefined' || !window.localStorage) return 0;
+  if (!storage) return 0;
   let total = 0;
   try {
-    for (let i = 0; i < window.localStorage.length; i++) {
-      const k = window.localStorage.key(i);
-      if (!k || !k.startsWith(STORAGE_PREFIX)) continue;
+    for (const k of listStorageKeys(storage)) {
+      if (!k.startsWith(STORAGE_PREFIX)) continue;
       const raw = storage.getItem(k);
       if (!raw) continue;
       const parsed = JSON.parse(raw) as Partial<WebCheckInDraft>;
@@ -281,17 +310,384 @@ export function countUnresolvedDraftsAcrossSites(storage: DraftStorageAdapter | 
 }
 
 export function clearAllWebCheckInDrafts(storage: DraftStorageAdapter | null = defaultStorage()): void {
-  if (!storage || typeof window === 'undefined' || !window.localStorage) return;
+  if (!storage) return;
   try {
-    const keys: string[] = [];
-    for (let i = 0; i < window.localStorage.length; i++) {
-      const k = window.localStorage.key(i);
-      if (k && k.startsWith(STORAGE_PREFIX)) keys.push(k);
-    }
+    const keys = listStorageKeys(storage).filter((k) => k.startsWith(STORAGE_PREFIX));
     for (const k of keys) storage.removeItem(k);
   } catch {
     // ignore
   }
+}
+
+interface EncryptedVaultEnvelope {
+  v: 1;
+  iv: string;
+  ct: string;
+}
+
+interface VaultedSiteRecoveryPayload {
+  v: 1;
+  draftId: string;
+  siteId: string | null;
+  workDate: string;
+  startMinute: number;
+  endMinute: number | null;
+  selectedMap: Record<string, string>;
+  customStartMap: Record<string, number>;
+  customEndMap: Record<string, number | null>;
+  unresolvedMap: Record<string, UnresolvedCheckInGroup>;
+  unresolvedDirectoryOps: UnresolvedDirectoryOperation[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  if (typeof Buffer !== 'undefined') {
+    return Buffer.from(bytes).toString('base64');
+  }
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+  return btoa(binary);
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+  if (typeof Buffer !== 'undefined') {
+    return new Uint8Array(Buffer.from(b64, 'base64'));
+  }
+  const binary = atob(b64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+  return out;
+}
+
+async function importRecoveryAesKey(keyBase64: string): Promise<CryptoKey> {
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) throw new Error('WebCrypto unavailable');
+  const raw = base64ToBytes(keyBase64);
+  return subtle.importKey('raw', raw.buffer as ArrayBuffer, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+}
+
+async function encryptVaultPayload(payload: VaultedSiteRecoveryPayload, keyBase64: string): Promise<string> {
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) throw new Error('WebCrypto unavailable');
+  const key = await importRecoveryAesKey(keyBase64);
+  const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
+  const encoded = new TextEncoder().encode(JSON.stringify(payload));
+  const cipherBuf = await subtle.encrypt({ name: 'AES-GCM', iv }, key, encoded);
+  const env: EncryptedVaultEnvelope = {
+    v: 1,
+    iv: bytesToBase64(iv),
+    ct: bytesToBase64(new Uint8Array(cipherBuf))
+  };
+  return JSON.stringify(env);
+}
+
+async function decryptVaultPayload(raw: string, keyBase64: string): Promise<VaultedSiteRecoveryPayload | null> {
+  try {
+    const subtle = globalThis.crypto?.subtle;
+    if (!subtle) return null;
+    const env = JSON.parse(raw) as Partial<EncryptedVaultEnvelope>;
+    if (!env || env.v !== 1 || typeof env.iv !== 'string' || typeof env.ct !== 'string') return null;
+    const key = await importRecoveryAesKey(keyBase64);
+    const iv = base64ToBytes(env.iv);
+    const ct = base64ToBytes(env.ct);
+    const plainBuf = await subtle.decrypt({ name: 'AES-GCM', iv: iv.buffer as ArrayBuffer }, key, ct.buffer as ArrayBuffer);
+    const parsed = JSON.parse(new TextDecoder().decode(plainBuf)) as Partial<VaultedSiteRecoveryPayload>;
+    if (!parsed || parsed.v !== 1 || !parsed.workDate) return null;
+    return {
+      v: 1,
+      draftId: parsed.draftId || 'recovered',
+      siteId: parsed.siteId ?? null,
+      workDate: parsed.workDate,
+      startMinute: typeof parsed.startMinute === 'number' ? parsed.startMinute : 7 * 60 + 30,
+      endMinute: typeof parsed.endMinute === 'number' ? parsed.endMinute : null,
+      selectedMap: parsed.selectedMap && typeof parsed.selectedMap === 'object' ? parsed.selectedMap : {},
+      customStartMap: parsed.customStartMap && typeof parsed.customStartMap === 'object' ? parsed.customStartMap : {},
+      customEndMap: parsed.customEndMap && typeof parsed.customEndMap === 'object' ? parsed.customEndMap : {},
+      unresolvedMap: parsed.unresolvedMap && typeof parsed.unresolvedMap === 'object' ? parsed.unresolvedMap : {},
+      unresolvedDirectoryOps: Array.isArray(parsed.unresolvedDirectoryOps) ? parsed.unresolvedDirectoryOps : [],
+      createdAt: parsed.createdAt || new Date().toISOString(),
+      updatedAt: parsed.updatedAt || new Date().toISOString()
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Strips all ordinary unsent draft content (unsubmitted selections, nested forms, CCCD, search queries),
+ * encrypts ONLY unresolved submitted operations with AES-256-GCM under the operator's authenticated scope,
+ * and ONLY AFTER vaulting succeeds clears all plaintext `il_checkin_draft_v1_*` entries from storage.
+ */
+export async function vaultUnresolvedWebOperationsOnLogout(
+  operatorScopeId: string | null,
+  recoveryKeyBase64: string | null,
+  storage: DraftStorageAdapter | null = defaultStorage()
+): Promise<{ ok: true; vaultedSites: number; vaultedOperations: number } | { ok: false; error: string }> {
+  if (!storage) return { ok: true, vaultedSites: 0, vaultedOperations: 0 };
+
+  const draftKeys = listStorageKeys(storage).filter((k) => k.startsWith(STORAGE_PREFIX));
+  const draftsWithUnresolved: WebCheckInDraft[] = [];
+
+  for (const k of draftKeys) {
+    try {
+      const raw = storage.getItem(k);
+      if (!raw) continue;
+      const parsed = JSON.parse(raw) as Partial<WebCheckInDraft>;
+      if (!parsed || parsed.version !== 1 || !parsed.draftId || !parsed.workDate) continue;
+      const normalized: WebCheckInDraft = {
+        version: 1,
+        draftId: parsed.draftId,
+        operatorScopeId: typeof parsed.operatorScopeId === 'string' ? parsed.operatorScopeId : operatorScopeId,
+        siteId: parsed.siteId ?? null,
+        workDate: parsed.workDate,
+        startMinute: typeof parsed.startMinute === 'number' ? parsed.startMinute : 7 * 60 + 30,
+        endMinute: typeof parsed.endMinute === 'number' ? parsed.endMinute : null,
+        didManuallyEditStart: Boolean(parsed.didManuallyEditStart),
+        didManuallyEditEnd: Boolean(parsed.didManuallyEditEnd),
+        selectedMap: parsed.selectedMap && typeof parsed.selectedMap === 'object' ? parsed.selectedMap : {},
+        customStartMap: parsed.customStartMap && typeof parsed.customStartMap === 'object' ? parsed.customStartMap : {},
+        customEndMap: parsed.customEndMap && typeof parsed.customEndMap === 'object' ? parsed.customEndMap : {},
+        recentlyCreatedIds: Array.isArray(parsed.recentlyCreatedIds) ? parsed.recentlyCreatedIds : [],
+        query: '',
+        nestedNewWorker: emptyNestedNewWorkerDraft(),
+        nestedEquipment: emptyNestedEquipmentDraft(),
+        approvedFutureStartWorkerIds: Array.isArray(parsed.approvedFutureStartWorkerIds) ? parsed.approvedFutureStartWorkerIds : [],
+        unresolvedMap: parsed.unresolvedMap && typeof parsed.unresolvedMap === 'object' ? parsed.unresolvedMap : {},
+        unresolvedDirectoryOps: Array.isArray(parsed.unresolvedDirectoryOps) ? parsed.unresolvedDirectoryOps : [],
+        validationMessage: null,
+        createdAt: parsed.createdAt || new Date().toISOString(),
+        updatedAt: parsed.updatedAt || new Date().toISOString()
+      };
+      if (hasUnresolvedWebOperations(normalized)) {
+        draftsWithUnresolved.push(normalized);
+      }
+    } catch {
+      // ignore corrupted entry
+    }
+  }
+
+  let vaultedSites = 0;
+  let vaultedOperations = 0;
+
+  if (draftsWithUnresolved.length > 0) {
+    if (!operatorScopeId || !recoveryKeyBase64) {
+      return {
+        ok: false,
+        error: 'Không có khóa bảo vệ phiên để lưu an toàn các thao tác chưa đối chiếu trước khi đăng xuất.'
+      };
+    }
+
+    for (const draft of draftsWithUnresolved) {
+      const targetKey = unresolvedVaultStorageKey(operatorScopeId, draft.siteId);
+      // Merge with any previously vaulted unresolved ops for the same operator & Site
+      let mergedUnresolvedMap: Record<string, UnresolvedCheckInGroup> = {};
+      let mergedDirOps: UnresolvedDirectoryOperation[] = [];
+      let mergedSelected: Record<string, string> = {};
+      let mergedCustomStart: Record<string, number> = {};
+      let mergedCustomEnd: Record<string, number | null> = {};
+
+      const existingRaw = storage.getItem(targetKey);
+      if (existingRaw) {
+        const prev = await decryptVaultPayload(existingRaw, recoveryKeyBase64);
+        if (prev) {
+          mergedUnresolvedMap = { ...prev.unresolvedMap };
+          mergedDirOps = [...prev.unresolvedDirectoryOps];
+          mergedSelected = { ...prev.selectedMap };
+          mergedCustomStart = { ...prev.customStartMap };
+          mergedCustomEnd = { ...prev.customEndMap };
+        }
+      }
+
+      // Preserve ONLY workers tied to submitted unresolved attendance operations (strip ordinary unsent selections!)
+      for (const [wid, group] of Object.entries(draft.unresolvedMap)) {
+        mergedUnresolvedMap[wid] = group;
+        mergedSelected[wid] = draft.selectedMap[wid] || '';
+        if (wid in draft.customStartMap) mergedCustomStart[wid] = draft.customStartMap[wid];
+        if (wid in draft.customEndMap) mergedCustomEnd[wid] = draft.customEndMap[wid];
+      }
+
+      const existingDirIds = new Set(mergedDirOps.map((o) => o.id));
+      for (const dirOp of draft.unresolvedDirectoryOps) {
+        if (!existingDirIds.has(dirOp.id)) {
+          mergedDirOps.push(dirOp);
+          existingDirIds.add(dirOp.id);
+        }
+      }
+
+      const payload: VaultedSiteRecoveryPayload = {
+        v: 1,
+        draftId: draft.draftId,
+        siteId: draft.siteId,
+        workDate: draft.workDate,
+        startMinute: draft.startMinute,
+        endMinute: draft.endMinute,
+        selectedMap: mergedSelected,
+        customStartMap: mergedCustomStart,
+        customEndMap: mergedCustomEnd,
+        unresolvedMap: mergedUnresolvedMap,
+        unresolvedDirectoryOps: mergedDirOps,
+        createdAt: draft.createdAt,
+        updatedAt: new Date().toISOString()
+      };
+
+      try {
+        const cipher = await encryptVaultPayload(payload, recoveryKeyBase64);
+        storage.setItem(targetKey, cipher);
+        vaultedSites += 1;
+        vaultedOperations += Object.keys(mergedUnresolvedMap).length + mergedDirOps.length;
+      } catch {
+        return {
+          ok: false,
+          error: 'Không thể lưu mã hóa các thao tác chưa đối chiếu vào bộ nhớ trình duyệt. Đã hủy đăng xuất để bảo vệ dữ liệu.'
+        };
+      }
+    }
+  }
+
+  // Only wipe plaintext drafts AFTER all unresolved operations have been encrypted & vaulted cleanly
+  clearAllWebCheckInDrafts(storage);
+  return { ok: true, vaultedSites, vaultedOperations };
+}
+
+/**
+ * Called immediately after authorized login & authoritative dataset pull:
+ * decrypts ONLY vault records scoped to `operatorScopeId`, reconciles every Site's
+ * previously submitted operations against `dataset`, removes confirmed server-committed
+ * operations without duplicating or fabricating unsent drafts, and restores only genuinely
+ * still-pending operations (preserving exact original operationIds) for safe operator retry.
+ */
+export async function restoreAndReconcileVaultedUnresolvedOps(
+  operatorScopeId: string | null,
+  recoveryKeyBase64: string | null,
+  dataset: AppDataset,
+  storage: DraftStorageAdapter | null = defaultStorage(),
+  now: Date = new Date()
+): Promise<{ reconciledCount: number; restoredPendingCount: number; touchedSiteIds: string[] }> {
+  if (!storage || !operatorScopeId || !recoveryKeyBase64) {
+    return { reconciledCount: 0, restoredPendingCount: 0, touchedSiteIds: [] };
+  }
+
+  const scopePrefix = `${VAULT_PREFIX}${operatorScopeId}_`;
+  const matchingKeys = listStorageKeys(storage).filter((k) => k.startsWith(scopePrefix));
+
+  let reconciledCount = 0;
+  let restoredPendingCount = 0;
+  const touchedSiteIds: string[] = [];
+
+  for (const key of matchingKeys) {
+    const raw = storage.getItem(key);
+    if (!raw) continue;
+    const payload = await decryptVaultPayload(raw, recoveryKeyBase64);
+    if (!payload) {
+      // Wrong key or corrupted ciphertext — never leak or throw
+      continue;
+    }
+
+    const syntheticDraft: WebCheckInDraft = {
+      version: 1,
+      draftId: payload.draftId,
+      operatorScopeId,
+      siteId: payload.siteId,
+      workDate: payload.workDate,
+      startMinute: payload.startMinute,
+      endMinute: payload.endMinute,
+      didManuallyEditStart: false,
+      didManuallyEditEnd: false,
+      selectedMap: { ...payload.selectedMap },
+      customStartMap: { ...payload.customStartMap },
+      customEndMap: { ...payload.customEndMap },
+      recentlyCreatedIds: [],
+      query: '',
+      nestedNewWorker: emptyNestedNewWorkerDraft(),
+      nestedEquipment: emptyNestedEquipmentDraft(),
+      approvedFutureStartWorkerIds: [],
+      unresolvedMap: { ...payload.unresolvedMap },
+      unresolvedDirectoryOps: [...payload.unresolvedDirectoryOps],
+      validationMessage: null,
+      createdAt: payload.createdAt,
+      updatedAt: payload.updatedAt
+    };
+
+    const reval = revalidateWebCheckInDraft(syntheticDraft, dataset, now);
+    const confirmedWorkerSet = new Set(reval.confirmedSubmittedWorkerIds);
+    const recoveredDirIdSet = new Set(reval.recoveredDirectoryOps.map((r) => r.op.id));
+
+    reconciledCount += reval.confirmedSubmittedWorkerIds.length + reval.recoveredDirectoryOps.length;
+
+    // Keep ONLY genuinely unconfirmed operations (server never received them -> safe manual retry).
+    // Confirmed operations are reconciled & removed cleanly without fabricating new unsent draft selections!
+    const remainingUnresolvedMap: Record<string, UnresolvedCheckInGroup> = {};
+    const remainingSelectedMap: Record<string, string> = {};
+    const remainingCustomStart: Record<string, number> = {};
+    const remainingCustomEnd: Record<string, number | null> = {};
+
+    for (const [wid, group] of Object.entries(payload.unresolvedMap)) {
+      if (confirmedWorkerSet.has(wid)) continue;
+      remainingUnresolvedMap[wid] = group;
+      remainingSelectedMap[wid] = payload.selectedMap[wid] || '';
+      if (wid in payload.customStartMap) remainingCustomStart[wid] = payload.customStartMap[wid];
+      if (wid in payload.customEndMap) remainingCustomEnd[wid] = payload.customEndMap[wid];
+    }
+
+    const remainingDirOps = payload.unresolvedDirectoryOps.filter((op) => !recoveredDirIdSet.has(op.id));
+    const pendingInSite = Object.keys(remainingUnresolvedMap).length + remainingDirOps.length;
+
+    if (pendingInSite > 0) {
+      const existingLive = loadWebCheckInDraft(payload.siteId, storage, operatorScopeId);
+      const restoredDraft: WebCheckInDraft = existingLive
+        ? {
+            ...existingLive,
+            operatorScopeId,
+            selectedMap: { ...remainingSelectedMap, ...existingLive.selectedMap },
+            customStartMap: { ...remainingCustomStart, ...existingLive.customStartMap },
+            customEndMap: { ...remainingCustomEnd, ...existingLive.customEndMap },
+            unresolvedMap: { ...remainingUnresolvedMap, ...existingLive.unresolvedMap },
+            unresolvedDirectoryOps: [
+              ...existingLive.unresolvedDirectoryOps,
+              ...remainingDirOps.filter((op) => !existingLive.unresolvedDirectoryOps.some((e) => e.id === op.id))
+            ],
+            updatedAt: now.toISOString()
+          }
+        : {
+            version: 1,
+            draftId: payload.draftId,
+            operatorScopeId,
+            siteId: payload.siteId,
+            workDate: payload.workDate,
+            startMinute: payload.startMinute,
+            endMinute: payload.endMinute,
+            didManuallyEditStart: false,
+            didManuallyEditEnd: false,
+            selectedMap: remainingSelectedMap,
+            customStartMap: remainingCustomStart,
+            customEndMap: remainingCustomEnd,
+            recentlyCreatedIds: [],
+            query: '',
+            nestedNewWorker: emptyNestedNewWorkerDraft(),
+            nestedEquipment: emptyNestedEquipmentDraft(),
+            approvedFutureStartWorkerIds: [],
+            unresolvedMap: remainingUnresolvedMap,
+            unresolvedDirectoryOps: remainingDirOps,
+            validationMessage: null,
+            createdAt: payload.createdAt,
+            updatedAt: now.toISOString()
+          };
+
+      const saved = saveWebCheckInDraft(restoredDraft, storage);
+      if (saved.ok) {
+        storage.removeItem(key);
+        restoredPendingCount += pendingInSite;
+        touchedSiteIds.push(payload.siteId || 'default');
+      }
+    } else {
+      // Every vaulted operation for this Site was confirmed committed on the server!
+      storage.removeItem(key);
+      touchedSiteIds.push(payload.siteId || 'default');
+    }
+  }
+
+  return { reconciledCount, restoredPendingCount, touchedSiteIds };
 }
 
 export function revalidateWebCheckInDraft(

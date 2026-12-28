@@ -3,7 +3,7 @@ import { Lock, AlertCircle, Loader2 } from 'lucide-react';
 import { ApiError, loginWithPasscode } from '../core/api';
 
 interface LoginScreenProps {
-  onSuccess: (csrfToken: string) => void;
+  onSuccess: (auth: { csrfToken: string; operatorScopeId?: string; recoveryKey?: string }) => void;
 }
 
 export const LoginScreen: React.FC<LoginScreenProps> = ({ onSuccess }) => {
@@ -19,7 +19,11 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onSuccess }) => {
     try {
       const res = await loginWithPasscode(passcode.trim());
       setPasscode('');
-      onSuccess(res.csrfToken);
+      onSuccess({
+        csrfToken: res.csrfToken,
+        operatorScopeId: res.operatorScopeId,
+        recoveryKey: res.recoveryKey
+      });
     } catch (err) {
       if (err instanceof ApiError) {
         setError(err.message);

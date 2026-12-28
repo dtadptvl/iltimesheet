@@ -18,7 +18,8 @@ import {
   authenticateWebSession,
   revokeWebSession,
   verifyCsrfToken,
-  buildWebSessionCookie
+  buildWebSessionCookie,
+  deriveWebOperatorRecoveryContext
 } from './webAuth.mjs';
 import { generateCSV, generateXLSX } from './export.mjs';
 import { generateCashPaymentSheetPDF, generateCashPaymentSheetXLSX } from './paymentSheet.mjs';
@@ -228,7 +229,7 @@ export function buildApp({
   app.get('/health/live', async () => ({
     ok: true,
     service: 'il-timesheet',
-    version: '2.9.1'
+    version: '2.9.2'
   }));
 
   app.get('/health/ready', async (_request, reply) => {
@@ -241,7 +242,7 @@ export function buildApp({
         ok: true,
         db: 'ok',
         service: 'il-timesheet',
-        version: '2.9.1',
+        version: '2.9.2',
         schemaVersion: SCHEMA_VERSION
       };
     } catch {
@@ -355,10 +356,13 @@ export function buildApp({
     if (!session) {
       return { authenticated: false };
     }
+    const activeHash = resolveConfiguredPasscodeHash({ webPasscodeHash, webPasscodeHashFile });
+    const recovery = deriveWebOperatorRecoveryContext(activeHash);
     return {
       authenticated: true,
       csrfToken: session.csrfToken,
-      expiresAt: session.expiresAt
+      expiresAt: session.expiresAt,
+      ...(recovery ? { operatorScopeId: recovery.operatorScopeId, recoveryKey: recovery.recoveryKey } : {})
     };
   });
 
@@ -429,10 +433,12 @@ export function buildApp({
       })
     );
 
+    const recovery = deriveWebOperatorRecoveryContext(activeHash);
     return {
       authenticated: true,
       csrfToken: session.csrfToken,
-      expiresAt: session.expiresAt
+      expiresAt: session.expiresAt,
+      ...(recovery ? { operatorScopeId: recovery.operatorScopeId, recoveryKey: recovery.recoveryKey } : {})
     };
   });
 

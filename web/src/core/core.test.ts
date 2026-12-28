@@ -56,8 +56,11 @@ import {
   hasMeaningfulWebDraftChanges,
   hasUnresolvedWebOperations,
   loadWebCheckInDraft,
+  restoreAndReconcileVaultedUnresolvedOps,
   revalidateWebCheckInDraft,
   saveWebCheckInDraft,
+  unresolvedVaultStorageKey,
+  vaultUnresolvedWebOperationsOnLogout,
   webDraftContentFingerprint,
   type DraftStorageAdapter,
   type WebCheckInDraft
@@ -1451,4 +1454,187 @@ test('v2.9.1 Build 41: Zero-loop content fingerprint, Build 40 draft backward-co
   assert.equal('W2' in applied.nextDraft!.selectedMap, false);
   assert.equal(applied.nextDraft!.unresolvedDirectoryOps.length, 0);
   assert.equal(hasUnresolvedWebOperations(applied.nextDraft!), false);
+});
+
+test('v2.9.2 Build 42: Encrypted logout vault preserves unresolved ops across Sites, hides plaintext/CCCD, isolates identities, and reconciles on login', async () => {
+  const backing = new Map<string, string>();
+  const storage: DraftStorageAdapter = {
+    getItem: (k) => backing.get(k) ?? null,
+    setItem: (k, v) => {
+      backing.set(k, v);
+    },
+    removeItem: (k) => {
+      backing.delete(k);
+    },
+    keys: () => Array.from(backing.keys())
+  };
+
+  const scopeA = 'aaaaaaaaaaaaaaaaaaaaaaaa';
+  const keyA = Buffer.alloc(32, 0x41).toString('base64');
+  const scopeB = 'bbbbbbbbbbbbbbbbbbbbbbbb';
+  const keyB = Buffer.alloc(32, 0x42).toString('base64');
+
+  // Site 1 has 1 unresolved attendance op (will be committed on server) + 1 unrelated unsent selection + sensitive CCCD in nested form
+  const draftS1: WebCheckInDraft = {
+    version: 1,
+    draftId: 'D-S1',
+    operatorScopeId: scopeA,
+    siteId: 'S1',
+    workDate: '2026-12-28',
+    startMinute: 480,
+    endMinute: null,
+    didManuallyEditStart: false,
+    didManuallyEditEnd: false,
+    selectedMap: { W1: 'E1', W_UNSENT: 'E2' },
+    customStartMap: { W_UNSENT: 500 },
+    customEndMap: {},
+    recentlyCreatedIds: [],
+    query: 'Nguyễn Bí Mật',
+    nestedNewWorker: {
+      ...emptyNestedNewWorkerDraft(),
+      isOpen: true,
+      fullName: 'Trần Văn Nháp Riêng',
+      identifierText: '001095009876'
+    },
+    nestedEquipment: emptyNestedEquipmentDraft(),
+    approvedFutureStartWorkerIds: [],
+    unresolvedMap: {
+      W1: {
+        workerId: 'W1',
+        label: 'Lê Văn Công',
+        sessionId: 'SESS-COMMITTED-1',
+        intentFingerprint: 'fp-1',
+        approvedFutureStartToday: false,
+        workDate: '2026-12-28',
+        startMinute: 480,
+        endMinute: null,
+        equipmentId: 'E1',
+        operations: [{ operationId: 'OP-SESS-1', entity: 'session', entityId: 'SESS-COMMITTED-1', baseRevision: 0, payload: {} }]
+      }
+    },
+    unresolvedDirectoryOps: [],
+    validationMessage: null,
+    createdAt: '2026-12-28T01:00:00Z',
+    updatedAt: '2026-12-28T01:05:00Z'
+  };
+
+  // Site 2 has 1 server-committed worker_create + 1 genuinely unreceived equipment_create (must stay recoverable with original operationId!)
+  const draftS2: WebCheckInDraft = {
+    version: 1,
+    draftId: 'D-S2',
+    operatorScopeId: scopeA,
+    siteId: 'S2',
+    workDate: '2026-12-28',
+    startMinute: 480,
+    endMinute: null,
+    didManuallyEditStart: false,
+    didManuallyEditEnd: false,
+    selectedMap: {},
+    customStartMap: {},
+    customEndMap: {},
+    recentlyCreatedIds: [],
+    query: '',
+    nestedNewWorker: emptyNestedNewWorkerDraft(),
+    nestedEquipment: emptyNestedEquipmentDraft(),
+    approvedFutureStartWorkerIds: [],
+    unresolvedMap: {},
+    unresolvedDirectoryOps: [
+      {
+        id: 'OP-W-S2',
+        kind: 'worker_create',
+        entityId: 'W-NEW-S2',
+        label: 'Phạm Thị Chi',
+        cccd: '001090001122',
+        operations: [{ operationId: 'OP-W-S2', entity: 'worker', entityId: 'W-NEW-S2', baseRevision: 0, payload: {} }],
+        submittedAt: '2026-12-28T01:06:00Z'
+      },
+      {
+        id: 'OP-EQ-LOST-S2',
+        kind: 'equipment_create',
+        entityId: 'EQ-LOST-S2',
+        label: 'EX99',
+        canonicalCode: 'EX99',
+        targetWorkerId: 'W2',
+        operations: [{ operationId: 'OP-EQ-LOST-S2', entity: 'equipment', entityId: 'EQ-LOST-S2', baseRevision: 0, payload: {} }],
+        submittedAt: '2026-12-28T01:07:00Z'
+      }
+    ],
+    validationMessage: null,
+    createdAt: '2026-12-28T01:00:00Z',
+    updatedAt: '2026-12-28T01:07:00Z'
+  };
+
+  assert.equal(saveWebCheckInDraft(draftS1, storage).ok, true);
+  assert.equal(saveWebCheckInDraft(draftS2, storage).ok, true);
+
+  // 1. Logout vaults ONLY unresolved ops encrypted with AES-256-GCM and wipes ALL plaintext drafts!
+  const vaultRes = await vaultUnresolvedWebOperationsOnLogout(scopeA, keyA, storage);
+  assert.equal(vaultRes.ok, true);
+  if (vaultRes.ok) {
+    assert.equal(vaultRes.vaultedSites, 2);
+    assert.equal(vaultRes.vaultedOperations, 3);
+  }
+  assert.equal(loadWebCheckInDraft('S1', storage), null, 'Plaintext Site 1 draft MUST be wiped on logout');
+  assert.equal(loadWebCheckInDraft('S2', storage), null, 'Plaintext Site 2 draft MUST be wiped on logout');
+
+  // Inspect raw storage while logged out: ZERO plaintext worker names, ZERO CCCD, ZERO unsent selections!
+  const allRawValues = Array.from(backing.values()).join('\n');
+  assert.equal(allRawValues.includes('Trần Văn Nháp Riêng'), false);
+  assert.equal(allRawValues.includes('001095009876'), false);
+  assert.equal(allRawValues.includes('001090001122'), false);
+  assert.equal(allRawValues.includes('Lê Văn Công'), false);
+  assert.equal(allRawValues.includes('Phạm Thị Chi'), false);
+  assert.equal(allRawValues.includes('EX99'), false);
+  assert.ok(backing.has(unresolvedVaultStorageKey(scopeA, 'S1')));
+  assert.ok(backing.has(unresolvedVaultStorageKey(scopeA, 'S2')));
+
+  // Authoritative dataset after login: SESS-COMMITTED-1 & W-NEW-S2 were committed; EQ-LOST-S2 never reached server
+  const authoritativeDataset: AppDataset = {
+    latestSeq: 20,
+    sites: [
+      { id: 'S1', name: 'Trịnh Xá', normalizedName: 'trinh xa', isActive: true, createdAt: '', updatedAt: '', revision: 1 },
+      { id: 'S2', name: 'Site 2', normalizedName: 'site 2', isActive: true, createdAt: '', updatedAt: '', revision: 1 }
+    ],
+    workers: [
+      { id: 'W1', fullName: 'Lê Văn Công', birthYear: 1990, cccd: null, siteId: 'S1', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 },
+      { id: 'W-NEW-S2', fullName: 'Phạm Thị Chi', birthYear: null, cccd: '001090001122', siteId: 'S2', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 }
+    ],
+    equipment: [
+      { id: 'E1', code: 'IL01', normalizedCode: 'IL01', siteId: 'S1', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 }
+    ],
+    equipmentAssignments: [],
+    sessions: [
+      { id: 'SESS-COMMITTED-1', workerId: 'W1', workDate: '2026-12-28', startMinute: 480, endMinute: null, state: 'active', equipmentId: 'E1', siteId: 'S1', notes: '', source: 'ios_app', createdAt: '', updatedAt: '', revision: 1 }
+    ],
+    payments: [],
+    payrollRules: [V1_PAYROLL_RULE, V2_PAYROLL_RULE]
+  };
+
+  // 2. Unauthorized / different identity (scopeB / keyB) MUST NOT see, decrypt, or delete scopeA's vault!
+  const wrongIdentityRes = await restoreAndReconcileVaultedUnresolvedOps(scopeB, keyB, authoritativeDataset, storage);
+  assert.equal(wrongIdentityRes.reconciledCount, 0);
+  assert.equal(wrongIdentityRes.restoredPendingCount, 0);
+  assert.ok(backing.has(unresolvedVaultStorageKey(scopeA, 'S1')), 'Different identity must not destroy operator A vault');
+
+  // 3. Authorized operator A logs back in -> reconciles Site 1 & Site 2 automatically!
+  const authRes = await restoreAndReconcileVaultedUnresolvedOps(scopeA, keyA, authoritativeDataset, storage);
+  assert.equal(authRes.reconciledCount, 2, 'SESS-COMMITTED-1 and W-NEW-S2 reconciled automatically');
+  assert.equal(authRes.restoredPendingCount, 1, 'EQ-LOST-S2 genuinely unreceived -> restored for manual retry');
+
+  // Site 1 had ONLY confirmed attendance + discarded unsent draft -> ZERO draft restored for Site 1!
+  assert.equal(loadWebCheckInDraft('S1', storage, scopeA), null);
+  assert.equal(backing.has(unresolvedVaultStorageKey(scopeA, 'S1')), false);
+
+  // Site 2 restores ONLY the unreceived OP-EQ-LOST-S2 with its EXACT original operationId & entityId!
+  const restoredS2 = loadWebCheckInDraft('S2', storage, scopeA);
+  assert.ok(restoredS2);
+  assert.equal(restoredS2!.unresolvedDirectoryOps.length, 1);
+  assert.equal(restoredS2!.unresolvedDirectoryOps[0].id, 'OP-EQ-LOST-S2');
+  assert.equal(restoredS2!.unresolvedDirectoryOps[0].entityId, 'EQ-LOST-S2');
+  assert.equal(restoredS2!.unresolvedDirectoryOps[0].operations[0].operationId, 'OP-EQ-LOST-S2');
+  assert.equal(Object.keys(restoredS2!.selectedMap).length, 0, 'Confirmed worker_create must not fabricate unsent attendance');
+  assert.equal(backing.has(unresolvedVaultStorageKey(scopeA, 'S2')), false);
+
+  // Scope isolation check on live draft too: identity B cannot read identity A's live draft!
+  assert.equal(loadWebCheckInDraft('S2', storage, scopeB), null);
 });

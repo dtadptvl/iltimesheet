@@ -2590,7 +2590,7 @@ test('v2.6.3 Build 27: Authoritative same-day future-start override, strict bool
   });
   try {
     const health = (await app.inject({ method: 'GET', url: '/health/ready' })).json();
-    assert.equal(health.version, '2.9.1');
+    assert.equal(health.version, '2.9.2');
 
     const loginRes = await app.inject({ method: 'POST', url: '/api/web/auth/login', payload: { passcode: '272727' } });
     const cookiePair = String(loginRes.headers['set-cookie']).split(';')[0];
@@ -2895,7 +2895,7 @@ test('v2.7.0 Build 29: Authoritative Site management (create, rename, empty-only
     assert.equal(health.statusCode, 200);
     assert.equal(health.json().ok, true);
     assert.equal(health.json().db, 'ok');
-    assert.equal(health.json().version, '2.9.1');
+    assert.equal(health.json().version, '2.9.2');
 
     const badAuth = await app.inject({ method: 'GET', url: '/api/v1/auth/me', headers: { authorization: 'Bearer invalid-token' } });
     assert.equal(badAuth.statusCode, 401);
@@ -4066,6 +4066,87 @@ test('v2.9.0 Build 40: Previous-day active session auto-rollover (IL98 incident)
     assert.ok(pulledInc.changes.some((c) => c.entity === 'equipmentAssignment' && c.entityId === aStale && c.payload.equipmentAssignment.releaseReason === 'auto_day_rollover'));
   } finally {
     await appDec28.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('v2.9.2 Build 42: Web auth returns operatorScopeId & recoveryKey ONLY when authenticated and rotates on passcode change', async () => {
+  const dir = makeTempDir();
+  const dbPath = path.join(dir, 'v292-auth.db');
+  const hash1 = hashWebPasscode('123456');
+  const hash2 = hashWebPasscode('654321');
+
+  const app1 = buildApp({ dbPath, logger: false, webPasscodeHash: hash1, forceSecureCookie: false });
+  let scope1 = null;
+  let key1 = null;
+  try {
+    const ready = await app1.inject({ method: 'GET', url: '/health/ready' });
+    assert.equal(ready.statusCode, 200);
+    assert.equal(ready.json().version, '2.9.2');
+
+    // Unauthenticated session MUST NOT leak operatorScopeId or recoveryKey
+    const unauth = await app1.inject({ method: 'GET', url: '/api/web/auth/session' });
+    assert.equal(unauth.statusCode, 200);
+    assert.equal(unauth.json().authenticated, false);
+    assert.equal(unauth.json().operatorScopeId, undefined);
+    assert.equal(unauth.json().recoveryKey, undefined);
+
+    // Authenticated login returns scope & 32-byte base64 AES-256-GCM key
+    const login = await app1.inject({
+      method: 'POST',
+      url: '/api/web/auth/login',
+      payload: { passcode: '123456' }
+    });
+    assert.equal(login.statusCode, 200);
+    const loginBody = login.json();
+    assert.equal(loginBody.authenticated, true);
+    assert.equal(typeof loginBody.operatorScopeId, 'string');
+    assert.equal(loginBody.operatorScopeId.length, 24);
+    assert.equal(Buffer.from(loginBody.recoveryKey, 'base64').length, 32);
+    scope1 = loginBody.operatorScopeId;
+    key1 = loginBody.recoveryKey;
+
+    const cookieHeader = String(login.headers['set-cookie'] || '').split(';')[0];
+    const sess = await app1.inject({
+      method: 'GET',
+      url: '/api/web/auth/session',
+      headers: { cookie: cookieHeader }
+    });
+    assert.equal(sess.statusCode, 200);
+    assert.equal(sess.json().operatorScopeId, scope1);
+    assert.equal(sess.json().recoveryKey, key1);
+
+    // Logout revokes session -> subsequent session check returns unauthenticated with NO recovery key
+    const logout = await app1.inject({
+      method: 'POST',
+      url: '/api/web/auth/logout',
+      headers: { cookie: cookieHeader, 'x-csrf-token': loginBody.csrfToken }
+    });
+    assert.equal(logout.statusCode, 200);
+    const afterLogout = await app1.inject({
+      method: 'GET',
+      url: '/api/web/auth/session',
+      headers: { cookie: cookieHeader }
+    });
+    assert.equal(afterLogout.json().authenticated, false);
+    assert.equal(afterLogout.json().recoveryKey, undefined);
+  } finally {
+    await app1.close();
+  }
+
+  // Different passcode / identity MUST produce a distinct operatorScopeId and recoveryKey
+  const app2 = buildApp({ dbPath, logger: false, webPasscodeHash: hash2, forceSecureCookie: false });
+  try {
+    const login2 = await app2.inject({
+      method: 'POST',
+      url: '/api/web/auth/login',
+      payload: { passcode: '654321' }
+    });
+    assert.equal(login2.statusCode, 200);
+    assert.notEqual(login2.json().operatorScopeId, scope1);
+    assert.notEqual(login2.json().recoveryKey, key1);
+  } finally {
+    await app2.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

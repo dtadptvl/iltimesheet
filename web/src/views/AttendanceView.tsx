@@ -64,6 +64,8 @@ interface AttendanceViewProps {
   dataset: AppDataset;
   selectedDate: string;
   selectedSiteId: string | null;
+  operatorScopeId?: string | null;
+  vaultReconcileRev?: number;
   onChangeDate: (iso: string) => void;
   onCommit: CommitFn;
   onRefresh?: () => Promise<AppDataset | null>;
@@ -122,6 +124,8 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   dataset,
   selectedDate,
   selectedSiteId,
+  operatorScopeId = null,
+  vaultReconcileRev = 0,
   onChangeDate,
   onCommit,
   onRefresh
@@ -146,7 +150,8 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
 
   const savedDraft: WebCheckInDraft | null = useMemo(() => {
     void draftRev;
-    const loaded = loadWebCheckInDraft(selectedSiteId);
+    void vaultReconcileRev;
+    const loaded = loadWebCheckInDraft(selectedSiteId, undefined, operatorScopeId);
     if (!loaded || !hasMeaningfulWebDraftChanges(loaded)) return null;
     // Reconcile persisted draft against authoritative dataset when check-in modal is closed
     if (!showCheckIn && hasUnresolvedWebOperations(loaded)) {
@@ -162,7 +167,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       }
     }
     return loaded;
-  }, [selectedSiteId, draftRev, showCheckIn, dataset]);
+  }, [selectedSiteId, operatorScopeId, draftRev, vaultReconcileRev, showCheckIn, dataset]);
 
   const activeSiteName = useMemo(() => {
     if (!selectedSiteId) return 'Mặc định';
@@ -1005,6 +1010,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           dataset={dataset}
           initialDate={selectedDate}
           selectedSiteId={selectedSiteId}
+          operatorScopeId={operatorScopeId}
           restoredDraft={savedDraft}
           onDraftChanged={handleDraftChanged}
           onClose={handleCloseCheckIn}

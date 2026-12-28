@@ -268,6 +268,7 @@ struct BulkShiftCheckInSheet: View {
     @State private var recentlyCreatedWorkerIds: [UUID] = []
     @State private var approvedFutureStartWorkerIds: Set<UUID> = []
     @State private var unresolvedSubmissions: [UnresolvedCheckInSubmission] = []
+    @State private var pendingDirectoryOperations: [PendingDraftDirectoryOperation] = []
     @State private var revalidationConflicts: [CheckInDraftConflict] = []
     @State private var isPreviousDayRestoredDraft = false
     @State private var draftStorageError: String? = nil
@@ -323,6 +324,7 @@ struct BulkShiftCheckInSheet: View {
             nestedEquipment: nestedEquipmentDraft,
             approvedFutureStartWorkerIds: Array(approvedFutureStartWorkerIds).sorted { $0.uuidString < $1.uuidString },
             unresolvedSubmissions: unresolvedSubmissions,
+            pendingDirectoryOperations: pendingDirectoryOperations,
             validationMessage: localErrorMessage,
             createdAt: draftCreatedAt,
             updatedAt: Date()
@@ -352,7 +354,7 @@ struct BulkShiftCheckInSheet: View {
     }
 
     private func discardDraftAndClose() {
-        guard unresolvedSubmissions.isEmpty else {
+        guard unresolvedSubmissions.isEmpty && pendingDirectoryOperations.isEmpty else {
             localErrorMessage = "Đang có thao tác đã gửi chưa rõ kết quả. Vui lòng kiểm tra hoặc thử lại trước khi xóa bản nháp."
             return
         }
@@ -619,6 +621,7 @@ struct BulkShiftCheckInSheet: View {
         nestedEquipmentDraft = draft.nestedEquipment
         approvedFutureStartWorkerIds = Set(draft.approvedFutureStartWorkerIds)
         unresolvedSubmissions = draft.unresolvedSubmissions
+        pendingDirectoryOperations = draft.pendingDirectoryOperations
         localErrorMessage = draft.validationMessage
 
         let reval = CheckInDraftStore.revalidate(draft: draft, against: store.db)
@@ -634,9 +637,22 @@ struct BulkShiftCheckInSheet: View {
             }
             unresolvedSubmissions.removeAll { confirmedSet.contains($0.workerId) }
         }
-        if draft.nestedNewWorker.isOpen && draft.nestedNewWorker.hasContent {
+        if draft.nestedNewWorker.isOpen {
             showAddWorkerSheet = true
         }
+    }
+
+    private func applyUpdatedDraftState(_ updated: CheckInDraft) {
+        selectedIds = Set(updated.selectedWorkerIds)
+        equipmentByWorker = updated.equipmentByWorkerId
+        customStartOverrides = updated.customStartOverrides
+        customEndOverrides = updated.decodedCustomEndOverrides()
+        recentlyCreatedWorkerIds = updated.recentlyCreatedWorkerIds
+        query = updated.workerSearchQuery
+        nestedNewWorkerDraft = updated.nestedNewWorker
+        nestedEquipmentDraft = updated.nestedEquipment
+        unresolvedSubmissions = updated.unresolvedSubmissions
+        pendingDirectoryOperations = updated.pendingDirectoryOperations
     }
 
     var body: some View {
@@ -662,7 +678,7 @@ struct BulkShiftCheckInSheet: View {
                     CheckInCancelConfirmSheet(
                         selectedCount: selectedIds.count,
                         assignedEquipmentCount: selectedIds.filter { equipmentByWorker[$0] != nil }.count,
-                        hasUnresolvedSubmissions: !unresolvedSubmissions.isEmpty,
+                        hasUnresolvedSubmissions: !unresolvedSubmissions.isEmpty || !pendingDirectoryOperations.isEmpty,
                         onContinue: { showCancelConfirm = false },
                         onSaveAndExit: {
                             showCancelConfirm = false
@@ -817,26 +833,50 @@ struct BulkShiftCheckInSheet: View {
                 nestedNewWorkerDraft = updatedNested
                 persistDraftNow()
             },
-            onCreatedWorkerForCheckIn: { createdWorker, chosenEqId, customStart, hasCustomEnd, customEnd, keepAdding in
-                localErrorMessage = nil
-                query = ""
-                recentlyCreatedWorkerIds.removeAll { $0 == createdWorker.id }
-                recentlyCreatedWorkerIds.insert(createdWorker.id, at: 0)
-                if !isActiveEntry || !genuineActiveWorkerIds.contains(createdWorker.id) {
-                    selectedIds.insert(createdWorker.id)
-                    if let chosenEqId {
-                        equipmentByWorker[createdWorker.id] = chosenEqId
+            onRegisterEquipmentForNewWorker: { rawCode, currentNested in
+                nestedNewWorkerDraft = currentNested
+                let snap = buildCurrentDraftSnapshot()
+                switch store.registerOrRestoreEquipmentInCheckInDraft(
+                    snap,
+                    rawCode: rawCode,
+                    targetWorkerId: nil,
+                    targetsNestedNewWorker: true
+                ) {
+                case .success(let outcome):
+                    applyUpdatedDraftState(outcome.updatedDraft)
+                    if let storageErr = outcome.draftStorageError {
+                        draftStorageError = storageErr
                     }
-                    if let customStart {
-                        customStartOverrides[createdWorker.id] = customStart
-                    }
-                    if hasCustomEnd {
-                        customEndOverrides[createdWorker.id] = customEnd
-                    }
+                    return .success(outcome.equipment)
+                case .failure(let error):
+                    return .failure(error)
                 }
-                nestedNewWorkerDraft = NestedNewWorkerDraft(isOpen: keepAdding)
-                persistDraftNow()
-                scrollToRecentToken += 1
+            },
+            onRegisterWorkerForCheckIn: { fullName, birthYear, cccd, notes, chosenEqId, useCustom, customStart, customEnd, keepAdding in
+                let snap = buildCurrentDraftSnapshot()
+                switch store.registerWorkerInCheckInDraft(
+                    snap,
+                    fullName: fullName,
+                    birthYear: birthYear,
+                    cccd: cccd,
+                    notes: notes,
+                    intendedEquipmentId: chosenEqId,
+                    useCustomTime: useCustom,
+                    customStartMinute: customStart,
+                    customEndMinute: customEnd,
+                    keepAdding: keepAdding
+                ) {
+                case .success(let outcome):
+                    localErrorMessage = nil
+                    applyUpdatedDraftState(outcome.updatedDraft)
+                    if let storageErr = outcome.draftStorageError {
+                        draftStorageError = storageErr
+                    }
+                    scrollToRecentToken += 1
+                    return .success(outcome)
+                case .failure(let error):
+                    return .failure(error)
+                }
             }
         )
         .environmentObject(store)
@@ -874,7 +914,23 @@ struct BulkShiftCheckInSheet: View {
                 persistDraftNow()
             },
             onCreateOrRestoreCode: { rawCode in
-                store.createOrRestoreEquipmentForPicker(code: rawCode, siteId: effectiveSiteScopeId)
+                let snap = buildCurrentDraftSnapshot()
+                switch store.registerOrRestoreEquipmentInCheckInDraft(
+                    snap,
+                    rawCode: rawCode,
+                    targetWorkerId: targetWorker.id,
+                    targetsNestedNewWorker: false
+                ) {
+                case .success(let outcome):
+                    applyUpdatedDraftState(outcome.updatedDraft)
+                    revalidationConflicts.removeAll { $0.workerId == targetWorker.id }
+                    if let storageErr = outcome.draftStorageError {
+                        draftStorageError = storageErr
+                    }
+                    return .success(outcome.equipment)
+                case .failure(let error):
+                    return .failure(error)
+                }
             },
             onRequestTransfer: { eq, holderName in
                 transferAlertInfo = (
@@ -1331,8 +1387,12 @@ struct BulkShiftCheckInSheet: View {
             customStartOverrides.removeValue(forKey: info.targetWorkerId)
             customEndOverrides.removeValue(forKey: info.targetWorkerId)
             unresolvedSubmissions = res.remainingDraft?.unresolvedSubmissions ?? []
+            pendingDirectoryOperations = res.remainingDraft?.pendingDirectoryOperations ?? []
+            if let storageErr = res.draftStorageError {
+                draftStorageError = storageErr
+            }
             DSHaptics.success()
-            if res.didClearDraft || selectedIds.isEmpty {
+            if (res.didClearDraft || selectedIds.isEmpty) && res.draftStorageError == nil {
                 didFinishOrDiscard = true
                 dismiss()
             }
@@ -1454,7 +1514,8 @@ private struct CheckInNewWorkerSheet: View {
     let occupiedTodayByEqId: [UUID: (holderName: String, sessionId: UUID)]
     let draftSelectedByEqId: [UUID: (workerId: UUID, workerName: String)]
     let onDraftChange: (NestedNewWorkerDraft) -> Void
-    let onCreatedWorkerForCheckIn: (Worker, UUID?, Int?, Bool, Int?, Bool) -> Void
+    let onRegisterEquipmentForNewWorker: (String, NestedNewWorkerDraft) -> Result<Equipment, Error>
+    let onRegisterWorkerForCheckIn: (String, Int?, String?, String, UUID?, Bool, Int?, Int?, Bool) -> Result<CheckInWorkerRegistrationOutcome, Error>
 
     @State private var fullName: String
     @State private var identifierText: String
@@ -1481,7 +1542,8 @@ private struct CheckInNewWorkerSheet: View {
         occupiedTodayByEqId: [UUID: (holderName: String, sessionId: UUID)],
         draftSelectedByEqId: [UUID: (workerId: UUID, workerName: String)],
         onDraftChange: @escaping (NestedNewWorkerDraft) -> Void,
-        onCreatedWorkerForCheckIn: @escaping (Worker, UUID?, Int?, Bool, Int?, Bool) -> Void
+        onRegisterEquipmentForNewWorker: @escaping (String, NestedNewWorkerDraft) -> Result<Equipment, Error>,
+        onRegisterWorkerForCheckIn: @escaping (String, Int?, String?, String, UUID?, Bool, Int?, Int?, Bool) -> Result<CheckInWorkerRegistrationOutcome, Error>
     ) {
         self.siteId = siteId
         self.workDate = workDate
@@ -1491,7 +1553,8 @@ private struct CheckInNewWorkerSheet: View {
         self.occupiedTodayByEqId = occupiedTodayByEqId
         self.draftSelectedByEqId = draftSelectedByEqId
         self.onDraftChange = onDraftChange
-        self.onCreatedWorkerForCheckIn = onCreatedWorkerForCheckIn
+        self.onRegisterEquipmentForNewWorker = onRegisterEquipmentForNewWorker
+        self.onRegisterWorkerForCheckIn = onRegisterWorkerForCheckIn
         _fullName = State(initialValue: initialDraft.fullName)
         _identifierText = State(initialValue: initialDraft.identifierText)
         _notes = State(initialValue: initialDraft.notes)
@@ -1681,7 +1744,18 @@ private struct CheckInNewWorkerSheet: View {
                         emitDraft()
                     },
                     onCreateOrRestoreCode: { rawCode in
-                        store.createOrRestoreEquipmentForPicker(code: rawCode, siteId: siteId)
+                        let currentNested = NestedNewWorkerDraft(
+                            isOpen: true,
+                            fullName: fullName,
+                            identifierText: identifierText,
+                            notes: notes,
+                            equipmentId: selectedEquipmentId,
+                            useCustomTime: useCustomTime,
+                            customStartMinute: useCustomTime ? customStartMinute : nil,
+                            customEndMinute: useCustomTime ? customEndMinute : nil,
+                            customIsActive: customEndMinute == nil
+                        )
+                        return onRegisterEquipmentForNewWorker(rawCode, currentNested)
                     }
                 )
             }
@@ -1742,24 +1816,23 @@ private struct CheckInNewWorkerSheet: View {
             }
         }
 
-        switch store.createWorkerResult(
-            fullName: fullName,
-            birthYear: resolvedYear,
-            cccd: resolvedCCCD,
-            siteId: siteId,
-            notes: notes
+        switch onRegisterWorkerForCheckIn(
+            fullName,
+            resolvedYear,
+            resolvedCCCD,
+            notes,
+            selectedEquipmentId,
+            useCustomTime,
+            useCustomTime ? customStartMinute : nil,
+            useCustomTime ? customEndMinute : nil,
+            keepAdding
         ) {
-        case .success(let res):
+        case .success(let outcome):
             DSHaptics.success()
             createdCountInSession += 1
-            onCreatedWorkerForCheckIn(
-                res.worker,
-                selectedEquipmentId,
-                useCustomTime ? customStartMinute : nil,
-                useCustomTime,
-                useCustomTime ? customEndMinute : nil,
-                keepAdding
-            )
+            if let storageErr = outcome.draftStorageError {
+                validationError = storageErr
+            }
             if keepAdding {
                 resetForNextWorker()
             } else {

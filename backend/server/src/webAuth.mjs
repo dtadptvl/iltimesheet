@@ -235,3 +235,24 @@ export function buildWebSessionCookie(token, { secure = true, clear = false, max
   }
   return attrs.join('; ');
 }
+
+/**
+ * Derives a non-reversible operator storage scope ID and an authenticated-only AES-256-GCM
+ * recovery key from the configured server-side passcode hash so unresolved Web operations
+ * can survive logout encrypted at rest while remaining strictly isolated per operator identity.
+ * Never exposes the passcode, hash, or session credentials.
+ */
+export function deriveWebOperatorRecoveryContext(passcodeHash) {
+  const clean = String(passcodeHash || '').trim();
+  if (!clean) return null;
+  const operatorScopeId = crypto
+    .createHmac('sha256', clean)
+    .update('il-timesheet:web-operator-scope:v1')
+    .digest('hex')
+    .slice(0, 24);
+  const recoveryKey = crypto
+    .createHmac('sha256', clean)
+    .update('il-timesheet:web-unresolved-recovery-aes256:v1')
+    .digest('base64');
+  return { operatorScopeId, recoveryKey };
+}

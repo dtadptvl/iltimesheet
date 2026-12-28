@@ -35,7 +35,13 @@ async function parseJsonSafe(resp: Response): Promise<Record<string, unknown>> {
   }
 }
 
-export async function checkWebSession(): Promise<{ authenticated: boolean; csrfToken?: string; expiresAt?: string }> {
+export async function checkWebSession(): Promise<{
+  authenticated: boolean;
+  csrfToken?: string;
+  expiresAt?: string;
+  operatorScopeId?: string;
+  recoveryKey?: string;
+}> {
   const resp = await fetch('/api/web/auth/session', {
     method: 'GET',
     credentials: 'same-origin',
@@ -48,11 +54,18 @@ export async function checkWebSession(): Promise<{ authenticated: boolean; csrfT
   return {
     authenticated: Boolean(data.authenticated),
     csrfToken: typeof data.csrfToken === 'string' ? data.csrfToken : undefined,
-    expiresAt: typeof data.expiresAt === 'string' ? data.expiresAt : undefined
+    expiresAt: typeof data.expiresAt === 'string' ? data.expiresAt : undefined,
+    operatorScopeId: typeof data.operatorScopeId === 'string' ? data.operatorScopeId : undefined,
+    recoveryKey: typeof data.recoveryKey === 'string' ? data.recoveryKey : undefined
   };
 }
 
-export async function loginWithPasscode(passcode: string): Promise<{ csrfToken: string; expiresAt: string }> {
+export async function loginWithPasscode(passcode: string): Promise<{
+  csrfToken: string;
+  expiresAt: string;
+  operatorScopeId?: string;
+  recoveryKey?: string;
+}> {
   const resp = await fetch('/api/web/auth/login', {
     method: 'POST',
     credentials: 'same-origin',
@@ -70,7 +83,9 @@ export async function loginWithPasscode(passcode: string): Promise<{ csrfToken: 
   }
   return {
     csrfToken: String(data.csrfToken || ''),
-    expiresAt: String(data.expiresAt || '')
+    expiresAt: String(data.expiresAt || ''),
+    operatorScopeId: typeof data.operatorScopeId === 'string' ? data.operatorScopeId : undefined,
+    recoveryKey: typeof data.recoveryKey === 'string' ? data.recoveryKey : undefined
   };
 }
 

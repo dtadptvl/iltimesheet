@@ -27,7 +27,11 @@ import {
 } from './core/api';
 import { Modal } from './components/Modal';
 import { findDefaultSiteId } from './core/operations';
-import { clearAllWebCheckInDrafts, countUnresolvedDraftsAcrossSites } from './core/checkInDraft';
+import {
+  countUnresolvedDraftsAcrossSites,
+  restoreAndReconcileVaultedUnresolvedOps,
+  vaultUnresolvedWebOperationsOnLogout
+} from './core/checkInDraft';
 import { compareSites } from './core/vietnamese';
 import { todayVN } from './core/time';
 import { LoginScreen } from './components/LoginScreen';
@@ -42,6 +46,13 @@ export const App: React.FC = () => {
   const [authChecked, setAuthChecked] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
   const [csrfToken, setCsrfToken] = useState('');
+  const [operatorScopeId, setOperatorScopeId] = useState<string | null>(null);
+  const [recoveryKey, setRecoveryKey] = useState<string | null>(null);
+  const [vaultReconcileRev, setVaultReconcileRev] = useState(0);
+  const operatorScopeIdRef = useRef<string | null>(null);
+  const recoveryKeyRef = useRef<string | null>(null);
+  operatorScopeIdRef.current = operatorScopeId;
+  recoveryKeyRef.current = recoveryKey;
 
   const [activeTab, setActiveTab] = useState<NavTab>('attendance');
   const [workersInitialSubTab, setWorkersInitialSubTab] = useState<'workers' | 'equipment' | 'sites'>('workers');
@@ -143,6 +154,17 @@ export const App: React.FC = () => {
     window.setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 2800);
   }, []);
 
+  const handleSessionExpired = useCallback(async () => {
+    await vaultUnresolvedWebOperationsOnLogout(operatorScopeIdRef.current, recoveryKeyRef.current);
+    setAuthenticated(false);
+    setCsrfToken('');
+    setOperatorScopeId(null);
+    setRecoveryKey(null);
+    datasetRef.current = null;
+    setDataset(null);
+    latestSeqRef.current = 0;
+  }, []);
+
   const refreshData = useCallback(async (full = false): Promise<AppDataset | null> => {
     setSyncing(true);
     try {
@@ -156,11 +178,7 @@ export const App: React.FC = () => {
       return next;
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
-        setAuthenticated(false);
-        setCsrfToken('');
-        datasetRef.current = null;
-        setDataset(null);
-        latestSeqRef.current = 0;
+        await handleSessionExpired();
       } else {
         setBannerError(err instanceof Error ? err.message : 'Không thể đồng bộ dữ liệu.');
       }
@@ -168,7 +186,7 @@ export const App: React.FC = () => {
     } finally {
       setSyncing(false);
     }
-  }, []);
+  }, [handleSessionExpired]);
 
   useEffect(() => {
     let active = true;
@@ -177,6 +195,8 @@ export const App: React.FC = () => {
         if (!active) return;
         if (res.authenticated && res.csrfToken) {
           setCsrfToken(res.csrfToken);
+          setOperatorScopeId(res.operatorScopeId ?? null);
+          setRecoveryKey(res.recoveryKey ?? null);
           setAuthenticated(true);
         }
         setAuthChecked(true);
@@ -194,7 +214,27 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!authenticated) return;
     lastObservedDayRef.current = todayVN();
-    refreshData(true);
+    let cancelled = false;
+    refreshData(true).then(async (freshDataset) => {
+      if (cancelled || !freshDataset) return;
+      const scope = operatorScopeIdRef.current;
+      const key = recoveryKeyRef.current;
+      if (!scope || !key) return;
+      const res = await restoreAndReconcileVaultedUnresolvedOps(scope, key, freshDataset);
+      if (cancelled) return;
+      if (res.reconciledCount > 0 || res.restoredPendingCount > 0) {
+        setVaultReconcileRev((v) => v + 1);
+        if (res.restoredPendingCount > 0 && res.reconciledCount > 0) {
+          showToast(
+            `Đã tự đối chiếu ${res.reconciledCount} thao tác; còn ${res.restoredPendingCount} thao tác chưa rõ kết quả cần kiểm tra.`
+          );
+        } else if (res.restoredPendingCount > 0) {
+          showToast(`Đã khôi phục ${res.restoredPendingCount} thao tác đã gửi chưa rõ kết quả để bạn đối chiếu/thử lại.`);
+        } else {
+          showToast(`Đã tự đối chiếu an toàn ${res.reconciledCount} thao tác đã gửi trước khi đăng xuất.`);
+        }
+      }
+    });
     const handleResumeOrRollover = () => {
       const currentDay = todayVN();
       if (currentDay !== lastObservedDayRef.current) {
@@ -287,9 +327,7 @@ export const App: React.FC = () => {
         return true;
       } catch (err) {
         if (err instanceof ApiError && err.status === 401) {
-          setAuthenticated(false);
-          setCsrfToken('');
-          setDataset(null);
+          await handleSessionExpired();
           return false;
         }
         const errMsg = err instanceof Error ? err.message : 'Không thể lưu thay đổi.';
@@ -319,16 +357,23 @@ export const App: React.FC = () => {
     const unresolvedCount = countUnresolvedDraftsAcrossSites();
     if (unresolvedCount > 0) {
       const proceed = window.confirm(
-        'Đang có thao tác chấm công đã gửi chưa rõ kết quả. Đăng xuất lúc này sẽ xóa bản nháp trên trình duyệt. Bạn vẫn muốn đăng xuất?'
+        'Đang có thao tác đã gửi chưa rõ kết quả. Các thao tác này sẽ được lưu mã hóa để tự đối chiếu khi bạn đăng nhập lại (phần chọn nháp chưa gửi sẽ bị xóa). Tiếp tục đăng xuất?'
       );
       if (!proceed) return;
+    }
+    const vaultRes = await vaultUnresolvedWebOperationsOnLogout(operatorScopeIdRef.current, recoveryKeyRef.current);
+    if (!vaultRes.ok) {
+      setBannerError(vaultRes.error);
+      return;
     }
     try {
       if (csrfToken) await logoutWeb(csrfToken);
     } finally {
-      clearAllWebCheckInDrafts();
       setAuthenticated(false);
       setCsrfToken('');
+      setOperatorScopeId(null);
+      setRecoveryKey(null);
+      datasetRef.current = null;
       setDataset(null);
       latestSeqRef.current = 0;
     }
@@ -345,8 +390,10 @@ export const App: React.FC = () => {
   if (!authenticated) {
     return (
       <LoginScreen
-        onSuccess={(token) => {
+        onSuccess={({ csrfToken: token, operatorScopeId: scope, recoveryKey: key }) => {
           setCsrfToken(token);
+          setOperatorScopeId(scope ?? null);
+          setRecoveryKey(key ?? null);
           setAuthenticated(true);
         }}
       />
@@ -537,6 +584,8 @@ export const App: React.FC = () => {
                   dataset={dataset}
                   selectedDate={selectedDate}
                   selectedSiteId={resolvedSiteId}
+                  operatorScopeId={operatorScopeId}
+                  vaultReconcileRev={vaultReconcileRev}
                   onChangeDate={setSelectedDate}
                   onCommit={handleCommit}
                   onRefresh={() => refreshData(false)}
@@ -697,7 +746,7 @@ export const App: React.FC = () => {
           </div>
 
           <div className="pt-3 border-t border-[var(--color-border)] flex items-center justify-between">
-            <span className="text-[0.8125rem] text-[var(--color-ink-muted)]">IL Timesheet v2.9.1 Web</span>
+            <span className="text-[0.8125rem] text-[var(--color-ink-muted)]">IL Timesheet v2.9.2 Web</span>
             <button
               type="button"
               onClick={handleLogout}

@@ -31,7 +31,12 @@ final class AppStore: ObservableObject {
     private var lastObservedVietnamDay: WorkDate = .today()
     private var dayRolloverTask: Task<Void, Never>?
 
-    init(directoryURL: URL? = nil, writeHandler: (@Sendable (Data, URL) throws -> Void)? = nil) {
+    init(
+        directoryURL: URL? = nil,
+        writeHandler: (@Sendable (Data, URL) throws -> Void)? = nil,
+        draftWriteHandler: (@Sendable (Data, URL) throws -> Void)? = nil,
+        draftClearHandler: (@Sendable (URL) throws -> Void)? = nil
+    ) {
         let appDir: URL
         if let directoryURL {
             appDir = directoryURL
@@ -43,7 +48,11 @@ final class AppStore: ObservableObject {
         let store = LocalDatabaseStore(directoryURL: appDir, writeHandler: writeHandler)
         self.localStore = store
         self.persistenceCoordinator = DurableSnapshotCoordinator(store: store)
-        self.checkInDraftStore = CheckInDraftStore(directoryURL: appDir, writeHandler: writeHandler)
+        self.checkInDraftStore = CheckInDraftStore(
+            directoryURL: appDir,
+            writeHandler: draftWriteHandler ?? writeHandler,
+            clearHandler: draftClearHandler
+        )
         self.auth = SelfHostedAuthManager()
 
         var loaded = (try? persistenceCoordinator.load()) ?? DatabaseSnapshot()
@@ -162,6 +171,17 @@ final class AppStore: ObservableObject {
         if self.auth.isPaired && (self.needsSiteOwnershipBackfill || reconciledStaleOnLaunch) {
             self.syncCoordinator.scheduleSync(immediate: true)
         }
+        #if DEBUG
+        if directoryURL == nil {
+            if ProcessInfo.processInfo.arguments.contains("--verify-v292-appstore") {
+                Self.runV292AppStoreSelfTest()
+            } else if ProcessInfo.processInfo.arguments.contains("--seed-v292-force-kill") {
+                self.seedV292ForceKillRegistrationScenario()
+            } else if ProcessInfo.processInfo.arguments.contains("--audit-v292-relaunch") {
+                self.auditV292RelaunchRecoveryScenario()
+            }
+        }
+        #endif
     }
 
     var needsSiteOwnershipBackfill: Bool {
@@ -558,6 +578,8 @@ final class AppStore: ObservableObject {
     }
 
     /// Crash-safe explicit equipment transfer initiated from inside `Vào ca`.
+    /// ALWAYS applies `outcome.committedSnapshot` to `self.db`, updates outbox/sync state, and
+    /// surfaces any post-commit draft cleanup failure clearly without reverting committed DB state.
     func transferEquipmentInDraft(
         _ draft: CheckInDraft,
         equipmentId: UUID,
@@ -567,10 +589,10 @@ final class AppStore: ObservableObject {
         allowFutureStartToday: Bool = false,
         now: Date = Date(),
         faultHook: ((CheckInSubmissionFaultPoint) throws -> Void)? = nil
-    ) -> Result<(session: AttendanceSession, remainingDraft: CheckInDraft?, didClearDraft: Bool), Error> {
+    ) -> Result<CheckInEquipmentTransferOutcome, Error> {
         let eqCode = equipment(by: equipmentId)?.code ?? ""
         do {
-            let res = try CheckInSubmissionCoordinator.transferEquipmentInDraft(
+            let outcome = try CheckInSubmissionCoordinator.transferEquipmentInDraft(
                 draft,
                 equipmentId: equipmentId,
                 targetWorkerId: targetWorkerId,
@@ -584,14 +606,115 @@ final class AppStore: ObservableObject {
                 source: .iosApp,
                 faultHook: faultHook
             )
-            db = res.snapshot
+            db = outcome.committedSnapshot
             if draft.siteId == resolvedDefaultSiteId {
-                activeCheckInDraft = res.remainingDraft
+                activeCheckInDraft = outcome.remainingDraft
             }
             syncCoordinator?.refreshDerivedState()
             scheduleAutoSync()
-            showToast(eqCode.isEmpty ? "Đã chuyển máy & vào ca" : "Đã chuyển máy \(eqCode) & vào ca")
-            return .success((res.session, res.remainingDraft, res.didClearDraft))
+            if let storageErr = outcome.draftStorageError {
+                errorBanner = storageErr
+            } else {
+                showToast(eqCode.isEmpty ? "Đã chuyển máy & vào ca" : "Đã chuyển máy \(eqCode) & vào ca")
+            }
+            return .success(outcome)
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    /// Crash-safe nested worker registration inside `Vào ca`.
+    /// Persists planned worker UUID + intent into `CheckInDraftStore` BEFORE committing `Worker` to SQLite/JSON,
+    /// and ALWAYS retains `committedSnapshot` in `self.db` even if post-commit draft cleanup fails.
+    func registerWorkerInCheckInDraft(
+        _ draft: CheckInDraft,
+        fullName: String,
+        birthYear: Int?,
+        cccd: String? = nil,
+        notes: String = "",
+        intendedEquipmentId: UUID? = nil,
+        useCustomTime: Bool = false,
+        customStartMinute: Int? = nil,
+        customEndMinute: Int? = nil,
+        keepAdding: Bool = false,
+        now: Date = Date(),
+        faultHook: ((CheckInRegistrationFaultPoint) throws -> Void)? = nil
+    ) -> Result<CheckInWorkerRegistrationOutcome, Error> {
+        do {
+            var scopedDraft = draft
+            if scopedDraft.siteId == nil {
+                scopedDraft.siteId = resolvedDefaultSiteId
+            }
+            let outcome = try CheckInSubmissionCoordinator.registerWorkerInDraft(
+                scopedDraft,
+                fullName: fullName,
+                birthYear: birthYear,
+                cccd: cccd,
+                notes: notes,
+                intendedEquipmentId: intendedEquipmentId,
+                useCustomTime: useCustomTime,
+                customStartMinute: customStartMinute,
+                customEndMinute: customEndMinute,
+                keepAdding: keepAdding,
+                currentSnapshot: db,
+                persistence: persistenceCoordinator,
+                draftStore: checkInDraftStore,
+                now: now,
+                source: .iosApp,
+                faultHook: faultHook
+            )
+            db = outcome.committedSnapshot
+            if scopedDraft.siteId == resolvedDefaultSiteId {
+                activeCheckInDraft = outcome.updatedDraft
+            }
+            syncCoordinator?.refreshDerivedState()
+            scheduleAutoSync()
+            if let storageErr = outcome.draftStorageError {
+                errorBanner = storageErr
+            }
+            return .success(outcome)
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    /// Crash-safe equipment creation or restoration inside `Vào ca` (both ordinary worker picker and
+    /// nested `Thêm người` picker). ALWAYS retains `committedSnapshot` in `self.db` after DB commit.
+    func registerOrRestoreEquipmentInCheckInDraft(
+        _ draft: CheckInDraft,
+        rawCode: String,
+        targetWorkerId: UUID?,
+        targetsNestedNewWorker: Bool,
+        now: Date = Date(),
+        faultHook: ((CheckInRegistrationFaultPoint) throws -> Void)? = nil
+    ) -> Result<CheckInEquipmentRegistrationOutcome, Error> {
+        do {
+            var scopedDraft = draft
+            if scopedDraft.siteId == nil {
+                scopedDraft.siteId = resolvedDefaultSiteId
+            }
+            let outcome = try CheckInSubmissionCoordinator.registerOrRestoreEquipmentInDraft(
+                scopedDraft,
+                rawCode: rawCode,
+                targetWorkerId: targetWorkerId,
+                targetsNestedNewWorker: targetsNestedNewWorker,
+                currentSnapshot: db,
+                persistence: persistenceCoordinator,
+                draftStore: checkInDraftStore,
+                now: now,
+                source: .iosApp,
+                faultHook: faultHook
+            )
+            db = outcome.committedSnapshot
+            if scopedDraft.siteId == resolvedDefaultSiteId {
+                activeCheckInDraft = outcome.updatedDraft
+            }
+            syncCoordinator?.refreshDerivedState()
+            scheduleAutoSync()
+            if let storageErr = outcome.draftStorageError {
+                errorBanner = storageErr
+            }
+            return .success(outcome)
         } catch {
             return .failure(error)
         }
@@ -1966,6 +2089,217 @@ final class UIPerfProbe {
         if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys]) {
             try? data.write(to: url, options: .atomic)
         }
+    }
+}
+
+private final class V292AtomicFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _value: Bool
+    init(_ initial: Bool = false) { _value = initial }
+    var value: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return _value }
+        set { lock.lock(); defer { lock.unlock() }; _value = newValue }
+    }
+}
+
+extension AppStore {
+    private static func writeV292Report(_ payload: [String: Any], filename: String) {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let url = docs.appendingPathComponent(filename)
+        if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys]) {
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+
+    private enum V292TestCrash: Error {
+        case injected(String)
+    }
+
+    /// Runs live `AppStore` integration verification covering post-commit equipment-transfer
+    /// draft-save/clear failures + immediate subsequent mutations without restart, plus
+    /// crash-safe nested worker/equipment registration recovery.
+    static func runV292AppStoreSelfTest() {
+        var checks: [String: Any] = [:]
+        var allPassed = true
+        func record(_ name: String, _ ok: Bool, detail: String = "") {
+            checks[name] = ["ok": ok, "detail": detail]
+            if !ok { allPassed = false }
+        }
+
+        let baseDir = FileManager.default.temporaryDirectory.appendingPathComponent("v292-appstore-selftest-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: baseDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: baseDir) }
+
+        do {
+            // --- 1. Equipment transfer post-commit draft-SAVE failure + immediate unrelated mutation ---
+            let dir1 = baseDir.appendingPathComponent("transfer_save_fail", isDirectory: true)
+            let failDraftSave = V292AtomicFlag(false)
+            let writeCount = V292AtomicFlag(false)
+            let store1 = AppStore(
+                directoryURL: dir1,
+                draftWriteHandler: { data, url in
+                    if failDraftSave.value {
+                        if writeCount.value {
+                            throw NSError(domain: "V292DraftSave", code: 28, userInfo: [NSLocalizedDescriptionKey: "Disk full on draft save"])
+                        }
+                        writeCount.value = true
+                    }
+                    try data.write(to: url, options: [.atomic])
+                }
+            )
+            let siteId = store1.ensureDefaultSiteId()
+            let w1 = try store1.createWorkerResult(fullName: "Nguyễn Văn An", birthYear: 1990, siteId: siteId).get().worker
+            let w2 = try store1.createWorkerResult(fullName: "Trần Thị Bình", birthYear: 1991, siteId: siteId).get().worker
+            let w3 = try store1.createWorkerResult(fullName: "Lê Minh Cường", birthYear: 1992, siteId: siteId).get().worker
+            let eq1 = try store1.findOrCreateEquipmentResult(code: "IL01", siteId: siteId).get()
+            let eq2 = try store1.findOrCreateEquipmentResult(code: "IL02", siteId: siteId).get()
+            let now = Date()
+            let today = WorkDate(date: now)
+            let initDraft = CheckInDraft(siteId: siteId, workDate: today, selectedWorkerIds: [w1.id], equipmentByWorkerId: [w1.id: eq1.id], sharedStartMinute: max(60, MinuteFormatter.minuteOfDay(from: now) - 30))
+            _ = store1.submitCheckInDraft(initDraft, now: now)
+
+            // Inject failure on 2nd draft write (post-commit remaining-draft save; 1st write is pre-commit save)
+            failDraftSave.value = true
+            let transferDraft = CheckInDraft(siteId: siteId, workDate: today, selectedWorkerIds: [w2.id, w3.id], equipmentByWorkerId: [w3.id: eq2.id], sharedStartMinute: MinuteFormatter.minuteOfDay(from: now))
+            let transferRes = try store1.transferEquipmentInDraft(transferDraft, equipmentId: eq1.id, targetWorkerId: w2.id, startTime: now, now: now).get()
+            let memHasTransfer = store1.db.sessions.contains(where: { $0.id == transferRes.session.id && $0.workerId == w2.id && $0.equipmentId == eq1.id })
+            let diskAfterFail = try LocalDatabaseStore(directoryURL: dir1).load()
+            let diskMatchesMem = (diskAfterFail.sessions.count == store1.db.sessions.count)
+            record("transfer_post_commit_save_fail_in_memory_matches_disk", memHasTransfer && diskMatchesMem && transferRes.draftStorageError != nil && store1.errorBanner != nil, detail: "sessions=\(store1.db.sessions.count), err=\(transferRes.draftStorageError ?? "nil")")
+
+            // Immediate unrelated mutation WITHOUT restarting must NOT overwrite the committed transfer!
+            failDraftSave.value = false
+            _ = try store1.createWorkerResult(fullName: "Phạm Thị Dung", birthYear: 1993, siteId: siteId).get()
+            let diskAfterNextMutation = try LocalDatabaseStore(directoryURL: dir1).load()
+            let stillHasTransfer = diskAfterNextMutation.sessions.contains(where: { $0.id == transferRes.session.id && !$0.isDeleted })
+            let hasNewWorker = diskAfterNextMutation.workers.contains(where: { $0.fullName == "Phạm Thị Dung" && !$0.isDeleted })
+            record("mutation_after_save_fail_preserves_transfer", stillHasTransfer && hasNewWorker, detail: "sessions=\(diskAfterNextMutation.sessions.count), workers=\(diskAfterNextMutation.workers.count)")
+
+            // --- 2. Equipment transfer post-commit draft-CLEAR failure + immediate mutation + restart + retry ---
+            let dir2 = baseDir.appendingPathComponent("transfer_clear_fail", isDirectory: true)
+            let failDraftClear = V292AtomicFlag(true)
+            let store2 = AppStore(
+                directoryURL: dir2,
+                draftClearHandler: { url in
+                    if failDraftClear.value {
+                        throw NSError(domain: "V292DraftClear", code: 13, userInfo: [NSLocalizedDescriptionKey: "Cannot remove draft file"])
+                    }
+                    if FileManager.default.fileExists(atPath: url.path) {
+                        try FileManager.default.removeItem(at: url)
+                    }
+                }
+            )
+            let s2Site = store2.ensureDefaultSiteId()
+            let s2w1 = try store2.createWorkerResult(fullName: "Vũ Văn Em", birthYear: 1990, siteId: s2Site).get().worker
+            let s2w2 = try store2.createWorkerResult(fullName: "Đỗ Thị Giang", birthYear: 1991, siteId: s2Site).get().worker
+            let s2eq1 = try store2.findOrCreateEquipmentResult(code: "IL09", siteId: s2Site).get()
+            _ = store2.submitCheckInDraft(CheckInDraft(siteId: s2Site, workDate: today, selectedWorkerIds: [s2w1.id], equipmentByWorkerId: [s2w1.id: s2eq1.id], sharedStartMinute: max(60, MinuteFormatter.minuteOfDay(from: now) - 30)), now: now)
+
+            let singleTransferDraft = CheckInDraft(siteId: s2Site, workDate: today, selectedWorkerIds: [s2w2.id], equipmentByWorkerId: [:], sharedStartMinute: MinuteFormatter.minuteOfDay(from: now))
+            let clearFailRes = try store2.transferEquipmentInDraft(singleTransferDraft, equipmentId: s2eq1.id, targetWorkerId: s2w2.id, startTime: now, now: now).get()
+            let memHasClearFailTransfer = store2.db.sessions.contains(where: { $0.id == clearFailRes.session.id })
+            // Immediate ordinary mutation without restarting
+            _ = try store2.createWorkerResult(fullName: "Hoàng Văn Hải", birthYear: 1994, siteId: s2Site).get()
+            let disk2AfterMutation = try LocalDatabaseStore(directoryURL: dir2).load()
+            record("transfer_post_commit_clear_fail_preserves_db_and_next_mutation", memHasClearFailTransfer && clearFailRes.draftStorageError != nil && disk2AfterMutation.sessions.contains(where: { $0.id == clearFailRes.session.id }) && disk2AfterMutation.workers.contains(where: { $0.fullName == "Hoàng Văn Hải" }))
+
+            // Restart AppStore (now clear works) -> reconciles stale draft cleanly, zero duplicates!
+            let restarted2 = AppStore(directoryURL: dir2)
+            let transferSessionCount = restarted2.db.sessions.filter { $0.workerId == s2w2.id && $0.equipmentId == s2eq1.id }.count
+            record("restart_after_clear_fail_reconciles_cleanly", restarted2.activeCheckInDraft == nil && transferSessionCount == 1, detail: "draftNil=\(restarted2.activeCheckInDraft == nil), count=\(transferSessionCount)")
+        } catch {
+            record("unexpected_exception", false, detail: error.localizedDescription)
+        }
+
+        writeV292Report(["allPassed": allPassed, "checks": checks], filename: "v292_appstore_selftest.json")
+    }
+
+    /// Seeds a real on-disk interrupted nested worker registration (worker without CCCD,
+    /// committed to DB + outbox, interrupted BEFORE draft association) so an actual
+    /// `xcrun simctl terminate` + `xcrun simctl launch` verifies real OS process recovery.
+    func seedV292ForceKillRegistrationScenario() {
+        let siteId = ensureDefaultSiteId()
+        let today = WorkDate.today()
+        let now = Date()
+        let existingWorker = createWorker(fullName: "Nguyễn Thị Lan", birthYear: 1988, siteId: siteId)?.worker
+        let existingEq = findOrCreateEquipment(code: "IL04", siteId: siteId)
+        let createdEq = findOrCreateEquipment(code: "IL77", siteId: siteId)
+        var baseDraft = CheckInDraft(
+            siteId: siteId,
+            workDate: today,
+            selectedWorkerIds: existingWorker.map { [$0.id] } ?? [],
+            equipmentByWorkerId: (existingWorker != nil && existingEq != nil) ? [existingWorker!.id: existingEq!.id] : [:],
+            sharedStartMinute: 8 * 60,
+            sharedEndMinute: nil
+        )
+        _ = saveCheckInDraft(baseDraft)
+
+        // Execute real AppStore.registerWorkerInCheckInDraft interrupted right AFTER DB commit, BEFORE draft association!
+        let regResult = registerWorkerInCheckInDraft(
+            baseDraft,
+            fullName: "Phạm Minh Khang",
+            birthYear: 1995,
+            cccd: nil,
+            notes: "Ca sáng thử nghiệm",
+            intendedEquipmentId: createdEq?.id,
+            useCustomTime: true,
+            customStartMinute: 8 * 60 + 15,
+            customEndMinute: 11 * 60 + 45,
+            keepAdding: true,
+            now: now,
+            faultHook: { point in
+                if point == .afterDirectoryCommitBeforeDraftAssociation {
+                    throw V292TestCrash.injected("force_kill_after_worker_commit")
+                }
+            }
+        )
+        let committedDisk = (try? persistenceCoordinator.load()) ?? DatabaseSnapshot()
+        let khang = committedDisk.workers.first(where: { $0.fullName == "Phạm Minh Khang" && !$0.isDeleted })
+        let pendingOp = committedDisk.pendingMutations.first(where: { $0.entity == .worker && $0.entityId == khang?.id })
+        let diskDraft = checkInDraftStore.load(forSiteId: siteId)
+        Self.writeV292Report([
+            "interruptedAsExpected": (try? regResult.get()) == nil,
+            "committedWorkerId": khang?.id.uuidString ?? "",
+            "committedOperationId": pendingOp?.operationId.uuidString ?? "",
+            "intendedEquipmentId": createdEq?.id.uuidString ?? "",
+            "existingWorkerId": existingWorker?.id.uuidString ?? "",
+            "diskDraftPendingDirOpsCount": diskDraft?.pendingDirectoryOperations.count ?? -1,
+            "diskDraftSelectedCountBeforeRelaunch": diskDraft?.selectedWorkerIds.count ?? -1
+        ], filename: "v292_seed_report.json")
+        // Immediately terminate the OS process (simulating sudden force-kill / crash at the exact
+        // post-DB-commit, pre-draft-association boundary with zero post-crash UI lifecycle callbacks).
+        Darwin._exit(9)
+    }
+
+    /// Audits the post-force-kill relaunched OS process state right after `AppStore.init()` reconciled the draft.
+    func auditV292RelaunchRecoveryScenario() {
+        let khangMatches = db.workers.filter { $0.fullName == "Phạm Minh Khang" && !$0.isDeleted }
+        let khang = khangMatches.first
+        let draft = activeCheckInDraft
+        let pendingOp = khang.flatMap { w in
+            db.pendingMutations.first(where: { $0.entity == .worker && $0.entityId == w.id })
+        }
+        let endOverrides = draft?.decodedCustomEndOverrides() ?? [:]
+        let recoveredEqId = khang.flatMap { draft?.equipmentByWorkerId[$0.id] }
+        let recoveredStart = khang.flatMap { draft?.customStartOverrides[$0.id] }
+        let recoveredEnd = khang.flatMap { endOverrides[$0.id] ?? nil }
+        Self.writeV292Report([
+            "khangCount": khangMatches.count,
+            "recoveredWorkerId": khang?.id.uuidString ?? "",
+            "pendingOperationId": pendingOp?.operationId.uuidString ?? "",
+            "draftPresent": draft != nil,
+            "draftSelectedCount": draft?.selectedWorkerIds.count ?? 0,
+            "khangSelectedInDraft": khang.map { draft?.selectedWorkerIds.contains($0.id) == true } ?? false,
+            "khangFirstInRecentlyCreated": khang.map { draft?.recentlyCreatedWorkerIds.first == $0.id } ?? false,
+            "recoveredEquipmentId": recoveredEqId?.uuidString ?? "",
+            "recoveredCustomStart": recoveredStart ?? -1,
+            "recoveredCustomEnd": recoveredEnd ?? -1,
+            "nestedNewWorkerIsOpen": draft?.nestedNewWorker.isOpen ?? false,
+            "nestedNewWorkerFullName": draft?.nestedNewWorker.fullName ?? "",
+            "pendingDirectoryOpsRemaining": draft?.pendingDirectoryOperations.count ?? -1,
+            "sessionCountBeforeSubmit": db.sessions.count
+        ], filename: "v292_relaunch_report.json")
     }
 }
 #endif

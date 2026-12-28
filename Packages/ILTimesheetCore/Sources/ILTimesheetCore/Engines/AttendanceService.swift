@@ -89,9 +89,15 @@ public enum AttendanceService {
         cccd: String? = nil,
         siteId: UUID? = nil,
         notes: String = "",
+        plannedWorkerId: UUID? = nil,
+        plannedOperationId: UUID? = nil,
         now: Date = Date(),
         source: RecordSource = .iosApp
     ) throws -> WorkerCreationResult {
+        if let plannedWorkerId,
+           let existing = db.workers.first(where: { $0.id == plannedWorkerId && !$0.isDeleted }) {
+            return WorkerCreationResult(worker: existing, duplicateWarnings: [])
+        }
         let trimmed = VietnameseSearch.normalizeWorkerNameOnSave(fullName)
         guard !trimmed.isEmpty else {
             throw DomainError.invalidInput("Họ và tên không được để trống.")
@@ -121,7 +127,7 @@ public enum AttendanceService {
                 restored.updatedAt = now
                 restored.revision += 1
                 db.workers[deletedIdx] = restored
-                recordMutation(in: &db, entity: .worker, entityId: restored.id, baseRevision: before.revision, now: now, workerId: restored.id)
+                recordMutation(in: &db, entity: .worker, entityId: restored.id, baseRevision: before.revision, now: now, workerId: restored.id, operationId: plannedOperationId)
                 recordAudit(
                     in: &db,
                     entityType: "worker",
@@ -148,6 +154,7 @@ public enum AttendanceService {
         )
 
         let worker = Worker(
+            id: plannedWorkerId ?? UUID(),
             fullName: trimmed,
             birthYear: birthYear,
             cccd: normalizedCccd,
@@ -160,7 +167,7 @@ public enum AttendanceService {
             revision: 1
         )
         db.workers.append(worker)
-        recordMutation(in: &db, entity: .worker, entityId: worker.id, baseRevision: 0, now: now, workerId: worker.id)
+        recordMutation(in: &db, entity: .worker, entityId: worker.id, baseRevision: 0, now: now, workerId: worker.id, operationId: plannedOperationId)
         recordAudit(
             in: &db,
             entityType: "worker",
@@ -447,6 +454,8 @@ public enum AttendanceService {
         in db: inout DatabaseSnapshot,
         code: String,
         siteId: UUID? = nil,
+        plannedEquipmentId: UUID? = nil,
+        plannedOperationId: UUID? = nil,
         now: Date = Date(),
         source: RecordSource = .iosApp
     ) throws -> Equipment {
@@ -484,7 +493,7 @@ public enum AttendanceService {
             restored.updatedAt = now
             restored.revision += 1
             db.equipment[deletedIdx] = restored
-            recordMutation(in: &db, entity: .equipment, entityId: restored.id, baseRevision: before.revision, now: now)
+            recordMutation(in: &db, entity: .equipment, entityId: restored.id, baseRevision: before.revision, now: now, operationId: plannedOperationId)
             recordAudit(
                 in: &db,
                 entityType: "equipment",
@@ -498,8 +507,13 @@ public enum AttendanceService {
             )
             return restored
         }
+        if let plannedEquipmentId,
+           let existing = db.equipment.first(where: { $0.id == plannedEquipmentId && !$0.isDeleted }) {
+            return existing
+        }
 
         let eq = Equipment(
+            id: plannedEquipmentId ?? UUID(),
             code: normalized,
             siteId: siteId,
             isActive: true,
@@ -509,7 +523,7 @@ public enum AttendanceService {
             revision: 1
         )
         db.equipment.append(eq)
-        recordMutation(in: &db, entity: .equipment, entityId: eq.id, baseRevision: 0, now: now)
+        recordMutation(in: &db, entity: .equipment, entityId: eq.id, baseRevision: 0, now: now, operationId: plannedOperationId)
         recordAudit(
             in: &db,
             entityType: "equipment",

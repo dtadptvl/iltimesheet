@@ -1078,6 +1078,7 @@ export const BulkCheckInModal: React.FC<{
   dataset: AppDataset;
   initialDate: string;
   selectedSiteId: string | null;
+  operatorScopeId?: string | null;
   preselectedWorkerId?: string | null;
   restoredDraft?: WebCheckInDraft | null;
   onDraftChanged?: () => void;
@@ -1089,6 +1090,7 @@ export const BulkCheckInModal: React.FC<{
   dataset,
   initialDate,
   selectedSiteId,
+  operatorScopeId = null,
   preselectedWorkerId = null,
   restoredDraft = null,
   onDraftChanged,
@@ -1099,9 +1101,9 @@ export const BulkCheckInModal: React.FC<{
   const today = todayVN();
   const effectiveSiteId = selectedSiteId || findDefaultSiteId(dataset) || null;
   const initialSavedDraft = useMemo(
-    () => restoredDraft || loadWebCheckInDraft(effectiveSiteId),
+    () => restoredDraft || loadWebCheckInDraft(effectiveSiteId, undefined, operatorScopeId),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [open, effectiveSiteId]
+    [open, effectiveSiteId, operatorScopeId]
   );
   const initialHasDraft = Boolean(initialSavedDraft && hasMeaningfulWebDraftChanges(initialSavedDraft));
 
@@ -1277,6 +1279,7 @@ export const BulkCheckInModal: React.FC<{
     () => ({
       version: 1 as const,
       draftId,
+      operatorScopeId,
       siteId: effectiveSiteId,
       workDate,
       startMinute,
@@ -1298,6 +1301,7 @@ export const BulkCheckInModal: React.FC<{
     }),
     [
       draftId,
+      operatorScopeId,
       effectiveSiteId,
       workDate,
       startMinute,
