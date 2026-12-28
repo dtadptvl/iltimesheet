@@ -388,6 +388,15 @@
       "gitCommit": "bc91403a89f3fcd6495a8441adc3926ee03726d7",
       "ipaSha256": "c3a44559ca96467527369be90a46deaa0d1e328226448201ef68483d8e761b4e",
       "notes": "v2.10.0 Build 43 (Telegram #150): Durable Ra ca recovery & crash-safe submission, Xác nhận hủy wording, Unified Dual-Workflow Recovery Dock, compact Web inline Thêm người + Checkmark collapse, Clock vs Stopwatch formatting, and Gemini Mineral & Marine UI/UX overhaul"
+    },
+    {
+      "marketingVersion": "2.10.1",
+      "buildNumber": 44,
+      "releaseType": "patch",
+      "date": "2026-12-28",
+      "gitCommit": "e9faacb02e9d2fe4bdc9e11ebd1a8c3fca33722d",
+      "ipaSha256": "2bfe4934ebd261204ebdbb8f9966ce5eedff0415545be2a08ce4b4f52f244abe",
+      "notes": "v2.10.1 Build 44 (Telegram #151, preview #152): Closure of all 3 P1 checkout integrity findings, sticky top-bar Vào ca/Ra ca replacing large Chấm công heading, sticky missing-equipment jump bar with chevron & zero auto-hide, and cleaner active rows without redundant Đang làm"
     }
   ]
 }
