@@ -370,6 +370,15 @@
       "gitCommit": "5ea7cac3e2a4a19980c97f590c16b9f906423fd1",
       "ipaSha256": "ccc38ed2371106ef2da5627c531a13d0cdf9ce619abd1d8cf8ebad947ba790e1",
       "notes": "v2.9.1 Build 41: Crash-safe pre-commit native check-in submission & recovery (CheckInSubmissionCoordinator), zero-loop Web autosave & full unresolved operation durability, compact native bottom cancel sheet & untouched-form fix, prominent Cobalt Hero Draft Recovery card above daily stats, and Hallmark Cobalt palette (Paper Light + Graphite Dark, zero yellow primary)."
+    },
+    {
+      "marketingVersion": "2.9.2",
+      "buildNumber": 42,
+      "releaseType": "patch",
+      "date": "2026-12-28",
+      "gitCommit": "8287c14cffaad79a0fb68989afbc5ebcdbac77d1",
+      "ipaSha256": "74007d1c979cc8fad01961a42323d8d5b8d6618582747d12cc2d008c4bdd8db3",
+      "notes": "v2.9.2 Build 42: Draft Recovery Reliability — post-commit equipment-transfer DB consistency in CheckInSubmissionCoordinator & AppStore, crash-safe native nested worker & equipment registration/restoration with exact UUID recovery, encrypted per-identity AES-256-GCM Web logout recovery vault, and owner-approved Hallmark Cobalt preservation."
     }
   ]
 }
