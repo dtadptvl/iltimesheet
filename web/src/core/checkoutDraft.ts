@@ -57,6 +57,7 @@ export interface WebCheckOutDraftRevalidation {
   confirmedCompletedSessionIds: string[];
   externallyCompletedSessionIds: string[];
   unavailableSessionIds: string[];
+  materiallyChangedActiveSessionIds: string[];
   conflicts: WebCheckOutDraftConflict[];
 }
 
@@ -320,6 +321,7 @@ export function revalidateWebCheckOutDraft(
   const confirmedCompletedSessionIds: string[] = [];
   const externallyCompletedSessionIds: string[] = [];
   const unavailableSessionIds: string[] = [];
+  const materiallyChangedActiveSessionIds: string[] = [];
   const conflicts: WebCheckOutDraftConflict[] = [];
 
   if (isPreviousDay) {
@@ -399,16 +401,27 @@ export function revalidateWebCheckOutDraft(
       continue;
     }
 
-    // Still active — check equipment custody or start-time remote changes
-    const expectedEqId = ctx?.equipmentId;
-    if (expectedEqId !== undefined && expectedEqId !== session.equipmentId) {
-      const latestEqCode = (session.equipmentId && eqById.get(session.equipmentId)?.code) || 'chưa gán máy';
+    // Still active — check equipment custody, start-time, and revision remote changes
+    const expectedEqId = unres?.equipmentId !== undefined ? unres.equipmentId : ctx?.equipmentId;
+    const activeCustodyEqId =
+      dataset.equipmentAssignments.find((a) => !a.deletedAt && a.returnedAt == null && a.sessionId === sid)
+        ?.equipmentId ?? session.equipmentId;
+    let detectedMaterialChange = false;
+    if (
+      expectedEqId !== undefined &&
+      (expectedEqId !== session.equipmentId || expectedEqId !== activeCustodyEqId)
+    ) {
+      const latestEqCode =
+        (activeCustodyEqId && eqById.get(activeCustodyEqId)?.code) ||
+        (session.equipmentId && eqById.get(session.equipmentId)?.code) ||
+        'chưa gán máy';
       conflicts.push({
         id: `eq_changed_${sid}`,
         sessionId: sid,
         kind: 'equipment_custody_changed',
         message: `Mã máy của ${workerName} đã thay đổi (hiện tại: ${latestEqCode}).`
       });
+      detectedMaterialChange = true;
     }
     const expectedStart = unres?.startMinute ?? ctx?.startMinute;
     if (expectedStart != null && session.startMinute != null && expectedStart !== session.startMinute) {
@@ -418,6 +431,25 @@ export function revalidateWebCheckOutDraft(
         kind: 'session_edited_remotely',
         message: `Giờ vào của ${workerName} đã được chỉnh sang ${formatWallClockVietnamese(session.startMinute)}.`
       });
+      detectedMaterialChange = true;
+    }
+    const expectedBaseRevision = unres?.baseRevision ?? ctx?.baseRevision;
+    if (
+      expectedBaseRevision != null &&
+      expectedBaseRevision > 0 &&
+      session.revision !== expectedBaseRevision &&
+      !detectedMaterialChange
+    ) {
+      conflicts.push({
+        id: `edited_rev_${sid}`,
+        sessionId: sid,
+        kind: 'session_edited_remotely',
+        message: `Phiên chấm công của ${workerName} đã được chỉnh sửa từ thiết bị khác. Hãy kiểm tra lại trước khi ra ca.`
+      });
+      detectedMaterialChange = true;
+    }
+    if (detectedMaterialChange) {
+      materiallyChangedActiveSessionIds.push(sid);
     }
   }
 
@@ -426,6 +458,7 @@ export function revalidateWebCheckOutDraft(
     confirmedCompletedSessionIds,
     externallyCompletedSessionIds,
     unavailableSessionIds,
+    materiallyChangedActiveSessionIds,
     conflicts
   };
 }

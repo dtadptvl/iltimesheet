@@ -1255,6 +1255,10 @@ export const BulkCheckInModal: React.FC<{
     failures: BulkGroupFailureItem[];
   } | null>(null);
   const [saving, setSaving] = useState(false);
+  const [lastJumpedMissingId, setLastJumpedMissingId] = useState<string | null>(null);
+  const [highlightedMissingId, setHighlightedMissingId] = useState<string | null>(null);
+  const [missingJumpHint, setMissingJumpHint] = useState<string | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
 
   // Revalidate restored draft on open AND whenever authoritative dataset updates while unresolved ops exist
   // (never silently drops unsubmitted work; automatically recovers server-committed workers/equipment/sessions!)
@@ -1414,6 +1418,7 @@ export const BulkCheckInModal: React.FC<{
     const res = saveWebCheckInDraft(snap);
     if (!res.ok) {
       setDraftStorageError(res.error);
+      setShowCancelConfirm(false);
       return;
     }
     lastSavedFingerprintRef.current = currentFingerprint;
@@ -2211,6 +2216,97 @@ export const BulkCheckInModal: React.FC<{
     }
   };
 
+  const orderedMissingEquipmentWorkerIds = useMemo(() => {
+    const missingSet = new Set(
+      selectedIds.filter((wid) => {
+        const wEnd = wid in customEndMap ? customEndMap[wid] : endMinute;
+        return wEnd === null && !selectedMap[wid];
+      })
+    );
+    if (missingSet.size === 0) return [];
+    const ordered: string[] = [];
+    const seen = new Set<string>();
+    for (const w of recentlyCreatedWorkers) {
+      if (missingSet.has(w.id) && !seen.has(w.id)) {
+        seen.add(w.id);
+        ordered.push(w.id);
+      }
+    }
+    for (const w of regularWorkers) {
+      if (missingSet.has(w.id) && !seen.has(w.id)) {
+        seen.add(w.id);
+        ordered.push(w.id);
+      }
+    }
+    // Include any selected unassigned workers currently hidden by the active search query
+    const hidden = dataset.workers
+      .filter((w) => missingSet.has(w.id) && !seen.has(w.id))
+      .sort(compareWorkers);
+    for (const w of hidden) {
+      seen.add(w.id);
+      ordered.push(w.id);
+    }
+    return ordered;
+  }, [selectedIds, customEndMap, endMinute, selectedMap, recentlyCreatedWorkers, regularWorkers, dataset.workers]);
+
+  useEffect(() => {
+    if (missingEquipmentCount === 0) {
+      setLastJumpedMissingId(null);
+      setHighlightedMissingId(null);
+      setMissingJumpHint(null);
+    }
+  }, [missingEquipmentCount]);
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+    };
+  }, []);
+
+  const jumpToNextMissingEquipment = () => {
+    if (orderedMissingEquipmentWorkerIds.length === 0) return;
+    let targetId: string;
+    if (lastJumpedMissingId) {
+      const idx = orderedMissingEquipmentWorkerIds.indexOf(lastJumpedMissingId);
+      targetId =
+        idx >= 0
+          ? orderedMissingEquipmentWorkerIds[(idx + 1) % orderedMissingEquipmentWorkerIds.length]
+          : orderedMissingEquipmentWorkerIds[0];
+    } else {
+      targetId = orderedMissingEquipmentWorkerIds[0];
+    }
+
+    const visibleIds = new Set([...recentlyCreatedWorkers.map((w) => w.id), ...regularWorkers.map((w) => w.id)]);
+    if (!visibleIds.has(targetId) && query.trim()) {
+      const targetName = workersById.get(targetId)?.fullName || 'nhân công';
+      setQuery('');
+      setMissingJumpHint(`Đã xóa lọc tìm kiếm để hiển thị ${targetName}`);
+    } else {
+      setMissingJumpHint(null);
+    }
+
+    setLastJumpedMissingId(targetId);
+    setHighlightedMissingId(targetId);
+    if (highlightTimerRef.current !== null) {
+      window.clearTimeout(highlightTimerRef.current);
+    }
+    highlightTimerRef.current = window.setTimeout(() => {
+      setHighlightedMissingId((curr) => (curr === targetId ? null : curr));
+    }, 1800);
+
+    // Defer scroll until after any filter-clearing re-render commits to DOM
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        const el = document.querySelector(`[data-worker-row-id="${targetId}"]`);
+        if (el && typeof el.scrollIntoView === 'function') {
+          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+      });
+    });
+  };
+
   const renderWorkerRow = (w: Worker, isRecentlyCreated: boolean) => {
     const checked = w.id in selectedMap;
     const hasOverride = w.id in customStartMap;
@@ -2225,18 +2321,23 @@ export const BulkCheckInModal: React.FC<{
         ? occupiedTodayByEqId.get(selectedEq.id)
         : null;
     const isDetailExpanded = Boolean(expandedWorkerIds[w.id]);
+    const isJumpHighlighted = highlightedMissingId === w.id;
     const hoursSummary = `${formatWallClockVietnamese(rowStart)}–${rowEnd != null ? formatWallClockVietnamese(rowEnd) : 'Đang làm'}`;
 
     return (
       <div
         key={w.id}
+        data-worker-row-id={w.id}
+        data-jump-highlighted={isJumpHighlighted ? 'true' : undefined}
         data-testid={isRecentlyCreated ? `recent-worker-${w.id}` : `worker-row-${w.id}`}
-        className={`px-3 py-2 space-y-1.5 ${
-          isRecentlyCreated
-            ? 'pl-3 border-l-[3px] border-l-[var(--color-primary)] bg-[var(--color-primary-soft)]/50'
-            : checked
-              ? 'bg-[var(--color-primary-soft)]/30'
-              : ''
+        className={`px-3 py-2 space-y-1.5 il-transition ${
+          isJumpHighlighted
+            ? 'ring-2 ring-inset ring-[var(--color-warning)] bg-[var(--color-warning-bg)]'
+            : isRecentlyCreated
+              ? 'pl-3 border-l-[3px] border-l-[var(--color-primary)] bg-[var(--color-primary-soft)]/50'
+              : checked
+                ? 'bg-[var(--color-primary-soft)]/30'
+                : ''
         }`}
       >
         <div className="flex items-center justify-between gap-2">
@@ -2402,6 +2503,36 @@ export const BulkCheckInModal: React.FC<{
       subtitle={`${selectedIds.length} nhân công đã chọn`}
       onClose={requestClose}
       maxWidthClass="max-w-xl"
+      stickySubheader={
+        missingEquipmentCount > 0 ? (
+          <button
+            type="button"
+            data-testid="sticky-missing-equipment-bar"
+            onClick={jumpToNextMissingEquipment}
+            aria-label={`Còn ${missingEquipmentCount} người chưa chọn mã máy. Chạm để nhảy tới người chưa gán máy.`}
+            className="w-full px-4 py-2.5 bg-[var(--color-warning-bg)] border-b border-[var(--color-warning-border)] flex items-center justify-between gap-2.5 text-left hover:opacity-95 il-transition cursor-pointer"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertTriangle className="w-4 h-4 shrink-0 text-[var(--color-warning)]" aria-hidden="true" />
+              <div className="min-w-0">
+                <p className="text-[0.8125rem] font-semibold text-[var(--color-ink-primary)] tabular-nums truncate">
+                  Còn <strong>{missingEquipmentCount}</strong> người chưa chọn mã máy
+                </p>
+                <p className="text-[0.75rem] text-[var(--color-ink-secondary)] truncate">
+                  {missingJumpHint || 'Chạm để nhảy tới nhân công chưa gán máy'}
+                </p>
+              </div>
+            </div>
+            <span
+              data-testid="sticky-missing-equipment-chevron"
+              className="w-7 h-7 rounded-full bg-[var(--color-warning)]/15 text-[var(--color-warning)] inline-flex items-center justify-center shrink-0"
+              aria-hidden="true"
+            >
+              <ChevronDown className="w-4 h-4 stroke-[2.5]" />
+            </span>
+          </button>
+        ) : undefined
+      }
       footer={
         <div className="flex justify-end gap-2">
           <button
@@ -2623,13 +2754,6 @@ export const BulkCheckInModal: React.FC<{
       {bulkBlockingError && (
         <div className="p-2.5 rounded-xl bg-[var(--color-destructive-bg)] border border-[var(--color-destructive-border)] text-xs text-[var(--color-destructive)]">
           {bulkBlockingError}
-        </div>
-      )}
-
-      {missingEquipmentCount > 0 && (
-        <div className="p-2.5 rounded-xl bg-[var(--color-warning-bg)] border border-[var(--color-warning)]/40 text-xs text-[var(--color-ink-primary)] flex items-center gap-2">
-          <AlertTriangle className="w-4 h-4 shrink-0 text-[var(--color-warning)]" />
-          <span>Còn <strong>{missingEquipmentCount}</strong> người chưa chọn mã máy. Chạm &ldquo;Chọn máy&rdquo; để tìm hoặc tạo mã máy ngay.</span>
         </div>
       )}
 
@@ -3098,6 +3222,8 @@ export const BulkCheckoutModal: React.FC<{
   const [error, setError] = useState<string | null>(null);
   const [draftStorageError, setDraftStorageError] = useState<string | null>(null);
   const [revalidationConflicts, setRevalidationConflicts] = useState<WebCheckOutDraftConflict[]>([]);
+  const [materiallyChangedIds, setMateriallyChangedIds] = useState<string[]>([]);
+  const [acknowledgedContextIds, setAcknowledgedContextIds] = useState<Set<string>>(() => new Set());
   const [failedMessagesBySessionId, setFailedMessagesBySessionId] = useState<Record<string, string>>(() =>
     initialHasDraft && initialSavedDraft ? { ...initialSavedDraft.failedMessagesBySessionId } : {}
   );
@@ -3143,15 +3269,34 @@ export const BulkCheckoutModal: React.FC<{
       .sort((a, b) => compareWorkers(a.worker, b.worker));
   }, [dataset, workDate, effectiveSiteId, legacyDefaultSiteId]);
 
+  const captureBaselineContextIfMissing = (sid: string) => {
+    if (retainedMetaRef.current[sid]) return;
+    const item = activeItems.find((x) => x.session.id === sid);
+    if (!item) return;
+    const eq = dataset.equipment.find((e) => e.id === item.session.equipmentId);
+    retainedMetaRef.current[sid] = {
+      sessionId: sid,
+      workerId: item.worker.id,
+      label: workerDisplayName(item.worker),
+      startMinute: item.session.startMinute,
+      equipmentId: item.session.equipmentId,
+      equipmentCode: eq?.code || null,
+      baseRevision: item.session.revision
+    };
+  };
+
   const buildSnapshotNow = (overrides?: Partial<WebCheckOutDraft>): WebCheckOutDraft => {
     const activeById = new Map(activeItems.map((x) => [x.session.id, x]));
     const contexts: Record<string, WebCheckOutSessionContext> = { ...retainedMetaRef.current };
     const currentSelected = overrides?.selectedSessionIds ?? selectedIds;
+    // P1-2: NEVER overwrite an existing baseline sessionContextMap[sid] with freshly fetched dataset!
+    // Only initialize context the first time a session is selected so remote edits remain detectable.
     for (const sid of currentSelected) {
+      if (contexts[sid]) continue;
       const item = activeById.get(sid);
       if (item) {
         const eq = dataset.equipment.find((e) => e.id === item.session.equipmentId);
-        contexts[sid] = {
+        const initialCtx: WebCheckOutSessionContext = {
           sessionId: sid,
           workerId: item.worker.id,
           label: workerDisplayName(item.worker),
@@ -3160,6 +3305,8 @@ export const BulkCheckoutModal: React.FC<{
           equipmentCode: eq?.code || null,
           baseRevision: item.session.revision
         };
+        contexts[sid] = initialCtx;
+        retainedMetaRef.current[sid] = initialCtx;
       }
     }
     return {
@@ -3184,12 +3331,50 @@ export const BulkCheckoutModal: React.FC<{
     };
   };
 
-  // Revalidate restored draft on open / authoritative dataset update
+  const acknowledgeMaterialChanges = () => {
+    const activeById = new Map(activeItems.map((x) => [x.session.id, x]));
+    const nextAck = new Set(acknowledgedContextIds);
+    const nextFailed = { ...failedMessagesBySessionId };
+    for (const sid of materiallyChangedIds) {
+      const item = activeById.get(sid);
+      if (item) {
+        const eq = dataset.equipment.find((e) => e.id === item.session.equipmentId);
+        retainedMetaRef.current[sid] = {
+          sessionId: sid,
+          workerId: item.worker.id,
+          label: workerDisplayName(item.worker),
+          startMinute: item.session.startMinute,
+          equipmentId: item.session.equipmentId,
+          equipmentCode: eq?.code || null,
+          baseRevision: item.session.revision
+        };
+        nextAck.add(sid);
+        delete nextFailed[sid];
+      }
+    }
+    setAcknowledgedContextIds(nextAck);
+    setFailedMessagesBySessionId(nextFailed);
+    const refreshedSnap = buildSnapshotNow({
+      sessionContextMap: { ...retainedMetaRef.current },
+      failedMessagesBySessionId: nextFailed
+    });
+    const reval = revalidateWebCheckOutDraft(refreshedSnap, dataset);
+    setRevalidationConflicts(reval.conflicts);
+    setMateriallyChangedIds(reval.materiallyChangedActiveSessionIds);
+  };
+
+  // Revalidate checkout draft on open AND whenever authoritative dataset updates while modal stays open!
   useEffect(() => {
-    if (!open || !initialHasDraft) return;
+    if (!open || finishedOrDiscardedRef.current) return;
+    if (selectedIds.length === 0 && Object.keys(unresolvedRef.current).length === 0) {
+      setRevalidationConflicts([]);
+      setMateriallyChangedIds([]);
+      return;
+    }
     const snap = buildSnapshotNow();
     const reval = revalidateWebCheckOutDraft(snap, dataset);
     setRevalidationConflicts(reval.conflicts);
+    setMateriallyChangedIds(reval.materiallyChangedActiveSessionIds);
     if (reval.confirmedCompletedSessionIds.length > 0) {
       const { nextDraft } = applyWebCheckOutDraftRevalidation(snap, reval);
       if (!nextDraft) {
@@ -3205,7 +3390,7 @@ export const BulkCheckoutModal: React.FC<{
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, dataset.latestSeq]);
+  }, [open, dataset.latestSeq, dataset.sessions, dataset.equipmentAssignments]);
 
   // Zero-loop autosave (writes strictly when content fingerprint excluding updatedAt changes)
   const currentDraftSnapshot = buildSnapshotNow();
@@ -3308,6 +3493,8 @@ export const BulkCheckoutModal: React.FC<{
       const res = saveWebCheckOutDraft(snap);
       if (!res.ok) {
         setDraftStorageError(res.error);
+        // Close confirmation dialog so error banner is immediately visible while keeping Ra ca open!
+        setShowCancelConfirm(false);
         return;
       }
       lastSavedFingerprintRef.current = webCheckOutDraftContentFingerprint(snap);
@@ -3339,6 +3526,11 @@ export const BulkCheckoutModal: React.FC<{
         // Never allow silently wiping an unresolved submitted checkout by unchecking
         if (sid in unresolvedRef.current) return prev;
         delete retainedMetaRef.current[sid];
+        setAcknowledgedContextIds((ack) => {
+          const next = new Set(ack);
+          next.delete(sid);
+          return next;
+        });
         setCustomEndMap((p) => {
           const c = { ...p };
           delete c[sid];
@@ -3347,6 +3539,7 @@ export const BulkCheckoutModal: React.FC<{
         if (expandedCustomId === sid) setExpandedCustomId(null);
         return prev.filter((x) => x !== sid);
       }
+      captureBaselineContextIfMissing(sid);
       return [...prev, sid];
     });
   };
@@ -3362,14 +3555,28 @@ export const BulkCheckoutModal: React.FC<{
 
     const groups: SyncOperationGroup[] = [];
     const submittedMeta: Array<{ sessionId: string; workerId: string; label: string }> = [];
+    const localBlockedFailures: BulkGroupFailureItem[] = [];
+    const alreadyConfirmedIds: string[] = [];
     try {
       const effectiveSharedEnd = isToday && useCurrentTime ? nowMinuteOfDayVN() : endMinute;
+
+      // Resolve the requested targetEnd per session:
+      // For unresolved submissions, passive clock ticking / useCurrentTime MUST NEVER alter unresolved.targetEnd!
+      const resolveRequestedTargetEnd = (sid: string): number => {
+        const unresolved = unresolvedRef.current[sid];
+        if (unresolved) {
+          if (sid in customEndMap) return customEndMap[sid];
+          if (didManuallyEditSharedEnd && !useCurrentTime) return endMinute;
+          return unresolved.targetEnd;
+        }
+        return sid in customEndMap ? customEndMap[sid] : effectiveSharedEnd;
+      };
 
       let needsAuthRefresh = false;
       for (const sid of selectedEntries) {
         const unresolved = unresolvedRef.current[sid];
         if (!unresolved) continue;
-        const targetEnd = sid in customEndMap ? customEndMap[sid] : effectiveSharedEnd;
+        const targetEnd = resolveRequestedTargetEnd(sid);
         if (targetEnd !== unresolved.targetEnd) {
           needsAuthRefresh = true;
           break;
@@ -3378,8 +3585,12 @@ export const BulkCheckoutModal: React.FC<{
 
       let freshDataset: AppDataset | null = null;
       if (needsAuthRefresh) {
+        if (!onRefresh) {
+          setError('Không thể đối soát máy chủ trước khi đổi giờ ra cho thao tác đang chờ. Vui lòng tải lại dữ liệu.');
+          return;
+        }
         setSaving(true);
-        freshDataset = onRefresh ? await onRefresh() : dataset;
+        freshDataset = await onRefresh().catch(() => null);
         if (!freshDataset) {
           setSaving(false);
           setError('Không thể kết nối máy chủ để đối soát lần gửi trước. Vui lòng thử lại khi có mạng.');
@@ -3389,9 +3600,10 @@ export const BulkCheckoutModal: React.FC<{
 
       const activeDataset = freshDataset || dataset;
       const nextUnresolved: Record<string, UnresolvedCheckoutGroup> = { ...unresolvedRef.current };
+      const nextCustomFrozen: Record<string, number> = { ...customEndMap };
 
       for (const sid of selectedEntries) {
-        const targetEnd = sid in customEndMap ? customEndMap[sid] : effectiveSharedEnd;
+        const targetEnd = resolveRequestedTargetEnd(sid);
         const plan = planBulkCheckoutGroupRetry({
           sessionId: sid,
           targetEnd,
@@ -3405,11 +3617,59 @@ export const BulkCheckoutModal: React.FC<{
           submittedMeta.push(plan.meta);
           continue;
         }
+        if (plan.mode === 'already_confirmed') {
+          alreadyConfirmedIds.push(sid);
+          delete nextUnresolved[sid];
+          delete retainedMetaRef.current[sid];
+          delete nextCustomFrozen[sid];
+          continue;
+        }
+        if (plan.mode === 'reconcile_conflict') {
+          localBlockedFailures.push({
+            key: sid,
+            label: plan.label,
+            reason: plan.reason
+          });
+          continue;
+        }
         if (plan.mode === 'need_refresh') {
           throw new DomainValidationError('Không thể đối soát lần gửi trước. Vui lòng thử lại.');
         }
         if (plan.mode === 'missing_session') {
           continue;
+        }
+
+        // P1-2: Verify original baseline context BEFORE building fresh checkout ops for a live session!
+        // Never silently overwrite an unreviewed remote edit (revision, start time, or equipment custody),
+        // while allowing unaffected sessions in the same batch to proceed normally.
+        const baseline = retainedMetaRef.current[sid];
+        if (baseline && !acknowledgedContextIds.has(sid) && !plan.clearUnresolved) {
+          const liveCustodyEqId =
+            activeDataset.equipmentAssignments.find(
+              (a) => !a.deletedAt && a.returnedAt == null && a.sessionId === sid
+            )?.equipmentId ?? plan.session.equipmentId;
+          const changeReasons: string[] = [];
+          if (baseline.startMinute != null && plan.session.startMinute != null && baseline.startMinute !== plan.session.startMinute) {
+            changeReasons.push(`giờ vào đổi sang ${formatWallClockVietnamese(plan.session.startMinute)}`);
+          }
+          if (baseline.equipmentId !== plan.session.equipmentId || baseline.equipmentId !== liveCustodyEqId) {
+            const latestCode =
+              (liveCustodyEqId && activeDataset.equipment.find((e) => e.id === liveCustodyEqId)?.code) ||
+              (plan.session.equipmentId && activeDataset.equipment.find((e) => e.id === plan.session.equipmentId)?.code) ||
+              'chưa gán máy';
+            changeReasons.push(`mã máy đổi sang ${latestCode}`);
+          }
+          if (baseline.baseRevision > 0 && plan.session.revision !== baseline.baseRevision && changeReasons.length === 0) {
+            changeReasons.push('phiên đã được chỉnh sửa từ thiết bị khác');
+          }
+          if (changeReasons.length > 0) {
+            localBlockedFailures.push({
+              key: sid,
+              label: workerDisplayName(plan.worker),
+              reason: `Dữ liệu phiên đã thay đổi (${changeReasons.join(', ')}). Hãy bấm "Đã kiểm tra — dùng dữ liệu mới" trước khi ra ca.`
+            });
+            continue;
+          }
         }
 
         if (plan.clearUnresolved) {
@@ -3424,18 +3684,22 @@ export const BulkCheckoutModal: React.FC<{
           targetEnd,
           baseRevision: plan.session.revision,
           startMinute: plan.session.startMinute,
+          equipmentId: plan.session.equipmentId,
           equipmentCode: eq?.code || null,
           operations: ops
         };
-        retainedMetaRef.current[sid] = {
-          sessionId: sid,
-          workerId: plan.worker.id,
-          label: workerDisplayName(plan.worker),
-          startMinute: plan.session.startMinute,
-          equipmentId: plan.session.equipmentId,
-          equipmentCode: eq?.code || null,
-          baseRevision: plan.session.revision
-        };
+        nextCustomFrozen[sid] = targetEnd;
+        if (!retainedMetaRef.current[sid] || plan.clearUnresolved) {
+          retainedMetaRef.current[sid] = {
+            sessionId: sid,
+            workerId: plan.worker.id,
+            label: workerDisplayName(plan.worker),
+            startMinute: plan.session.startMinute,
+            equipmentId: plan.session.equipmentId,
+            equipmentCode: eq?.code || null,
+            baseRevision: plan.session.revision
+          };
+        }
         groups.push({
           workerId: plan.worker.id,
           label: plan.worker.fullName,
@@ -3448,13 +3712,43 @@ export const BulkCheckoutModal: React.FC<{
         });
       }
 
+      if (alreadyConfirmedIds.length > 0) {
+        const confirmedSet = new Set(alreadyConfirmedIds);
+        setSelectedIds((prev) => prev.filter((id) => !confirmedSet.has(id)));
+      }
+
       if (groups.length === 0) {
-        setError('Chọn ít nhất một nhân công để kết thúc phiên.');
+        if (localBlockedFailures.length > 0) {
+          const nextFailed = { ...failedMessagesBySessionId };
+          for (const f of localBlockedFailures) nextFailed[f.key] = f.reason;
+          setFailedMessagesBySessionId(nextFailed);
+          setGroupFeedback({
+            summary:
+              alreadyConfirmedIds.length > 0
+                ? `Đã đối chiếu ${alreadyConfirmedIds.length} phiên đã hoàn tất; còn ${localBlockedFailures.length} phiên cần kiểm tra.`
+                : `Có ${localBlockedFailures.length} phiên cần kiểm tra lại trước khi ra ca.`,
+            succeededCount: alreadyConfirmedIds.length,
+            failures: localBlockedFailures
+          });
+          syncUnresolved(nextUnresolved);
+        } else if (alreadyConfirmedIds.length > 0) {
+          syncUnresolved(nextUnresolved);
+          if (Object.keys(nextUnresolved).length === 0 && selectedIds.every((id) => alreadyConfirmedIds.includes(id))) {
+            finishedOrDiscardedRef.current = true;
+            clearWebCheckOutDraft(effectiveSiteId, undefined, operatorScopeId);
+            lastSavedFingerprintRef.current = '__empty__';
+            onDraftChangedRef.current?.();
+            onClose();
+          }
+        } else {
+          setError('Chọn ít nhất một nhân công để kết thúc phiên.');
+        }
         return;
       }
 
       // MANDATORY PRE-COMMIT DURABILITY GATE: persist exact operationIds & frozen targetEnd BEFORE network push!
       const preCommitDraft = buildSnapshotNow({
+        customEndMap: nextCustomFrozen,
         unresolvedMap: nextUnresolved,
         sessionContextMap: { ...retainedMetaRef.current }
       });
@@ -3465,6 +3759,7 @@ export const BulkCheckoutModal: React.FC<{
         return;
       }
       lastSavedFingerprintRef.current = webCheckOutDraftContentFingerprint(preCommitDraft);
+      setCustomEndMap(nextCustomFrozen);
       syncUnresolved(nextUnresolved);
       onDraftChangedRef.current?.();
 
@@ -3479,15 +3774,16 @@ export const BulkCheckoutModal: React.FC<{
       const resolvedOutcome = capturedOutcome as GroupedCommitOutcome | null;
       if (resolvedOutcome) {
         const reconciled = reconcileBulkCheckoutDraft(
-          { selectedIds, customEndMap },
+          { selectedIds, customEndMap: nextCustomFrozen },
           submittedMeta,
           resolvedOutcome
         );
         let nextPrunedUnres = unresolvedRef.current;
+        const combinedFailures: BulkGroupFailureItem[] = [...reconciled.failedItems, ...localBlockedFailures];
         if (!resolvedOutcome.networkError && resolvedOutcome.groupResults.length > 0) {
           const pruned = { ...unresolvedRef.current };
           const nextFailed: Record<string, string> = {};
-          for (const sid of reconciled.succeededKeys) {
+          for (const sid of [...reconciled.succeededKeys, ...alreadyConfirmedIds]) {
             delete pruned[sid];
             delete retainedMetaRef.current[sid];
             if (expandedCustomId === sid) setExpandedCustomId(null);
@@ -3496,28 +3792,35 @@ export const BulkCheckoutModal: React.FC<{
             delete pruned[item.key];
             nextFailed[item.key] = item.reason;
           }
+          for (const item of localBlockedFailures) {
+            nextFailed[item.key] = item.reason;
+          }
           nextPrunedUnres = pruned;
           syncUnresolved(pruned);
           setFailedMessagesBySessionId(nextFailed);
         }
-        setSelectedIds(reconciled.nextDraft.selectedIds);
+        const confirmedSet = new Set([...reconciled.succeededKeys, ...alreadyConfirmedIds]);
+        const remainingSelected = reconciled.nextDraft.selectedIds.filter((id) => !confirmedSet.has(id));
+        setSelectedIds(remainingSelected);
         setCustomEndMap(reconciled.nextDraft.customEndMap);
         const stillHasUnresolved = hasUnresolvedWebCheckOutOperations({ unresolvedMap: nextPrunedUnres });
-        if (reconciled.shouldClose && !stillHasUnresolved) {
+        if (reconciled.shouldClose && combinedFailures.length === 0 && !stillHasUnresolved && remainingSelected.length === 0) {
           finishedOrDiscardedRef.current = true;
           clearWebCheckOutDraft(effectiveSiteId, undefined, operatorScopeId);
           lastSavedFingerprintRef.current = '__empty__';
           onDraftChangedRef.current?.();
           setGroupFeedback(null);
           onClose();
-        } else if (reconciled.summaryMessage) {
+        } else if (reconciled.summaryMessage || combinedFailures.length > 0) {
           setGroupFeedback({
-            summary: reconciled.summaryMessage,
-            succeededCount: reconciled.succeededCount,
-            failures: reconciled.failedItems
+            summary:
+              reconciled.summaryMessage ||
+              `Đã ra ca ${reconciled.succeededCount + alreadyConfirmedIds.length} phiên; còn ${combinedFailures.length} phiên cần kiểm tra.`,
+            succeededCount: reconciled.succeededCount + alreadyConfirmedIds.length,
+            failures: combinedFailures
           });
         }
-      } else if (ok) {
+      } else if (ok && localBlockedFailures.length === 0) {
         finishedOrDiscardedRef.current = true;
         syncUnresolved({});
         retainedMetaRef.current = {};
@@ -3588,7 +3891,7 @@ export const BulkCheckoutModal: React.FC<{
       {revalidationConflicts.length > 0 && (
         <div
           data-testid="checkout-revalidation-conflicts"
-          className="p-2.5 rounded-[9px] bg-[var(--color-warning-bg)] border border-[var(--color-warning-border)] text-xs space-y-1"
+          className="p-2.5 rounded-[9px] bg-[var(--color-warning-bg)] border border-[var(--color-warning-border)] text-xs space-y-2"
         >
           <p className="font-semibold text-[var(--color-warning)]">
             Cần kiểm tra {revalidationConflicts.length} thay đổi từ khi lưu nháp
@@ -3598,6 +3901,17 @@ export const BulkCheckoutModal: React.FC<{
               <li key={c.id}>{c.message}</li>
             ))}
           </ul>
+          {materiallyChangedIds.length > 0 && (
+            <button
+              type="button"
+              data-testid="checkout-ack-material-changes-btn"
+              onClick={acknowledgeMaterialChanges}
+              className="h-8 px-3 rounded-[7px] il-btn-soft-primary text-[0.75rem] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Check className="w-3.5 h-3.5" />
+              <span>Đã kiểm tra — dùng dữ liệu mới</span>
+            </button>
+          )}
         </div>
       )}
 
@@ -3657,7 +3971,9 @@ export const BulkCheckoutModal: React.FC<{
                 });
                 setExpandedCustomId(null);
               } else {
-                setSelectedIds(displayItems.map((x) => x.sessionId));
+                const allIds = displayItems.map((x) => x.sessionId);
+                for (const sid of allIds) captureBaselineContextIfMissing(sid);
+                setSelectedIds(allIds);
               }
             }}
             className="font-semibold text-[var(--color-primary-text)] hover:underline cursor-pointer"

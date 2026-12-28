@@ -895,7 +895,7 @@ test('Web Hotfix: Unresolved grouped retry planners preserve operationIds across
   assert.equal(outEditUncommitted.mode, 'build_fresh');
   assert.equal(outEditUncommitted.clearUnresolved, true);
 
-  // 3. Checkout material edit when another device modified session (rev 2) -> replays original op so server enforces conflict!
+  // 3. Checkout material edit when another device modified session (rev 2) -> blocks fresh op with reconcile_conflict!
   const dsModifiedByOther: AppDataset = {
     ...dsStillActive,
     sessions: [{ ...sessionOrig, revision: 2, notes: 'Sửa từ iPhone' }]
@@ -906,8 +906,7 @@ test('Web Hotfix: Unresolved grouped retry planners preserve operationIds across
     unresolved: unresolvedOut,
     freshDataset: dsModifiedByOther
   });
-  assert.equal(outEditConcurrent.mode, 'replay_unresolved');
-  assert.equal(outEditConcurrent.group.operations[0].operationId, 'OP-OUT-1');
+  assert.equal(outEditConcurrent.mode, 'reconcile_conflict');
 
   // 4. Future-start check-in (16:00 approved at 15:55): intent fingerprint excludes allowFutureStartToday ->
   //    retrying BOTH before 16:00 AND after 16:00 replays exact original operationIds!
@@ -2447,4 +2446,118 @@ test('v2.10.0 Durable Checkout Recovery & Wall-Clock vs Elapsed Duration Formatt
   const aConfirm = await restoreAndReconcileVaultedCheckOutOps(scopeA, keyA, dsCommitted, st);
   assert.equal(aConfirm.reconciledCount, 1);
   assert.equal(loadWebCheckOutDraft('S1', st, scopeA), null);
+});
+
+test('v2.10.1 P1 Checkout Integrity: exact intent/opId preservation, reconciled changed intent, and remote baseline conflict detection', () => {
+  const dsBase: AppDataset = {
+    latestSeq: 30,
+    sites: [{ id: 'S1', name: 'Trịnh Xá', normalizedName: 'trinh xa', isActive: true, createdAt: '', updatedAt: '', revision: 1 }],
+    workers: [
+      { id: 'W1', fullName: 'Nguyễn Thị An', birthYear: 1990, cccd: null, siteId: 'S1', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 },
+      { id: 'W2', fullName: 'Trần Văn Bình', birthYear: 1988, cccd: null, siteId: 'S1', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 }
+    ],
+    equipment: [
+      { id: 'E1', code: 'IL04', normalizedCode: 'IL04', siteId: 'S1', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 },
+      { id: 'E2', code: 'IL09', normalizedCode: 'IL09', siteId: 'S1', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 },
+      { id: 'E3', code: 'IL13', normalizedCode: 'IL13', siteId: 'S1', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 }
+    ],
+    equipmentAssignments: [
+      { id: 'A1', equipmentId: 'E1', workerId: 'W1', sessionId: 'SESS-1', siteId: 'S1', workDate: '2026-12-28', assignedAt: '2026-12-28T01:00:00Z', returnedAt: null, notes: '', updatedAt: '', revision: 1 }
+    ],
+    sessions: [
+      { id: 'SESS-1', workerId: 'W1', workDate: '2026-12-28', startMinute: 480, endMinute: null, state: 'active', equipmentId: 'E1', siteId: 'S1', notes: '', source: 'ios_app', createdAt: '', updatedAt: '', revision: 1 },
+      { id: 'SESS-2', workerId: 'W2', workDate: '2026-12-28', startMinute: 480, endMinute: null, state: 'active', equipmentId: 'E2', siteId: 'S1', notes: '', source: 'ios_app', createdAt: '', updatedAt: '', revision: 1 }
+    ],
+    payments: [],
+    payrollRules: [V1_PAYROLL_RULE, V2_PAYROLL_RULE]
+  };
+
+  const fixedNow = new Date('2026-12-28T10:30:00Z'); // 17:30 VN
+  const origOps = buildCheckoutSessionOps(dsBase, dsBase.sessions[0], 990, fixedNow);
+  const unresolved: UnresolvedCheckoutGroup = {
+    sessionId: 'SESS-1',
+    workerId: 'W1',
+    label: 'Nguyễn Thị An',
+    targetEnd: 990,
+    baseRevision: 1,
+    startMinute: 480,
+    equipmentId: 'E1',
+    equipmentCode: 'IL04',
+    operations: origOps
+  };
+
+  // 1. Unchanged target -> MUST replay exact original operationIds & payload
+  const replay = planBulkCheckoutGroupRetry({ sessionId: 'SESS-1', targetEnd: 990, unresolved });
+  assert.equal(replay.mode, 'replay_unresolved');
+  if (replay.mode === 'replay_unresolved') {
+    assert.equal(replay.group.operations[0].operationId, origOps[0].operationId);
+  }
+
+  // 2. Changed target (16h30 -> 17h00) WITHOUT freshDataset -> need_refresh
+  const needRef = planBulkCheckoutGroupRetry({ sessionId: 'SESS-1', targetEnd: 1020, unresolved, freshDataset: null });
+  assert.equal(needRef.mode, 'need_refresh');
+
+  // 3. Changed target when server ALREADY committed our 16h30 op -> already_confirmed (NEVER overwrite with 17h00!)
+  const dsCommittedOrig: AppDataset = {
+    ...dsBase,
+    sessions: dsBase.sessions.map((s) => (s.id === 'SESS-1' ? { ...s, state: 'completed' as const, endMinute: 990, revision: 2 } : s))
+  };
+  const alreadyConf = planBulkCheckoutGroupRetry({ sessionId: 'SESS-1', targetEnd: 1020, unresolved, freshDataset: dsCommittedOrig });
+  assert.equal(alreadyConf.mode, 'already_confirmed');
+
+  // 4. Changed target when another device edited SESS-1 (start/equipment/revision) -> reconcile_conflict (NEVER build fresh blindly!)
+  const dsRemoteEdited: AppDataset = {
+    ...dsBase,
+    sessions: dsBase.sessions.map((s) => (s.id === 'SESS-1' ? { ...s, startMinute: 510, equipmentId: 'E3', revision: 2 } : s))
+  };
+  const conflictPlan = planBulkCheckoutGroupRetry({ sessionId: 'SESS-1', targetEnd: 1020, unresolved, freshDataset: dsRemoteEdited });
+  assert.equal(conflictPlan.mode, 'reconcile_conflict');
+
+  // 5. Changed target when server confirms SESS-1 STILL active & untouched at rev 1 -> build_fresh (clearUnresolved: true)
+  const freshPlan = planBulkCheckoutGroupRetry({ sessionId: 'SESS-1', targetEnd: 1020, unresolved, freshDataset: dsBase });
+  assert.equal(freshPlan.mode, 'build_fresh');
+  if (freshPlan.mode === 'build_fresh') {
+    assert.equal(freshPlan.clearUnresolved, true);
+    const newOps = buildCheckoutSessionOps(dsBase, freshPlan.session, 1020, fixedNow);
+    assert.notEqual(newOps[0].operationId, origOps[0].operationId, 'Changed intent MUST mint brand-new operationId');
+  }
+
+  // 6. P1 #2: Baseline context revalidation detects revision-only edit, start-time edit, and equipment/custody change!
+  const draft: WebCheckOutDraft = {
+    version: 1,
+    workflowType: 'checkout',
+    draftId: 'D-REV',
+    siteId: 'S1',
+    workDate: '2026-12-28',
+    selectedSessionIds: ['SESS-1', 'SESS-2'],
+    sessionContextMap: {
+      'SESS-1': { sessionId: 'SESS-1', workerId: 'W1', label: 'Nguyễn Thị An', startMinute: 480, equipmentId: 'E1', equipmentCode: 'IL04', baseRevision: 1 },
+      'SESS-2': { sessionId: 'SESS-2', workerId: 'W2', label: 'Trần Văn Bình', startMinute: 480, equipmentId: 'E2', equipmentCode: 'IL09', baseRevision: 1 }
+    },
+    sharedEndMinute: 990,
+    useCurrentTime: false,
+    didManuallyEditSharedEnd: false,
+    customEndMap: {},
+    unresolvedMap: {},
+    failedMessagesBySessionId: {},
+    validationMessage: null,
+    createdAt: '2026-12-28T08:00:00Z',
+    updatedAt: '2026-12-28T08:00:00Z'
+  };
+
+  // Revision-only remote edit on SESS-1 while SESS-2 is untouched
+  const dsRevOnly: AppDataset = {
+    ...dsBase,
+    sessions: dsBase.sessions.map((s) => (s.id === 'SESS-1' ? { ...s, notes: 'edited remotely', revision: 2 } : s))
+  };
+  const revalRev = revalidateWebCheckOutDraft(draft, dsRevOnly, new Date('2026-12-28T09:00:00Z'));
+  assert.deepEqual(revalRev.materiallyChangedActiveSessionIds, ['SESS-1']);
+  assert.ok(revalRev.conflicts.some((c) => c.sessionId === 'SESS-1' && c.kind === 'session_edited_remotely'));
+  assert.equal(revalRev.conflicts.some((c) => c.sessionId === 'SESS-2'), false);
+
+  // Start + equipment remote edit on SESS-1
+  const revalBoth = revalidateWebCheckOutDraft(draft, dsRemoteEdited, new Date('2026-12-28T09:00:00Z'));
+  assert.deepEqual(revalBoth.materiallyChangedActiveSessionIds, ['SESS-1']);
+  assert.ok(revalBoth.conflicts.some((c) => c.sessionId === 'SESS-1' && c.kind === 'equipment_custody_changed'));
+  assert.ok(revalBoth.conflicts.some((c) => c.sessionId === 'SESS-1' && c.kind === 'session_edited_remotely'));
 });

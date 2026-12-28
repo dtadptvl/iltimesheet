@@ -275,6 +275,11 @@ struct BulkShiftCheckInSheet: View {
     @State private var showCancelConfirm = false
     @State private var equipmentPickerWorker: Worker? = nil
     @State private var scrollToRecentToken = 0
+    @State private var lastJumpedMissingWorkerId: UUID? = nil
+    @State private var highlightedMissingWorkerId: UUID? = nil
+    @State private var missingJumpTargetWorkerId: UUID? = nil
+    @State private var missingJumpToken = 0
+    @State private var missingJumpHint: String? = nil
     @State private var localErrorMessage: String? = nil
     @State private var checkoutTargetFromSheet: (worker: Worker, session: AttendanceSession)? = nil
     @State private var transferAlertInfo: (equipmentId: UUID, code: String, holder: String, targetWorkerId: UUID, targetWorkerName: String)? = nil
@@ -752,12 +757,136 @@ struct BulkShiftCheckInSheet: View {
                 }
                 .padding(DSSpacing.lg)
             }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if missingEquipmentCount > 0 {
+                    stickyMissingEquipmentJumpBar(render: render)
+                }
+            }
             .onChange(of: scrollToRecentToken) { _, _ in
                 withAnimation(.easeOut(duration: 0.2)) {
                     scrollProxy.scrollTo("bulk-worker-search-anchor", anchor: .top)
                 }
             }
+            .onChange(of: missingJumpToken) { _, _ in
+                guard let targetId = missingJumpTargetWorkerId else { return }
+                let rowAnchorId = "bulk-worker-row-\(targetId.uuidString)"
+                DispatchQueue.main.async {
+                    withAnimation(.easeOut(duration: 0.22)) {
+                        scrollProxy.scrollTo(rowAnchorId, anchor: .center)
+                    }
+                }
+            }
+            .onChange(of: missingEquipmentCount) { _, newCount in
+                if newCount == 0 {
+                    lastJumpedMissingWorkerId = nil
+                    highlightedMissingWorkerId = nil
+                    missingJumpHint = nil
+                }
+            }
         }
+    }
+
+    private func orderedMissingEquipmentWorkerIds(render: BulkCheckInRenderData) -> [UUID] {
+        let missingSet = Set(selectedIds.filter { wid in
+            let wEnd: Int? = customEndOverrides.keys.contains(wid) ? (customEndOverrides[wid] ?? nil) : sharedEndMinute
+            return wEnd == nil && equipmentByWorker[wid] == nil
+        })
+        guard !missingSet.isEmpty else { return [] }
+        var ordered: [UUID] = []
+        var seen = Set<UUID>()
+        for w in render.recentlyCreatedWorkers where missingSet.contains(w.id) && seen.insert(w.id).inserted {
+            ordered.append(w.id)
+        }
+        for w in render.regularEligibleWorkers where missingSet.contains(w.id) && seen.insert(w.id).inserted {
+            ordered.append(w.id)
+        }
+        // Include any selected unassigned workers currently hidden by the active search query
+        let hiddenWorkers = store.db.workers
+            .filter { missingSet.contains($0.id) && !seen.contains($0.id) }
+            .sorted(by: VietnameseSearch.compareWorkers)
+        for w in hiddenWorkers where seen.insert(w.id).inserted {
+            ordered.append(w.id)
+        }
+        return ordered
+    }
+
+    private func jumpToNextMissingEquipmentWorker(render: BulkCheckInRenderData) {
+        let ordered = orderedMissingEquipmentWorkerIds(render: render)
+        guard !ordered.isEmpty else { return }
+        let targetId: UUID
+        if let lastId = lastJumpedMissingWorkerId, let idx = ordered.firstIndex(of: lastId) {
+            targetId = ordered[(idx + 1) % ordered.count]
+        } else {
+            targetId = ordered[0]
+        }
+
+        let visibleIds = Set(render.recentlyCreatedWorkers.map(\.id) + render.regularEligibleWorkers.map(\.id))
+        if !visibleIds.contains(targetId) && !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let targetName = store.worker(by: targetId)?.fullName ?? "nhân công"
+            query = ""
+            missingJumpHint = "Đã xóa lọc tìm kiếm để hiển thị \(targetName)"
+        } else {
+            missingJumpHint = nil
+        }
+
+        DSHaptics.selection()
+        lastJumpedMissingWorkerId = targetId
+        highlightedMissingWorkerId = targetId
+        missingJumpTargetWorkerId = targetId
+        missingJumpToken += 1
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+            if highlightedMissingWorkerId == targetId {
+                highlightedMissingWorkerId = nil
+            }
+        }
+    }
+
+    private func stickyMissingEquipmentJumpBar(render: BulkCheckInRenderData) -> some View {
+        Button {
+            jumpToNextMissingEquipmentWorker(render: render)
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(DSColor.warning)
+                    .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 1.5) {
+                    Text("Còn \(missingEquipmentCount) người chưa chọn mã máy")
+                        .font(.system(size: 13.5, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(DSColor.inkPrimary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.88)
+                    Text(missingJumpHint ?? "Chạm để chuyển đến nhân công chưa gán máy")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(DSColor.inkSecondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 6)
+
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(DSColor.warning)
+                    .frame(width: 28, height: 28)
+                    .background(DSColor.warning.opacity(0.16), in: Circle())
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 9)
+            .frame(minHeight: 48)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(DSColor.surface)
+            .background(DSColor.warningBg)
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .fill(DSColor.warning.opacity(0.35))
+                    .frame(height: 1)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Còn \(missingEquipmentCount) người chưa chọn mã máy. Chạm để nhảy đến người chưa gán máy.")
     }
 
     private func handleOnAppear() {
@@ -1021,14 +1150,6 @@ struct BulkShiftCheckInSheet: View {
         if let timeErr = timeValidationError {
             DSBanner(icon: "exclamationmark.triangle.fill", title: timeErr, tone: .destructive)
         }
-        if missingEquipmentCount > 0 {
-            DSBanner(
-                icon: "exclamationmark.triangle.fill",
-                title: "Còn \(missingEquipmentCount) người chưa chọn mã máy",
-                message: "Chạm \"Chọn máy\" trên từng nhân công để tìm hoặc tạo mã máy mới ngay.",
-                tone: .warning
-            )
-        }
         if let warn = bulkFutureStartSummary {
             let msg = selectedIds.isEmpty
                 ? "Giờ vào: \(MinuteFormatter.formatClockColon(warn.latestStart)) — Hiện tại: \(MinuteFormatter.formatClockColon(warn.nowMin)). Chọn nhân công và mã máy để tiếp tục."
@@ -1167,9 +1288,12 @@ struct BulkShiftCheckInSheet: View {
         let isSelected = selectedIds.contains(worker.id)
         let hasOverride = customStartOverrides[worker.id] != nil || customEndOverrides.keys.contains(worker.id)
         let chosenEqCode = equipmentByWorker[worker.id].flatMap { render.equipmentCodeById[$0] }
+        let isJumpHighlighted = highlightedMissingWorkerId == worker.id
         return DSCard(
             padding: 10,
-            borderColor: isRecentlyCreated ? DSColor.primaryBorder : (isSelected ? DSColor.primary.opacity(0.45) : DSColor.border)
+            borderColor: isJumpHighlighted
+                ? DSColor.warning
+                : (isRecentlyCreated ? DSColor.primaryBorder : (isSelected ? DSColor.primary.opacity(0.45) : DSColor.border))
         ) {
             VStack(alignment: .leading, spacing: 8) {
                 Button {
@@ -1220,6 +1344,11 @@ struct BulkShiftCheckInSheet: View {
                 }
             }
         }
+        .overlay(
+            RoundedRectangle(cornerRadius: DSRadius.md, style: .continuous)
+                .strokeBorder(isJumpHighlighted ? DSColor.warning : Color.clear, lineWidth: 2)
+        )
+        .id("bulk-worker-row-\(worker.id.uuidString)")
     }
 
     @ViewBuilder
@@ -1865,6 +1994,9 @@ struct BulkShiftCheckOutSheet: View {
     @State private var unresolvedSubmissions: [UnresolvedCheckOutSubmission] = []
     @State private var failedMessagesBySessionId: [UUID: String] = [:]
     @State private var revalidationConflicts: [CheckOutDraftConflict] = []
+    @State private var acknowledgedContextSessionIds: Set<UUID> = []
+    @State private var reconciledIntentSessionIds: Set<UUID> = []
+    @State private var isReconcilingRemote = false
     @State private var draftStorageError: String? = nil
     @State private var expandedCustomSessionId: UUID? = nil
     @State private var showCancelConfirmSheet = false
@@ -1975,10 +2107,13 @@ struct BulkShiftCheckOutSheet: View {
     }
 
     private func buildCurrentDraft() -> CheckOutDraft {
+        // NEVER overwrite an existing baseline sessionContextBySessionId[sid] with live data!
+        // Only capture initial context the first time a session is selected so remote edits
+        // (start time, equipment/custody, revision) remain reliably detectable until reviewed.
         var contexts = sessionContextBySessionId
         let activeById = Dictionary(uniqueKeysWithValues: activeItems.map { ($0.session.id, $0) })
         for sid in selectedSessionIds {
-            if let item = activeById[sid] {
+            if contexts[sid] == nil, let item = activeById[sid] {
                 contexts[sid] = CheckOutDraftSessionContext(
                     sessionId: sid,
                     workerId: item.worker.id,
@@ -2009,18 +2144,90 @@ struct BulkShiftCheckOutSheet: View {
         )
     }
 
-    private func persistDraftIfNeeded() {
-        guard hasInitialized, !finishedOrDiscarded else { return }
+    @discardableResult
+    private func persistDraftIfNeeded() -> Bool {
+        guard hasInitialized, !finishedOrDiscarded else { return true }
         let draft = buildCurrentDraft()
         if draft.hasMeaningfulChanges {
             if case .failure(let err) = store.saveCheckOutDraft(draft) {
-                draftStorageError = "Không thể lưu bản nháp Ra ca: \(err.localizedDescription)"
+                draftStorageError = "Không thể lưu bản nháp Ra ca: \(err.localizedDescription). Vui lòng thử lưu lại hoặc tiếp tục thao tác."
+                return false
             } else {
                 draftStorageError = nil
+                return true
             }
         } else {
             _ = store.clearCheckOutDraft(forSiteId: activeSiteId)
             draftStorageError = nil
+            return true
+        }
+    }
+
+    private func runLiveRevalidation() {
+        guard hasInitialized, !finishedOrDiscarded else { return }
+        let draft = buildCurrentDraft()
+        guard !draft.selectedSessionIds.isEmpty || !draft.unresolvedSubmissions.isEmpty else {
+            revalidationConflicts = []
+            return
+        }
+        let reval = CheckOutDraftStore.revalidate(draft: draft, against: store.db)
+        revalidationConflicts = reval.conflicts
+    }
+
+    private func acknowledgeMaterialChangesForActiveSessions() {
+        let activeById = Dictionary(uniqueKeysWithValues: activeItems.map { ($0.session.id, $0) })
+        let materialKinds: Set<CheckOutDraftConflictKind> = [.equipmentCustodyChanged, .sessionEditedRemotely]
+        let affectedIds = Set(revalidationConflicts.compactMap { materialKinds.contains($0.kind) ? $0.sessionId : nil })
+        for sid in affectedIds {
+            if let item = activeById[sid] {
+                sessionContextBySessionId[sid] = CheckOutDraftSessionContext(
+                    sessionId: sid,
+                    workerId: item.worker.id,
+                    workerLabel: item.worker.fullName,
+                    startMinute: item.session.startMinute,
+                    equipmentId: item.session.equipmentId,
+                    equipmentCode: store.equipment(by: item.session.equipmentId)?.code,
+                    baseRevision: item.session.revision
+                )
+                acknowledgedContextSessionIds.insert(sid)
+                failedMessagesBySessionId.removeValue(forKey: sid)
+            }
+        }
+        runLiveRevalidation()
+        persistDraftIfNeeded()
+    }
+
+    private func reconcileUnresolvedBeforeIntentChange() async {
+        isReconcilingRemote = true
+        defer { isReconcilingRemote = false }
+        if store.auth.isPaired {
+            await store.syncNow()
+        }
+        let reconciled = store.loadCheckOutDraft(forSiteId: activeSiteId)
+        if let reconciled {
+            selectedSessionIds = reconciled.selectedSessionIds
+            sessionContextBySessionId = reconciled.sessionContextBySessionId
+            unresolvedSubmissions = reconciled.unresolvedSubmissions
+            failedMessagesBySessionId = reconciled.failedMessagesBySessionId
+            // Mark any still-active, untouched unresolved submissions without pending outbox ops as reconciled
+            let pendingSessionIds = Set(store.db.pendingMutations.filter { $0.entity == .session }.map(\.entityId))
+            let sessionsById = Dictionary(uniqueKeysWithValues: store.db.sessions.map { ($0.id, $0) })
+            for sub in reconciled.unresolvedSubmissions {
+                if !pendingSessionIds.contains(sub.sessionId),
+                   let live = sessionsById[sub.sessionId],
+                   !live.isDeleted,
+                   live.state == .active,
+                   live.revision == sub.baseRevision,
+                   live.startMinute == sub.startMinute,
+                   live.equipmentId == sub.equipmentId {
+                    reconciledIntentSessionIds.insert(sub.sessionId)
+                    failedMessagesBySessionId.removeValue(forKey: sub.sessionId)
+                }
+            }
+            runLiveRevalidation()
+        } else {
+            finishedOrDiscarded = true
+            dismiss()
         }
     }
 
@@ -2056,8 +2263,11 @@ struct BulkShiftCheckOutSheet: View {
                     }
 
                     if !revalidationConflicts.isEmpty {
+                        let hasMaterialActiveChange = revalidationConflicts.contains {
+                            $0.kind == .equipmentCustodyChanged || $0.kind == .sessionEditedRemotely
+                        }
                         DSCard(padding: DSSpacing.md, borderColor: DSColor.warning.opacity(0.45)) {
-                            VStack(alignment: .leading, spacing: 6) {
+                            VStack(alignment: .leading, spacing: 8) {
                                 Label("Cần kiểm tra \(revalidationConflicts.count) thay đổi từ khi lưu nháp", systemImage: "exclamationmark.triangle.fill")
                                     .font(.footnote.weight(.semibold))
                                     .foregroundStyle(DSColor.warning)
@@ -2067,6 +2277,54 @@ struct BulkShiftCheckOutSheet: View {
                                         .foregroundStyle(DSColor.inkSecondary)
                                         .fixedSize(horizontal: false, vertical: true)
                                 }
+                                if hasMaterialActiveChange {
+                                    Button {
+                                        DSHaptics.selection()
+                                        acknowledgeMaterialChangesForActiveSessions()
+                                    } label: {
+                                        Label("Đã kiểm tra — dùng dữ liệu mới", systemImage: "checkmark.circle.fill")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(DSColor.primaryText)
+                                            .padding(.horizontal, 10)
+                                            .frame(minHeight: 34)
+                                            .background(DSColor.primarySoft, in: RoundedRectangle(cornerRadius: DSRadius.xs, style: .continuous))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+
+                    if hasUnresolvedSubmissions {
+                        DSCard(padding: DSSpacing.md, borderColor: DSColor.warning.opacity(0.45)) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Label("Đang có \(unresolvedSubmissions.count) thao tác ra ca chờ đối chiếu", systemImage: "arrow.triangle.2.circlepath")
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(DSColor.warning)
+                                Text("Giờ ra đã gửi được giữ nguyên để tránh gửi trùng mã thao tác. Nếu muốn đổi sang giờ khác, hãy đối chiếu lần gửi trước.")
+                                    .font(.caption)
+                                    .foregroundStyle(DSColor.inkSecondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Button {
+                                    Task { await reconcileUnresolvedBeforeIntentChange() }
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        if isReconcilingRemote {
+                                            ProgressView().controlSize(.mini)
+                                        } else {
+                                            Image(systemName: "arrow.clockwise")
+                                                .font(.caption.weight(.semibold))
+                                        }
+                                        Text(isReconcilingRemote ? "Đang đối chiếu..." : "Đối chiếu lần gửi trước")
+                                            .font(.caption.weight(.semibold))
+                                    }
+                                    .foregroundStyle(DSColor.primaryText)
+                                    .padding(.horizontal, 10)
+                                    .frame(minHeight: 34)
+                                    .background(DSColor.primarySoft, in: RoundedRectangle(cornerRadius: DSRadius.xs, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(isReconcilingRemote)
                             }
                         }
                     }
@@ -2118,6 +2376,17 @@ struct BulkShiftCheckOutSheet: View {
                                     expandedCustomSessionId = nil
                                 } else {
                                     selectedSessionIds = displayRows.map(\.sessionId)
+                                    for item in activeItems where sessionContextBySessionId[item.session.id] == nil {
+                                        sessionContextBySessionId[item.session.id] = CheckOutDraftSessionContext(
+                                            sessionId: item.session.id,
+                                            workerId: item.worker.id,
+                                            workerLabel: item.worker.fullName,
+                                            startMinute: item.session.startMinute,
+                                            equipmentId: item.session.equipmentId,
+                                            equipmentCode: store.equipment(by: item.session.equipmentId)?.code,
+                                            baseRevision: item.session.revision
+                                        )
+                                    }
                                 }
                             }
                             .font(.caption.weight(.semibold))
@@ -2169,8 +2438,10 @@ struct BulkShiftCheckOutSheet: View {
                     onContinue: { showCancelConfirmSheet = false },
                     onSaveAndExit: {
                         showCancelConfirmSheet = false
-                        persistDraftIfNeeded()
-                        dismiss()
+                        // P1-3: NEVER dismiss checkout when draft persistence fails!
+                        if persistDraftIfNeeded() {
+                            dismiss()
+                        }
                     },
                     onDiscard: {
                         showCancelConfirmSheet = false
@@ -2181,7 +2452,13 @@ struct BulkShiftCheckOutSheet: View {
                 )
             }
             .onChange(of: draftSignature) { _, _ in
-                persistDraftIfNeeded()
+                _ = persistDraftIfNeeded()
+            }
+            .onChange(of: store.db.sessions) { _, _ in
+                runLiveRevalidation()
+            }
+            .onChange(of: store.db.equipmentAssignments) { _, _ in
+                runLiveRevalidation()
             }
             .onAppear {
                 guard !hasInitialized else { return }
@@ -2248,6 +2525,8 @@ struct BulkShiftCheckOutSheet: View {
                             // Never silently strip an unresolved submission by unchecking
                             guard !row.isUnresolved else { return }
                             selectedSessionIds.removeAll { $0 == sid }
+                            sessionContextBySessionId.removeValue(forKey: sid)
+                            acknowledgedContextSessionIds.remove(sid)
                             customEndOverridesBySessionId.removeValue(forKey: sid)
                             failedMessagesBySessionId.removeValue(forKey: sid)
                             if expandedCustomSessionId == sid {
@@ -2255,7 +2534,8 @@ struct BulkShiftCheckOutSheet: View {
                             }
                         } else {
                             selectedSessionIds.append(sid)
-                            if let item = activeItems.first(where: { $0.session.id == sid }) {
+                            if sessionContextBySessionId[sid] == nil,
+                               let item = activeItems.first(where: { $0.session.id == sid }) {
                                 sessionContextBySessionId[sid] = CheckOutDraftSessionContext(
                                     sessionId: sid,
                                     workerId: item.worker.id,
@@ -2411,7 +2691,12 @@ struct BulkShiftCheckOutSheet: View {
 
     private func submit() {
         let draft = buildCurrentDraft()
-        let outcome = store.submitCheckOutDraft(draft, allowEquipmentTimeOverlap: true)
+        let outcome = store.submitCheckOutDraft(
+            draft,
+            allowEquipmentTimeOverlap: true,
+            reconciledIntentSessionIds: reconciledIntentSessionIds,
+            acknowledgedContextSessionIds: acknowledgedContextSessionIds
+        )
         if outcome.didClearDraft && outcome.failures.isEmpty {
             finishedOrDiscarded = true
             DSHaptics.success()
@@ -2423,6 +2708,7 @@ struct BulkShiftCheckOutSheet: View {
             unresolvedSubmissions = remaining.unresolvedSubmissions
             failedMessagesBySessionId = remaining.failedMessagesBySessionId
             draftStorageError = outcome.draftStorageError
+            runLiveRevalidation()
             if outcome.failures.isEmpty && outcome.draftStorageError == nil {
                 finishedOrDiscarded = true
                 DSHaptics.success()

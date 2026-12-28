@@ -7,6 +7,7 @@ interface ModalProps {
   subtitle?: string;
   onClose: () => void;
   headerRight?: React.ReactNode;
+  stickySubheader?: React.ReactNode;
   footer?: React.ReactNode;
   maxWidthClass?: string;
   children: React.ReactNode;
@@ -18,6 +19,7 @@ export const Modal: React.FC<ModalProps> = ({
   subtitle,
   onClose,
   headerRight,
+  stickySubheader,
   footer,
   maxWidthClass = 'max-w-lg',
   children
@@ -67,6 +69,8 @@ export const Modal: React.FC<ModalProps> = ({
             </button>
           </div>
         </div>
+
+        {stickySubheader && <div className="shrink-0">{stickySubheader}</div>}
 
         <div className="flex-1 overflow-y-auto px-4 py-3.5 space-y-3.5">{children}</div>
 

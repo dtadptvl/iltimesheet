@@ -1710,6 +1710,7 @@ export interface UnresolvedCheckoutGroup {
   targetEnd: number;
   baseRevision: number;
   startMinute: number | null;
+  equipmentId?: string | null;
   equipmentCode: string | null;
   operations: SyncPushOperation[];
 }
@@ -1798,6 +1799,19 @@ export type CheckoutRetryPlan =
     }
   | { mode: 'need_refresh' }
   | {
+      mode: 'already_confirmed';
+      sessionId: string;
+      workerId: string;
+      label: string;
+    }
+  | {
+      mode: 'reconcile_conflict';
+      sessionId: string;
+      workerId: string;
+      label: string;
+      reason: string;
+    }
+  | {
       mode: 'build_fresh';
       clearUnresolved: boolean;
       session: AttendanceSession;
@@ -1808,13 +1822,17 @@ export type CheckoutRetryPlan =
 /**
  * Determines how to submit a selected session inside `Ra ca` when an earlier checkout submission
  * may have an unknown outcome — even if best-effort refresh removed the session from `activeItems`.
- * - Unchanged checkout target: always replays the exact original operations & operationIds.
+ * - Unchanged checkout target: ALWAYS replays the exact original operations & operationIds.
  *   - Server returns `duplicate` (`ok: true`) if our checkout committed.
  *   - Server returns `applied` (`ok: true`) if our checkout never reached the server and session is untouched.
  *   - Server returns `conflict` (`ok: false`) if another device independently modified the session.
- * - Materially edited checkout time while unresolved: requires an authoritative `freshDataset` check first.
- *   - If session is still active at `unresolved.baseRevision`, our prior checkout did not commit -> safe to build fresh.
- *   - Otherwise (completed or modified), replay original unresolved op first to obtain authoritative outcome.
+ * - Explicitly edited checkout time while unresolved: requires an authoritative `freshDataset` check first.
+ *   - NEVER reuses the original operation IDs for a different targetEnd.
+ *   - If already completed with our original targetEnd and newer revision -> `already_confirmed` (zero duplicate push).
+ *   - If completed by another device, deleted, rolled over to incomplete, or edited remotely
+ *     (`revision !== baseRevision`, `startMinute` changed, or `equipmentId` changed) -> `reconcile_conflict`.
+ *   - ONLY if still active, untouched at `baseRevision`, same `startMinute` & `equipmentId` -> `build_fresh`
+ *     with `clearUnresolved: true` (so fresh brand-new operation IDs are minted for the changed intent).
  */
 export function planBulkCheckoutGroupRetry(input: {
   sessionId: string;
@@ -1845,12 +1863,52 @@ export function planBulkCheckoutGroupRetry(input: {
     }
     const freshSession = freshDataset.sessions.find((s) => s.id === sessionId);
     const freshWorker = freshDataset.workers.find((w) => w.id === unresolved.workerId);
+    if (!freshSession || freshSession.deletedAt) {
+      return {
+        mode: 'reconcile_conflict',
+        sessionId,
+        workerId: unresolved.workerId,
+        label: unresolved.label,
+        reason: 'Phiên chấm công đã bị xóa trên máy chủ. Không thể gửi giờ ra mới.'
+      };
+    }
+    if (freshSession.state === 'completed') {
+      if (freshSession.endMinute === unresolved.targetEnd && freshSession.revision > unresolved.baseRevision) {
+        return {
+          mode: 'already_confirmed',
+          sessionId,
+          workerId: unresolved.workerId,
+          label: unresolved.label
+        };
+      }
+      const endText = freshSession.endMinute != null ? formatClockColon(freshSession.endMinute) : '?';
+      return {
+        mode: 'reconcile_conflict',
+        sessionId,
+        workerId: unresolved.workerId,
+        label: unresolved.label,
+        reason: `Phiên đã được chốt giờ ra lúc ${endText} trên máy chủ. Không thể ghi đè giờ ra mới.`
+      };
+    }
+    if (freshSession.state === 'incomplete') {
+      return {
+        mode: 'reconcile_conflict',
+        sessionId,
+        workerId: unresolved.workerId,
+        label: unresolved.label,
+        reason: 'Phiên đã chuyển sang Chưa chốt giờ. Hãy bổ sung trong Chi tiết chấm công.'
+      };
+    }
+    const eqMatches =
+      unresolved.equipmentId === undefined || freshSession.equipmentId === unresolved.equipmentId;
+    const startMatches =
+      unresolved.startMinute === null || freshSession.startMinute === unresolved.startMinute;
     if (
-      freshSession &&
       freshWorker &&
-      !freshSession.deletedAt &&
       freshSession.state === 'active' &&
-      freshSession.revision === unresolved.baseRevision
+      freshSession.revision === unresolved.baseRevision &&
+      startMatches &&
+      eqMatches
     ) {
       return {
         mode: 'build_fresh',
@@ -1860,17 +1918,11 @@ export function planBulkCheckoutGroupRetry(input: {
       };
     }
     return {
-      mode: 'replay_unresolved',
-      group: {
-        workerId: unresolved.workerId,
-        label: unresolved.label,
-        operations: unresolved.operations
-      },
-      meta: {
-        sessionId: unresolved.sessionId,
-        workerId: unresolved.workerId,
-        label: unresolved.label
-      }
+      mode: 'reconcile_conflict',
+      sessionId,
+      workerId: unresolved.workerId,
+      label: unresolved.label,
+      reason: 'Phiên đã bị thay đổi từ thiết bị khác sau lần gửi trước. Hãy kiểm tra lại dữ liệu mới nhất trước khi ra ca.'
     };
   }
   if (activeItem) {

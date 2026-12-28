@@ -55,3 +55,9 @@
 | `success` / `--color-active` | `#0E7A4B` | `#3FD17E` | `5.38:1` / `8.77:1` | Active emerald rail, live `H:MM`, paid progress |
 | `warning` / `durationAccent` | `#A6530A` | `#F5A623` | `5.44:1` / `8.54:1` | Completed `H:MM`, 8h `⚡`, incomplete/warnings |
 | `destructive` / solid fill | `#C22D32` / `#C22D32` | `#F87171` / `#C83238` | `5.65:1` / `6.26:1` | Stop button, `Ra ca`, `Xác nhận hủy`, void/delete |
+
+
+## 4. Attendance Structural Refinements (v2.10.1 — Build 44)
+- **Sticky Top Attendance Command Bar (`DSAttendanceTopBar` on iOS; Mobile sticky top bar on Web)**: Replaces the oversized scrolling `Chấm công` title and removes the bottom floating action dock completely. Row 1 keeps Site switcher + Sync status + Settings utility circles (`34pt`); Row 2 pins equal-width `44pt` `+ Vào ca` (`primary` / `primaryInk`) and `■ Ra ca (N)` (`destructiveBg` + `destructiveBorder` + `destructive`) permanently visible while scrolling with a `1px` `hairline` bottom divider and unobstructed access to the last attendance row above the tab bar.
+- **Sticky Missing-Equipment Jump Bar (`Vào ca`)**: Pinned via `.safeAreaInset(edge: .top)` on iOS and `Modal` `stickySubheader` on Web whenever `missingEquipmentCount > 0`. Uses `warningBg` + `warning` triangle icon + `Còn N người chưa chọn mã máy` + circular `chevron.down` jump affordance. Cyclically jumps to and highlights (`2px` `warning` ring) the next unassigned selected worker, auto-clears blocking search filters without losing draft selections/equipment/times, never mutates data on tap, and collapses to zero height immediately when count reaches `0`.
+- **Uncluttered Active Attendance Rows**: Ordinary active session lines display `🕐 13h00  ⏱ 0:38  📷 IL128` without repeating `Đang làm` on every row, while preserving `Sắp vào` for future-start active sessions, `· Thiếu giờ` for incomplete sessions, section headings, filter tabs, aggregate hero counts, and `1,000 ms ON / 500 ms OFF` Casio colon-only blinking.

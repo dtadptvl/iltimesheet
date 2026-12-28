@@ -822,6 +822,8 @@ final class AppStore: ObservableObject {
         _ draft: CheckOutDraft,
         allowEquipmentTimeOverlap: Bool = true,
         now: Date = Date(),
+        reconciledIntentSessionIds: Set<UUID> = [],
+        acknowledgedContextSessionIds: Set<UUID> = [],
         faultHook: ((CheckOutSubmissionFaultPoint) throws -> Void)? = nil
     ) -> CheckOutDraftSubmissionOutcome {
         do {
@@ -833,6 +835,8 @@ final class AppStore: ObservableObject {
                 draftStore: checkOutDraftStore,
                 now: now,
                 source: .iosApp,
+                reconciledIntentSessionIds: reconciledIntentSessionIds,
+                acknowledgedContextSessionIds: acknowledgedContextSessionIds,
                 faultHook: faultHook
             )
             db = outcome.committedSnapshot

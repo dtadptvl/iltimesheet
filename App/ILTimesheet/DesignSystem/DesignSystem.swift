@@ -1574,6 +1574,229 @@ struct DSNativeScreenHeader<ExtraTrailing: View>: View {
     }
 }
 
+/// Sticky top command header for the Attendance screen (v2.10.1 — Gemini Mineral & Marine).
+/// Replaces the oversized scrolling "Chấm công" title and bottom floating dock with a compact
+/// 2-row sticky top bar: Row 1 holds Site switcher + Sync + Settings; Row 2 pins equal-width
+/// 44pt `+ Vào ca` and `■ Ra ca (N)` controls permanently visible while scrolling without
+/// ever overlapping the bottom tab bar or final attendance row.
+struct DSAttendanceTopBar: View {
+    @EnvironmentObject private var store: AppStore
+    let activeCount: Int
+    let canOpenCheckOut: Bool
+    let onCheckIn: () -> Void
+    let onCheckOut: () -> Void
+    let onOpenSettings: () -> Void
+
+    var body: some View {
+        let sites = VietnameseSearch.searchSites(query: "", in: store.db.sites)
+        VStack(spacing: 8) {
+            // Row 1: Site selector on left; Sync & Settings utility circles on right
+            HStack(spacing: 8) {
+                Menu {
+                    ForEach(sites) { site in
+                        Button {
+                            DSHaptics.selection()
+                            store.setDefaultSite(id: site.id)
+                            store.showToast("Đã chuyển sang Site: \(site.name)")
+                        } label: {
+                            if site.id == store.resolvedDefaultSiteId {
+                                Label(site.name, systemImage: "checkmark")
+                            } else {
+                                Text(site.name)
+                            }
+                        }
+                    }
+                    Divider()
+                    Button {
+                        onOpenSettings()
+                    } label: {
+                        Label("Quản lý Site & Cài đặt", systemImage: "gearshape")
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "mappin.and.ellipse")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(DSColor.primaryText)
+                            .accessibilityHidden(true)
+                        Text(store.activeSiteName)
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(DSColor.inkPrimary)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(DSColor.inkMuted)
+                            .accessibilityHidden(true)
+                    }
+                    .padding(.horizontal, 11)
+                    .frame(minHeight: 34)
+                    .background(DSColor.surface, in: Capsule())
+                    .overlay(Capsule().strokeBorder(DSColor.border, lineWidth: 0.75))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Site đang làm việc: \(store.activeSiteName). Chạm để đổi Site.")
+
+                Spacer(minLength: 6)
+
+                Button {
+                    if store.auth.isPaired {
+                        DSHaptics.impactLight()
+                        Task { await store.syncNow() }
+                    } else {
+                        onOpenSettings()
+                    }
+                } label: {
+                    ZStack(alignment: .topTrailing) {
+                        Group {
+                            if store.isSyncing {
+                                ProgressView()
+                                    .controlSize(.small)
+                            } else {
+                                Image(systemName: syncIconName)
+                                    .font(.system(size: 15, weight: .medium))
+                                    .foregroundStyle(syncColor)
+                            }
+                        }
+                        .frame(width: 34, height: 34)
+                        .background(DSColor.surface, in: Circle())
+                        .overlay(Circle().strokeBorder(DSColor.border, lineWidth: 0.75))
+
+                        if store.unresolvedConflictsCount > 0 {
+                            Text("\(store.unresolvedConflictsCount)")
+                                .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 4.5)
+                                .padding(.vertical, 1)
+                                .background(DSColor.destructive, in: Capsule())
+                                .offset(x: 3, y: -3)
+                        } else if store.pendingChangesCount > 0 {
+                            Text("\(store.pendingChangesCount)")
+                                .font(.system(size: 9.5, weight: .bold, design: .rounded))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 4.5)
+                                .padding(.vertical, 1)
+                                .background(DSColor.warning, in: Capsule())
+                                .offset(x: 3, y: -3)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(syncAccessibilityLabel)
+
+                Button {
+                    DSHaptics.impactLight()
+                    onOpenSettings()
+                } label: {
+                    Image(systemName: "gearshape.fill")
+                        .font(.system(size: 14.5, weight: .medium))
+                        .foregroundStyle(DSColor.inkSecondary)
+                        .frame(width: 34, height: 34)
+                        .background(DSColor.surface, in: Circle())
+                        .overlay(Circle().strokeBorder(DSColor.border, lineWidth: 0.75))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Cài đặt")
+            }
+
+            // Row 2: Permanently accessible primary attendance actions (`+ Vào ca` & `■ Ra ca (N)`)
+            HStack(spacing: 10) {
+                Button {
+                    DSHaptics.impactLight()
+                    onCheckIn()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 13.5, weight: .bold))
+                        Text("Vào ca")
+                            .font(.system(size: 14.5, weight: .semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    }
+                    .foregroundStyle(DSColor.primaryInk)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 44)
+                    .background(DSColor.primary, in: RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Vào ca")
+
+                Button {
+                    guard canOpenCheckOut else { return }
+                    DSHaptics.selection()
+                    onCheckOut()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "stop.fill")
+                            .font(.system(size: 10.5, weight: .bold))
+                        Text("Ra ca (\(activeCount))")
+                            .font(.system(size: 14.5, weight: .semibold).monospacedDigit())
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    }
+                    .foregroundStyle(canOpenCheckOut ? DSColor.destructive : DSColor.inkMuted)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 44)
+                    .background(
+                        RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous)
+                            .fill(canOpenCheckOut ? DSColor.destructiveBg : DSColor.surfaceMuted)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous)
+                            .strokeBorder(
+                                canOpenCheckOut ? DSColor.destructiveBorder : DSColor.borderStrong,
+                                lineWidth: 1
+                            )
+                    )
+                }
+                .buttonStyle(.plain)
+                .disabled(!canOpenCheckOut)
+                .accessibilityLabel("Ra ca (\(activeCount) người đang làm)")
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 6)
+        .padding(.bottom, 10)
+        .background(DSColor.canvas.ignoresSafeArea(edges: .top))
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(DSColor.hairline)
+                .frame(height: 1)
+        }
+    }
+
+    private var syncAccessibilityLabel: String {
+        if store.unresolvedConflictsCount > 0 {
+            return "Có \(store.unresolvedConflictsCount) mục cần kiểm tra đồng bộ"
+        }
+        if store.pendingChangesCount > 0 {
+            return "Đang chờ lưu lên máy chủ \(store.pendingChangesCount) thay đổi"
+        }
+        return store.auth.isPaired ? "Đồng bộ dữ liệu" : "Mở cài đặt kết nối"
+    }
+
+    private var syncIconName: String {
+        switch store.syncState {
+        case .offline: return "wifi.slash"
+        case .conflicted, .unauthorized, .failedPermanent: return "exclamationmark.triangle.fill"
+        case .failedRetryScheduled: return "arrow.clockwise.circle.fill"
+        case .pending: return "arrow.triangle.2.circlepath.circle.fill"
+        case .syncing: return "arrow.triangle.2.circlepath"
+        case .idle:
+            return store.auth.isPaired ? "checkmark.icloud.fill" : "icloud.slash"
+        }
+    }
+
+    private var syncColor: Color {
+        switch store.syncState {
+        case .offline: return DSColor.inkMuted
+        case .conflicted, .unauthorized, .failedPermanent: return DSColor.destructive
+        case .failedRetryScheduled, .pending: return DSColor.warning
+        case .syncing: return DSColor.primary
+        case .idle:
+            return store.auth.isPaired ? DSColor.success : DSColor.inkMuted
+        }
+    }
+}
+
 /// Sleek inline search capsule matching the approved native prototype (zero heavy navigation search bar bounce).
 struct DSSearchFieldBar: View {
     let placeholder: String

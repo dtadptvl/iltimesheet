@@ -359,12 +359,6 @@ struct AttendanceTabView: View {
                             .frame(height: 0)
                             .id("attendance-top-anchor")
 
-                        DSNativeScreenHeader(
-                            title: "Chấm công",
-                            onOpenSettings: onOpenSettings
-                        )
-                        .padding(.bottom, 14)
-
                         // Unified Operational Recovery Dock — supports Vào ca, Ra ca, or BOTH simultaneously
                         let hasCheckInDraft = store.activeCheckInDraft?.hasMeaningfulChanges == true
                         let hasCheckOutDraft = store.activeCheckOutDraft?.hasMeaningfulChanges == true || !(store.activeCheckOutDraft?.failedMessagesBySessionId.isEmpty ?? true)
@@ -425,7 +419,7 @@ struct AttendanceTabView: View {
                                 DSEmptyState(
                                     icon: "clock",
                                     title: "Chưa có chấm công ngày \(snapshot.workDate.displayDDMMYYYY)",
-                                    message: "Site \(store.activeSiteName). Chạm \"+ Vào ca\" bên dưới để bắt đầu chấm công."
+                                    message: "Site \(store.activeSiteName). Chạm \"+ Vào ca\" ở thanh trên để bắt đầu chấm công."
                                 )
                             }
                         } else {
@@ -589,12 +583,23 @@ struct AttendanceTabView: View {
                             .id("attendance-bottom-anchor")
                     }
                     .padding(.horizontal, 16)
-                    .padding(.top, 0)
-                    .padding(.bottom, 12)
+                    .padding(.top, 12)
+                    .padding(.bottom, 20)
                     .animation(nil, value: snapshot.listIdentity)
                 }
-                .dsTopStatusBarShield()
                 .background(DSColor.canvas.ignoresSafeArea())
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    let checkoutDraftActive =
+                        store.activeCheckOutDraft?.hasMeaningfulChanges == true ||
+                        !(store.activeCheckOutDraft?.failedMessagesBySessionId.isEmpty ?? true)
+                    DSAttendanceTopBar(
+                        activeCount: snapshot.activeCountForCheckoutButton,
+                        canOpenCheckOut: snapshot.activeCountForCheckoutButton > 0 || checkoutDraftActive,
+                        onCheckIn: { checkInSheetTarget = CheckInSheetTarget(preselectedWorker: nil) },
+                        onCheckOut: { checkOutSheetTarget = CheckOutSheetTarget(restoredDraft: store.activeCheckOutDraft) },
+                        onOpenSettings: onOpenSettings
+                    )
+                }
                 .onChange(of: snapshot.listIdentity) { _, _ in
                     scrollProxy.scrollTo("attendance-top-anchor", anchor: .top)
                 }
@@ -705,14 +710,6 @@ struct AttendanceTabView: View {
                     ], filename: "ui_perf_attendance_\(label).json")
                 }
                 #endif
-            }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                let checkoutDraftActive = store.activeCheckOutDraft?.hasMeaningfulChanges == true
-                DSDockedAttendanceActionBar(
-                    bulkCheckOutCount: max(snapshot.activeCountForCheckoutButton, checkoutDraftActive ? 1 : 0),
-                    onCheckIn: { checkInSheetTarget = CheckInSheetTarget(preselectedWorker: nil) },
-                    onCheckOut: { checkOutSheetTarget = CheckOutSheetTarget(restoredDraft: store.activeCheckOutDraft) }
-                )
             }
         }
     }
@@ -1383,9 +1380,11 @@ private struct ActiveWorkerAttendanceCard: View {
                                     .accessibilityElement(children: .combine)
                                     .accessibilityLabel("Giờ vào \(sessionTimeText(session))")
 
-                                    Text(isFutureStartToday(session) ? "Sắp vào" : "Đang làm")
-                                        .font(.system(size: 11.5, weight: .semibold))
-                                        .foregroundStyle(isFutureStartToday(session) ? DSColor.warning : DSColor.success)
+                                    if isFutureStartToday(session) {
+                                        Text("Sắp vào")
+                                            .font(.system(size: 11.5, weight: .semibold))
+                                            .foregroundStyle(DSColor.warning)
+                                    }
 
                                     HStack(spacing: 3) {
                                         Image(systemName: "stopwatch")

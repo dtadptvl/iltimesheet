@@ -479,16 +479,23 @@ public final class CheckOutDraftStore: @unchecked Sendable {
                 ))
 
             case .active:
-                // Still active — check whether equipment custody or start time/revision changed remotely
+                // Still active — check equipment custody, start time, and revision changes remotely
                 let expectedEqId = sub?.equipmentId ?? ctx?.equipmentId
-                if expectedEqId != session.equipmentId {
-                    let latestEqCode = session.equipmentId.flatMap { eqById[$0]?.code } ?? "chưa gán máy"
+                let activeCustodyEqId = db.equipmentAssignments
+                    .first(where: { $0.isActiveCustody && $0.sessionId == sid })?
+                    .equipmentId ?? session.equipmentId
+                var detectedMaterialEdit = false
+                if expectedEqId != session.equipmentId || expectedEqId != activeCustodyEqId {
+                    let latestEqCode = activeCustodyEqId.flatMap { eqById[$0]?.code }
+                        ?? session.equipmentId.flatMap { eqById[$0]?.code }
+                        ?? "chưa gán máy"
                     conflicts.append(CheckOutDraftConflict(
                         id: "eq_changed_\(sid.uuidString)",
                         sessionId: sid,
                         kind: .equipmentCustodyChanged,
                         message: "Mã máy của \(workerName) đã thay đổi (hiện tại: \(latestEqCode))."
                     ))
+                    detectedMaterialEdit = true
                 }
                 let expectedStart = sub?.startMinute ?? ctx?.startMinute
                 if let expectedStart, let actualStart = session.startMinute, expectedStart != actualStart {
@@ -497,6 +504,16 @@ public final class CheckOutDraftStore: @unchecked Sendable {
                         sessionId: sid,
                         kind: .sessionEditedRemotely,
                         message: "Giờ vào của \(workerName) đã được chỉnh sang \(MinuteFormatter.formatWallClockVietnamese(actualStart))."
+                    ))
+                    detectedMaterialEdit = true
+                }
+                let expectedRevision = sub?.baseRevision ?? ctx?.baseRevision
+                if let expectedRevision, expectedRevision > 0, session.revision != expectedRevision, !detectedMaterialEdit {
+                    conflicts.append(CheckOutDraftConflict(
+                        id: "edited_rev_\(sid.uuidString)",
+                        sessionId: sid,
+                        kind: .sessionEditedRemotely,
+                        message: "Phiên chấm công của \(workerName) đã được chỉnh sửa từ thiết bị khác. Hãy kiểm tra lại trước khi ra ca."
                     ))
                 }
             }

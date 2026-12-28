@@ -31,6 +31,7 @@ import {
   formatVND,
   formatWallClockRangeVietnamese,
   formatWallClockVietnamese,
+  nowMinuteOfDayVN,
   todayVN,
   weekdayVietnamese
 } from '../core/time';
@@ -348,7 +349,41 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   const incompletePct = counts.total > 0 ? (counts.incompleteOnly / counts.total) * 100 : 0;
 
   return (
-    <div className="space-y-3.5 pb-28 md:pb-8">
+    <div className="space-y-3.5 pb-6 md:pb-8">
+      {/* Mobile Sticky Top Attendance Command Bar (v2.10.1 — replaces floating bottom dock, zero overlap) */}
+      <div
+        data-testid="mobile-attendance-top-bar"
+        className="md:hidden sticky top-[3.25rem] z-20 -mx-3 px-3 py-2 bg-[var(--color-canvas)]/95 backdrop-blur-xs border-b border-[var(--color-hairline)]"
+      >
+        <div className="grid grid-cols-2 gap-2.5">
+          <button
+            type="button"
+            data-testid="mobile-top-checkin-btn"
+            onClick={() => setShowCheckIn(true)}
+            aria-label="Vào ca"
+            className="h-11 px-3.5 rounded-[10px] il-btn-primary text-[0.9375rem] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <Plus className="w-4 h-4 stroke-[2.5] shrink-0" />
+            <span className="truncate">Vào ca</span>
+          </button>
+          <button
+            type="button"
+            data-testid="mobile-top-checkout-btn"
+            disabled={counts.active === 0 && !savedCheckoutDraft}
+            onClick={() => setShowBulkOut(true)}
+            aria-label={`Ra ca (${counts.active} người đang làm)`}
+            className={`h-11 px-3.5 rounded-[10px] text-[0.9375rem] font-semibold inline-flex items-center justify-center gap-1.5 tabular-nums border cursor-pointer disabled:cursor-not-allowed ${
+              counts.active > 0 || savedCheckoutDraft
+                ? 'il-btn-destructive-soft'
+                : 'il-surface-muted border-[var(--color-border)] text-[var(--color-ink-muted)]'
+            }`}
+          >
+            <Square className="w-3 h-3 fill-current shrink-0" />
+            <span className="truncate">Ra ca ({counts.active})</span>
+          </button>
+        </div>
+      </div>
+
       {/* 0. Unified Operational Recovery Dock — Supports Check-In & Check-Out Coexistence (Gemini Mineral & Marine v2.10.0) */}
       {(savedDraft || savedCheckoutDraft) && (
         <section
@@ -823,7 +858,9 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                                     <Clock className="w-3.5 h-3.5 text-[var(--color-ink-muted)] shrink-0" aria-hidden="true" />
                                     {formatWallClockVietnamese(s.startMinute ?? 0)}
                                   </span>
-                                  <span className="text-[0.75rem] font-semibold text-[var(--color-active)]">Đang làm</span>
+                                  {summary.workDate === today && (s.startMinute ?? 0) > nowMinuteOfDayVN(liveNow) && (
+                                    <span className="text-[0.75rem] font-semibold text-[var(--color-warning)]">Sắp vào</span>
+                                  )}
                                   <span className="inline-flex items-center gap-1 text-[var(--color-active)]">
                                     <Timer className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                                     <CasioColonDuration
@@ -1109,46 +1146,6 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           )}
         </div>
       )}
-
-      {/* 4. Compact Independent Floating Attendance Controls on Mobile (v2.8.3 — Transparent Surroundings, Zero Scrim/Shadows, Opaque Buttons) */}
-      <div className="md:hidden fixed inset-x-0 bottom-[68px] z-30 pointer-events-none flex justify-center px-4">
-        <div className="pointer-events-auto w-full max-w-[312px] grid grid-cols-2 gap-2.5">
-          <button
-            type="button"
-            onClick={() => setShowCheckIn(true)}
-            aria-label="Vào ca"
-            className="h-11 px-3.5 !rounded-full il-btn-primary text-[0.9375rem] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-          >
-            <Plus className="w-4 h-4 stroke-[2.5] shrink-0" />
-            <span className="truncate">Vào ca</span>
-          </button>
-          <button
-            type="button"
-            disabled={counts.active === 0 && !savedCheckoutDraft}
-            onClick={() => setShowBulkOut(true)}
-            aria-label="Ra ca"
-            style={
-              counts.active > 0 || savedCheckoutDraft
-                ? {
-                    backgroundColor: 'var(--color-surface)',
-                    backgroundImage: 'linear-gradient(var(--color-destructive-bg), var(--color-destructive-bg))',
-                    color: 'var(--color-destructive)',
-                    borderColor: 'var(--color-destructive-border)'
-                  }
-                : {
-                    backgroundColor: 'var(--color-surface)',
-                    backgroundImage: 'linear-gradient(var(--color-surface-muted), var(--color-surface-muted))',
-                    color: 'var(--color-ink-muted)',
-                    borderColor: 'var(--color-border)'
-                  }
-            }
-            className="h-11 px-3.5 rounded-full text-[0.9375rem] font-semibold inline-flex items-center justify-center gap-1.5 tabular-nums border cursor-pointer disabled:cursor-not-allowed"
-          >
-            <Square className="w-3 h-3 fill-current shrink-0" />
-            <span className="truncate">Ra ca ({counts.active})</span>
-          </button>
-        </div>
-      </div>
 
       {/* Modals */}
       {showCheckIn && (
