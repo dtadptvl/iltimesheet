@@ -261,6 +261,19 @@ function parseNormalizedDraft(raw: string | null, fallbackSiteId: string | null)
   }
 }
 
+interface OwnedDraftEntry {
+  key: string;
+  draft: WebCheckInDraft;
+  isLegacyV1: boolean;
+}
+
+interface OwnedSiteDraftGroup {
+  siteKey: string;
+  siteId: string | null;
+  v2Entry: OwnedDraftEntry | null;
+  legacyV1Entry: OwnedDraftEntry | null;
+}
+
 /**
  * Enumerates ONLY live draft keys provably owned by `operatorScopeId`:
  * - Identity-scoped v2 keys (`il_checkin_draft_v2_<scope>_*`) whose payload matches `operatorScopeId` (or omits it)
@@ -270,9 +283,9 @@ function parseNormalizedDraft(raw: string | null, fallbackSiteId: string | null)
 function listOwnedDraftEntries(
   operatorScopeId: string,
   storage: DraftStorageAdapter
-): Array<{ key: string; draft: WebCheckInDraft; isLegacyV1: boolean }> {
+): OwnedDraftEntry[] {
   const scopedPrefix = `${SCOPED_STORAGE_PREFIX}${operatorScopeId}_`;
-  const entries: Array<{ key: string; draft: WebCheckInDraft; isLegacyV1: boolean }> = [];
+  const entries: OwnedDraftEntry[] = [];
   for (const k of listStorageKeys(storage)) {
     if (k.startsWith(scopedPrefix)) {
       const parsed = parseNormalizedDraft(storage.getItem(k), null);
@@ -291,10 +304,107 @@ function listOwnedDraftEntries(
   return entries;
 }
 
+/**
+ * Groups owned live drafts by Site so coexisting `v2` and legacy Build 42 `v1` copies for the
+ * same `(operatorScopeId, siteId)` are ALWAYS treated as related copies of one Site recovery state.
+ */
+function groupOwnedDraftEntriesBySite(
+  operatorScopeId: string,
+  storage: DraftStorageAdapter
+): OwnedSiteDraftGroup[] {
+  const groups = new Map<string, OwnedSiteDraftGroup>();
+  for (const entry of listOwnedDraftEntries(operatorScopeId, storage)) {
+    const siteKey = entry.draft.siteId || 'default';
+    let group = groups.get(siteKey);
+    if (!group) {
+      group = {
+        siteKey,
+        siteId: entry.draft.siteId ?? null,
+        v2Entry: null,
+        legacyV1Entry: null
+      };
+      groups.set(siteKey, group);
+    }
+    if (entry.isLegacyV1) {
+      group.legacyV1Entry = entry;
+    } else {
+      group.v2Entry = entry;
+    }
+  }
+  return Array.from(groups.values());
+}
+
+/**
+ * Merges a newer identity-scoped `v2` draft with a coexisting Build 42 `v1` draft for the SAME
+ * `(operatorScopeId, siteId)`:
+ * - `primaryV2` remains authoritative for all newer edits (selections, equipment, custom hours,
+ *   nested worker/equipment forms, search query, date/times, timestamps).
+ * - Unique unresolved attendance & directory operations from `secondaryV1` are unioned without
+ *   ever overwriting `primaryV2` entries or resurrecting stale `v1` ordinary unsent selections.
+ */
+function mergeCoexistingOwnedSiteDrafts(
+  primaryV2: WebCheckInDraft,
+  secondaryV1: WebCheckInDraft
+): { merged: WebCheckInDraft; addedFromLegacy: boolean } {
+  const selectedMap = { ...primaryV2.selectedMap };
+  const customStartMap = { ...primaryV2.customStartMap };
+  const customEndMap = { ...primaryV2.customEndMap };
+  const unresolvedMap = { ...primaryV2.unresolvedMap };
+  const unresolvedDirectoryOps = [...(primaryV2.unresolvedDirectoryOps || [])];
+  const seenDirIds = new Set(unresolvedDirectoryOps.map((op) => op.id));
+  let addedFromLegacy = false;
+
+  for (const [wid, group] of Object.entries(secondaryV1.unresolvedMap || {})) {
+    if (wid in unresolvedMap) continue;
+    unresolvedMap[wid] = group;
+    addedFromLegacy = true;
+    if (!(wid in selectedMap)) {
+      selectedMap[wid] = secondaryV1.selectedMap[wid] || group.equipmentId || '';
+    }
+    if (!(wid in customStartMap)) {
+      if (wid in secondaryV1.customStartMap) {
+        customStartMap[wid] = secondaryV1.customStartMap[wid];
+      } else if (group.startMinute !== primaryV2.startMinute) {
+        customStartMap[wid] = group.startMinute;
+      }
+    }
+    if (!(wid in customEndMap)) {
+      if (wid in secondaryV1.customEndMap) {
+        customEndMap[wid] = secondaryV1.customEndMap[wid];
+      } else if (group.endMinute !== primaryV2.endMinute) {
+        customEndMap[wid] = group.endMinute;
+      }
+    }
+  }
+
+  for (const dirOp of secondaryV1.unresolvedDirectoryOps || []) {
+    if (seenDirIds.has(dirOp.id)) continue;
+    unresolvedDirectoryOps.push(dirOp);
+    seenDirIds.add(dirOp.id);
+    addedFromLegacy = true;
+  }
+
+  if (!addedFromLegacy) {
+    return { merged: primaryV2, addedFromLegacy: false };
+  }
+
+  return {
+    merged: {
+      ...primaryV2,
+      selectedMap,
+      customStartMap,
+      customEndMap,
+      unresolvedMap,
+      unresolvedDirectoryOps
+    },
+    addedFromLegacy: true
+  };
+}
+
 export function saveWebCheckInDraft(
   draft: WebCheckInDraft,
   storage: DraftStorageAdapter | null = defaultStorage()
-): { ok: true } | { ok: false; error: string } {
+): { ok: true; legacyCleanupFailed?: boolean } | { ok: false; error: string } {
   if (!storage) return { ok: false, error: 'Trình duyệt không hỗ trợ lưu bản nháp cục bộ.' };
   const scope = typeof draft.operatorScopeId === 'string' && draft.operatorScopeId.trim() ? draft.operatorScopeId.trim() : null;
   const targetKey = checkInDraftStorageKey(draft.siteId, scope);
@@ -304,6 +414,7 @@ export function saveWebCheckInDraft(
     return { ok: false, error: 'Không thể lưu bản nháp vào bộ nhớ trình duyệt (có thể bộ nhớ đã đầy hoặc bị khóa).' };
   }
   // If migrating a Build 42 identity-stamped v1 key for THIS exact operator, clean it up ONLY AFTER v2 write succeeded
+  let legacyCleanupFailed = false;
   if (scope) {
     const legacyKey = legacyCheckInDraftStorageKey(draft.siteId);
     try {
@@ -312,10 +423,11 @@ export function saveWebCheckInDraft(
         storage.removeItem(legacyKey);
       }
     } catch {
-      // Non-fatal: the v2 copy is already durable; legacy cleanup will retry safely on next save/logout
+      // Non-fatal: the v2 copy is already durable; legacy cleanup will retry safely on next save/logout/login
+      legacyCleanupFailed = true;
     }
   }
-  return { ok: true };
+  return legacyCleanupFailed ? { ok: true, legacyCleanupFailed: true } : { ok: true };
 }
 
 export function loadWebCheckInDraft(
@@ -330,19 +442,25 @@ export function loadWebCheckInDraft(
       : null;
 
   if (scope) {
-    // 1. Prefer strictly scoped v2 key (`il_checkin_draft_v2_<scope>_<site>`)
+    // 1. Read strictly scoped v2 key (`il_checkin_draft_v2_<scope>_<site>`)
     const scopedKey = checkInDraftStorageKey(siteId, scope);
     const scopedDraft = parseNormalizedDraft(storage.getItem(scopedKey), siteId);
-    if (scopedDraft && (!scopedDraft.operatorScopeId || scopedDraft.operatorScopeId === scope)) {
-      return { ...scopedDraft, operatorScopeId: scope };
-    }
-    // 2. Fallback to Build 42 v1 key ONLY if explicitly stamped with this exact operatorScopeId!
+    const validScoped =
+      scopedDraft && (!scopedDraft.operatorScopeId || scopedDraft.operatorScopeId === scope)
+        ? { ...scopedDraft, operatorScopeId: scope }
+        : null;
+
+    // 2. Also inspect Build 42 v1 key ONLY if explicitly stamped with this exact operatorScopeId!
     // Never load another identity's draft and never silently adopt unowned legacy Build 40–41 drafts.
     const legacyKey = legacyCheckInDraftStorageKey(siteId);
     const legacyDraft = parseNormalizedDraft(storage.getItem(legacyKey), siteId);
-    if (legacyDraft && legacyDraft.operatorScopeId === scope) {
-      return legacyDraft;
+    const validLegacy = legacyDraft && legacyDraft.operatorScopeId === scope ? legacyDraft : null;
+
+    if (validScoped && validLegacy) {
+      return mergeCoexistingOwnedSiteDrafts(validScoped, validLegacy).merged;
     }
+    if (validScoped) return validScoped;
+    if (validLegacy) return validLegacy;
     return null;
   }
 
@@ -357,31 +475,43 @@ export function clearWebCheckInDraft(
 ): { ok: true } | { ok: false; error: string } {
   if (!storage) return { ok: true };
   const scope = typeof operatorScopeId === 'string' && operatorScopeId.trim() ? operatorScopeId.trim() : null;
-  try {
-    if (scope) {
+  let failed = false;
+  if (scope) {
+    try {
       storage.removeItem(checkInDraftStorageKey(siteId, scope));
-      // Also remove Build 42 v1 key ONLY if provably owned by this exact operatorScopeId
+    } catch {
+      failed = true;
+    }
+    // Also remove Build 42 v1 key ONLY if provably owned by this exact operatorScopeId
+    try {
       const legacyKey = legacyCheckInDraftStorageKey(siteId);
       const legacyDraft = parseNormalizedDraft(storage.getItem(legacyKey), siteId);
       if (legacyDraft && legacyDraft.operatorScopeId === scope) {
         storage.removeItem(legacyKey);
       }
-    } else {
-      // Unscoped clear only touches an unowned legacy v1 key (never wipes an identity-owned draft)
+    } catch {
+      failed = true;
+    }
+  } else {
+    // Unscoped clear only touches an unowned legacy v1 key (never wipes an identity-owned draft)
+    try {
       const legacyKey = legacyCheckInDraftStorageKey(siteId);
       const legacyDraft = parseNormalizedDraft(storage.getItem(legacyKey), siteId);
       if (!legacyDraft || !legacyDraft.operatorScopeId) {
         storage.removeItem(legacyKey);
       }
+    } catch {
+      failed = true;
     }
-    return { ok: true };
-  } catch {
-    return { ok: false, error: 'Không thể xóa bản nháp cũ khỏi bộ nhớ trình duyệt.' };
   }
+  return failed
+    ? { ok: false, error: 'Không thể xóa bản nháp cũ khỏi bộ nhớ trình duyệt.' }
+    : { ok: true };
 }
 
 /**
  * Counts persisted drafts with unresolved submitted operations belonging strictly to `operatorScopeId`.
+ * Groups coexisting `v2` and Build 42 `v1` copies by Site so one Site is never double-counted.
  * When `operatorScopeId` is omitted, counts only unowned legacy entries. Never inspects or counts another operator's drafts.
  */
 export function countUnresolvedDraftsAcrossSites(
@@ -393,8 +523,11 @@ export function countUnresolvedDraftsAcrossSites(
   let total = 0;
   try {
     if (scope) {
-      for (const entry of listOwnedDraftEntries(scope, storage)) {
-        if (hasUnresolvedWebOperations(entry.draft)) total += 1;
+      for (const group of groupOwnedDraftEntriesBySite(scope, storage)) {
+        const hasUnresolved =
+          (group.v2Entry ? hasUnresolvedWebOperations(group.v2Entry.draft) : false) ||
+          (group.legacyV1Entry ? hasUnresolvedWebOperations(group.legacyV1Entry.draft) : false);
+        if (hasUnresolved) total += 1;
       }
     } else {
       for (const k of listStorageKeys(storage)) {
@@ -615,9 +748,28 @@ export async function vaultUnresolvedWebOperationsOnLogout(
   }
 
   const mode = options.mode ?? 'explicit_logout';
-  const ownedEntries = listOwnedDraftEntries(scope, storage);
-  const unresolvedEntries = ownedEntries.filter((e) => hasUnresolvedWebOperations(e.draft));
-  const ordinaryOnlyEntries = ownedEntries.filter((e) => !hasUnresolvedWebOperations(e.draft));
+  const siteGroups = groupOwnedDraftEntriesBySite(scope, storage);
+  const unresolvedGroups: Array<{ group: OwnedSiteDraftGroup; draft: WebCheckInDraft; keys: string[] }> = [];
+  const ordinaryOnlyKeys: string[] = [];
+
+  for (const group of siteGroups) {
+    const keys: string[] = [];
+    if (group.v2Entry) keys.push(group.v2Entry.key);
+    if (group.legacyV1Entry) keys.push(group.legacyV1Entry.key);
+
+    const effectiveDraft =
+      group.v2Entry && group.legacyV1Entry
+        ? mergeCoexistingOwnedSiteDrafts(group.v2Entry.draft, group.legacyV1Entry.draft).merged
+        : group.v2Entry
+          ? group.v2Entry.draft
+          : group.legacyV1Entry!.draft;
+
+    if (hasUnresolvedWebOperations(effectiveDraft)) {
+      unresolvedGroups.push({ group, draft: effectiveDraft, keys });
+    } else {
+      ordinaryOnlyKeys.push(...keys);
+    }
+  }
 
   let vaultedSites = 0;
   let vaultedOperations = 0;
@@ -625,13 +777,13 @@ export async function vaultUnresolvedWebOperationsOnLogout(
   let failedCleanupSites = 0;
   const safelyVaultedKeys: string[] = [];
 
-  if (unresolvedEntries.length > 0) {
+  if (unresolvedGroups.length > 0) {
     if (!recoveryKeyBase64) {
       // Missing recovery key: NEVER delete unresolved drafts; on session expiry still clean ordinary-only drafts owned by `scope`
       if (mode === 'session_expired') {
-        for (const entry of ordinaryOnlyEntries) {
+        for (const key of ordinaryOnlyKeys) {
           try {
-            storage.removeItem(entry.key);
+            storage.removeItem(key);
           } catch {
             failedCleanupSites += 1;
           }
@@ -641,14 +793,13 @@ export async function vaultUnresolvedWebOperationsOnLogout(
         ok: false,
         vaultedSites: 0,
         vaultedOperations: 0,
-        failedVaultSites: unresolvedEntries.length,
+        failedVaultSites: unresolvedGroups.length,
         failedCleanupSites,
         error: 'Không có khóa bảo vệ phiên để lưu mã hóa các thao tác chưa đối chiếu.'
       };
     }
 
-    for (const entry of unresolvedEntries) {
-      const { draft } = entry;
+    for (const { draft, keys } of unresolvedGroups) {
       const targetKey = unresolvedVaultStorageKey(scope, draft.siteId);
       let mergedUnresolvedMap: Record<string, UnresolvedCheckInGroup> = {};
       let mergedDirOps: UnresolvedDirectoryOperation[] = [];
@@ -707,9 +858,9 @@ export async function vaultUnresolvedWebOperationsOnLogout(
         options.onPhase?.('after_vault_write', draft.siteId);
         vaultedSites += 1;
         vaultedOperations += Object.keys(mergedUnresolvedMap).length + mergedDirOps.length;
-        safelyVaultedKeys.push(entry.key);
+        safelyVaultedKeys.push(...keys);
       } catch {
-        // Vault write failed -> KEEP entry.key intact so unresolved operations are NEVER lost!
+        // Vault write failed -> KEEP all plaintext keys for this Site intact so unresolved operations are NEVER lost!
         failedVaultSites += 1;
       }
     }
@@ -729,9 +880,9 @@ export async function vaultUnresolvedWebOperationsOnLogout(
   // - All unresolved Sites vaulted cleanly, OR
   // - Session has already expired (minimize leftover ordinary plaintext while keeping failed unresolved drafts isolated under `scope`)
   if (failedVaultSites === 0 || mode === 'session_expired') {
-    for (const entry of ordinaryOnlyEntries) {
+    for (const key of ordinaryOnlyKeys) {
       try {
-        storage.removeItem(entry.key);
+        storage.removeItem(key);
       } catch {
         failedCleanupSites += 1;
       }
@@ -916,6 +1067,9 @@ export async function restoreAndReconcileVaultedUnresolvedOps(
         if (saved.ok) {
           restoredPendingCount += pendingInSite;
           touchedSiteIds.add(payload.siteId || 'default');
+          if (saved.legacyCleanupFailed) {
+            failedCleanupSites += 1;
+          }
           try {
             storage.removeItem(key);
           } catch {
@@ -936,49 +1090,244 @@ export async function restoreAndReconcileVaultedUnresolvedOps(
     }
   }
 
-  // Phase 2: Reconcile any `scope`-owned live drafts that survived a prior vault-write failure,
-  // session expiration, plaintext-cleanup failure, or Build 42 upgrade (NEVER touches other identities!)
-  const ownedLiveEntries = listOwnedDraftEntries(scope, storage);
-  for (const entry of ownedLiveEntries) {
-    const draft = entry.draft;
-    if (!hasUnresolvedWebOperations(draft)) {
-      // If a Build 42 v1 key owned by `scope` has meaningful unsent work, migrate it cleanly into v2
-      if (entry.isLegacyV1 && hasMeaningfulWebDraftChanges(draft)) {
-        const migrated = saveWebCheckInDraft({ ...draft, operatorScopeId: scope }, storage);
-        if (migrated.ok) {
-          touchedSiteIds.add(draft.siteId || 'default');
+  // Phase 2: Reconcile any `scope`-owned live drafts grouped by Site so coexisting `v2` and
+  // Build 42 `v1` copies for the same `(operatorScopeId, siteId)` NEVER overwrite newer `v2`
+  // work, NEVER clear `v2` based on a stale `v1` copy, and NEVER discard unique unresolved ops.
+  const ownedSiteGroups = groupOwnedDraftEntriesBySite(scope, storage);
+  for (const group of ownedSiteGroups) {
+    const { siteKey, v2Entry, legacyV1Entry } = group;
+
+    // Case 2A: Only a Build 42 identity-stamped `v1` draft exists (no `v2` copy yet)
+    if (!v2Entry && legacyV1Entry) {
+      const legacyDraft = { ...legacyV1Entry.draft, operatorScopeId: scope };
+      if (!hasUnresolvedWebOperations(legacyDraft)) {
+        if (hasMeaningfulWebDraftChanges(legacyDraft)) {
+          const migrated = saveWebCheckInDraft(legacyDraft, storage);
+          if (!migrated.ok) {
+            failedRestoreSites += 1;
+          } else {
+            touchedSiteIds.add(siteKey);
+            if (migrated.legacyCleanupFailed) failedCleanupSites += 1;
+          }
+        } else {
+          try {
+            storage.removeItem(legacyV1Entry.key);
+          } catch {
+            failedCleanupSites += 1;
+          }
+        }
+        continue;
+      }
+
+      const reval = revalidateWebCheckInDraft(legacyDraft, dataset, now);
+      const { nextDraft } = applyWebDraftRevalidation(legacyDraft, reval, now.toISOString());
+      const siteReconciled = reval.confirmedSubmittedWorkerIds.length + reval.recoveredDirectoryOps.length;
+      if (siteReconciled > 0) {
+        reconciledCount += siteReconciled;
+        touchedSiteIds.add(siteKey);
+      }
+
+      if (!nextDraft) {
+        try {
+          storage.removeItem(legacyV1Entry.key);
+        } catch {
+          failedCleanupSites += 1;
+        }
+      } else {
+        const saved = saveWebCheckInDraft({ ...nextDraft, operatorScopeId: scope }, storage);
+        if (!saved.ok) {
+          failedRestoreSites += 1;
+        } else {
+          touchedSiteIds.add(siteKey);
+          if (saved.legacyCleanupFailed) failedCleanupSites += 1;
         }
       }
       continue;
     }
 
-    const reval = revalidateWebCheckInDraft(draft, dataset, now);
-    const { nextDraft, didChange } = applyWebDraftRevalidation(draft, reval, now.toISOString());
-    const siteReconciled = reval.confirmedSubmittedWorkerIds.length + reval.recoveredDirectoryOps.length;
-    if (siteReconciled > 0) {
-      reconciledCount += siteReconciled;
-      touchedSiteIds.add(draft.siteId || 'default');
-    }
-    if (didChange) {
-      if (!nextDraft) {
-        const cleared = clearWebCheckInDraft(draft.siteId, storage, scope);
-        if (!cleared.ok) failedCleanupSites += 1;
-      } else {
-        const saved = saveWebCheckInDraft({ ...nextDraft, operatorScopeId: scope }, storage);
-        if (!saved.ok) failedRestoreSites += 1;
-      }
-    } else if (entry.isLegacyV1) {
-      // Migrate Build 42 v1 owned draft with unresolved ops to strictly scoped v2 key
-      const saved = saveWebCheckInDraft({ ...draft, operatorScopeId: scope }, storage);
-      if (!saved.ok) failedRestoreSites += 1;
-      else touchedSiteIds.add(draft.siteId || 'default');
+    // Case 2B: `v2` exists (with or without a coexisting Build 42 `v1` copy for the same Site)
+    if (!v2Entry) continue;
+    const v2Draft = { ...v2Entry.draft, operatorScopeId: scope };
+    const legacyDraft = legacyV1Entry ? { ...legacyV1Entry.draft, operatorScopeId: scope } : null;
+
+    // 1. Reconcile `v2` itself against authoritative `dataset`
+    let v2NextDraft: WebCheckInDraft | null = v2Draft;
+    let v2DidChange = false;
+    let siteReconciled = 0;
+
+    if (hasUnresolvedWebOperations(v2Draft)) {
+      const v2Reval = revalidateWebCheckInDraft(v2Draft, dataset, now);
+      const appliedV2 = applyWebDraftRevalidation(v2Draft, v2Reval, now.toISOString());
+      v2NextDraft = appliedV2.nextDraft;
+      v2DidChange = appliedV2.didChange;
+      siteReconciled += v2Reval.confirmedSubmittedWorkerIds.length + v2Reval.recoveredDirectoryOps.length;
     }
 
-    if (nextDraft && hasUnresolvedWebOperations(nextDraft)) {
-      const stillPending = Object.keys(nextDraft.unresolvedMap).length + nextDraft.unresolvedDirectoryOps.length;
-      if (stillPending > 0 && !touchedSiteIds.has(draft.siteId || 'default')) {
-        touchedSiteIds.add(draft.siteId || 'default');
+    // 2. If a coexisting Build 42 `v1` draft exists, reconcile ONLY its unique unresolved operations
+    //    (never double-counting ops already tracked by `v2` and never resurrecting stale `v1` unsent edits!)
+    const remainingLegacyUnresolvedMap: Record<string, UnresolvedCheckInGroup> = {};
+    const remainingLegacySelectedMap: Record<string, string> = {};
+    const remainingLegacyCustomStart: Record<string, number> = {};
+    const remainingLegacyCustomEnd: Record<string, number | null> = {};
+    const remainingLegacyDirOps: UnresolvedDirectoryOperation[] = [];
+
+    if (legacyDraft && hasUnresolvedWebOperations(legacyDraft)) {
+      const v2UnresolvedWorkerIds = new Set(Object.keys(v2Draft.unresolvedMap || {}));
+      const v2DirIds = new Set((v2Draft.unresolvedDirectoryOps || []).map((op) => op.id));
+
+      const uniqueLegacyUnresolvedMap: Record<string, UnresolvedCheckInGroup> = {};
+      for (const [wid, grp] of Object.entries(legacyDraft.unresolvedMap || {})) {
+        if (!v2UnresolvedWorkerIds.has(wid)) {
+          uniqueLegacyUnresolvedMap[wid] = grp;
+        }
       }
+      const uniqueLegacyDirOps = (legacyDraft.unresolvedDirectoryOps || []).filter((op) => !v2DirIds.has(op.id));
+
+      if (Object.keys(uniqueLegacyUnresolvedMap).length > 0 || uniqueLegacyDirOps.length > 0) {
+        const legacyOnlySynthetic: WebCheckInDraft = {
+          ...legacyDraft,
+          selectedMap: {},
+          customStartMap: {},
+          customEndMap: {},
+          nestedNewWorker: emptyNestedNewWorkerDraft(),
+          nestedEquipment: emptyNestedEquipmentDraft(),
+          unresolvedMap: uniqueLegacyUnresolvedMap,
+          unresolvedDirectoryOps: uniqueLegacyDirOps
+        };
+        const legacyReval = revalidateWebCheckInDraft(legacyOnlySynthetic, dataset, now);
+        const confirmedLegacyWorkers = new Set(legacyReval.confirmedSubmittedWorkerIds);
+        const recoveredLegacyDirIds = new Set(legacyReval.recoveredDirectoryOps.map((r) => r.op.id));
+        siteReconciled += legacyReval.confirmedSubmittedWorkerIds.length + legacyReval.recoveredDirectoryOps.length;
+
+        for (const [wid, grp] of Object.entries(uniqueLegacyUnresolvedMap)) {
+          if (confirmedLegacyWorkers.has(wid)) continue;
+          remainingLegacyUnresolvedMap[wid] = grp;
+          remainingLegacySelectedMap[wid] = legacyDraft.selectedMap[wid] || grp.equipmentId || '';
+          if (wid in legacyDraft.customStartMap) {
+            remainingLegacyCustomStart[wid] = legacyDraft.customStartMap[wid];
+          } else if (grp.startMinute !== v2Draft.startMinute) {
+            remainingLegacyCustomStart[wid] = grp.startMinute;
+          }
+          if (wid in legacyDraft.customEndMap) {
+            remainingLegacyCustomEnd[wid] = legacyDraft.customEndMap[wid];
+          } else if (grp.endMinute !== v2Draft.endMinute) {
+            remainingLegacyCustomEnd[wid] = grp.endMinute;
+          }
+        }
+        for (const dirOp of uniqueLegacyDirOps) {
+          if (!recoveredLegacyDirIds.has(dirOp.id)) {
+            remainingLegacyDirOps.push(dirOp);
+          }
+        }
+      }
+    }
+
+    if (siteReconciled > 0) {
+      reconciledCount += siteReconciled;
+      touchedSiteIds.add(siteKey);
+    }
+
+    const hasRemainingLegacyOps =
+      Object.keys(remainingLegacyUnresolvedMap).length > 0 || remainingLegacyDirOps.length > 0;
+
+    // 3. Produce the authoritative unified Site draft (preserving newer `v2` edits + all unconfirmed ops)
+    let finalDraft: WebCheckInDraft | null = v2NextDraft;
+    if (hasRemainingLegacyOps) {
+      if (finalDraft) {
+        const mergedSelected = { ...finalDraft.selectedMap };
+        const mergedCustomStart = { ...finalDraft.customStartMap };
+        const mergedCustomEnd = { ...finalDraft.customEndMap };
+        const mergedUnresolved = { ...finalDraft.unresolvedMap };
+        for (const [wid, grp] of Object.entries(remainingLegacyUnresolvedMap)) {
+          if (!(wid in mergedUnresolved)) mergedUnresolved[wid] = grp;
+          if (!(wid in mergedSelected)) mergedSelected[wid] = remainingLegacySelectedMap[wid];
+          if (!(wid in mergedCustomStart) && wid in remainingLegacyCustomStart) {
+            mergedCustomStart[wid] = remainingLegacyCustomStart[wid];
+          }
+          if (!(wid in mergedCustomEnd) && wid in remainingLegacyCustomEnd) {
+            mergedCustomEnd[wid] = remainingLegacyCustomEnd[wid];
+          }
+        }
+        const existingFinalDirIds = new Set(finalDraft.unresolvedDirectoryOps.map((op) => op.id));
+        const mergedDirOps = [
+          ...finalDraft.unresolvedDirectoryOps,
+          ...remainingLegacyDirOps.filter((op) => !existingFinalDirIds.has(op.id))
+        ];
+        finalDraft = {
+          ...finalDraft,
+          operatorScopeId: scope,
+          selectedMap: mergedSelected,
+          customStartMap: mergedCustomStart,
+          customEndMap: mergedCustomEnd,
+          unresolvedMap: mergedUnresolved,
+          unresolvedDirectoryOps: mergedDirOps,
+          updatedAt: now.toISOString()
+        };
+      } else {
+        finalDraft = {
+          version: 1,
+          draftId: v2Draft.draftId,
+          operatorScopeId: scope,
+          siteId: v2Draft.siteId,
+          workDate: v2Draft.workDate,
+          startMinute: v2Draft.startMinute,
+          endMinute: v2Draft.endMinute,
+          didManuallyEditStart: false,
+          didManuallyEditEnd: false,
+          selectedMap: remainingLegacySelectedMap,
+          customStartMap: remainingLegacyCustomStart,
+          customEndMap: remainingLegacyCustomEnd,
+          recentlyCreatedIds: [],
+          query: '',
+          nestedNewWorker: emptyNestedNewWorkerDraft(),
+          nestedEquipment: emptyNestedEquipmentDraft(),
+          approvedFutureStartWorkerIds: [],
+          unresolvedMap: remainingLegacyUnresolvedMap,
+          unresolvedDirectoryOps: remainingLegacyDirOps,
+          validationMessage: null,
+          createdAt: v2Draft.createdAt,
+          updatedAt: now.toISOString()
+        };
+      }
+    }
+
+    // 4. Persist reconciled `v2` FIRST; remove obsolete `v1` ONLY when `v2` is durably saved or
+    //    when ZERO remaining work exists across BOTH copies.
+    if (!finalDraft) {
+      let cleanupFailed = false;
+      try {
+        storage.removeItem(v2Entry.key);
+      } catch {
+        cleanupFailed = true;
+      }
+      if (legacyV1Entry) {
+        try {
+          storage.removeItem(legacyV1Entry.key);
+        } catch {
+          cleanupFailed = true;
+        }
+      }
+      if (cleanupFailed) failedCleanupSites += 1;
+    } else if (v2DidChange || hasRemainingLegacyOps) {
+      const saved = saveWebCheckInDraft({ ...finalDraft, operatorScopeId: scope }, storage);
+      if (!saved.ok) {
+        // NEVER remove `v1` when persisting reconciled `v2` failed!
+        failedRestoreSites += 1;
+      } else {
+        touchedSiteIds.add(siteKey);
+        if (saved.legacyCleanupFailed) failedCleanupSites += 1;
+      }
+    } else if (legacyV1Entry) {
+      // `v2` is already durable and completely up-to-date; safely remove obsolete duplicate `v1` copy
+      try {
+        storage.removeItem(legacyV1Entry.key);
+      } catch {
+        failedCleanupSites += 1;
+      }
+    }
+
+    if (finalDraft && hasUnresolvedWebOperations(finalDraft)) {
+      touchedSiteIds.add(siteKey);
     }
   }
 
