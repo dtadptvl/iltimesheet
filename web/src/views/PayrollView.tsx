@@ -23,7 +23,7 @@ import {
   defaultPayrollCycleStartISO,
   displayDDMM,
   displayDDMMYYYY,
-  formatDurationShortVietnamese,
+  formatDurationHMM,
   formatVND,
   shortWeekdayVietnamese,
   suggestedPaydayISO,
@@ -301,7 +301,7 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
                 <ChevronLeft className="w-4 h-4" />
               </button>
               <span className="px-2 text-[0.9375rem] font-semibold tabular-nums text-[var(--color-ink-primary)]">
-                {displayDDMM(cycleStart)} – {displayDDMMYYYY(cycleEnd)}
+                {displayDDMM(cycleStart)} đến {displayDDMMYYYY(cycleEnd)}
               </span>
               <button
                 type="button"
@@ -415,7 +415,7 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
               {paidRatio}% đã trả
             </p>
             <p className="text-[0.8125rem] font-medium tabular-nums text-[var(--color-ink-secondary)]">
-              {allPayrolls.length} người · {formatDurationShortVietnamese(totals.minutes)}
+              {allPayrolls.length} người · {formatDurationHMM(totals.minutes)}
             </p>
           </div>
         </div>
@@ -497,7 +497,7 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
 
       {filtered.length === 0 ? (
         <div className="il-card p-8 text-center text-[0.875rem] text-[var(--color-ink-secondary)]">
-          Không có bảng lương nào trong kỳ {displayDDMM(cycleStart)} – {displayDDMMYYYY(cycleEnd)}.
+          Không có bảng lương nào trong kỳ {displayDDMM(cycleStart)} đến {displayDDMMYYYY(cycleEnd)}.
         </div>
       ) : (
         <>
@@ -527,7 +527,7 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
                         {p.scopedAttendanceDayCount}
                       </td>
                       <td className="py-2.5 px-3 text-right tabular-nums font-medium">
-                        {formatDurationShortVietnamese(p.scopedMinutes)}
+                        {formatDurationHMM(p.scopedMinutes)}
                       </td>
                       <td className="py-2.5 px-3 text-right tabular-nums font-semibold text-blue-600 dark:text-blue-400">
                         {formatVND(p.scopedWageVND)}
@@ -579,7 +579,7 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
 
                 <div className="flex items-center justify-between gap-2 text-[0.8125rem]">
                   <span className="text-[var(--color-ink-secondary)] tabular-nums">
-                    {p.scopedAttendanceDayCount} ngày · {formatDurationShortVietnamese(p.scopedMinutes)}
+                    {p.scopedAttendanceDayCount} ngày · {formatDurationHMM(p.scopedMinutes)}
                     {p.totalPaidVND > 0 && p.outstandingVND > 0 ? ` · Đã trả ${formatVND(p.totalPaidVND)}` : ''}
                   </span>
                   <div className="flex items-center gap-1.5 shrink-0">
@@ -613,7 +613,7 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
                     {shortWeekdayVietnamese(d.workDate)} ({displayDDMM(d.workDate)})
                   </span>
                   <span className="text-slate-500">
-                    {d.totalCompletedMinutes > 0 ? formatDurationShortVietnamese(d.totalCompletedMinutes) : '—'}
+                    {d.totalCompletedMinutes > 0 ? formatDurationHMM(d.totalCompletedMinutes) : '—'}
                   </span>
                   <span className="font-semibold text-slate-900 dark:text-slate-100">
                     {d.dailyWageVND > 0 ? formatVND(d.dailyWageVND) : '—'}
@@ -688,7 +688,7 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
                       <div className={pm.isVoided ? 'line-through text-slate-400' : ''}>
                         <p className="font-bold tabular-nums">{formatVND(pm.amountVND)}</p>
                         <p className="text-slate-500">
-                          {pm.note || 'Thanh toán lương'} · Kỳ {displayDDMM(pm.weekStart)}–{displayDDMM(pm.cycleEnd || addDaysISO(pm.weekStart, 6))}
+                          {pm.note || 'Thanh toán lương'} · Kỳ {displayDDMM(pm.weekStart)} đến {displayDDMM(pm.cycleEnd || addDaysISO(pm.weekStart, 6))}
                         </p>
                       </div>
                       {!pm.isVoided ? (

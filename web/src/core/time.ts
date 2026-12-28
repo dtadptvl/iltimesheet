@@ -152,8 +152,28 @@ export function liveElapsedMinutes(startMinute: number | null | undefined, workD
 }
 
 /**
+ * Compact elapsed duration in `H:MM` format (v2.9.0):
+ * unbounded elapsed hours, two-digit zero-padded minutes, never wraps at 24h.
+ * Examples: `0 -> "0:00"`, `35 -> "0:35"`, `240 -> "4:00"`, `255 -> "4:15"`, `485 -> "8:05"`, `10955 -> "182:35"`.
+ */
+export function formatDurationHMM(minutes: number): string {
+  const safe = Math.max(0, Math.floor(minutes));
+  const h = Math.floor(safe / 60);
+  const m = safe % 60;
+  return `${h}:${String(m).padStart(2, '0')}`;
+}
+
+export function formatDurationHMMParts(minutes: number): { hours: string; minutes: string } {
+  const safe = Math.max(0, Math.floor(minutes));
+  return {
+    hours: String(Math.floor(safe / 60)),
+    minutes: String(safe % 60).padStart(2, '0')
+  };
+}
+
+/**
  * Compact live elapsed duration matching iOS (`0 -> 0p`, `45 -> 45p`, `180 -> 3h`, `185 -> 3h05p`).
- * Never displays seconds.
+ * Retained for backward compatibility and payment-sheet exports; UI screens use `formatDurationHMM`.
  */
 export function formatLiveElapsed(minutes: number): string {
   const safe = Math.max(0, Math.floor(minutes));

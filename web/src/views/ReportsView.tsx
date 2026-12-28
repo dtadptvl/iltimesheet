@@ -6,7 +6,7 @@ import {
   addDaysISO,
   defaultPayrollCycleStartISO,
   displayDDMM,
-  formatDurationShortVietnamese,
+  formatDurationHMM,
   formatVND,
   todayVN
 } from '../core/time';
@@ -296,7 +296,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ dataset, selectedSiteI
         <div className="lg:px-4">
           <p className="text-[0.8125rem] font-medium text-[var(--color-ink-muted)]">Tổng giờ hoàn tất</p>
           <p className="text-[1.0625rem] font-bold tabular-nums text-[var(--color-ink-primary)] mt-0.5">
-            {formatDurationShortVietnamese(report.totals.minutes)}
+            {formatDurationHMM(report.totals.minutes)}
           </p>
         </div>
         <div className="lg:px-4">
@@ -327,7 +327,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ dataset, selectedSiteI
                   <p className="text-[var(--color-ink-muted)]">{d.workerCount} người</p>
                 </div>
                 <div className="text-right">
-                  <p className="font-semibold text-[var(--color-ink-primary)]">{formatDurationShortVietnamese(d.minutes)}</p>
+                  <p className="font-semibold text-[var(--color-ink-primary)]">{formatDurationHMM(d.minutes)}</p>
                   <p className="font-bold text-[var(--color-primary-text)]">{formatVND(d.wage)}</p>
                 </div>
               </div>
@@ -360,7 +360,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ dataset, selectedSiteI
                   <td className="py-2.5 px-3 text-xs text-slate-600 dark:text-slate-400">{r.siteNames.join(', ') || '—'}</td>
                   <td className="py-2.5 px-2 text-center text-xs tabular-nums">{r.days}</td>
                   <td className="py-2.5 px-3 text-right text-xs font-semibold tabular-nums">
-                    {formatDurationShortVietnamese(r.totalMinutes)}
+                    {formatDurationHMM(r.totalMinutes)}
                   </td>
                   <td className="py-2.5 px-3 text-right text-xs font-bold tabular-nums text-blue-600 dark:text-blue-400">
                     {formatVND(r.totalWage)}
@@ -379,7 +379,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ dataset, selectedSiteI
           <div key={r.worker.id} className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-3.5 space-y-1.5">
             <p className="text-sm font-bold break-words">{workerDisplayName(r.worker)}</p>
             <p className="text-xs text-slate-500">
-              {r.days} ngày · {formatDurationShortVietnamese(r.totalMinutes)}
+              {r.days} ngày · {formatDurationHMM(r.totalMinutes)}
               {r.equipmentCodes.length > 0 ? ` · ${r.equipmentCodes.join(', ')}` : ''}
             </p>
             <div className="flex items-center justify-between text-xs tabular-nums pt-1 border-t border-slate-100 dark:border-slate-800">

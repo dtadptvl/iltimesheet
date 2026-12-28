@@ -1,54 +1,64 @@
-# DESIGN.md — IL Timesheet v2.8.0 Authoritative Design System
+# DESIGN.md — IL Timesheet v2.9.0 Authoritative Design System
 
-> **Status**: Authoritative (approved for **IL Timesheet v2.8.0 — Build 36**, superseding Graphite / Industrial, Architectural Ledger, and rejected Concepts A/B/C).
-> **Platforms**: Native iOS SwiftUI (`App/ILTimesheet/DesignSystem/DesignSystem.swift`) and Responsive Web (`web/src/index.css`).
-> **Visual Direction**: **Native iOS Craft** — calm, reference-driven consumer-grade clarity inspired by **Things 3, Timery, Apple Health, Linear, and Copilot Money**.
+> **Status**: Authoritative (approved for **IL Timesheet v2.9.0 — Build 40**, designed via **Hallmark v2.0.0** with unrestricted design authority, superseding Native iOS Craft, Graphite / Industrial, Architectural Ledger, and earlier concepts).
+> **Platforms**: Native iOS SwiftUI (`App/ILTimesheet/DesignSystem/DesignSystem.swift`) and Responsive Web (`web/src/tokens.css`, `web/src/base.css`, `web/src/index.css`).
+> **Visual Direction**: **Hallmark Console (`console`, deal 2/3)** — dual colourway **Paper (Light)** + **Graphite (Dark)** operational ledger inspired by precision instruments: panels cut from one calm surface by `1px` hairlines, zero drop shadows or glow, warm amber primary action, cool instrument-blue financial/equipment readings, emerald live attendance state, and crimson checkout/error actions.
 
 ---
 
 ## 1. Visual Principles
 
-1. **Calm Layered Surfaces**: Light mode uses soft iOS grouped canvas (`#F2F3F6`) beneath crisp pure-white elevated squircle surfaces (`#FFFFFF`) with ultra-light borders (`5.5%` black) and subtle elevation shadows. Dark mode uses deep OLED-ready obsidian-slate (`#0B0D11` canvas, `#171A22` surface, `#1E222D` elevated) with luminous eye-friendly off-white ink (`#F1F3F8`, ~94% luminance) and `7.5%` white hairlines.
-2. **Hero Metric First (Apple Health + Copilot Money)**: Operational dashboards open immediately into live data with a rounded hero summary card containing the date/cycle scrubber, a prominent **SF Pro Rounded** (`29pt` Bold `.monospacedDigit()` on iOS; `.il-font-rounded` `1.875rem` Bold `tabular-nums` on Web) financial figure, live workforce stats on the right, and a sleek `4.5pt`–`5px` proportion bar.
-3. **Timery Active Focus vs Things 3 Grouped Calm**:
-   - **Active workers (`Đang làm`)** stand out as individual continuous-corner squircle cards (`18pt`/`18px` radius) with a delicate `3.5pt` emerald leading capsule bar, soft rose-tinted circular Stop button (`44pt` touch target), clean session lines with quiet right-aligned inline `📷 IL04` text (zero redundant gray pill boxes), hairline separator, and a balanced Copilot-Money footer (`Tổng 5h32p [⚡]` left | `~139.000 đ` right).
-   - **Completed workers (`Đã hoàn tất`)**, payroll lists, non-active worker directories, and report breakdowns sit inside unified **Things 3 grouped containers** (`DSGroupedCard` / `.il-grouped-card`) separated by `0.75pt`–`1px` inset hairlines, maximizing scanability and breathing room.
-4. **Restrained Semantic Accents**: Color carries strict operational meaning — never decorative badge overload:
-   - **Cobalt Primary** (`#1D61EB` Light / `#4F90FF` Dark; text `#1852CC` / `#6AA3FF`): primary CTAs (`+ Vào ca`, `Trả loạt`), wages, selected navigation.
-   - **Emerald Live** (`#0A8B63` Light / `#34D399` Dark): active-session leading bar, Casio-blinking active elapsed duration & cumulative duration, paid progress.
-   - **Warm Amber** (`#C26805` Light / `#FBBF24` Dark): static completed-session durations (`7h30–11h30 • 4h`), 8-hour lightning (`⚡`), incomplete-session leading bar, unpaid balances.
-   - **Soft Coral-Rose** (`#D82E38` Light / `#FB7185` Dark on `10%`/`16%` soft fill): compact circular Stop button and `Ra ca (N)` checkout capsule.
-   - **High-Contrast Monochrome Companion CTA** (`#13161D`/`#FFFFFF` Light, `#F1F3F8`/`#0B0D11` Dark): reserved for `Xuất bảng ký nhận` and `Kiểm tra kết nối` so critical operator actions remain unmistakable.
-5. **Translucent Floating Glass Action Dock**: On iOS (`DSDockedAttendanceActionBar`) and Mobile Web, `+ Vào ca` and `Ra ca (N)` sit inside a frosted translucent capsule dock floating over a smooth canvas gradient fade so scrolling cards dissolve softly underneath without obstructing the final row.
-6. **Preserved Operational Motion & Accessibility**:
-   - Gentler Casio LCD binary blinking (`1,500 ms` visible / `500 ms` invisible = `2,000 ms` cycle, instant step transition, phase-locked across all active durations and `~` estimated wages, zero layout shift, honoring `accessibilityReduceMotion` / `prefers-reduced-motion`).
-   - All foreground/background token pairs verified against **WCAG 2.1 AA** (`>= 4.7:1` Light, `>= 5.0:1` Dark).
-   - Plain, sentence-case Vietnamese UI throughout; zero technical jargon; zero decorative eyebrows/kickers.
+1. **Hairline-Separated Flat Panels (Zero Shadows, Zero Glow)**:
+   - **Paper (Light)**: Warm archival paper canvas (`#F5F3EE`) with elevated crisp paper panels (`#FCFBF8`), soft warm tinted rails (`#ECE8E0`), and crisp `1px` structural hairlines (`rgba(22, 19, 15, 0.14)`).
+   - **Graphite (Dark)**: Quiet graphite canvas (`#0E1114`) with stepped graphite panels (`#14191F`), recessed rails (`#1B212A`), luminous warm-paper ink (`#EDE9E1`), and `1px` hairlines (`rgba(255, 255, 255, 0.12)`).
+   - No decorative drop shadows, ambient glows, gradients behind floating actions, or nested cards-inside-cards.
+2. **Typography & Measured Figures**:
+   - **Web**: `Host Grotesk` for body/display UI + `Atkinson Hyperlegible Mono` (`.il-measured` / `.il-font-rounded` with `tabular-nums slashed-zero`) for times, `H:MM` durations, equipment codes, and VND currency figures.
+   - **iOS**: Native San Francisco body/display paired with `.monospacedDigit()` for all measured values, times, durations, and currency totals.
+   - Sentence-case Vietnamese throughout; zero tracked uppercase eyebrows or internal technical jargon.
+3. **Duration Presentation (`H:MM`) & Colon-Only Blinking**:
+   - All in-app attendance, payroll, report, worker, and summary durations use uniform **`H:MM`** notation (`4:00`, `4:15`, `0:35`, `8:05`, `182:35`) while keeping stored integer minutes, payroll calculations, quick-text syntax/parser, and accepted PDF/XLSX cash payment sheets unchanged.
+   - Active durations blink **ONLY the colon `:`** at a sharp Casio LCD binary cadence: **`1,000 ms` ON / `500 ms` OFF (`1,500 ms` cycle)**, phase-synchronized across every live reading on screen with zero horizontal layout shift (`CasioColonDurationText` on iOS; `CasioColonDuration` + `il-casio-colon-blink` with `startTime = 0` on Web).
+   - Hours digits, minute digits, completed durations, equipment codes, and live estimated wages (`~123.000 đ`) stay **continuously visible without blinking**.
+   - Honors `accessibilityReduceMotion` / `prefers-reduced-motion: reduce` by rendering the colon continuously static.
+4. **Restrained Semantic Accents (WCAG 2.1 AA Verified)**:
+   - **Warm Amber Primary (`#9A5B00` Light with `#FCFBF8` ink / `#F0B429` Dark with `#1E1606` ink)**: Primary CTAs (`+ Vào ca`, `Trả loạt`, `Lưu & thêm tiếp`). Always pair `DSColor.primary` / `--color-primary` with `DSColor.primaryInk` / `--color-primary-ink` (never hardcoded `.white` on Dark-Mode amber!).
+   - **Cool Instrument Blue (`#1558B0` Light / `#6EA8FE` Dark)**: Official and estimated wages (`~wage`), instrument highlights, focus rings, active tab indicator.
+   - **Emerald Live (`#116F3F` Light / `#3FD17E` Dark)**: Active worker `3.5pt` leading bar, active `H:MM` durations, paid progress bars.
+   - **Amber Duration Accent (`#9A5B00` Light / `#F0B429` Dark)**: Static completed `H:MM` durations, 8-hour `⚡` badge, `Chưa chốt giờ` incomplete sessions, unpaid balances.
+   - **Crimson Checkout / Destructive (`#B4232C` Light / `#F87171` Dark)**: Compact Stop buttons, `Ra ca (N)` capsule, delete/void actions.
+   - **High-Contrast Secondary Outline (`Xuất bảng ký nhận`, `Kiểm tra kết nối`)**: Crisp `1px` strong-border surface action for critical operator tools.
+5. **Independent Floating Attendance Controls**:
+   - `+ Vào ca` and `Ra ca (N)` render as two independent, equally sized opaque capsule buttons with completely transparent surroundings (zero background scrim, gradient, or drop shadow) docked above the bottom navigation bar.
+6. **Durable Check-In Drafts & Smart Registration UI**:
+   - Prominent Console info banner at the top of `Chấm công` whenever a saved check-in draft exists (`Tiếp tục nhập` / `Xóa nháp`).
+   - Unified Smart Equipment Picker inside each worker's assignment control (search, dynamic Site-prefix suggestions, always-available `Thêm mã máy tuỳ chỉnh`, occupied holder + transfer, draft-selected indicator, archived restore — no standalone top quick-add bar).
+   - Integrated `Thêm người` inside `Vào ca` with unmatched-search name prefill, smart equipment assignment, shared/individual times, and `Lưu & thêm tiếp` loop.
 
 ---
 
 ## 2. Authoritative Color Tokens (WCAG 2.1 AA Verified)
 
-| Token | Light Mode | Dark Mode | Purpose |
+| Token | Paper (Light) | Graphite (Dark) | Purpose |
 |---|---|---|---|
-| `canvas` | `#F2F3F6` | `#0B0D11` | Screen background canvas |
-| `surface` | `#FFFFFF` | `#171A22` | Cards, grouped containers, search field |
-| `surfaceElevated` | `#FFFFFF` | `#1E222D` | Active segmented pill, elevated modals |
-| `surfaceMuted` | `#ECEEF2` | `#222631` | Segmented rails, circular stepper buttons |
-| `border` / `hairline` | `rgba(0,0,0,0.055–0.065)` | `rgba(255,255,255,0.075–0.08)` | Card rims & inset row dividers |
-| `inkPrimary` | `#13161D` | `#F1F3F8` | Primary titles, worker names, hero figures |
-| `inkSecondary` | `#525866` | `#9FA8BA` | Supporting labels, session times, equipment |
-| `inkMuted` | `#626A79` | `#8992A4` | Birth years, masked CCCDs, subtle hints |
-| `primary` / `primaryText` | `#1D61EB` / `#1852CC` | `#4F90FF` / `#6AA3FF` | Primary actions, official & estimated wages |
-| `contrastFill` / `contrastInk` | `#13161D` / `#FFFFFF` | `#F1F3F8` / `#0B0D11` | `Xuất bảng ký nhận`, `Kiểm tra kết nối` |
-| `success` (`liveGreen`) | `#0A8B63` | `#34D399` | Active emerald bar, live elapsed, paid progress |
-| `warning` (`durationAccent`) | `#C26805` | `#FBBF24` | Completed duration, 8h `⚡`, unpaid/incomplete |
-| `destructive` / `destructiveBg` | `#D82E38` / `10%` | `#FB7185` / `16%` | Circular Stop checkout & `Ra ca (N)` capsule |
+| `canvas` / `--bg` | `#F5F3EE` | `#0E1114` | Primary screen canvas |
+| `surface` / `--surface` | `#FCFBF8` | `#14191F` | Panels, cards, grouped containers, inputs |
+| `surfaceMuted` / `--surface-2` | `#ECE8E0` | `#1B212A` | Segmented rails, recessed controls, headers |
+| `border` / `hairline` | `rgba(22,19,15,0.14 / 0.08)` | `rgba(255,255,255,0.12 / 0.07)` | `1px` panel rules & inset row dividers |
+| `inkPrimary` / `--ink` | `#16130F` | `#EDE9E1` | Primary headings, worker names, hero totals |
+| `inkSecondary` / `--ink-2` | `#4E473D` | `#A7B0BC` | Supporting labels, session times, equipment |
+| `inkMuted` / `--ink-3` | `#696154` | `#7F8896` | Birth years, masked CCCDs, subtle hints |
+| `primary` / `primaryInk` | `#9A5B00` / `#FCFBF8` | `#F0B429` / `#1E1606` | Primary CTAs (`+ Vào ca`, `Trả loạt`, `Thêm người`) |
+| `primaryText` / `--cool` | `#1558B0` | `#6EA8FE` | Wages, instrument links, selected tab accent |
+| `contrastFill` / `contrastInk` | `#16130F` / `#FCFBF8` | `#EDE9E1` / `#0E1114` | High-contrast utility CTAs (`Xuất bảng ký nhận`, `Kiểm tra kết nối`) |
+| `success` / `--ok` | `#116F3F` | `#3FD17E` | Active emerald bar, live `H:MM`, paid progress |
+| `warning` / `durationAccent` | `#9A5B00` | `#F0B429` | Completed `H:MM`, 8h `⚡`, incomplete/unpaid |
+| `destructive` / `--bad` | `#B4232C` | `#F87171` | Circular Stop checkout, `Ra ca (N)`, void/delete |
 
 ---
 
 ## 3. Shared Component Architecture
 
-- **iOS (`App/ILTimesheet/DesignSystem/DesignSystem.swift`)**: `DSNativeScreenHeader`, `DSCard`, `DSGroupedCard`, `DSGroupedDivider`, `DSSearchFieldBar`, `DSBanner` (3.5pt leading semantic bar), `DSIconButton` (circular with 44pt minimum hit target), `DSDockedAttendanceActionBar` (`.ultraThinMaterial` glass capsule over gradient fade), `DSActionButtonStyle`.
-- **Web (`web/src/index.css`)**: `.il-canvas`, `.il-hero-card`, `.il-card`, `.il-grouped-card`, `.il-segmented` + `.il-segmented-active`, `.il-font-rounded`, `.il-btn-primary`, `.il-btn-contrast`, `.il-btn-soft-primary`, `.il-btn-destructive-soft`, `.animate-casio-blink`.
-- **Mandatory Rule**: All future UI changes across iOS and Web MUST reuse centralized tokens and components from `DesignSystem.swift` and `web/src/index.css` rather than introducing ad-hoc colors or card shells.
+- **iOS (`App/ILTimesheet/DesignSystem/DesignSystem.swift`)**: `DSNativeScreenHeader`, `DSCard`, `DSGroupedCard`, `DSGroupedLazyRow`, `DSSearchFieldBar`, `DSBanner`, `DSIconButton`, `DSDockedAttendanceActionBar`, `DSEquipmentQuickPickerSheet` (smart picker), `DSActionButtonStyle`, `CasioColonDurationText`.
+- **Web (`web/src/tokens.css`, `web/src/base.css`, `web/src/index.css`)**: Hallmark stamp on line 1, `.il-canvas`, `.il-hero-card`, `.il-card`, `.il-grouped-card`, `.il-segmented`, `.il-measured`, `.il-btn-primary`, `.il-btn-contrast`, `.il-btn-soft-primary`, `.il-btn-destructive-soft`, `.animate-casio-colon`, `CasioColonDuration`, `SmartEquipmentPickerModal`.
+- **Mandatory Rule**: All future UI changes across iOS and Web MUST comply with this Hallmark Console design system (`sloplint` 0 FAIL / 0 REFLEX) and reuse centralized tokens (`DSColor`/`DSColor.primaryInk`/`DSSpacing`/`DSRadius` on iOS; `web/src/tokens.css` & `web/src/index.css` on Web).

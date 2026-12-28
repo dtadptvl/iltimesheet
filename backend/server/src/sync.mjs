@@ -495,6 +495,166 @@ function upsertEntityRow(db, entity, record, serverRevision) {
   return updated;
 }
 
+export function reconcileStalePreviousDayActiveSessions(
+  db,
+  { now = new Date(), deviceId = 'system-day-rollover' } = {}
+) {
+  const vnNow = getVietnamNowParts(now);
+  const todayISO = vnNow.todayISO;
+  const nowIso = now.toISOString();
+
+  const tx = db.transaction(() => {
+    const transitionedSessions = [];
+    const releasedAssignments = [];
+    const orphanedAssignments = [];
+
+    // 1. Find all non-deleted .active sessions from any calendar date strictly before todayVN
+    const staleSessions = db.prepare(`
+      SELECT id, worker_id, work_date, equipment_id, site_id, revision, payload_json
+      FROM attendance_sessions
+      WHERE deleted_at IS NULL AND state = 'active' AND work_date < ?
+      ORDER BY work_date ASC, id ASC
+    `).all(todayISO);
+
+    for (const row of staleSessions) {
+      const prev = JSON.parse(row.payload_json);
+      const nextRev = Number(row.revision) + 1;
+      const updatedSession = {
+        ...prev,
+        id: prev.id ?? row.id,
+        workerId: prev.workerId ?? row.worker_id,
+        workDate: prev.workDate ?? row.work_date,
+        equipmentId: prev.equipmentId !== undefined ? prev.equipmentId : (row.equipment_id ?? null),
+        siteId: prev.siteId !== undefined ? prev.siteId : (row.site_id ?? null),
+        state: 'incomplete',
+        endMinute: null,
+        validationIssue: 'Chưa chốt giờ ra (tự động chuyển khi qua ngày)',
+        updatedAt: nowIso,
+        revision: nextRev
+      };
+      const saved = upsertEntityRow(db, 'session', updatedSession, nextRev);
+      const wrapped = wrapPayload('session', saved);
+      db.prepare(`
+        INSERT INTO change_log (entity, entity_id, revision, payload_json, device_id, created_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `).run('session', saved.id, nextRev, JSON.stringify(wrapped), deviceId, nowIso);
+
+      transitionedSessions.push({
+        id: saved.id,
+        workerId: saved.workerId,
+        workDate: saved.workDate,
+        startMinute: saved.startMinute,
+        equipmentId: saved.equipmentId ?? null,
+        siteId: saved.siteId ?? null,
+        previousRevision: Number(row.revision),
+        newRevision: nextRev
+      });
+
+      // Release open custody locks attached to this stale session with explicit administrative provenance
+      const openLinked = db.prepare(`
+        SELECT id, equipment_id, worker_id, session_id, work_date, revision, payload_json
+        FROM equipment_assignments
+        WHERE deleted_at IS NULL AND returned_at IS NULL AND session_id = ?
+      `).all(saved.id);
+
+      for (const aRow of openLinked) {
+        const aPrev = JSON.parse(aRow.payload_json);
+        const aNextRev = Number(aRow.revision) + 1;
+        const adminNote = 'Tự động giải phóng khóa máy qua ngày (chưa chốt giờ ra)';
+        const updatedAssign = {
+          ...aPrev,
+          id: aPrev.id ?? aRow.id,
+          equipmentId: aPrev.equipmentId ?? aRow.equipment_id,
+          workerId: aPrev.workerId ?? aRow.worker_id,
+          sessionId: aPrev.sessionId !== undefined ? aPrev.sessionId : (aRow.session_id ?? null),
+          workDate: aPrev.workDate ?? aRow.work_date,
+          returnedAt: nowIso,
+          releaseReason: 'auto_day_rollover',
+          notes: aPrev.notes && String(aPrev.notes).trim() ? `${aPrev.notes} · ${adminNote}` : adminNote,
+          updatedAt: nowIso,
+          revision: aNextRev
+        };
+        const savedAssign = upsertEntityRow(db, 'equipmentAssignment', updatedAssign, aNextRev);
+        const wrappedAssign = wrapPayload('equipmentAssignment', savedAssign);
+        db.prepare(`
+          INSERT INTO change_log (entity, entity_id, revision, payload_json, device_id, created_at)
+          VALUES (?, ?, ?, ?, ?, ?)
+        `).run('equipmentAssignment', savedAssign.id, aNextRev, JSON.stringify(wrappedAssign), deviceId, nowIso);
+
+        releasedAssignments.push({
+          id: savedAssign.id,
+          equipmentId: savedAssign.equipmentId,
+          sessionId: savedAssign.sessionId ?? null,
+          workDate: savedAssign.workDate,
+          releaseReason: 'auto_day_rollover'
+        });
+      }
+    }
+
+    // 2. Release any remaining open custody assignments that belong to prior dates OR whose parent session is missing/deleted/non-active
+    const remainingOpen = db.prepare(`
+      SELECT a.id, a.equipment_id, a.worker_id, a.session_id, a.work_date, a.revision, a.payload_json,
+             s.state AS session_state, s.deleted_at AS session_deleted_at, s.work_date AS session_work_date
+      FROM equipment_assignments a
+      LEFT JOIN attendance_sessions s ON s.id = a.session_id
+      WHERE a.deleted_at IS NULL AND a.returned_at IS NULL
+    `).all();
+
+    for (const aRow of remainingOpen) {
+      const isPriorDate = String(aRow.work_date || '') < todayISO || (aRow.session_work_date && String(aRow.session_work_date) < todayISO);
+      const isOrphan = !aRow.session_id || aRow.session_deleted_at !== null || aRow.session_state !== 'active';
+      if (!isPriorDate && !isOrphan) continue;
+
+      const aPrev = JSON.parse(aRow.payload_json);
+      const aNextRev = Number(aRow.revision) + 1;
+      const reasonCode = isPriorDate ? 'auto_day_rollover' : 'auto_orphan_release';
+      const adminNote = isPriorDate
+        ? 'Tự động giải phóng khóa máy qua ngày (chưa chốt giờ ra)'
+        : 'Tự động giải phóng khóa máy không còn phiên đang làm tương ứng';
+      const updatedAssign = {
+        ...aPrev,
+        id: aPrev.id ?? aRow.id,
+        equipmentId: aPrev.equipmentId ?? aRow.equipment_id,
+        workerId: aPrev.workerId ?? aRow.worker_id,
+        sessionId: aPrev.sessionId !== undefined ? aPrev.sessionId : (aRow.session_id ?? null),
+        workDate: aPrev.workDate ?? aRow.work_date,
+        returnedAt: nowIso,
+        releaseReason: reasonCode,
+        notes: aPrev.notes && String(aPrev.notes).trim() ? `${aPrev.notes} · ${adminNote}` : adminNote,
+        updatedAt: nowIso,
+        revision: aNextRev
+      };
+      const savedAssign = upsertEntityRow(db, 'equipmentAssignment', updatedAssign, aNextRev);
+      const wrappedAssign = wrapPayload('equipmentAssignment', savedAssign);
+      db.prepare(`
+        INSERT INTO change_log (entity, entity_id, revision, payload_json, device_id, created_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `).run('equipmentAssignment', savedAssign.id, aNextRev, JSON.stringify(wrappedAssign), deviceId, nowIso);
+
+      const entry = {
+        id: savedAssign.id,
+        equipmentId: savedAssign.equipmentId,
+        sessionId: savedAssign.sessionId ?? null,
+        workDate: savedAssign.workDate,
+        releaseReason: reasonCode
+      };
+      releasedAssignments.push(entry);
+      if (isOrphan) orphanedAssignments.push(entry);
+    }
+
+    return {
+      todayISO,
+      transitionedSessions,
+      releasedAssignments,
+      orphanedAssignments,
+      didMutate: transitionedSessions.length > 0 || releasedAssignments.length > 0,
+      latestSeq: getLatestSeq(db)
+    };
+  });
+
+  return tx();
+}
+
 /**
  * Applies a batch of client outbox operations with strict per-operation SQLite transactions,
  * idempotency (`applied_operations`), optimistic revision checks, and explicit conflict classification:
@@ -510,6 +670,9 @@ export function applyPushOperations(
   operations,
   { atomic = false, workerDayBaseline = null, now = new Date() } = {}
 ) {
+  // Always reconcile stale previous-day active sessions & equipment locks BEFORE validating incoming check-ins
+  reconcileStalePreviousDayActiveSessions(db, { now });
+
   const vnNow = getVietnamNowParts(now);
   const maxAuthorizedEndToday = suggestedRoundedEndMinute(vnNow.minuteOfDay);
 
@@ -1221,6 +1384,10 @@ export function applyPushOperations(
           if (startMin === null || endMin !== null) {
             return rejectSession('Phiên đang làm phải có giờ vào và chưa có giờ ra');
           }
+          // Authoritative no-overnight-work policy: previous-day sessions MUST NEVER be created or resurrected as `.active`
+          if (workDate < vnNow.todayISO) {
+            return rejectSession('Không thể giữ trạng thái Đang làm cho ngày trước hôm nay. Phiên cũ đã được chuyển sang Chưa chốt giờ và giải phóng mã máy.');
+          }
         } else if (record.state === 'incomplete') {
           if (startMin !== null && endMin !== null && endMin <= startMin) {
             return rejectSession('Khoảng giờ chấm công không hợp lệ');
@@ -1432,7 +1599,7 @@ export function applyPushOperations(
       }
 
       const parentSession = db.prepare(`
-        SELECT id, worker_id, equipment_id, site_id, state, deleted_at, revision, payload_json
+        SELECT id, worker_id, work_date, equipment_id, site_id, state, deleted_at, revision, payload_json
         FROM attendance_sessions
         WHERE id = ?
       `).get(record.sessionId);
@@ -1610,6 +1777,21 @@ export function applyPushOperations(
         }
 
         if (!record.returnedAt) {
+          if (assignWorkDate < vnNow.todayISO || String(parentSession.work_date || '') < vnNow.todayISO) {
+            return {
+              operationId,
+              entity,
+              entityId,
+              status: 'conflict',
+              conflictKind: existing ? 'same_record_revision' : 'rejected_local_creation',
+              conflictingEntityId: existing ? entityId : null,
+              serverRevision: currentRev,
+              conflictingServerRevision: existing ? currentRev : null,
+              seq: null,
+              reason: 'Không thể giữ khóa mã máy cho phiên thuộc ngày trước hôm nay',
+              serverPayload: existing ? wrapPayload('equipmentAssignment', JSON.parse(existing.payload_json)) : null
+            };
+          }
           if (parentSession.state !== 'active') {
             return {
               operationId,
@@ -2132,6 +2314,7 @@ export function applyPushOperations(
  * where each group commits or rolls back atomically in its own SQLite transaction.
  */
 export function applyPushOperationGroups(db, deviceId, groups, { now = new Date() } = {}) {
+  reconcileStalePreviousDayActiveSessions(db, { now });
   const allResults = [];
   const groupResults = [];
 
@@ -2176,6 +2359,7 @@ export function pullSince(
   sinceSeq,
   { includeShiftSchedules = true, backfillShiftSchedules = false, backfillSiteOwnership = false, now = new Date() } = {}
 ) {
+  reconcileStalePreviousDayActiveSessions(db, { now });
   const parsedSince = Number.isFinite(Number(sinceSeq)) ? Math.max(0, Math.floor(Number(sinceSeq))) : 0;
   const latestSeq = getLatestSeq(db);
   const serverTime = now.toISOString();

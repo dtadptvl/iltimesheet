@@ -85,6 +85,7 @@ export interface EquipmentAssignment {
   sessionId: string | null;
   assignedAt: string;
   returnedAt: string | null;
+  releaseReason?: string | null;
   siteId: string | null;
   notes: string;
   updatedAt: string;

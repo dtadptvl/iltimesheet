@@ -155,7 +155,7 @@ struct WorkersTabView: View {
                         } label: {
                             Image(systemName: "plus")
                                 .font(.system(size: 14, weight: .bold))
-                                .foregroundStyle(.white)
+                                .foregroundStyle(DSColor.primaryInk)
                                 .frame(width: 34, height: 34)
                                 .background(DSColor.primary, in: Circle())
                         }
@@ -228,13 +228,11 @@ struct WorkersTabView: View {
                         .background(
                             Group {
                                 if isSelected {
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous)
                                         .fill(DSColor.surfaceElevated)
-                                        .shadow(
-                                            color: colorScheme == .dark ? .clear : Color.black.opacity(0.06),
-                                            radius: 3,
-                                            x: 0,
-                                            y: 1
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous)
+                                                .strokeBorder(DSColor.border, lineWidth: 0.75)
                                         )
                                 }
                             }
@@ -362,9 +360,8 @@ struct WorkersTabView: View {
                         .background(DSColor.surface, in: RoundedRectangle(cornerRadius: DSRadius.md, style: .continuous))
                         .overlay(
                             RoundedRectangle(cornerRadius: DSRadius.md, style: .continuous)
-                                .strokeBorder(DSColor.border, lineWidth: 0.75)
+                                .strokeBorder(DSColor.border, lineWidth: 1)
                         )
-                        .shadow(color: colorScheme == .dark ? .clear : Color.black.opacity(0.03), radius: 8, x: 0, y: 2)
                         .padding(.bottom, 9)
                     }
                 }
@@ -598,9 +595,8 @@ struct WorkersTabView: View {
                 .background(DSColor.surface, in: RoundedRectangle(cornerRadius: DSRadius.md, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: DSRadius.md, style: .continuous)
-                        .strokeBorder(DSColor.primary.opacity(0.24), lineWidth: 0.75)
+                        .strokeBorder(DSColor.primary.opacity(0.32), lineWidth: 1)
                 )
-                .shadow(color: colorScheme == .dark ? .clear : Color.black.opacity(0.03), radius: 6, x: 0, y: 2)
                 .padding(.bottom, 8)
             }
 
@@ -998,7 +994,7 @@ struct WorkerDetailView: View {
                                         .foregroundStyle(DSColor.inkPrimary)
 
                     HStack {
-                        Text("Tổng: \(MinuteFormatter.formatDurationShortVietnamese(item.summary.totalCompletedMinutes))")
+                        Text("Tổng: \(MinuteFormatter.formatDurationHMM(item.summary.totalCompletedMinutes))")
                             .font(.caption.weight(.medium).monospacedDigit())
                             .foregroundStyle(DSColor.inkSecondary)
                         let eqCodes = Array(Set(item.summary.sessions.compactMap { store.equipment(by: $0.equipmentId)?.code }))

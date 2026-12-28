@@ -465,7 +465,7 @@ private struct ArchivedSiteHistorySheet: View {
                                         Text(p.worker.displayNameWithBirthYear)
                                             .font(.subheadline.bold())
                                             .foregroundStyle(DSColor.inkPrimary)
-                                        Text("\(p.scopedAttendanceDayCount) ngày · \(MinuteFormatter.formatDurationShortVietnamese(p.scopedMinutes))")
+                                        Text("\(p.scopedAttendanceDayCount) ngày · \(MinuteFormatter.formatDurationHMM(p.scopedMinutes))")
                                             .font(.caption.monospacedDigit())
                                             .foregroundStyle(DSColor.inkSecondary)
                                     }

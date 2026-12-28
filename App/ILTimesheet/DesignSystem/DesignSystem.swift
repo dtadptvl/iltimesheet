@@ -2,11 +2,11 @@ import SwiftUI
 import UIKit
 import ILTimesheetCore
 
-// MARK: - Design Tokens (Native iOS Craft — Authoritative v2.8.0 DESIGN.md)
+// MARK: - Design Tokens (Hallmark Console — paper Light + graphite Dark, v2.9.0 DESIGN.md)
 
 enum DSSpacing {
     static let xxs: CGFloat = 4
-    static let xs: CGFloat = 6
+    static let xs: CGFloat = 8
     static let sm: CGFloat = 8
     static let md: CGFloat = 12
     static let lg: CGFloat = 16
@@ -14,13 +14,13 @@ enum DSSpacing {
 }
 
 enum DSRadius {
-    static let xs: CGFloat = 8
-    static let sm: CGFloat = 12
-    static let md: CGFloat = 18
-    static let hero: CGFloat = 20
+    static let xs: CGFloat = 6
+    static let sm: CGFloat = 6
+    static let md: CGFloat = 10
+    static let hero: CGFloat = 10
     static let floating: CGFloat = 999
-    static let lg: CGFloat = 20
-    static let pill: CGFloat = 999
+    static let lg: CGFloat = 10
+    static let pill: CGFloat = 6
 }
 
 enum DSColor {
@@ -35,48 +35,51 @@ enum DSColor {
         })
     }
 
-    // Core Native iOS Surfaces (Calm iOS Grouped Light / Deep Obsidian-Slate OLED Dark — WCAG 2.1 AA Verified)
-    static let primary = adaptive(light: 0x1D61EB, dark: 0x4F90FF)
-    static let primaryText = adaptive(light: 0x1852CC, dark: 0x6AA3FF)
-    static let primarySoft = adaptive(light: 0x1D61EB, dark: 0x4F90FF, lightAlpha: 0.10, darkAlpha: 0.15)
-    static let primaryBorder = adaptive(light: 0x1D61EB, dark: 0x4F90FF, lightAlpha: 0.22, darkAlpha: 0.28)
+    // Hallmark Console Surfaces — Light "paper" (#F4F3EE / #FCFBF8 / #EAE7DF) & Dark "graphite" (#16181C / #1F2228 / #0E1014)
+    static let primary = adaptive(light: 0x9A5B00, dark: 0xF0B429)
+    static let primaryInk = adaptive(light: 0xFCFBF8, dark: 0x1E1606)
+    // Cool instrument blue for measured wages, equipment codes, and instrument readouts
+    static let primaryText = adaptive(light: 0x1E62B5, dark: 0x6DB6FF)
+    static let primarySoft = adaptive(light: 0x1E62B5, dark: 0x6DB6FF, lightAlpha: 0.10, darkAlpha: 0.14)
+    static let primaryBorder = adaptive(light: 0x1E62B5, dark: 0x6DB6FF, lightAlpha: 0.24, darkAlpha: 0.30)
 
     // High-Contrast Monochrome Companion CTA (Kiểm tra kết nối, Xuất bảng ký nhận)
-    static let contrastFill = adaptive(light: 0x13161D, dark: 0xF1F3F8)
-    static let contrastInk = adaptive(light: 0xFFFFFF, dark: 0x0B0D11)
+    static let contrastFill = adaptive(light: 0x1D1A16, dark: 0xEFEFF2)
+    static let contrastInk = adaptive(light: 0xFCFBF8, dark: 0x0E1014)
 
-    static let canvas = adaptive(light: 0xF2F3F6, dark: 0x0B0D11)
-    static let surface = adaptive(light: 0xFFFFFF, dark: 0x171A22)
-    static let surfaceElevated = adaptive(light: 0xFFFFFF, dark: 0x1E222D)
-    static let surfaceMuted = adaptive(light: 0xECEEF2, dark: 0x222631)
-    static let surfaceSubtle = adaptive(light: 0xF7F8FA, dark: 0x12151C)
+    static let canvas = adaptive(light: 0xF4F3EE, dark: 0x16181C)
+    static let surface = adaptive(light: 0xFCFBF8, dark: 0x1F2228)
+    static let surfaceElevated = adaptive(light: 0xFCFBF8, dark: 0x262A32)
+    static let surfaceMuted = adaptive(light: 0xEAE7DF, dark: 0x0E1014)
+    static let surfaceSubtle = adaptive(light: 0xF4F3EE, dark: 0x16181C)
 
-    static let border = adaptive(light: 0x000000, dark: 0xFFFFFF, lightAlpha: 0.055, darkAlpha: 0.075)
-    static let borderStrong = adaptive(light: 0x000000, dark: 0xFFFFFF, lightAlpha: 0.12, darkAlpha: 0.14)
-    static let hairline = adaptive(light: 0x000000, dark: 0xFFFFFF, lightAlpha: 0.065, darkAlpha: 0.08)
+    // Crisp 1pt Hairline Rules (Console panels cut from one surface, zero shadow)
+    static let border = adaptive(light: 0xD6D1C6, dark: 0x333842)
+    static let borderStrong = adaptive(light: 0xAFA89A, dark: 0x4E5563)
+    static let hairline = adaptive(light: 0xE2DDD3, dark: 0x2B3039)
 
-    // Eye-Friendly Neutral Ink Hierarchy (Verified >= 4.7:1 AA across surface, canvas & muted controls)
-    static let inkPrimary = adaptive(light: 0x13161D, dark: 0xF1F3F8)
-    static let inkSecondary = adaptive(light: 0x525866, dark: 0x9FA8BA)
-    static let inkMuted = adaptive(light: 0x626A79, dark: 0x8992A4)
+    // Calibrated Neutral Ink Hierarchy (WCAG 2.1 AA >= 5.2:1 in both Light paper and Dark graphite)
+    static let inkPrimary = adaptive(light: 0x1D1A16, dark: 0xEFEFF2)
+    static let inkSecondary = adaptive(light: 0x45403A, dark: 0xC8CCD4)
+    static let inkMuted = adaptive(light: 0x615B53, dark: 0x9CA3B0)
 
-    // Restrained Semantic Accents (Apple Health + Timery + Copilot Money — WCAG 2.1 AA Verified)
-    static let success = adaptive(light: 0x0A8B63, dark: 0x34D399)
-    static let successBg = adaptive(light: 0x0A8B63, dark: 0x34D399, lightAlpha: 0.11, darkAlpha: 0.16)
+    // Console Semantic Signals (Emerald active / Amber duration & warning / Crimson checkout & error)
+    static let success = adaptive(light: 0x147A42, dark: 0x4CD480)
+    static let successBg = adaptive(light: 0x147A42, dark: 0x4CD480, lightAlpha: 0.11, darkAlpha: 0.14)
 
-    static let warning = adaptive(light: 0xC26805, dark: 0xFBBF24)
-    static let warningBg = adaptive(light: 0xC26805, dark: 0xFBBF24, lightAlpha: 0.11, darkAlpha: 0.16)
-    /// Static warm amber/gold accent for completed session durations (`7h–11h • 4h`).
-    static let durationAccent = adaptive(light: 0xC26805, dark: 0xFBBF24)
+    static let warning = adaptive(light: 0x9A5B00, dark: 0xF0B429)
+    static let warningBg = adaptive(light: 0x9A5B00, dark: 0xF0B429, lightAlpha: 0.11, darkAlpha: 0.15)
+    /// Static warm amber accent for completed session H:MM durations (`7h–11h • 4:00`).
+    static let durationAccent = adaptive(light: 0x9A5B00, dark: 0xF0B429)
 
-    static let destructive = adaptive(light: 0xD82E38, dark: 0xFB7185)
-    static let destructiveBg = adaptive(light: 0xD82E38, dark: 0xFB7185, lightAlpha: 0.10, darkAlpha: 0.16)
-    static let destructiveBorder = adaptive(light: 0xD82E38, dark: 0xFB7185, lightAlpha: 0.20, darkAlpha: 0.26)
+    static let destructive = adaptive(light: 0xBE3229, dark: 0xF17066)
+    static let destructiveBg = adaptive(light: 0xBE3229, dark: 0xF17066, lightAlpha: 0.10, darkAlpha: 0.15)
+    static let destructiveBorder = adaptive(light: 0xBE3229, dark: 0xF17066, lightAlpha: 0.24, darkAlpha: 0.30)
 
-    static let evening = adaptive(light: 0x4F46E5, dark: 0xA5B4FC)
-    static let eveningBg = adaptive(light: 0x4F46E5, dark: 0xA5B4FC, lightAlpha: 0.10, darkAlpha: 0.15)
+    static let evening = adaptive(light: 0x1E62B5, dark: 0x6DB6FF)
+    static let eveningBg = adaptive(light: 0x1E62B5, dark: 0x6DB6FF, lightAlpha: 0.10, darkAlpha: 0.15)
 
-    static let neutralBg = adaptive(light: 0xECEEF2, dark: 0x222631)
+    static let neutralBg = adaptive(light: 0xEAE7DF, dark: 0x262A32)
 }
 
 enum DSStatusTone {
@@ -131,7 +134,6 @@ enum DSHaptics {
 // MARK: - Core Layout & Surface Components
 
 struct DSCard<Content: View>: View {
-    @Environment(\.colorScheme) private var colorScheme
     var padding: CGFloat = DSSpacing.lg
     var cornerRadius: CGFloat = DSRadius.md
     var borderColor: Color = DSColor.border
@@ -144,20 +146,13 @@ struct DSCard<Content: View>: View {
             .background(DSColor.surface, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(borderColor, lineWidth: 0.75)
-            )
-            .shadow(
-                color: colorScheme == .dark ? .clear : Color.black.opacity(0.035),
-                radius: 10,
-                x: 0,
-                y: 3
+                    .strokeBorder(borderColor, lineWidth: 1)
             )
     }
 }
 
-/// Calm Things 3 grouped list container with continuous corners and zero outer clutter.
+/// Hallmark Console hairline-divided grouped panel (1pt rules, zero drop shadows).
 struct DSGroupedCard<Content: View>: View {
-    @Environment(\.colorScheme) private var colorScheme
     var cornerRadius: CGFloat = DSRadius.md
     @ViewBuilder let content: () -> Content
 
@@ -169,13 +164,7 @@ struct DSGroupedCard<Content: View>: View {
         .background(DSColor.surface, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .strokeBorder(DSColor.border, lineWidth: 0.75)
-        )
-        .shadow(
-            color: colorScheme == .dark ? .clear : Color.black.opacity(0.032),
-            radius: 9,
-            x: 0,
-            y: 2.5
+                .strokeBorder(DSColor.border, lineWidth: 1)
         )
     }
 }
@@ -499,8 +488,8 @@ struct DSActionButtonStyle: ButtonStyle {
 
     private var cornerRadius: CGFloat {
         switch variant {
-        case .primary, .primaryContrast, .secondary, .destructive, .destructiveSoft, .subtle: return 14
-        case .compactPrimary, .compactDestructive, .compactSecondary: return 999
+        case .primary, .primaryContrast, .secondary, .destructive, .destructiveSoft, .subtle: return 8
+        case .compactPrimary, .compactDestructive, .compactSecondary: return 6
         }
     }
 
@@ -513,7 +502,8 @@ struct DSActionButtonStyle: ButtonStyle {
 
     private var foregroundColor: Color {
         switch variant {
-        case .primary, .compactPrimary, .destructive, .compactDestructive: return .white
+        case .primary, .compactPrimary: return DSColor.primaryInk
+        case .destructive, .compactDestructive: return .white
         case .primaryContrast: return DSColor.contrastInk
         case .destructiveSoft: return DSColor.destructive
         case .secondary: return DSColor.inkPrimary
@@ -1724,10 +1714,10 @@ struct DSDockedAttendanceActionBar: View {
                         .lineLimit(1)
                         .minimumScaleFactor(0.85)
                 }
-                .foregroundStyle(.white)
+                .foregroundStyle(DSColor.primaryInk)
                 .frame(maxWidth: 148)
                 .frame(height: 44)
-                .background(DSColor.primary, in: Capsule())
+                .background(DSColor.primary, in: RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous))
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Vào ca")
@@ -1749,19 +1739,20 @@ struct DSDockedAttendanceActionBar: View {
                 .frame(maxWidth: 148)
                 .frame(height: 44)
                 .background(
-                    Capsule().fill(bulkCheckOutCount > 0 ? DSColor.destructiveBg : DSColor.surfaceMuted)
+                    RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous)
+                        .fill(bulkCheckOutCount > 0 ? DSColor.destructiveBg : DSColor.surfaceMuted)
                 )
                 .overlay(
-                    Capsule()
+                    RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous)
                         .strokeBorder(
-                            bulkCheckOutCount > 0 ? DSColor.destructiveBorder : DSColor.border,
-                            lineWidth: 0.75
+                            bulkCheckOutCount > 0 ? DSColor.destructiveBorder : DSColor.borderStrong,
+                            lineWidth: 1
                         )
                 )
             }
             .buttonStyle(.plain)
             .disabled(bulkCheckOutCount == 0)
-            .background(DSColor.surface, in: Capsule())
+            .background(DSColor.surface, in: RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous))
             .accessibilityLabel("Ra ca (\(bulkCheckOutCount) người đang làm)")
         }
         .frame(maxWidth: .infinity)
@@ -1840,10 +1831,9 @@ struct DSFloatingActionCluster: View {
                 .padding(8)
                 .background(DSColor.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .overlay(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .strokeBorder(DSColor.border, lineWidth: 1)
                 )
-                .shadow(color: Color.black.opacity(0.16), radius: 14, x: 0, y: 6)
                 .transition(.scale(scale: 0.92, anchor: .bottomTrailing).combined(with: .opacity))
             }
 
@@ -1855,10 +1845,9 @@ struct DSFloatingActionCluster: View {
             } label: {
                 Image(systemName: "plus")
                     .font(.system(size: 24, weight: .bold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(DSColor.primaryInk)
                     .frame(width: 56, height: 56)
                     .background(DSColor.primary, in: Circle())
-                    .shadow(color: DSColor.primary.opacity(0.35), radius: 10, x: 0, y: 5)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Vào ca mới")
@@ -1872,14 +1861,13 @@ struct DSFloatingActionCluster: View {
             } label: {
                 Image(systemName: isMenuExpanded ? "xmark" : "person.2.fill")
                     .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(isMenuExpanded ? .white : DSColor.primaryText)
+                    .foregroundStyle(isMenuExpanded ? DSColor.contrastInk : DSColor.primaryText)
                     .frame(width: 46, height: 46)
-                    .background(isMenuExpanded ? DSColor.inkSecondary : DSColor.surface, in: Circle())
+                    .background(isMenuExpanded ? DSColor.contrastFill : DSColor.surface, in: Circle())
                     .overlay(
                         Circle()
-                            .strokeBorder(isMenuExpanded ? Color.clear : DSColor.border, lineWidth: 1.2)
+                            .strokeBorder(isMenuExpanded ? Color.clear : DSColor.border, lineWidth: 1)
                     )
-                    .shadow(color: Color.black.opacity(0.14), radius: 8, x: 0, y: 4)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(isMenuExpanded ? "Đóng menu hàng loạt" : "Thao tác hàng loạt")
@@ -1887,31 +1875,124 @@ struct DSFloatingActionCluster: View {
     }
 }
 
-// MARK: - Searchable Equipment Quick Picker Sheet (Replaces Eager 200-Item Per-Row Menus)
+// MARK: - Smart Searchable Equipment Picker & Direct Registration Sheet (v2.9.0)
 
 struct DSEquipmentQuickPickerSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     let workerName: String
+    let currentWorkerId: UUID?
     let currentEquipmentId: UUID?
-    let availableEquipment: [Equipment]
+    let siteEquipment: [Equipment]
+    let occupiedTodayByEquipmentId: [UUID: (holderName: String, sessionId: UUID)]
+    let draftSelectedByEquipmentId: [UUID: (workerId: UUID, workerName: String)]
+    let allowTransferOccupied: Bool
+    let initialSearchText: String
+    let initialCustomCodeInput: String
+    let initialCustomExpanded: Bool
+    let onDraftInputChange: ((String, String, Bool) -> Void)?
     let onSelect: (UUID?) -> Void
+    let onCreateOrRestoreCode: (String) -> Result<Equipment, Error>
+    let onRequestTransfer: ((Equipment, String) -> Void)?
 
-    @State private var searchText = ""
+    @State private var searchText: String
+    @State private var customCodeInput: String
+    @State private var isCustomCodeExpanded: Bool
+    @State private var actionError: String? = nil
 
-    private var filteredEquipment: [Equipment] {
-        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { return availableEquipment }
-        return availableEquipment.filter { VietnameseSearch.matches(query: q, target: $0.code) }
+    init(
+        workerName: String,
+        currentWorkerId: UUID? = nil,
+        currentEquipmentId: UUID?,
+        siteEquipment: [Equipment],
+        occupiedTodayByEquipmentId: [UUID: (holderName: String, sessionId: UUID)] = [:],
+        draftSelectedByEquipmentId: [UUID: (workerId: UUID, workerName: String)] = [:],
+        allowTransferOccupied: Bool = true,
+        initialSearchText: String = "",
+        initialCustomCodeInput: String = "",
+        initialCustomExpanded: Bool = false,
+        onDraftInputChange: ((String, String, Bool) -> Void)? = nil,
+        onSelect: @escaping (UUID?) -> Void,
+        onCreateOrRestoreCode: @escaping (String) -> Result<Equipment, Error>,
+        onRequestTransfer: ((Equipment, String) -> Void)? = nil
+    ) {
+        self.workerName = workerName
+        self.currentWorkerId = currentWorkerId
+        self.currentEquipmentId = currentEquipmentId
+        self.siteEquipment = siteEquipment
+        self.occupiedTodayByEquipmentId = occupiedTodayByEquipmentId
+        self.draftSelectedByEquipmentId = draftSelectedByEquipmentId
+        self.allowTransferOccupied = allowTransferOccupied
+        self.initialSearchText = initialSearchText
+        self.initialCustomCodeInput = initialCustomCodeInput
+        self.initialCustomExpanded = initialCustomExpanded
+        self.onDraftInputChange = onDraftInputChange
+        self.onSelect = onSelect
+        self.onCreateOrRestoreCode = onCreateOrRestoreCode
+        self.onRequestTransfer = onRequestTransfer
+        _searchText = State(initialValue: initialSearchText)
+        _customCodeInput = State(initialValue: initialCustomCodeInput)
+        _isCustomCodeExpanded = State(initialValue: initialCustomExpanded)
+    }
+
+    private var pickerResult: SmartEquipmentPickerResult {
+        EquipmentSuggestionEngine.evaluatePicker(
+            query: searchText,
+            siteEquipment: siteEquipment,
+            occupiedTodayByEquipmentId: occupiedTodayByEquipmentId,
+            draftSelectedByEquipmentId: draftSelectedByEquipmentId,
+            currentWorkerId: currentWorkerId,
+            currentEquipmentId: currentEquipmentId
+        )
+    }
+
+    private func notifyDraftChange() {
+        onDraftInputChange?(searchText, customCodeInput, isCustomCodeExpanded)
+    }
+
+    private func commitCodeCreation(_ rawCode: String) {
+        actionError = nil
+        switch onCreateOrRestoreCode(rawCode) {
+        case .success(let eq):
+            DSHaptics.success()
+            onDraftInputChange?("", "", false)
+            onSelect(eq.id)
+            dismiss()
+        case .failure(let error):
+            actionError = error.localizedDescription
+        }
     }
 
     var body: some View {
+        let result = pickerResult
+        let availableMatches = result.matches.filter {
+            switch $0.state {
+            case .selectedForCurrentWorker, .available: return true
+            default: return false
+            }
+        }
+        let unavailableMatches = result.matches.filter {
+            switch $0.state {
+            case .selectedInDraftByOther, .occupiedToday, .archivedRestorable: return true
+            default: return false
+            }
+        }
+
         NavigationStack {
             List {
+                if let err = actionError {
+                    Section {
+                        Label(err, systemImage: "exclamationmark.triangle.fill")
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(DSColor.destructive)
+                    }
+                }
+
                 if currentEquipmentId != nil {
                     Section {
                         Button(role: .destructive) {
                             DSHaptics.selection()
+                            onDraftInputChange?("", "", false)
                             onSelect(nil)
                             dismiss()
                         } label: {
@@ -1921,46 +2002,229 @@ struct DSEquipmentQuickPickerSheet: View {
                     }
                 }
 
+                // 1. Smart Creation Suggestions + Always-Available Custom Code Action
                 Section {
-                    if filteredEquipment.isEmpty {
-                        Text(searchText.isEmpty ? "Không còn mã máy trống." : "Không tìm thấy mã máy \"\(searchText)\".")
+                    ForEach(result.creationSuggestions) { suggestion in
+                        Button {
+                            commitCodeCreation(suggestion.canonicalCode)
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "plus.circle.fill")
+                                    .font(.body)
+                                    .foregroundStyle(DSColor.primaryText)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(suggestion.displayTitle)
+                                        .font(.subheadline.weight(.semibold).monospacedDigit())
+                                        .foregroundStyle(DSColor.primaryText)
+                                    Text("Tạo mới & gán ngay cho \(workerName)")
+                                        .font(.caption)
+                                        .foregroundStyle(DSColor.inkSecondary)
+                                }
+                                Spacer()
+                            }
+                            .frame(minHeight: 40)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    if isCustomCodeExpanded {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Nhập mã máy tuỳ chỉnh")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(DSColor.inkSecondary)
+                            HStack(spacing: 8) {
+                                TextField("VD: IL36, EX05, CAM12...", text: $customCodeInput)
+                                    .textInputAutocapitalization(.characters)
+                                    .autocorrectionDisabled()
+                                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                                    .padding(10)
+                                    .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                                    .onChange(of: customCodeInput) { _, newValue in
+                                        let upper = Equipment.uppercaseInput(newValue)
+                                        if upper != newValue { customCodeInput = upper }
+                                        actionError = nil
+                                        notifyDraftChange()
+                                    }
+                                Button("Tạo & chọn") {
+                                    commitCodeCreation(customCodeInput)
+                                }
+                                .buttonStyle(DSActionButtonStyle(variant: .compactPrimary))
+                                .disabled(customCodeInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    } else {
+                        Button {
+                            DSHaptics.selection()
+                            if customCodeInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                customCodeInput = result.customCodePrefill
+                            }
+                            isCustomCodeExpanded = true
+                            notifyDraftChange()
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "square.and.pencil")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(DSColor.inkSecondary)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Thêm mã máy tuỳ chỉnh")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(DSColor.inkPrimary)
+                                    Text("Nhập tiền tố hoặc mã máy mới bất kỳ")
+                                        .font(.caption)
+                                        .foregroundStyle(DSColor.inkSecondary)
+                                }
+                                Spacer()
+                            }
+                            .frame(minHeight: 40)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                } header: {
+                    Text(result.creationSuggestions.isEmpty ? "Thêm mã máy mới" : "Gợi ý tạo nhanh & gán ngay")
+                        .textCase(nil)
+                }
+
+                // 2. Available & Currently Selected Equipment
+                Section {
+                    if availableMatches.isEmpty {
+                        Text(searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                             ? "Không còn mã máy trống."
+                             : "Không có mã máy trống khớp \"\(searchText.trimmingCharacters(in: .whitespacesAndNewlines))\".")
                             .font(.subheadline)
                             .foregroundStyle(DSColor.inkSecondary)
                     } else {
-                        ForEach(filteredEquipment) { eq in
-                            let isChosen = eq.id == currentEquipmentId
+                        ForEach(availableMatches) { item in
+                            let isChosen = item.state == .selectedForCurrentWorker
                             Button {
                                 DSHaptics.selection()
-                                onSelect(eq.id)
+                                onDraftInputChange?("", "", false)
+                                onSelect(item.equipment.id)
                                 dismiss()
                             } label: {
                                 HStack(spacing: 10) {
                                     Image(systemName: "camera.fill")
                                         .font(.caption.weight(.semibold))
                                         .foregroundStyle(isChosen ? DSColor.primaryText : DSColor.inkSecondary)
-                                    Text(eq.code)
+                                    Text(item.equipment.code)
                                         .font(.subheadline.weight(.semibold).monospacedDigit())
                                         .foregroundStyle(DSColor.inkPrimary)
                                     Spacer()
                                     if isChosen {
+                                        Text("Đang chọn")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(DSColor.primaryText)
                                         Image(systemName: "checkmark")
                                             .font(.caption.weight(.bold))
                                             .foregroundStyle(DSColor.primaryText)
+                                    } else {
+                                        Text("Sẵn sàng")
+                                            .font(.caption)
+                                            .foregroundStyle(DSColor.success)
                                     }
                                 }
-                                .frame(minHeight: 36)
+                                .frame(minHeight: 38)
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                         }
                     }
                 } header: {
-                    Text("Mã máy sẵn sàng (\(filteredEquipment.count))")
+                    Text("Mã máy sẵn sàng (\(availableMatches.count))")
                         .textCase(nil)
+                }
+
+                // 3. Occupied Today, Selected in Draft by Another Worker, or Archived (Restorable)
+                if !unavailableMatches.isEmpty {
+                    Section {
+                        ForEach(unavailableMatches) { item in
+                            switch item.state {
+                            case .selectedInDraftByOther(_, let otherWorkerName):
+                                HStack(spacing: 10) {
+                                    Image(systemName: "camera.fill")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(DSColor.inkMuted)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(item.equipment.code)
+                                            .font(.subheadline.weight(.semibold).monospacedDigit())
+                                            .foregroundStyle(DSColor.inkSecondary)
+                                        Text("Đã chọn trong nháp cho \(otherWorkerName)")
+                                            .font(.caption)
+                                            .foregroundStyle(DSColor.warning)
+                                    }
+                                    Spacer()
+                                }
+                                .frame(minHeight: 40)
+
+                            case .occupiedToday(let holderName, _):
+                                HStack(spacing: 10) {
+                                    Image(systemName: "camera.fill")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(DSColor.warning)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(item.equipment.code)
+                                            .font(.subheadline.weight(.semibold).monospacedDigit())
+                                            .foregroundStyle(DSColor.inkPrimary)
+                                        Text("Đang bận · \(holderName) giữ hôm nay")
+                                            .font(.caption)
+                                            .foregroundStyle(DSColor.warning)
+                                    }
+                                    Spacer()
+                                    if allowTransferOccupied, let onRequestTransfer {
+                                        Button("Chuyển máy") {
+                                            DSHaptics.selection()
+                                            dismiss()
+                                            onRequestTransfer(item.equipment, holderName)
+                                        }
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(DSColor.warning)
+                                        .buttonStyle(.bordered)
+                                        .tint(DSColor.warning)
+                                    }
+                                }
+                                .frame(minHeight: 42)
+
+                            case .archivedRestorable:
+                                HStack(spacing: 10) {
+                                    Image(systemName: "arrow.uturn.backward.circle")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(DSColor.primaryText)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(item.equipment.code)
+                                            .font(.subheadline.weight(.semibold).monospacedDigit())
+                                            .foregroundStyle(DSColor.inkPrimary)
+                                        Text("Mã máy đã xóa · Khôi phục & gán ngay")
+                                            .font(.caption)
+                                            .foregroundStyle(DSColor.inkSecondary)
+                                    }
+                                    Spacer()
+                                    Button("Khôi phục") {
+                                        commitCodeCreation(item.equipment.code)
+                                    }
+                                    .font(.caption.weight(.semibold))
+                                    .buttonStyle(.borderedProminent)
+                                    .tint(DSColor.primary)
+                                }
+                                .frame(minHeight: 42)
+
+                            default:
+                                EmptyView()
+                            }
+                        }
+                    } header: {
+                        Text("Đang sử dụng / đã chọn / đã xóa (\(unavailableMatches.count))")
+                            .textCase(nil)
+                    }
                 }
             }
             .listStyle(.insetGrouped)
-            .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "Tìm mã máy (VD: IL43)...")
+            .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: "Tìm mã máy hoặc nhập số (VD: 36, IL98)...")
+            .onChange(of: searchText) { _, _ in
+                actionError = nil
+                notifyDraftChange()
+            }
             .navigationTitle("Chọn máy · \(workerName)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

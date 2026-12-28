@@ -8,7 +8,7 @@ import {
   revokeDeviceToken,
   PairingRateLimiter
 } from './auth.mjs';
-import { applyPushOperations, applyPushOperationGroups, pullSince } from './sync.mjs';
+import { applyPushOperations, applyPushOperationGroups, pullSince, reconcileStalePreviousDayActiveSessions } from './sync.mjs';
 import {
   verifyWebPasscode,
   checkWebLoginRateLimit,
@@ -106,6 +106,11 @@ export function buildApp({
   staticDir = process.env.WEB_DIST_DIR || path.resolve(import.meta.dirname, '../public')
 } = {}) {
   const db = openDatabase(dbPath);
+  try {
+    reconcileStalePreviousDayActiveSessions(db, { now: nowProvider(), deviceId: 'system-startup-reconcile' });
+  } catch {
+    // non-fatal if opened read-only in diagnostics
+  }
   const rateLimiter = new PairingRateLimiter({ maxAttempts: pairingMaxAttempts, windowMs: pairingWindowMs });
   const resolvedStaticDir = staticDir ? path.resolve(staticDir) : null;
 
@@ -223,7 +228,7 @@ export function buildApp({
   app.get('/health/live', async () => ({
     ok: true,
     service: 'il-timesheet',
-    version: '2.8.3'
+    version: '2.9.0'
   }));
 
   app.get('/health/ready', async (_request, reply) => {
@@ -236,7 +241,7 @@ export function buildApp({
         ok: true,
         db: 'ok',
         service: 'il-timesheet',
-        version: '2.8.3',
+        version: '2.9.0',
         schemaVersion: SCHEMA_VERSION
       };
     } catch {

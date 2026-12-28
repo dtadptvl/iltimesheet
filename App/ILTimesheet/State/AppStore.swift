@@ -17,15 +17,19 @@ final class AppStore: ObservableObject {
     @Published var lastSyncMessage: String?
     @Published var errorBanner: String?
     @Published var successToast: String?
+    @Published var activeCheckInDraft: CheckInDraft? = nil
 
     private static let defaultSiteUserDefaultsKey = "il_default_site_id"
 
     let auth: SelfHostedAuthManager
     private let localStore: LocalDatabaseStore
     private let persistenceCoordinator: DurableSnapshotCoordinator
+    private let checkInDraftStore: CheckInDraftStore
     private let pathMonitor = NWPathMonitor()
     private let monitorQueue = DispatchQueue(label: "com.dtadptvl.iltimesheet.network")
     private var syncCoordinator: SyncCoordinator!
+    private var lastObservedVietnamDay: WorkDate = .today()
+    private var dayRolloverTask: Task<Void, Never>?
 
     init(directoryURL: URL? = nil, writeHandler: (@Sendable (Data, URL) throws -> Void)? = nil) {
         let appDir: URL
@@ -39,11 +43,13 @@ final class AppStore: ObservableObject {
         let store = LocalDatabaseStore(directoryURL: appDir, writeHandler: writeHandler)
         self.localStore = store
         self.persistenceCoordinator = DurableSnapshotCoordinator(store: store)
+        self.checkInDraftStore = CheckInDraftStore(directoryURL: appDir, writeHandler: writeHandler)
         self.auth = SelfHostedAuthManager()
 
         var loaded = (try? persistenceCoordinator.load()) ?? DatabaseSnapshot()
         let migratedPending = !loaded.pendingMutations.isEmpty && loaded.shiftSchedules.contains(where: { !$0.isDeleted })
         let mergedDuplicateEquipment = SelfHostedSyncEngine.reconcileCanonicalEquipment(in: &loaded) > 0
+        let reconciledStaleOnLaunch = AttendanceService.reconcileStalePreviousDaySessions(in: &loaded, now: Date(), source: .iosApp).didMutate
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--perf-scale-200") {
             loaded = Self.makePerfScale200Snapshot()
@@ -60,10 +66,11 @@ final class AppStore: ObservableObject {
             loaded.syncMetadata.serverBaseURL = self.auth.serverBaseURLString
         }
         self.db = loaded
-        if migratedPending || mergedDuplicateEquipment {
+        if migratedPending || mergedDuplicateEquipment || reconciledStaleOnLaunch {
             _ = try? persistenceCoordinator.persist(loaded)
         }
         self.defaultSiteId = Self.resolveInitialDefaultSiteId(in: loaded)
+        self.activeCheckInDraft = self.checkInDraftStore.load(forSiteId: self.defaultSiteId)
 
         self.syncCoordinator = SyncCoordinator(
             policy: .production,
@@ -85,6 +92,7 @@ final class AppStore: ObservableObject {
                     pullResponse: pullResp,
                     now: now
                 )
+                _ = AttendanceService.reconcileStalePreviousDaySessions(in: &candidate, now: now, source: .iosApp)
                 candidate.syncMetadata.serverBaseURL = self.auth.serverBaseURLString
                 candidate.syncMetadata.deviceId = self.auth.deviceId
                 do {
@@ -135,15 +143,18 @@ final class AppStore: ObservableObject {
             },
             onBeforePrepare: { [weak self] now in
                 guard let self else { return }
-                _ = try? self.commitTransactionIfChanged(shouldPersist: { $0 > 0 }) { candidate in
-                    SelfHostedSyncEngine.revalidateExpiredFutureStartConflicts(in: &candidate, now: now)
+                _ = try? self.commitTransactionIfChanged(shouldPersist: { $0 }) { candidate in
+                    let staleReconciled = AttendanceService.reconcileStalePreviousDaySessions(in: &candidate, now: now, source: .iosApp).didMutate
+                    let expiredFuture = SelfHostedSyncEngine.revalidateExpiredFutureStartConflicts(in: &candidate, now: now) > 0
+                    return staleReconciled || expiredFuture
                 }
             }
         )
 
         self.syncCoordinator.refreshDerivedState()
         startNetworkMonitoring()
-        if self.auth.isPaired && self.needsSiteOwnershipBackfill {
+        startDayRolloverMonitor()
+        if self.auth.isPaired && (self.needsSiteOwnershipBackfill || reconciledStaleOnLaunch) {
             self.syncCoordinator.scheduleSync(immediate: true)
         }
     }
@@ -156,6 +167,43 @@ final class AppStore: ObservableObject {
 
     deinit {
         pathMonitor.cancel()
+        dayRolloverTask?.cancel()
+    }
+
+    /// Reconciles any previous-day `.active` sessions into `.incomplete` and releases expired equipment locks
+    /// durably before check-in, equipment picker opening, foregrounding, or midnight rollover.
+    @discardableResult
+    func reconcileStaleSessionsIfNeeded(now: Date = Date(), triggerSyncIfChanged: Bool = true) -> AttendanceService.StaleReconciliationResult {
+        let result = (try? commitTransactionIfChanged(shouldPersist: { $0.didMutate }) { candidate in
+            AttendanceService.reconcileStalePreviousDaySessions(in: &candidate, now: now, source: .iosApp)
+        }) ?? AttendanceService.StaleReconciliationResult()
+        if result.didMutate && triggerSyncIfChanged && auth.isPaired && isOnline {
+            syncCoordinator?.scheduleSync(immediate: true)
+        }
+        return result
+    }
+
+    private func startDayRolloverMonitor() {
+        dayRolloverTask?.cancel()
+        lastObservedVietnamDay = .today()
+        dayRolloverTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(30))
+                guard let self, !Task.isCancelled else { break }
+                let today = WorkDate.today()
+                if today != self.lastObservedVietnamDay {
+                    let previousDay = self.lastObservedVietnamDay
+                    self.lastObservedVietnamDay = today
+                    _ = self.reconcileStaleSessionsIfNeeded(now: Date(), triggerSyncIfChanged: true)
+                    if self.selectedDate == previousDay {
+                        self.selectedDate = today
+                    }
+                    if self.auth.isPaired && self.isOnline {
+                        self.syncCoordinator?.scheduleSync(immediate: true)
+                    }
+                }
+            }
+        }
     }
 
     // MARK: - Persistence & Lifecycle
@@ -227,8 +275,18 @@ final class AppStore: ObservableObject {
     func setAppActive(_ active: Bool) {
         isAppActive = active
         if active {
+            let today = WorkDate.today()
+            let dayChanged = (today != lastObservedVietnamDay)
+            if dayChanged {
+                let previousDay = lastObservedVietnamDay
+                lastObservedVietnamDay = today
+                if selectedDate == previousDay {
+                    selectedDate = today
+                }
+            }
+            _ = reconcileStaleSessionsIfNeeded(now: Date(), triggerSyncIfChanged: false)
             syncCoordinator.handleAppBecameActive()
-            if auth.isPaired && needsSiteOwnershipBackfill {
+            if auth.isPaired && (needsSiteOwnershipBackfill || dayChanged) {
                 syncCoordinator.scheduleSync(immediate: true)
             }
         } else {
@@ -414,6 +472,54 @@ final class AppStore: ObservableObject {
             UserDefaults.standard.set(id.uuidString, forKey: Self.defaultSiteUserDefaultsKey)
         } else {
             UserDefaults.standard.removeObject(forKey: Self.defaultSiteUserDefaultsKey)
+        }
+        refreshActiveCheckInDraft()
+    }
+
+    // MARK: - Durable Check-In Draft Persistence (Site-Scoped)
+
+    func refreshActiveCheckInDraft() {
+        activeCheckInDraft = checkInDraftStore.load(forSiteId: resolvedDefaultSiteId)
+    }
+
+    func loadCheckInDraft(forSiteId siteId: UUID?) -> CheckInDraft? {
+        checkInDraftStore.load(forSiteId: siteId)
+    }
+
+    @discardableResult
+    func saveCheckInDraft(_ draft: CheckInDraft) -> Result<Void, Error> {
+        do {
+            try checkInDraftStore.save(draft)
+            if draft.siteId == resolvedDefaultSiteId {
+                activeCheckInDraft = draft
+            }
+            return .success(())
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    @discardableResult
+    func clearCheckInDraft(forSiteId siteId: UUID?) -> Result<Void, Error> {
+        do {
+            try checkInDraftStore.clear(forSiteId: siteId)
+            if siteId == resolvedDefaultSiteId {
+                activeCheckInDraft = nil
+            }
+            return .success(())
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    /// Validates, creates, reuses, or restores a canonical equipment code for the smart picker in one step.
+    /// Rejects numeric-only codes under the v2.9.0 smart-registration rule while preserving leading zeros & separators.
+    func createOrRestoreEquipmentForPicker(code: String, siteId: UUID?) -> Result<Equipment, Error> {
+        switch EquipmentSuggestionEngine.validateNewCode(code) {
+        case .failure(let err):
+            return .failure(err)
+        case .success(let canonical):
+            return findOrCreateEquipmentResult(code: canonical, siteId: siteId)
         }
     }
 

@@ -36,11 +36,12 @@ struct WorkflowAndReportingTests {
         #expect(AttendanceService.isEquipmentAvailable(eq001.id, in: db))
 
         // Worker B IMMEDIATELY reuses IL-001 at 09:35 while Worker A is on break!
-        let sb1 = try AttendanceService.startRealTimeSession(in: &db, workerId: workerB.id, equipmentId: eq001.id, now: makeVNDate(2026, 12, 21, 9, 35))
-        #expect(!AttendanceService.isEquipmentAvailable(eq001.id, in: db))
+        let mon0935 = makeVNDate(2026, 12, 21, 9, 35)
+        let sb1 = try AttendanceService.startRealTimeSession(in: &db, workerId: workerB.id, equipmentId: eq001.id, now: mon0935)
+        #expect(!AttendanceService.isEquipmentAvailable(eq001.id, in: db, now: mon0935))
 
         // Preferred equipment for Worker A should NOT suggest IL-001 because Worker B currently occupies it!
-        #expect(!AttendanceService.preferredEquipmentIds(for: workerA.id, in: db).contains(eq001.id))
+        #expect(!AttendanceService.preferredEquipmentIds(for: workerA.id, in: db, now: mon0935).contains(eq001.id))
 
         // Session 2: Worker A returns at 10:00 using IL-015 -> ends at 11:00
         let s2 = try AttendanceService.startRealTimeSession(in: &db, workerId: workerA.id, equipmentId: eq015.id, now: makeVNDate(2026, 12, 21, 10, 0))
@@ -101,14 +102,15 @@ struct WorkflowAndReportingTests {
         }
 
         // Non-overlapping reuse on same day succeeds: w2 starts active session with IL-101 at 10:00
-        let activeW2 = try AttendanceService.startRealTimeSession(in: &db, workerId: w2.id, equipmentId: eq1.id, now: makeVNDate(2026, 12, 21, 10, 0))
-        #expect(!AttendanceService.isEquipmentAvailable(eq1.id, in: db))
+        let mon10 = makeVNDate(2026, 12, 21, 10, 0)
+        let activeW2 = try AttendanceService.startRealTimeSession(in: &db, workerId: w2.id, equipmentId: eq1.id, now: mon10)
+        #expect(!AttendanceService.isEquipmentAvailable(eq1.id, in: db, now: mon10))
 
         // Editing w1's old 06:00-09:00 session (changing to 06:00-08:45 with eq2) MUST NOT release w2's active IL-101!
         _ = try AttendanceService.upsertStructuredSession(
             in: &db, sessionId: sOld.id, workerId: w1.id, workDate: monday, startMinute: 360, endMinute: 525, equipmentId: eq2.id
         )
-        let avail = AttendanceService.equipmentAvailability(in: db)
+        let avail = AttendanceService.equipmentAvailability(in: db, now: mon10)
         #expect(avail.occupied.count == 1)
         #expect(avail.occupied[0].equipment.id == eq1.id)
         #expect(avail.occupied[0].holder.id == w2.id)
@@ -180,7 +182,7 @@ struct WorkflowAndReportingTests {
         #expect(s1Assign?.returnedAt == monday.toStartOfDayDate().addingTimeInterval(575 * 60))
 
         // Worker B's active IL-001 custody is STILL intact!
-        let avail = AttendanceService.equipmentAvailability(in: db)
+        let avail = AttendanceService.equipmentAvailability(in: db, now: makeVNDate(2026, 12, 24, 10, 0))
         #expect(avail.occupied.count == 1 && avail.occupied[0].session.id == activeB.id && avail.occupied[0].equipment.id == eq001.id)
 
         // Export & local restart preserve all 3 equipment codes and 320 min / 134,000 VND
@@ -208,13 +210,14 @@ struct WorkflowAndReportingTests {
         #expect(db.sessions.first { $0.id == s2.id }?.equipmentId == eq015.id)
         #expect(db.sessions.first { $0.id == s3.id }?.equipmentId == eq008.id)
         // Worker B STILL holds IL-001!
-        #expect(!AttendanceService.isEquipmentAvailable(eq001.id, in: db))
+        let dec24Morning = makeVNDate(2026, 12, 24, 10, 0)
+        #expect(!AttendanceService.isEquipmentAvailable(eq001.id, in: db, now: dec24Morning))
 
         // 4. Deleting historical session s3 soft-deletes its linked assignment without affecting s1/s2 or Worker B
         try AttendanceService.deleteSession(in: &db, sessionId: s3.id)
         #expect(db.sessions.first { $0.id == s3.id }?.isDeleted == true)
         #expect(db.equipmentAssignments.first { $0.sessionId == s3.id }?.deletedAt != nil)
-        #expect(!AttendanceService.isEquipmentAvailable(eq001.id, in: db))
+        #expect(!AttendanceService.isEquipmentAvailable(eq001.id, in: db, now: dec24Morning))
     }
 
     @Test("Duplicate worker names, diacritic-insensitive search, and safe editing")
@@ -616,7 +619,7 @@ struct WorkflowAndReportingTests {
         let sW3 = try AttendanceService.startRealTimeSession(
             in: &db, workerId: w3.id, equipmentId: eq1.id, now: makeVNDate(2026, 12, 24, 13, 0)
         )
-        #expect(!AttendanceService.isEquipmentAvailable(eq1.id, in: db))
+        #expect(!AttendanceService.isEquipmentAvailable(eq1.id, in: db, now: nowToday15))
 
         let bulkOut = AttendanceService.bulkCheckOut(in: &db, workerIds: [w2.id, w3.id], now: makeVNDate(2026, 12, 24, 16, 30))
         #expect(bulkOut.failures.isEmpty)
@@ -696,7 +699,7 @@ struct WorkflowAndReportingTests {
         #expect(sCustom.startMinute == 15 * 60 + 50)
         #expect(sCustom.endMinute == nil)
         #expect(sCustom.workDate == day)
-        #expect(!AttendanceService.isEquipmentAvailable(eq43.id, in: db))
+        #expect(!AttendanceService.isEquipmentAvailable(eq43.id, in: db, now: now1612))
 
         // Reject future check-in time (16:30 when now is 16:12)
         let future1630 = makeVNDate(2026, 12, 24, 16, 30)
@@ -730,8 +733,8 @@ struct WorkflowAndReportingTests {
         #expect(editedActive.endMinute == nil)
         #expect(editedActive.equipmentId == eq020.id)
         #expect(editedActive.siteId == site2.id)
-        #expect(AttendanceService.isEquipmentAvailable(eq43.id, in: db)) // Old incorrect equipment freed!
-        #expect(!AttendanceService.isEquipmentAvailable(eq020.id, in: db)) // Corrected equipment occupied!
+        #expect(AttendanceService.isEquipmentAvailable(eq43.id, in: db, now: now1612)) // Old incorrect equipment freed!
+        #expect(!AttendanceService.isEquipmentAvailable(eq020.id, in: db, now: now1612)) // Corrected equipment occupied!
         let assignmentsForCustom = db.equipmentAssignments.filter { $0.deletedAt == nil && $0.sessionId == sCustom.id }
         #expect(assignmentsForCustom.count == 1)
         #expect(assignmentsForCustom[0].equipmentId == eq020.id)

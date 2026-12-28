@@ -1,0 +1,125 @@
+:root {
+  color-scheme: light dark;
+  --space-3xs: 2px; --space-2xs: 4px; --space-xs: 8px; --space-sm: 12px; --space-md: 16px; --space-lg: 24px; --space-xl: 40px; --space-2xl: 64px; --space-3xl: 96px; --space-4xl: 144px;
+  --text-xs: 0.75rem; --text-sm: 0.875rem; --text-md: 1rem; --text-lg: 1.2rem; --text-xl: 1.44rem; --text-2xl: 1.728rem; --text-3xl: 2.074rem;
+  --text-display-s: 1.44rem; --text-display: 1.728rem; --text-section: 1.2rem; --text-title: 1rem; --text-lead: 1rem;
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1); --ease-in: cubic-bezier(0.7, 0, 0.84, 0); --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --dur-micro: 120ms; --dur-short: 220ms; --dur-long: 420ms;
+  --container: 1200px; --gutter: 24px; --gap-columns: 24px; --section-gap-s: 48px; --section-gap: 64px; --section-gap-l: 96px;
+  --z-base: 1; --z-raised: 10; --z-dropdown: 100; --z-sticky: 200; --z-sticky-nav: 300; --z-modal: 400; --z-toast: 500; --z-tooltip: 600;
+
+  /* Hallmark Console — Light "paper" colourway (warm neutral paper, crisp 1px rules, amber action, cool instrument blue) */
+  --color-paper: oklch(96.2% 0.005 85);
+  --color-paper-2: oklch(99% 0.003 85);
+  --color-paper-3: oklch(92.4% 0.007 85);
+  --color-ink: oklch(19% 0.010 60);
+  --color-ink-2: oklch(35% 0.010 60);
+  --color-muted: oklch(47% 0.010 60);
+  --color-rule: oklch(84.5% 0.009 80);
+  --color-rule-2: oklch(71% 0.012 80);
+
+  --color-accent: oklch(52% 0.14 70);
+  --color-accent-hover: oklch(46% 0.14 70);
+  --color-accent-ink: oklch(99% 0.003 85);
+  --color-accent-soft: oklch(93% 0.032 80);
+  --color-accent-border: oklch(76% 0.09 75);
+  --color-focus: oklch(52% 0.14 70);
+
+  --color-cool: oklch(48% 0.14 250);
+  --color-cool-soft: oklch(93% 0.025 250);
+  --color-cool-border: oklch(78% 0.065 250);
+
+  --color-ok: oklch(47% 0.13 152);
+  --color-ok-soft: oklch(93% 0.032 152);
+  --color-bad: oklch(49% 0.17 25);
+  --color-bad-soft: oklch(94% 0.028 25);
+  --color-bad-border: oklch(78% 0.08 25);
+
+  --color-error: var(--color-bad);
+  --color-success: var(--color-ok);
+  --color-scrim: oklch(14% 0.008 250 / 0.56);
+
+  /* Semantic aliases consumed across IL Timesheet app screens */
+  --color-canvas: var(--color-paper);
+  --color-surface: var(--color-paper-2);
+  --color-surface-elevated: var(--color-paper-2);
+  --color-surface-subtle: var(--color-paper);
+  --color-surface-muted: var(--color-paper-3);
+  --color-border: var(--color-rule);
+  --color-border-strong: var(--color-rule-2);
+  --color-hairline: var(--color-rule);
+
+  --color-ink-primary: var(--color-ink);
+  --color-ink-secondary: var(--color-ink-2);
+  --color-ink-muted: var(--color-muted);
+
+  --color-primary: var(--color-accent);
+  --color-primary-hover: var(--color-accent-hover);
+  --color-primary-ink: var(--color-accent-ink);
+  --color-primary-text: var(--color-cool);
+  --color-primary-soft: var(--color-cool-soft);
+  --color-primary-border: var(--color-cool-border);
+
+  --color-contrast-fill: var(--color-ink);
+  --color-contrast-ink: var(--color-paper-2);
+
+  --color-active: var(--color-ok);
+  --color-active-bg: var(--color-ok-soft);
+  --color-duration: var(--color-accent);
+  --color-warning: var(--color-accent);
+  --color-warning-bg: var(--color-accent-soft);
+  --color-destructive: var(--color-bad);
+  --color-destructive-bg: var(--color-bad-soft);
+  --color-destructive-border: var(--color-bad-border);
+
+  --color-disabled-bg: oklch(91% 0.006 85);
+  --color-disabled-ink: oklch(40% 0.008 80);
+
+  --font-display: "Host Grotesk", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-body: var(--font-display);
+  --font-outlier: "Atkinson Hyperlegible Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --radius-card: 10px;
+  --radius-pill: 6px;
+  --rule-hair: 1px;
+  --shadow-card: none;
+  --tracking-display: -0.025em;
+  --display-weight: 500;
+}
+
+.dark,
+[data-mode="dark"] {
+  color-scheme: dark;
+  /* Hallmark Console — Dark "graphite" colourway (three neutral graphite steps, luminous amber & cool blue) */
+  --color-paper: oklch(17% 0.008 250);
+  --color-paper-2: oklch(21% 0.009 250);
+  --color-paper-3: oklch(13.5% 0.007 250);
+  --color-ink: oklch(95% 0.005 250);
+  --color-ink-2: oklch(83% 0.008 250);
+  --color-muted: oklch(71% 0.01 250);
+  --color-rule: oklch(31% 0.01 250);
+  --color-rule-2: oklch(42% 0.012 250);
+
+  --color-accent: oklch(82% 0.15 80);
+  --color-accent-hover: oklch(86% 0.15 80);
+  --color-accent-ink: oklch(18% 0.04 75);
+  --color-accent-soft: oklch(27% 0.045 80);
+  --color-accent-border: oklch(45% 0.08 80);
+  --color-focus: oklch(82% 0.15 80);
+
+  --color-cool: oklch(77% 0.12 245);
+  --color-cool-soft: oklch(26% 0.045 245);
+  --color-cool-border: oklch(44% 0.08 245);
+
+  --color-ok: oklch(76% 0.15 150);
+  --color-ok-soft: oklch(24.5% 0.03 150);
+  --color-bad: oklch(70% 0.17 25);
+  --color-bad-soft: oklch(24.5% 0.035 25);
+  --color-bad-border: oklch(42% 0.09 25);
+
+  --color-scrim: oklch(8% 0.006 250 / 0.72);
+  --color-contrast-fill: oklch(14% 0.008 250);
+  --color-contrast-ink: oklch(95% 0.005 250);
+  --color-disabled-bg: oklch(23% 0.008 250);
+  --color-disabled-ink: oklch(72% 0.01 250);
+}

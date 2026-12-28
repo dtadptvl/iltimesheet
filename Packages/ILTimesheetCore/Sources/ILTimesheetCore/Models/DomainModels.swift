@@ -399,6 +399,10 @@ public struct EquipmentAssignment: Identifiable, Codable, Sendable, Equatable {
     public var assignedAt: Date
     /// nil only while the linked work session is actively running. Returned immediately when the session ends.
     public var returnedAt: Date?
+    /// Explicit provenance when custody was released administratively rather than via verified physical return
+    /// (e.g. `"auto_day_rollover"`, `"auto_orphan_release"`, `"equipment_transfer"`, `"worker_deleted"`).
+    /// `nil` indicates a normal physical return at checkout (or still active when `returnedAt == nil`).
+    public var releaseReason: String?
     public var siteId: UUID?
     public var notes: String
     public var updatedAt: Date
@@ -413,6 +417,7 @@ public struct EquipmentAssignment: Identifiable, Codable, Sendable, Equatable {
         sessionId: UUID? = nil,
         assignedAt: Date = Date(),
         returnedAt: Date? = nil,
+        releaseReason: String? = nil,
         siteId: UUID? = nil,
         notes: String = "",
         updatedAt: Date = Date(),
@@ -426,11 +431,50 @@ public struct EquipmentAssignment: Identifiable, Codable, Sendable, Equatable {
         self.sessionId = sessionId
         self.assignedAt = assignedAt
         self.returnedAt = returnedAt
+        self.releaseReason = releaseReason
         self.siteId = siteId
         self.notes = notes
         self.updatedAt = updatedAt
         self.deletedAt = deletedAt
         self.revision = revision
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, equipmentId, workerId, workDate, sessionId, assignedAt, returnedAt, releaseReason, siteId, notes, updatedAt, deletedAt, revision
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(UUID.self, forKey: .id)
+        self.equipmentId = try c.decode(UUID.self, forKey: .equipmentId)
+        self.workerId = try c.decode(UUID.self, forKey: .workerId)
+        self.workDate = try c.decode(WorkDate.self, forKey: .workDate)
+        self.sessionId = try c.decodeIfPresent(UUID.self, forKey: .sessionId)
+        self.assignedAt = try c.decode(Date.self, forKey: .assignedAt)
+        self.returnedAt = try c.decodeIfPresent(Date.self, forKey: .returnedAt)
+        self.releaseReason = try c.decodeIfPresent(String.self, forKey: .releaseReason)
+        self.siteId = try c.decodeIfPresent(UUID.self, forKey: .siteId)
+        self.notes = try c.decodeIfPresent(String.self, forKey: .notes) ?? ""
+        self.updatedAt = try c.decode(Date.self, forKey: .updatedAt)
+        self.deletedAt = try c.decodeIfPresent(Date.self, forKey: .deletedAt)
+        self.revision = try c.decodeIfPresent(Int.self, forKey: .revision) ?? 1
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(equipmentId, forKey: .equipmentId)
+        try c.encode(workerId, forKey: .workerId)
+        try c.encode(workDate, forKey: .workDate)
+        try c.encodeIfPresent(sessionId, forKey: .sessionId)
+        try c.encode(assignedAt, forKey: .assignedAt)
+        try c.encodeIfPresent(returnedAt, forKey: .returnedAt)
+        try c.encodeIfPresent(releaseReason, forKey: .releaseReason)
+        try c.encodeIfPresent(siteId, forKey: .siteId)
+        try c.encode(notes, forKey: .notes)
+        try c.encode(updatedAt, forKey: .updatedAt)
+        try c.encodeIfPresent(deletedAt, forKey: .deletedAt)
+        try c.encode(revision, forKey: .revision)
     }
 
     public var isActiveCustody: Bool {

@@ -21,12 +21,20 @@ import {
   displayDDMM,
   displayDDMMYYYY,
   formatClockVietnamese,
-  formatLiveElapsed,
+  formatDurationHMM,
+  formatDurationHMMParts,
   formatSessionRangeVietnamese,
   formatVND,
   todayVN,
   weekdayVietnamese
 } from '../core/time';
+import {
+  clearWebCheckInDraft,
+  draftSummaryCounts,
+  hasMeaningfulWebDraftChanges,
+  loadWebCheckInDraft,
+  type WebCheckInDraft
+} from '../core/checkInDraft';
 import {
   computeLiveDailyEstimate,
   dailySiteSummaryForWorker,
@@ -69,26 +77,36 @@ function formatNumberNoSymbol(vnd: number): string {
 }
 
 /**
- * Casio LCD-style gentler binary blinking span (1,500 ms visible / 500 ms invisible = 2,000 ms cycle),
- * synchronized to the UTC 2-second grid via negative CSS animationDelay.
- * Zero JS interval ticks, zero fading/easing/layout shift, respects prefers-reduced-motion.
+ * Casio LCD-style colon-only binary blinking (1,000 ms visible / 500 ms invisible = 1,500 ms cycle),
+ * phase-aligned across all active durations via shared startTime = 0 and negative animationDelay.
+ * Hour and minute digits remain continuously visible with zero layout shift; respects prefers-reduced-motion.
  */
-const CasioBlinkSpan: React.FC<{ className?: string; children: React.ReactNode }> = ({ className = '', children }) => {
-  const spanRef = useRef<HTMLSpanElement | null>(null);
+const CasioColonDuration: React.FC<{ minutes: number; className?: string }> = ({ minutes, className = '' }) => {
+  const colonRef = useRef<HTMLSpanElement | null>(null);
   const delayRef = useRef<string | null>(null);
   if (delayRef.current === null) {
-    delayRef.current = `-${Math.floor(performance.now()) % 2000}ms`;
+    delayRef.current = `-${Math.floor(performance.now()) % 1500}ms`;
   }
   useEffect(() => {
-    const el = spanRef.current;
+    const el = colonRef.current;
     if (!el || typeof el.getAnimations !== 'function') return;
     for (const anim of el.getAnimations()) {
       anim.startTime = 0;
     }
   }, []);
+  const { hours, minutes: mm } = formatDurationHMMParts(minutes);
   return (
-    <span ref={spanRef} className={`animate-casio-blink ${className}`} style={{ animationDelay: delayRef.current }}>
-      {children}
+    <span className={`tabular-nums inline-flex items-baseline ${className}`} aria-label={`${hours}:${mm}`}>
+      <span>{hours}</span>
+      <span
+        ref={colonRef}
+        className="animate-casio-colon-blink"
+        style={{ animationDelay: delayRef.current }}
+        aria-hidden="true"
+      >
+        :
+      </span>
+      <span>{mm}</span>
     </span>
   );
 };
@@ -106,7 +124,19 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
 
   const [showCheckIn, setShowCheckIn] = useState(false);
+  const [draftRev, setDraftRev] = useState(0);
   const [showBulkOut, setShowBulkOut] = useState(false);
+
+  const savedDraft: WebCheckInDraft | null = useMemo(() => {
+    void draftRev;
+    const loaded = loadWebCheckInDraft(selectedSiteId);
+    return loaded && hasMeaningfulWebDraftChanges(loaded) ? loaded : null;
+  }, [selectedSiteId, draftRev]);
+
+  const activeSiteName = useMemo(() => {
+    if (!selectedSiteId) return 'Mặc định';
+    return dataset.sites.find((s) => s.id === selectedSiteId)?.name || 'Site hiện tại';
+  }, [dataset.sites, selectedSiteId]);
   const [quickAddWorker, setQuickAddWorker] = useState<Worker | null>(null);
   const [checkoutTarget, setCheckoutTarget] = useState<{ worker: Worker; session: AttendanceSession } | null>(null);
   const [detailWorker, setDetailWorker] = useState<Worker | null>(null);
@@ -344,7 +374,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
               </p>
             )}
             <p className="text-[0.8125rem] font-medium tabular-nums text-[var(--color-ink-secondary)]">
-              {counts.completed} đã xong · {formatLiveElapsed(headlineMinutes)}
+              {counts.completed} đã xong · {formatDurationHMM(headlineMinutes)}
             </p>
           </div>
         </div>
@@ -371,6 +401,53 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           )}
         </div>
       </section>
+
+      {/* 1B. Prominent Check-In Draft Recovery Banner (v2.9.0) */}
+      {savedDraft && (() => {
+        const summary = draftSummaryCounts(savedDraft);
+        const siteLabel =
+          (savedDraft.siteId && dataset.sites.find((s) => s.id === savedDraft.siteId)?.name) || activeSiteName;
+        return (
+          <div
+            data-testid="checkin-draft-recovery-banner"
+            className="il-card px-4 py-3 border-[var(--color-primary-border)] bg-[var(--color-primary-soft)] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+          >
+            <div className="min-w-0 space-y-0.5">
+              <p className="text-[0.875rem] font-semibold text-[var(--color-ink-primary)]">
+                Bản nháp Vào ca ngày {displayDDMMYYYY(savedDraft.workDate)} ({siteLabel})
+              </p>
+              <p className="text-[0.8125rem] text-[var(--color-ink-secondary)] tabular-nums">
+                {summary.selectedWorkers} nhân công đã chọn, {summary.assignedEquipment} máy đã gán
+                {savedDraft.nestedNewWorker.fullName.trim() ? ', có hồ sơ đang nhập dở' : ''}
+                {summary.unresolvedCount > 0 ? `, ${summary.unresolvedCount} mục chưa rõ kết quả` : ''}
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                data-testid="resume-checkin-draft-btn"
+                onClick={() => setShowCheckIn(true)}
+                className="min-h-9 px-3.5 rounded-[10px] il-btn-primary text-[0.8125rem] font-semibold cursor-pointer"
+              >
+                Tiếp tục nhập
+              </button>
+              {summary.unresolvedCount === 0 && (
+                <button
+                  type="button"
+                  data-testid="discard-checkin-draft-btn"
+                  onClick={() => {
+                    clearWebCheckInDraft(savedDraft.siteId);
+                    setDraftRev((v) => v + 1);
+                  }}
+                  className="min-h-9 px-3 rounded-[10px] border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[0.8125rem] font-medium text-[var(--color-ink-secondary)] hover:text-[var(--color-destructive)] cursor-pointer"
+                >
+                  Xóa nháp
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* 2. Search & Connected Segmented Filter (Linear + Things 3) */}
       <div className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-center justify-between">
@@ -511,11 +588,10 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                                     {formatClockVietnamese(s.startMinute ?? 0)}
                                   </span>
                                   <span className="text-[var(--color-ink-muted)]">•</span>
-                                  <CasioBlinkSpan className="il-font-rounded font-bold text-[var(--color-active)]">
-                                    {formatLiveElapsed(
-                                      computeLiveDailyEstimate(0, s.startMinute, summary.workDate, dayRule, liveNow).activeElapsedMinutes
-                                    )}
-                                  </CasioBlinkSpan>
+                                  <CasioColonDuration
+                                    minutes={computeLiveDailyEstimate(0, s.startMinute, summary.workDate, dayRule, liveNow).activeElapsedMinutes}
+                                    className="il-font-rounded font-bold text-[var(--color-active)]"
+                                  />
                                 </span>
                               ) : s.state === 'completed' ? (
                                 <span className="inline-flex items-baseline gap-1.5">
@@ -524,7 +600,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                                   </span>
                                   <span className="text-[var(--color-ink-muted)]">•</span>
                                   <span className="il-font-rounded font-semibold text-[var(--color-duration)]">
-                                    {formatLiveElapsed(sessionCompletedMinutes(s))}
+                                    {formatDurationHMM(sessionCompletedMinutes(s))}
                                   </span>
                                 </span>
                               ) : (
@@ -550,24 +626,25 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
 
                         <div className="h-[1px] bg-[var(--color-hairline)]" />
 
-                        {/* Copilot-Money Balanced Footer */}
+                        {/* Balanced Footer: colon-blinking cumulative duration + continuously visible ~wage */}
                         <div className="flex items-baseline justify-between gap-2">
                           <div className="inline-flex items-baseline gap-1.5 text-[0.8125rem]">
                             <span className="font-medium text-[var(--color-ink-secondary)]">Tổng</span>
-                            <CasioBlinkSpan className="il-font-rounded text-[0.875rem] font-bold text-[var(--color-active)]">
-                              {formatLiveElapsed(liveEst.cumulativeMinutes)}
-                            </CasioBlinkSpan>
+                            <CasioColonDuration
+                              minutes={liveEst.cumulativeMinutes}
+                              className="il-font-rounded text-[0.875rem] font-bold text-[var(--color-active)]"
+                            />
                             {liveEst.reachedThreshold && (
                               <Zap className="w-3.5 h-3.5 text-[var(--color-warning)] fill-[var(--color-warning)] self-center shrink-0" aria-label="Đã đạt 8 giờ" />
                             )}
                           </div>
 
                           <span
-                            className="il-font-rounded text-[0.9375rem] font-bold text-[var(--color-primary-text)]"
+                            className="il-font-rounded text-[0.9375rem] font-bold text-[var(--color-primary-text)] tabular-nums"
                             aria-label={`Ước tính ${formatVND(liveEst.estimatedWageVND)}`}
                           >
                             <span className="text-[0.8125rem] font-medium text-[var(--color-ink-secondary)]">~</span>
-                            <CasioBlinkSpan>{formatVND(liveEst.estimatedWageVND)}</CasioBlinkSpan>
+                            <span>{formatVND(liveEst.estimatedWageVND)}</span>
                           </span>
                         </div>
                       </div>
@@ -653,7 +730,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                                   </span>
                                   <span className="text-[var(--color-ink-muted)]">•</span>
                                   <span className="il-font-rounded font-semibold text-[var(--color-duration)]">
-                                    {formatLiveElapsed(sessionCompletedMinutes(s))}
+                                    {formatDurationHMM(sessionCompletedMinutes(s))}
                                   </span>
                                 </span>
                               ) : (
@@ -677,7 +754,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                         <div className="h-[1px] bg-[var(--color-hairline)]" />
                         <div className="flex items-baseline justify-between gap-2 text-[0.8125rem]">
                           <span className="il-font-rounded font-semibold text-[var(--color-ink-secondary)]">
-                            Tổng {formatLiveElapsed(summary.totalCompletedMinutes)}
+                            Tổng {formatDurationHMM(summary.totalCompletedMinutes)}
                           </span>
                           <span className="il-font-rounded text-[0.9375rem] font-bold text-[var(--color-primary-text)]">
                             {formatVND(summary.dailyWageVND)}
@@ -734,7 +811,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                               </span>
                               <span className="text-[var(--color-ink-muted)]">•</span>
                               <span className="il-font-rounded font-semibold text-[var(--color-duration)]">
-                                {formatLiveElapsed(sessionCompletedMinutes(s))}
+                                {formatDurationHMM(sessionCompletedMinutes(s))}
                               </span>
                               <span className="text-[var(--color-ink-muted)]">·</span>
                               <span className="il-font-rounded text-[0.75rem] font-medium text-[var(--color-ink-muted)]">
@@ -751,7 +828,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                           {formatVND(summary.dailyWageVND)}
                         </div>
                         <div className="inline-flex items-center justify-end gap-1 il-font-rounded text-[0.8125rem] font-semibold text-[var(--color-ink-secondary)]">
-                          <span>{formatLiveElapsed(summary.totalCompletedMinutes)}</span>
+                          <span>{formatDurationHMM(summary.totalCompletedMinutes)}</span>
                           {reachedEight && (
                             <Zap className="w-3 h-3 text-[var(--color-warning)] fill-[var(--color-warning)] shrink-0" aria-label="Đã đạt 8 giờ" />
                           )}
@@ -791,7 +868,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
             type="button"
             onClick={() => setShowCheckIn(true)}
             aria-label="Vào ca"
-            className="h-11 px-3.5 rounded-full il-btn-primary text-[0.9375rem] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            className="h-11 px-3.5 !rounded-full il-btn-primary text-[0.9375rem] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
           >
             <Plus className="w-4 h-4 stroke-[2.5] shrink-0" />
             <span className="truncate">Vào ca</span>
@@ -831,7 +908,12 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           dataset={dataset}
           initialDate={selectedDate}
           selectedSiteId={selectedSiteId}
-          onClose={() => setShowCheckIn(false)}
+          restoredDraft={savedDraft}
+          onDraftChanged={() => setDraftRev((v) => v + 1)}
+          onClose={() => {
+            setShowCheckIn(false);
+            setDraftRev((v) => v + 1);
+          }}
           onCommit={onCommit}
           onRefresh={onRefresh}
         />

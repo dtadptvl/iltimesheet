@@ -35,16 +35,16 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onSuccess }) => {
     <div className="min-h-[100dvh] flex items-center justify-center px-4 py-10 il-canvas">
       <div className="w-full max-w-[388px] il-hero-card p-7 space-y-6">
         <div className="flex items-center gap-3.5">
-          <div className="w-12 h-12 rounded-[14px] bg-[#13161D] dark:bg-[#1E222D] flex items-center justify-center shrink-0">
+          <div className="w-12 h-12 rounded-[10px] bg-[var(--color-contrast-fill)] flex items-center justify-center shrink-0">
             <svg viewBox="0 0 64 64" className="w-8 h-8" aria-hidden="true">
-              <circle cx="30" cy="32" r="18" fill="none" stroke="#FFFFFF" strokeWidth="4.5" />
-              <path d="M30 21v11l7 4" fill="none" stroke="#FFFFFF" strokeWidth="4.5" strokeLinecap="round" strokeLinejoin="round" />
-              <circle cx="47" cy="46" r="10" fill="#1D61EB" />
-              <path d="M42.5 46l3 3 6-6.5" fill="none" stroke="#FFFFFF" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
+              <circle cx="30" cy="32" r="18" fill="none" stroke="var(--color-contrast-ink)" strokeWidth="4.5" />
+              <path d="M30 21v11l7 4" fill="none" stroke="var(--color-contrast-ink)" strokeWidth="4.5" strokeLinecap="round" strokeLinejoin="round" />
+              <circle cx="47" cy="46" r="10" fill="var(--color-accent)" />
+              <path d="M42.5 46l3 3 6-6.5" fill="none" stroke="var(--color-accent-ink)" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
           </div>
           <div className="min-w-0">
-            <h1 className="text-[1.375rem] font-bold tracking-[-0.025em] text-[var(--color-ink-primary)]">
+            <h1 className="text-[1.375rem] font-medium tracking-[-0.025em] text-[var(--color-ink-primary)]">
               IL Timesheet
             </h1>
             <p className="text-[0.8125rem] text-[var(--color-ink-secondary)] mt-0.5">
@@ -57,7 +57,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onSuccess }) => {
           <div className="space-y-1.5">
             <label
               htmlFor="web-passcode"
-              className="text-[0.8125rem] font-semibold text-[var(--color-ink-secondary)] flex items-center gap-1.5"
+              className="text-[0.8125rem] font-medium text-[var(--color-ink-secondary)] flex items-center gap-1.5"
             >
               <Lock className="w-3.5 h-3.5 text-[var(--color-ink-muted)]" />
               <span>Mã truy cập</span>
@@ -74,12 +74,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onSuccess }) => {
                 if (error) setError(null);
               }}
               placeholder="Nhập mã truy cập"
-              className="w-full min-h-12 px-4 py-2.5 rounded-[10px] border border-[var(--color-border-strong)] bg-[var(--color-surface-subtle)] text-[1rem] tracking-[0.22em] text-center font-semibold text-[var(--color-ink-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--color-primary)] focus:border-[var(--color-primary)] il-transition"
+              className="w-full min-h-12 px-4 py-2.5 il-input text-[1rem] tracking-[0.18em] text-center font-semibold il-transition"
             />
           </div>
 
           {error && (
-            <div className="flex items-start gap-2 p-3 rounded-[10px] bg-[var(--color-destructive-bg)] border border-[var(--color-destructive-border)] text-[0.8125rem] text-[var(--color-destructive)]">
+            <div className="flex items-start gap-2 p-3 rounded-[6px] il-badge-bad text-[0.8125rem]">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{error}</span>
             </div>
@@ -88,10 +88,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onSuccess }) => {
           <button
             type="submit"
             disabled={!passcode.trim() || loading}
-            className="w-full min-h-11 rounded-[10px] il-btn-primary disabled:opacity-45 font-semibold text-[0.9375rem] flex items-center justify-center gap-2 il-transition cursor-pointer"
+            className="w-full min-h-11 il-btn-primary font-semibold text-[0.9375rem] flex items-center justify-center gap-2 il-transition cursor-pointer"
           >
             {loading && <Loader2 className="w-4 h-4 animate-spin" />}
-            <span>{loading ? 'Đang xác thực...' : 'Đăng nhập'}</span>
+            <span>{loading ? 'Đang xác thực…' : 'Đăng nhập'}</span>
           </button>
         </form>
       </div>

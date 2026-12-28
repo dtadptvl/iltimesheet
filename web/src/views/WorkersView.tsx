@@ -62,7 +62,7 @@ import {
   displayDDMM,
   displayDDMMYYYY,
   formatClockColon,
-  formatDurationShortVietnamese,
+  formatDurationHMM,
   formatVND,
   todayVN,
   weekdayVietnamese
@@ -451,7 +451,7 @@ export const WorkersView: React.FC<WorkersViewProps> = ({
                 setNewEqCode(normalizeEquipmentCode(e.target.value));
                 setInlineError(null);
               }}
-              className="min-h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-sm uppercase font-medium w-48"
+              className="min-h-10 px-3 il-input text-sm font-medium w-48"
             />
             <button
               type="button"
@@ -1041,7 +1041,7 @@ export const WorkersView: React.FC<WorkersViewProps> = ({
                       <p className="text-[11px] text-[var(--color-warning)] flex items-center gap-1">
                         <Clock className="w-3.5 h-3.5 shrink-0" />
                         <span>
-                          Còn {stats.activeSessionsCount} phiên mở / {stats.activeCustodyCount} máy đang giao — chốt ca trước khi lưu trữ.
+                          Còn {stats.activeSessionsCount} phiên mở và {stats.activeCustodyCount} máy đang giao. Chốt ca trước khi lưu trữ.
                         </span>
                       </p>
                     )}
@@ -1392,7 +1392,7 @@ export const WorkersView: React.FC<WorkersViewProps> = ({
                     </button>
                   </div>
                 ) : (
-                  <span className="text-[var(--color-ink-muted)]">—</span>
+                  <span className="text-[var(--color-ink-muted)]">Chưa có</span>
                 )}
               </div>
               {viewingWorker.notes && (
@@ -1502,7 +1502,7 @@ export const WorkersView: React.FC<WorkersViewProps> = ({
                 <ChevronLeft className="w-4 h-4" />
               </button>
               <span className="text-xs font-semibold tabular-nums">
-                Kỳ {displayDDMM(archivedHistoryCycleStart)} – {displayDDMMYYYY(cycleEndISO(archivedHistoryCycleStart))}
+                Kỳ {displayDDMM(archivedHistoryCycleStart)} đến {displayDDMMYYYY(cycleEndISO(archivedHistoryCycleStart))}
               </span>
               <button
                 type="button"
@@ -1527,7 +1527,7 @@ export const WorkersView: React.FC<WorkersViewProps> = ({
                       <div>
                         <p className="font-semibold text-[var(--color-ink-primary)]">{workerDisplayName(p.worker)}</p>
                         <p className="text-[var(--color-ink-secondary)] tabular-nums">
-                          {p.scopedAttendanceDayCount} ngày · {formatDurationShortVietnamese(p.scopedMinutes)}
+                          {p.scopedAttendanceDayCount} ngày · {formatDurationHMM(p.scopedMinutes)}
                         </p>
                       </div>
                       <div className="text-right tabular-nums">
@@ -1613,7 +1613,7 @@ export const WorkersView: React.FC<WorkersViewProps> = ({
                   role="menu"
                   aria-label={`Thao tác cho ${w.fullName}`}
                   style={{ left: pos.left, top: pos.top, width: 176 }}
-                  className="fixed z-50 rounded-xl il-surface-elevated border border-[var(--color-border)] shadow-xl p-1.5 space-y-1"
+                  className="fixed z-50 rounded-[8px] bg-[var(--color-surface-elevated)] border border-[var(--color-border-strong)] p-1.5 space-y-1"
                 >
                   <button
                     type="button"
@@ -1663,7 +1663,7 @@ export const WorkersView: React.FC<WorkersViewProps> = ({
                   role="menu"
                   aria-label={`Thao tác cho mã máy ${eq.code}`}
                   style={{ left: pos.left, top: pos.top, width: 164 }}
-                  className="fixed z-50 rounded-xl il-surface-elevated border border-[var(--color-border)] shadow-xl p-1.5"
+                  className="fixed z-50 rounded-[8px] bg-[var(--color-surface-elevated)] border border-[var(--color-border-strong)] p-1.5"
                 >
                   <button
                     type="button"

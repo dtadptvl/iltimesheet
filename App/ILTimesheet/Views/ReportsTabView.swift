@@ -116,13 +116,11 @@ struct ReportsTabView: View {
                                 .background(
                                     Group {
                                         if isSelected {
-                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                            RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous)
                                                 .fill(DSColor.surfaceElevated)
-                                                .shadow(
-                                                    color: colorScheme == .dark ? .clear : Color.black.opacity(0.06),
-                                                    radius: 3,
-                                                    x: 0,
-                                                    y: 1
+                                                .overlay(
+                                                    RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous)
+                                                        .strokeBorder(DSColor.border, lineWidth: 0.75)
                                                 )
                                         }
                                     }
@@ -292,7 +290,7 @@ struct ReportsTabView: View {
                     Text("\(report.uniqueWorkerCount) người · \(report.attendanceDayCount) ngày")
                         .font(.system(size: 13, weight: .semibold).monospacedDigit())
                         .foregroundStyle(DSColor.inkPrimary)
-                    Text(MinuteFormatter.formatLiveElapsed(report.totalMinutes) + (report.isReconciled ? " · Khớp" : " · Kiểm tra"))
+                    Text(MinuteFormatter.formatDurationHMM(report.totalMinutes) + (report.isReconciled ? " · Khớp" : " · Kiểm tra"))
                         .font(.system(size: 12.5, weight: .medium).monospacedDigit())
                         .foregroundStyle(report.isReconciled ? DSColor.success : DSColor.warning)
                 }
@@ -343,9 +341,8 @@ struct ReportsTabView: View {
         .background(DSColor.surface, in: RoundedRectangle(cornerRadius: DSRadius.hero, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: DSRadius.hero, style: .continuous)
-                .strokeBorder(DSColor.border, lineWidth: 0.75)
+                .strokeBorder(DSColor.border, lineWidth: 1)
         )
-        .shadow(color: colorScheme == .dark ? .clear : Color.black.opacity(0.04), radius: 12, x: 0, y: 4)
     }
 
     // MARK: - Time Series Card
@@ -366,7 +363,7 @@ struct ReportsTabView: View {
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(DSColor.inkPrimary)
                                 Spacer()
-                                Text("\(MinuteFormatter.formatDurationShortVietnamese(bucket.totalMinutes)) · \(CurrencyFormatter.formatVND(bucket.totalPayrollVND))")
+                                Text("\(MinuteFormatter.formatDurationHMM(bucket.totalMinutes)) · \(CurrencyFormatter.formatVND(bucket.totalPayrollVND))")
                                     .font(.caption.monospacedDigit())
                                     .foregroundStyle(DSColor.inkSecondary)
                             }
@@ -416,7 +413,7 @@ struct ReportsTabView: View {
                                         .foregroundStyle(DSColor.inkMuted)
                                 }
                             }
-                            Text("\(row.attendanceDayCount) ngày · \(MinuteFormatter.formatLiveElapsed(row.totalMinutes))")
+                            Text("\(row.attendanceDayCount) ngày · \(MinuteFormatter.formatDurationHMM(row.totalMinutes))")
                                 .font(.system(size: 13, weight: .medium).monospacedDigit())
                                 .foregroundStyle(DSColor.inkSecondary)
                             if !row.equipmentCodes.isEmpty {

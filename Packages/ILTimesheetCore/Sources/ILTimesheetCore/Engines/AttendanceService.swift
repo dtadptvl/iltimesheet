@@ -537,7 +537,7 @@ public enum AttendanceService {
             throw DomainError.equipmentNotFound(equipmentId)
         }
         let eq = db.equipment[idx]
-        if let holderSession = activeSession(forEquipment: equipmentId, in: db) {
+        if let holderSession = activeSession(forEquipment: equipmentId, in: db, now: now) {
             let holderName = db.workers.first(where: { $0.id == holderSession.workerId })?.displayNameWithBirthYear ?? "Nhân công khác"
             throw DomainError.equipmentOccupied(equipmentCode: eq.code, holderName: holderName)
         }
@@ -942,31 +942,53 @@ public enum AttendanceService {
 
     // MARK: - Per-Session Equipment Availability & Conflict Prevention
 
-    /// Returns the currently active session holding `equipmentId`, if any.
-    public static func activeSession(forEquipment equipmentId: UUID, in db: DatabaseSnapshot) -> AttendanceSession? {
-        db.sessions.first { !$0.isDeleted && $0.state == .active && $0.equipmentId == equipmentId }
-    }
-
-    /// Returns the active unreturned `EquipmentAssignment` for `equipmentId` (if tied to an active session or active custody).
-    public static func activeAssignment(forEquipment equipmentId: UUID, in db: DatabaseSnapshot) -> EquipmentAssignment? {
-        let activeSessionIds = Set(db.sessions.filter { !$0.isDeleted && $0.state == .active }.map(\.id))
-        return db.equipmentAssignments.first { a in
-            guard a.isActiveCustody && a.equipmentId == equipmentId else { return false }
-            if let sid = a.sessionId {
-                return activeSessionIds.contains(sid)
-            }
-            return db.sessions.contains { !$0.isDeleted && $0.state == .active && $0.workerId == a.workerId && $0.equipmentId == equipmentId }
+    /// Returns the currently active (same-day / non-stale) session holding `equipmentId`, if any.
+    /// Previous-day `.active` sessions are treated as expired under the no-overnight-work policy.
+    public static func activeSession(
+        forEquipment equipmentId: UUID,
+        in db: DatabaseSnapshot,
+        now: Date = Date()
+    ) -> AttendanceSession? {
+        let today = WorkDate(date: now)
+        return db.sessions.first {
+            !$0.isDeleted && $0.state == .active && $0.equipmentId == equipmentId && $0.workDate >= today && $0.effectiveShiftDate >= today
         }
     }
 
-    /// Returns all currently available equipment and all equipment actively occupied by a running work session.
+    /// Returns the active unreturned `EquipmentAssignment` for `equipmentId` (if tied to a current-day active session).
+    public static func activeAssignment(
+        forEquipment equipmentId: UUID,
+        in db: DatabaseSnapshot,
+        now: Date = Date()
+    ) -> EquipmentAssignment? {
+        let today = WorkDate(date: now)
+        let activeSessionIds = Set(
+            db.sessions
+                .filter { !$0.isDeleted && $0.state == .active && $0.workDate >= today && $0.effectiveShiftDate >= today }
+                .map(\.id)
+        )
+        return db.equipmentAssignments.first { a in
+            guard a.isActiveCustody && a.equipmentId == equipmentId && a.workDate >= today else { return false }
+            if let sid = a.sessionId {
+                return activeSessionIds.contains(sid)
+            }
+            return db.sessions.contains {
+                !$0.isDeleted && $0.state == .active && $0.workDate >= today && $0.workerId == a.workerId && $0.equipmentId == equipmentId
+            }
+        }
+    }
+
+    /// Returns all currently available equipment and all equipment actively occupied by a running today work session.
+    /// Previous-day unfinished sessions are never treated as blocking equipment locks.
     public static func equipmentAvailability(
         in db: DatabaseSnapshot,
-        siteId: UUID? = nil
+        siteId: UUID? = nil,
+        now: Date = Date()
     ) -> (available: [Equipment], occupied: [(equipment: Equipment, holder: Worker, session: AttendanceSession, assignment: EquipmentAssignment?)]) {
+        let today = WorkDate(date: now)
         let workersById = Dictionary(uniqueKeysWithValues: db.workers.map { ($0.id, $0) })
         let activeSessionsByEq = Dictionary(
-            db.sessions.filter { !$0.isDeleted && $0.state == .active && $0.equipmentId != nil }
+            db.sessions.filter { !$0.isDeleted && $0.state == .active && $0.equipmentId != nil && $0.workDate >= today && $0.effectiveShiftDate >= today }
                 .compactMap { s -> (UUID, AttendanceSession)? in
                     guard let eqId = s.equipmentId else { return nil }
                     return (eqId, s)
@@ -974,7 +996,7 @@ public enum AttendanceService {
             uniquingKeysWith: { first, second in first.updatedAt >= second.updatedAt ? first : second }
         )
         let activeAssignBySession = Dictionary(
-            db.equipmentAssignments.filter { $0.isActiveCustody && $0.sessionId != nil }
+            db.equipmentAssignments.filter { $0.isActiveCustody && $0.sessionId != nil && $0.workDate >= today }
                 .compactMap { a -> (UUID, EquipmentAssignment)? in
                     guard let sid = a.sessionId else { return nil }
                     return (sid, a)
@@ -987,7 +1009,7 @@ public enum AttendanceService {
 
         for eq in db.equipment where !eq.isDeleted && eq.isActive && (siteId == nil || eq.siteId == siteId) {
             if let session = activeSessionsByEq[eq.id], let holder = workersById[session.workerId] {
-                let assignment = activeAssignBySession[session.id] ?? activeAssignment(forEquipment: eq.id, in: db)
+                let assignment = activeAssignBySession[session.id] ?? activeAssignment(forEquipment: eq.id, in: db, now: now)
                 occupied.append((eq, holder, session, assignment))
             } else {
                 available.append(eq)
@@ -998,16 +1020,17 @@ public enum AttendanceService {
         return (available, occupied)
     }
 
-    public static func isEquipmentAvailable(_ equipmentId: UUID, in db: DatabaseSnapshot) -> Bool {
-        activeSession(forEquipment: equipmentId, in: db) == nil
+    public static func isEquipmentAvailable(_ equipmentId: UUID, in db: DatabaseSnapshot, now: Date = Date()) -> Bool {
+        activeSession(forEquipment: equipmentId, in: db, now: now) == nil
     }
 
     /// Suggests previously used equipment IDs for a specific worker **only when currently available**.
     /// Workers are never permanently bound to one equipment code and previous equipment is never auto-assigned without confirmation.
-    public static func preferredEquipmentIds(for workerId: UUID, in db: DatabaseSnapshot) -> [UUID] {
+    public static func preferredEquipmentIds(for workerId: UUID, in db: DatabaseSnapshot, now: Date = Date()) -> [UUID] {
+        let today = WorkDate(date: now)
         let occupiedEqIds = Set(
             db.sessions
-                .filter { !$0.isDeleted && $0.state == .active }
+                .filter { !$0.isDeleted && $0.state == .active && $0.workDate >= today && $0.effectiveShiftDate >= today }
                 .compactMap(\.equipmentId)
         )
         var ordered: [UUID] = []
@@ -1161,6 +1184,121 @@ public enum AttendanceService {
 
     // MARK: - Stale Previous-Day Active Session Transition & Equipment Transfer
 
+    public struct StaleReconciliationResult: Sendable, Equatable {
+        public let transitionedSessionIds: [UUID]
+        public let releasedAssignmentIds: [UUID]
+        public let orphanedAssignmentIds: [UUID]
+
+        public var didMutate: Bool {
+            !transitionedSessionIds.isEmpty || !releasedAssignmentIds.isEmpty
+        }
+
+        public init(
+            transitionedSessionIds: [UUID] = [],
+            releasedAssignmentIds: [UUID] = [],
+            orphanedAssignmentIds: [UUID] = []
+        ) {
+            self.transitionedSessionIds = transitionedSessionIds
+            self.releasedAssignmentIds = releasedAssignmentIds
+            self.orphanedAssignmentIds = orphanedAssignmentIds
+        }
+    }
+
+    /// Authoritatively and idempotently reconciles ALL stale previous-day `.active` sessions
+    /// (`workDate < todayVN` in `Asia/Ho_Chi_Minh`) into `.incomplete` (`Chưa chốt giờ`) without
+    /// fabricating end times or overnight wages, and releases their active equipment custody locks
+    /// (plus any orphaned open custody assignments whose session is missing, deleted, or no longer active)
+    /// with explicit administrative provenance distinct from verified physical return.
+    @discardableResult
+    public static func reconcileStalePreviousDaySessions(
+        in db: inout DatabaseSnapshot,
+        now: Date = Date(),
+        source: RecordSource = .iosApp
+    ) -> StaleReconciliationResult {
+        let today = WorkDate(date: now)
+        let staleIds = db.sessions
+            .filter { ShiftEngine.isStalePreviousDayActive($0, schedules: db.shiftSchedules, now: now) }
+            .map(\.id)
+
+        var transitioned: [UUID] = []
+        var released: [UUID] = []
+        var orphaned: [UUID] = []
+
+        for sid in staleIds {
+            if let _ = try? transitionStaleSessionToIncomplete(
+                in: &db,
+                sessionId: sid,
+                reason: "Chưa chốt giờ ra (tự động chuyển khi qua ngày)",
+                releaseReason: "auto_day_rollover",
+                now: now,
+                source: source
+            ) {
+                transitioned.append(sid)
+                let newlyReleased = db.equipmentAssignments
+                    .filter { $0.sessionId == sid && $0.releaseReason == "auto_day_rollover" && $0.returnedAt == now }
+                    .map(\.id)
+                released.append(contentsOf: newlyReleased)
+            }
+        }
+
+        // Release any remaining open custody assignments from prior dates or orphaned from inactive/deleted/missing sessions
+        let liveActiveSessionIds = Set(
+            db.sessions
+                .filter { !$0.isDeleted && $0.state == .active && $0.workDate >= today && $0.effectiveShiftDate >= today }
+                .map(\.id)
+        )
+        for aIdx in db.equipmentAssignments.indices {
+            let before = db.equipmentAssignments[aIdx]
+            guard before.isActiveCustody else { continue }
+            let isPriorDate = before.workDate < today
+            let isOrphan = before.sessionId.map { !liveActiveSessionIds.contains($0) } ?? true
+            guard isPriorDate || isOrphan else { continue }
+
+            var updated = before
+            let code = isPriorDate ? "auto_day_rollover" : "auto_orphan_release"
+            let adminNote = isPriorDate
+                ? "Tự động giải phóng khóa máy qua ngày (chưa chốt giờ ra)"
+                : "Tự động giải phóng khóa máy không còn phiên đang làm tương ứng"
+            updated.returnedAt = now
+            updated.releaseReason = code
+            updated.notes = before.notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? adminNote
+                : "\(before.notes) · \(adminNote)"
+            updated.updatedAt = now
+            updated.revision += 1
+            db.equipmentAssignments[aIdx] = updated
+
+            recordMutation(
+                in: &db,
+                entity: .equipmentAssignment,
+                entityId: updated.id,
+                baseRevision: before.revision,
+                now: now,
+                workDate: updated.workDate,
+                workerId: updated.workerId
+            )
+            recordAudit(
+                in: &db,
+                entityType: "equipment_assignment",
+                entityId: updated.id.uuidString,
+                action: isOrphan ? "stale_custody_released" : "stale_active_to_incomplete",
+                now: now,
+                source: source,
+                summary: adminNote,
+                before: before,
+                after: updated
+            )
+            released.append(updated.id)
+            if isOrphan { orphaned.append(updated.id) }
+        }
+
+        return StaleReconciliationResult(
+            transitionedSessionIds: transitioned,
+            releasedAssignmentIds: released,
+            orphanedAssignmentIds: orphaned
+        )
+    }
+
     /// Safely converts an unresolved stale previous-day `.active` session into `.incomplete`
     /// WITHOUT fabricating an end time, and releases its active equipment custody lock so today's
     /// check-ins and equipment reuse are never blocked by yesterday's unclosed session.
@@ -1168,7 +1306,8 @@ public enum AttendanceService {
     public static func transitionStaleSessionToIncomplete(
         in db: inout DatabaseSnapshot,
         sessionId: UUID,
-        reason: String = "Chưa chốt giờ ra",
+        reason: String = "Chưa chốt giờ ra (tự động chuyển khi qua ngày)",
+        releaseReason: String = "auto_day_rollover",
         now: Date = Date(),
         source: RecordSource = .iosApp
     ) throws -> AttendanceSession {
@@ -1186,12 +1325,17 @@ public enum AttendanceService {
 
         recordMutation(in: &db, entity: .session, entityId: updated.id, baseRevision: before.revision, now: now, workDate: updated.workDate, workerId: updated.workerId)
 
-        // Release active custody lock on the equipment assignment while keeping session.equipmentId intact for history
+        // Release active custody lock on the equipment assignment with explicit administrative provenance
+        // while keeping session.equipmentId intact for historical auditability.
+        let adminNote = "Tự động giải phóng khóa máy qua ngày (chưa chốt giờ ra)"
         for aIdx in db.equipmentAssignments.indices where db.equipmentAssignments[aIdx].isActiveCustody && db.equipmentAssignments[aIdx].sessionId == sessionId {
             let aBefore = db.equipmentAssignments[aIdx]
             var aUpdated = aBefore
             aUpdated.returnedAt = now
-            aUpdated.notes = aUpdated.notes.isEmpty ? "Giải phóng khóa máy từ phiên cũ chưa chốt giờ" : aUpdated.notes
+            aUpdated.releaseReason = releaseReason
+            aUpdated.notes = aBefore.notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? adminNote
+                : "\(aBefore.notes) · \(adminNote)"
             aUpdated.updatedAt = now
             aUpdated.revision += 1
             db.equipmentAssignments[aIdx] = aUpdated
@@ -1205,7 +1349,7 @@ public enum AttendanceService {
             action: "stale_active_to_incomplete",
             now: now,
             source: source,
-            summary: "Chuyển phiên cũ ngày \(updated.workDate.displayDDMM) sang Chưa chốt giờ (không tự bịa giờ ra)",
+            summary: "Chuyển phiên cũ ngày \(updated.workDate.displayDDMM) sang Chưa chốt giờ (không tự bịa giờ ra · tự động giải phóng khóa máy)",
             before: before,
             after: updated
         )
@@ -1257,6 +1401,7 @@ public enum AttendanceService {
                     let aBefore = working.equipmentAssignments[aIdx]
                     var aUpdated = aBefore
                     aUpdated.returnedAt = now
+                    aUpdated.releaseReason = "equipment_transfer"
                     aUpdated.notes = transferNote
                     aUpdated.updatedAt = now
                     aUpdated.revision += 1
@@ -1341,27 +1486,31 @@ public enum AttendanceService {
         if workDate > todayDate {
             throw DomainError.invalidInput("Không thể chấm công cho ngày trong tương lai.")
         }
+        if workDate < todayDate {
+            throw DomainError.invalidInput("Không thể đặt trạng thái Đang làm cho ngày trước hôm nay. Hãy chọn giờ ra để ghi nhận phiên đã hoàn tất.")
+        }
         let isSameDayFutureStart = (workDate == todayDate && startMinute > nowMinute)
         if isSameDayFutureStart && !allowFutureStartToday {
             throw DomainError.invalidInput("Giờ vào không được lớn hơn giờ hiện tại (\(MinuteFormatter.formatClockColon(nowMinute))).")
         }
 
-        // 1. Check worker active sessions: stale previous-day sessions are transitioned cleanly on commit,
-        //    while same-day or genuine overnight evening active sessions still block duplicate active sessions!
+        // 1. Check worker active sessions: any previous-day active session is transitioned cleanly on commit,
+        //    while same-day active sessions block duplicates.
         let existingWorkerActive = db.sessions.filter { !$0.isDeleted && $0.workerId == workerId && $0.state == .active }
         var staleSessionsToTransition: [UUID] = []
         for s in existingWorkerActive {
-            if s.effectiveShiftDate != workDate && ShiftEngine.isStalePreviousDayActive(s, schedules: db.shiftSchedules, now: now) {
+            if ShiftEngine.isStalePreviousDayActive(s, schedules: db.shiftSchedules, now: now) {
                 staleSessionsToTransition.append(s.id)
             } else {
                 throw DomainError.activeSessionAlreadyExists(workerName: worker.displayNameWithBirthYear)
             }
         }
 
-        // 2. Check equipment custody: stale previous-day locks are released cleanly on commit;
-        //    genuine active holders still throw `equipmentOccupied` (offering explicit transfer in UI).
-        if let occupyingSession = activeSession(forEquipment: eqId, in: db) {
-            if occupyingSession.effectiveShiftDate != workDate && ShiftEngine.isStalePreviousDayActive(occupyingSession, schedules: db.shiftSchedules, now: now) {
+        // 2. Check equipment custody: any previous-day lock is released cleanly on commit;
+        //    genuine same-day active holders throw `equipmentOccupied` (offering explicit transfer in UI).
+        let rawOccupyingSessions = db.sessions.filter { !$0.isDeleted && $0.state == .active && $0.equipmentId == eqId }
+        for occupyingSession in rawOccupyingSessions {
+            if ShiftEngine.isStalePreviousDayActive(occupyingSession, schedules: db.shiftSchedules, now: now) {
                 if !staleSessionsToTransition.contains(occupyingSession.id) {
                     staleSessionsToTransition.append(occupyingSession.id)
                 }
@@ -2701,6 +2850,9 @@ public enum AttendanceService {
             if workDate > todayDate {
                 throw DomainError.invalidInput("Không thể chấm công cho ngày trong tương lai.")
             }
+            if workDate < todayDate {
+                throw DomainError.invalidInput("Không thể đặt trạng thái Đang làm cho ngày trước hôm nay. Hãy nhập giờ ra để hoàn tất phiên ngày cũ.")
+            }
             let existingBeforeForStartCheck = sessionId.flatMap { sid in db.sessions.first(where: { $0.id == sid && !$0.isDeleted }) }
             let startUnchangedOnEdit = existingBeforeForStartCheck != nil &&
                 existingBeforeForStartCheck!.workDate == workDate &&
@@ -2717,11 +2869,11 @@ public enum AttendanceService {
                 throw DomainError.equipmentRequired
             }
 
-            // Prevent multiple simultaneous active sessions on the same operational date (or genuine overnight),
-            // while allowing stale previous-day active sessions to transition cleanly to `.incomplete`!
+            // Prevent multiple simultaneous active sessions on today,
+            // while transitioning any stale previous-day active sessions cleanly to `.incomplete`.
             var staleToTransition: [UUID] = []
             for s in db.sessions where !s.isDeleted && s.id != sessionId && s.workerId == workerId && s.state == .active {
-                if s.effectiveShiftDate != workDate && ShiftEngine.isStalePreviousDayActive(s, schedules: db.shiftSchedules, now: now) {
+                if ShiftEngine.isStalePreviousDayActive(s, schedules: db.shiftSchedules, now: now) {
                     staleToTransition.append(s.id)
                 } else {
                     throw DomainError.activeSessionAlreadyExists(workerName: worker.displayNameWithBirthYear)
@@ -2743,8 +2895,8 @@ public enum AttendanceService {
                 guard let eq = db.equipment.first(where: { $0.id == eqId && !$0.isDeleted }) else {
                     throw DomainError.equipmentNotFound(eqId)
                 }
-                if let holder = db.sessions.first(where: { !$0.isDeleted && $0.id != sessionId && $0.state == .active && $0.equipmentId == eqId }) {
-                    if holder.effectiveShiftDate != workDate && ShiftEngine.isStalePreviousDayActive(holder, schedules: db.shiftSchedules, now: now) {
+                for holder in db.sessions where !holder.isDeleted && holder.id != sessionId && holder.state == .active && holder.equipmentId == eqId {
+                    if ShiftEngine.isStalePreviousDayActive(holder, schedules: db.shiftSchedules, now: now) {
                         if !staleToTransition.contains(holder.id) { staleToTransition.append(holder.id) }
                     } else {
                         let holderName = db.workers.first(where: { $0.id == holder.workerId })?.displayNameWithBirthYear ?? "Nhân công khác"

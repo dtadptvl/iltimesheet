@@ -702,7 +702,7 @@ struct SyncAndConflictTests {
         #expect(!db.equipmentAssignments.contains(where: { $0.id == localAssignB.id }))
         #expect(db.sessions.contains(where: { $0.id == serverSessionA.id }))
         #expect(db.pendingMutations.isEmpty)
-        let availAfterEq = AttendanceService.equipmentAvailability(in: db)
+        let availAfterEq = AttendanceService.equipmentAvailability(in: db, now: monday.toStartOfDayDate().addingTimeInterval(10 * 3600))
         #expect(availAfterEq.occupied.count == 1 && availAfterEq.occupied[0].holder.id == wA.id)
         #expect(db.auditLog.contains(where: { $0.action == "conflict_discard_local_accept_server" && $0.beforeJSON != nil }))
 

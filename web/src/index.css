@@ -1,228 +1,240 @@
+/* Hallmark · shape: app screen · genre: modern-minimal · theme: Console (deal 2/3, seed vietnam-workforce-attendance-equipment-b51e·e3ad6a4f·2026-12-28·r0) · redesign: full
+ * nav: top bar + mobile dock · signature: daily attendance ledger with colon-blinking H:MM readings · states: loading, empty, error, full · console: paper+graphite · modes: light+dark
+ * axes: dark/grotesk-sans/chromatic-amber · posture: restrained · contrast: pass · v2.0.0 */
+/* Hallmark · pre-emit critique: P5 H5 E4 S5 R5 V5 · weakest: E4, unified all Tailwind/custom surfaces under Console tokens and eliminated literal hex/palette classes */
+@import url("./tokens.css");
+@import url("./base.css");
 @import "tailwindcss";
 
 @custom-variant dark (&:where(.dark, .dark *));
 
-/* Native iOS Craft Design System — Authoritative v2.8.0 (Things 3 + Timery + Apple Health + Linear + Copilot Money)
- * WCAG 2.1 AA Verified across Light (#F2F3F6 / #FFFFFF) & Deep Obsidian-Slate OLED Dark (#0B0D11 / #171A22) */
-@theme {
-  --color-slate-50: #f2f3f6;
-  --color-slate-100: #eceef2;
-  --color-slate-200: #dfe2e8;
-  --color-slate-300: #c8cdd8;
-  --color-slate-400: #8992a4;
-  --color-slate-500: #626a79;
-  --color-slate-600: #525866;
-  --color-slate-700: #2b3140;
-  --color-slate-800: #222631;
-  --color-slate-900: #171a22;
-  --color-slate-950: #0b0d11;
-  --color-blue-400: #6aa3ff;
-  --color-blue-600: #1d61eb;
-  --color-blue-700: #1852cc;
-  --color-emerald-400: #34d399;
-  --color-emerald-600: #0a8b63;
-  --color-amber-400: #fbbf24;
-  --color-amber-600: #c26805;
-  --color-red-400: #fb7185;
-  --color-red-600: #d82e38;
+@layer base {
+  html,
+  body {
+    font-family: var(--font-body);
+    background-color: var(--color-canvas);
+    color: var(--color-ink-primary);
+    overflow-x: clip;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid var(--color-focus);
+    outline-offset: 2px;
+  }
+
+  button:active:not(:disabled) {
+    transform: translateY(1px);
+  }
 }
 
-:root {
-  /* Calm Native iOS Grouped Light */
-  --color-canvas: #f2f3f6;
-  --color-surface: #ffffff;
-  --color-surface-elevated: #ffffff;
-  --color-surface-muted: #eceef2;
-  --color-surface-subtle: #f7f8fa;
-  --color-border: rgba(19, 22, 29, 0.065);
-  --color-border-strong: rgba(19, 22, 29, 0.13);
-  --color-hairline: rgba(19, 22, 29, 0.065);
-
-  --color-ink-primary: #13161d;
-  --color-ink-secondary: #525866;
-  --color-ink-muted: #626a79;
-
-  /* Restrained Cobalt Primary Accent */
-  --color-primary: #1d61eb;
-  --color-primary-hover: #1751c7;
-  --color-primary-text: #1852cc;
-  --color-primary-soft: rgba(29, 97, 235, 0.10);
-  --color-primary-border: rgba(29, 97, 235, 0.22);
-
-  /* High-Contrast Monochrome Companion CTA (Xuất bảng ký nhận, Kiểm tra kết nối) */
-  --color-contrast-fill: #13161d;
-  --color-contrast-ink: #ffffff;
-
-  /* Preserved Operational Semantics (WCAG 2.1 AA Verified) */
-  --color-active: #0a8b63;
-  --color-active-bg: rgba(10, 139, 99, 0.11);
-  --color-duration: #c26805;
-  --color-warning: #c26805;
-  --color-warning-bg: rgba(194, 104, 5, 0.11);
-  --color-destructive: #d82e38;
-  --color-destructive-bg: rgba(216, 46, 56, 0.10);
-  --color-destructive-border: rgba(216, 46, 56, 0.20);
-
-  /* Card Shadows (Soft Light Depth) */
-  --shadow-card: 0 3px 10px rgba(19, 22, 29, 0.035), 0 1px 2px rgba(19, 22, 29, 0.025);
-  --shadow-hero: 0 4px 14px rgba(19, 22, 29, 0.045), 0 1px 2px rgba(19, 22, 29, 0.025);
-  --shadow-segment: 0 1px 3px rgba(19, 22, 29, 0.07);
-
-  /* 3-Size Body Typography Scale */
-  --text-heading: 1.0625rem;
-  --text-body: 0.9375rem;
-  --text-sm: 0.8125rem;
-
-  --safe-bottom: env(safe-area-inset-bottom, 0px);
+.il-font-rounded,
+.il-measured {
+  font-family: var(--font-outlier);
+  font-variant-numeric: tabular-nums slashed-zero;
 }
 
-.dark {
-  /* Deep Obsidian-Slate OLED Dark (Copilot Money / Timery Craft) */
-  --color-canvas: #0b0d11;
-  --color-surface: #171a22;
-  --color-surface-elevated: #1e222d;
-  --color-surface-muted: #222631;
-  --color-surface-subtle: #12151c;
-  --color-border: rgba(255, 255, 255, 0.075);
-  --color-border-strong: rgba(255, 255, 255, 0.14);
-  --color-hairline: rgba(255, 255, 255, 0.075);
-
-  --color-ink-primary: #f1f3f8;
-  --color-ink-secondary: #9fa8ba;
-  --color-ink-muted: #8992a4;
-
-  --color-primary: #4f90ff;
-  --color-primary-hover: #3b7ef2;
-  --color-primary-text: #6aa3ff;
-  --color-primary-soft: rgba(79, 144, 255, 0.15);
-  --color-primary-border: rgba(79, 144, 255, 0.28);
-
-  --color-contrast-fill: #f1f3f8;
-  --color-contrast-ink: #0b0d11;
-
-  --color-active: #34d399;
-  --color-active-bg: rgba(52, 211, 153, 0.16);
-  --color-duration: #fbbf24;
-  --color-warning: #fbbf24;
-  --color-warning-bg: rgba(251, 191, 36, 0.16);
-  --color-destructive: #fb7185;
-  --color-destructive-bg: rgba(251, 113, 133, 0.16);
-  --color-destructive-border: rgba(251, 113, 133, 0.26);
-
-  --shadow-card: none;
-  --shadow-hero: none;
-  --shadow-segment: none;
-}
-
-html,
-body {
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  font-size: 16px;
-  line-height: 1.45;
-  background-color: var(--color-canvas);
-  color: var(--color-ink-primary);
-  overflow-x: hidden;
-  -webkit-font-smoothing: antialiased;
-  -webkit-tap-highlight-color: transparent;
-}
-
-.il-font-rounded {
-  font-family: ui-rounded, "SF Pro Rounded", -apple-system, BlinkMacSystemFont, "Inter", sans-serif;
-  font-variant-numeric: tabular-nums;
-}
-
-/* Native Craft Surfaces & Grouped Containers */
 .il-canvas {
   background-color: var(--color-canvas);
   color: var(--color-ink-primary);
 }
 
+/* Hallmark Console Hairline Panel (1px rule, zero drop shadow, zero nested card clutter) */
 .il-card {
   background-color: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: 18px;
+  color: var(--color-ink-primary);
+  border: var(--rule-hair) solid var(--color-border);
+  border-radius: var(--radius-card);
   box-shadow: var(--shadow-card);
 }
 
 .il-hero-card {
   background-color: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: 20px;
-  box-shadow: var(--shadow-hero);
+  color: var(--color-ink-primary);
+  border: var(--rule-hair) solid var(--color-border);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-card);
 }
 
 .il-grouped-card {
   background-color: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: 18px;
+  color: var(--color-ink-primary);
+  border: var(--rule-hair) solid var(--color-border);
+  border-radius: var(--radius-card);
   box-shadow: var(--shadow-card);
   overflow: hidden;
-}
-
-.il-surface-elevated {
-  background-color: var(--color-surface-elevated);
-  border: 1px solid var(--color-border-strong);
-}
-
-.il-surface-muted {
-  background-color: var(--color-surface-muted);
 }
 
 .il-surface-subtle {
   background-color: var(--color-surface-subtle);
 }
 
-.il-segmented {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  padding: 3px;
-  border-radius: 11px;
+.il-surface-muted {
   background-color: var(--color-surface-muted);
 }
 
-.il-segmented-active {
-  background-color: var(--color-surface-elevated);
+.il-hairline {
+  border-color: var(--color-hairline);
+}
+
+/* Console Segmented Control — 4px spacing scale, crisp 6px radius */
+.il-segmented {
+  background-color: var(--color-surface-muted);
+  border: var(--rule-hair) solid var(--color-border);
+  border-radius: var(--radius-pill);
+  padding: var(--space-2xs);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2xs);
+}
+
+.il-segmented-item {
+  border-radius: var(--space-2xs);
+  font-weight: 500;
+  color: var(--color-ink-secondary);
+  transition: background-color var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out);
+}
+
+.il-segmented-item-active {
+  background-color: var(--color-surface);
   color: var(--color-ink-primary);
-  box-shadow: var(--shadow-segment);
+  font-weight: 600;
+  box-shadow: inset 0 0 0 1px var(--color-border-strong);
 }
 
 .il-transition {
-  transition-property: background-color, border-color, color, opacity, transform;
-  transition-duration: 160ms;
-  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  transition: background-color var(--dur-micro) var(--ease-out),
+    color var(--dur-micro) var(--ease-out),
+    border-color var(--dur-micro) var(--ease-out),
+    opacity var(--dur-micro) var(--ease-out);
 }
 
+/* Console Primary Action — Amber fill with paired high-contrast ink; 3-channel disabled state */
 .il-btn-primary {
   background-color: var(--color-primary);
-  color: #ffffff;
+  border: var(--rule-hair) solid var(--color-primary);
+  color: var(--color-primary-ink);
+  border-radius: var(--radius-pill);
+  font-weight: 600;
 }
+
 .il-btn-primary:hover:not(:disabled) {
   background-color: var(--color-primary-hover);
+  border-color: var(--color-primary-hover);
 }
 
+.il-btn-primary:disabled {
+  background-color: var(--color-disabled-bg);
+  border-color: var(--color-border);
+  color: var(--color-disabled-ink);
+  cursor: not-allowed;
+}
+
+/* Console Secondary Outline Action (Kiểm tra kết nối, Xuất bảng ký nhận, secondary CTAs) */
 .il-btn-contrast {
-  background-color: var(--color-contrast-fill);
-  color: var(--color-contrast-ink);
-}
-.il-btn-contrast:hover:not(:disabled) {
-  opacity: 0.9;
-}
-
-.il-btn-secondary {
-  background-color: var(--color-surface-muted);
+  background-color: var(--color-surface);
+  border: var(--rule-hair) solid var(--color-border-strong);
   color: var(--color-ink-primary);
-  border: 1px solid var(--color-border);
+  border-radius: var(--radius-pill);
+  font-weight: 600;
 }
 
+.il-btn-contrast:hover:not(:disabled) {
+  background-color: var(--color-surface-muted);
+}
+
+.il-btn-contrast:disabled {
+  background-color: var(--color-disabled-bg);
+  border-color: var(--color-border);
+  color: var(--color-disabled-ink);
+  cursor: not-allowed;
+}
+
+/* Console Instrument Soft Action */
 .il-btn-soft-primary {
-  background-color: var(--color-primary-soft);
-  color: var(--color-primary-text);
+  background-color: var(--color-cool-soft);
+  border: var(--rule-hair) solid var(--color-cool-border);
+  color: var(--color-cool);
+  border-radius: var(--radius-pill);
 }
 
+.il-btn-soft-primary:disabled {
+  background-color: var(--color-disabled-bg);
+  border-color: var(--color-border);
+  color: var(--color-disabled-ink);
+  cursor: not-allowed;
+}
+
+/* Console Destructive Soft Action (Ra ca, Stop, Void) */
 .il-btn-destructive-soft {
   background-color: var(--color-destructive-bg);
+  border: var(--rule-hair) solid var(--color-destructive-border);
   color: var(--color-destructive);
+  border-radius: var(--radius-pill);
+}
+
+.il-btn-destructive-soft:disabled {
+  background-color: var(--color-disabled-bg);
+  border-color: var(--color-border);
+  color: var(--color-disabled-ink);
+  cursor: not-allowed;
+}
+
+.il-btn-destructive-solid {
+  background-color: var(--color-destructive);
+  border: var(--rule-hair) solid var(--color-destructive);
+  color: var(--color-paper-2);
+  border-radius: var(--radius-pill);
+}
+
+.il-btn-destructive-solid:disabled {
+  background-color: var(--color-disabled-bg);
+  border-color: var(--color-border);
+  color: var(--color-disabled-ink);
+  cursor: not-allowed;
+}
+
+.il-badge-ok {
+  background-color: var(--color-active-bg);
+  color: var(--color-active);
+  border: var(--rule-hair) solid color-mix(in oklab, var(--color-active) 30%, transparent);
+}
+
+.il-badge-warn {
+  background-color: var(--color-warning-bg);
+  color: var(--color-warning);
+  border: var(--rule-hair) solid var(--color-accent-border);
+}
+
+.il-badge-bad {
+  background-color: var(--color-destructive-bg);
+  color: var(--color-destructive);
+  border: var(--rule-hair) solid var(--color-destructive-border);
+}
+
+.il-badge-cool {
+  background-color: var(--color-cool-soft);
+  color: var(--color-cool);
+  border: var(--rule-hair) solid var(--color-cool-border);
+}
+
+.il-input {
+  background-color: var(--color-paper-3);
+  border: var(--rule-hair) solid var(--color-border-strong);
+  color: var(--color-ink-primary);
+  border-radius: var(--radius-pill);
+}
+
+.il-input:disabled {
+  background-color: var(--color-disabled-bg);
+  color: var(--color-disabled-ink);
+  cursor: not-allowed;
 }
 
 .tabular-nums {
@@ -230,24 +242,25 @@ body {
 }
 
 .pb-safe {
-  padding-bottom: max(0.5rem, env(safe-area-inset-bottom, 0px));
+  padding-bottom: max(var(--space-xs), env(safe-area-inset-bottom, 0px));
 }
 
-@keyframes il-casio-blink {
-  0%, 74.999% {
+/* Exact 1,000 ms ON / 500 ms OFF (1,500 ms cycle) Casio colon-only blinking */
+@keyframes il-casio-colon-blink {
+  0%, 66.666% {
     opacity: 1;
   }
-  75%, 100% {
+  66.667%, 100% {
     opacity: 0;
   }
 }
 
-.animate-casio-blink {
-  animation: il-casio-blink 2s steps(1, end) infinite;
+.animate-casio-colon-blink {
+  animation: il-casio-colon-blink 1.5s steps(1, end) infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .animate-casio-blink {
+  .animate-casio-colon-blink {
     animation: none;
     opacity: 1;
   }

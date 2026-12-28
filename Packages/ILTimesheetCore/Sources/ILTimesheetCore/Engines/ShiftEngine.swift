@@ -603,10 +603,11 @@ public enum ShiftEngine {
         return "\(sign)\(MinuteFormatter.formatDurationShortVietnamese(abs(delta)))"
     }
 
-    /// Returns `true` when an `.active` session belongs to a prior operational date and is NO LONGER
-    /// within a legitimate overnight evening-shift window (so it must not block today's check-in).
-    /// Genuine overnight evening shifts (e.g., started yesterday at 20:30, now 00:20 or 01:00 today)
-    /// return `false` so continuous overnight custody and checkout remain fully protected.
+    /// Returns `true` when an `.active` session belongs to ANY prior calendar day in `Asia/Ho_Chi_Minh`.
+    /// Authoritative policy (v2.9.0): IL Timesheet does NOT support ongoing overnight work —
+    /// once the Vietnam calendar date advances past `session.workDate` (or `session.effectiveShiftDate`),
+    /// the session is unconditionally stale, must transition to `.incomplete` (without inventing an end time),
+    /// and its equipment lock must be released so today's operations are never blocked.
     public static func isStalePreviousDayActive(
         _ session: AttendanceSession,
         schedules: [ShiftScheduleConfig] = [],
@@ -614,19 +615,7 @@ public enum ShiftEngine {
     ) -> Bool {
         guard !session.isDeleted && session.state == .active else { return false }
         let today = WorkDate(date: now)
-        let opDate = session.effectiveShiftDate
-        guard opDate < today else { return false }
-
-        let dayDiff = opDate.days(until: today)
-        if dayDiff == 1 && resolvedShift(for: session, schedules: schedules) == .evening {
-            let win = window(for: .evening, on: opDate, schedules: schedules)
-            let nowRelMin = 1440 + MinuteFormatter.minuteOfDay(from: now)
-            let overnightLimit = max(win.endMinute + 180, 1440 + 5 * 60)
-            if nowRelMin <= overnightLimit {
-                return false
-            }
-        }
-        return true
+        return session.workDate < today || session.effectiveShiftDate < today
     }
 
     /// Returns all active sessions from prior operational dates that are now stale/unresolved.

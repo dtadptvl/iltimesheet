@@ -10,6 +10,11 @@ private struct AttendanceEditTarget: Identifiable {
 private struct CheckInSheetTarget: Identifiable {
     let id = UUID()
     let preselectedWorker: Worker?
+    let restoredDraft: CheckInDraft?
+    init(preselectedWorker: Worker? = nil, restoredDraft: CheckInDraft? = nil) {
+        self.preselectedWorker = preselectedWorker
+        self.restoredDraft = restoredDraft
+    }
 }
 
 private struct DailyWorkerRowItem: Identifiable {
@@ -293,7 +298,8 @@ struct AttendanceTabView: View {
                     BulkShiftCheckInSheet(
                         workDate: store.selectedDate,
                         preselectedWorker: target.preselectedWorker,
-                        defaultSiteId: store.resolvedDefaultSiteId
+                        defaultSiteId: store.resolvedDefaultSiteId,
+                        restoredDraft: target.restoredDraft ?? store.activeCheckInDraft
                     )
                     .environmentObject(store)
                 }
@@ -848,7 +854,7 @@ struct AttendanceTabView: View {
                             .foregroundStyle(DSColor.inkPrimary)
                     }
 
-                    Text("\(snapshot.completedCount) đã xong · \(MinuteFormatter.formatLiveElapsed(headlineMinutes))")
+                    Text("\(snapshot.completedCount) đã xong · \(MinuteFormatter.formatDurationHMM(headlineMinutes))")
                         .font(.system(size: 12.5, weight: .medium).monospacedDigit())
                         .foregroundStyle(DSColor.inkSecondary)
                         .lineLimit(1)
@@ -890,15 +896,31 @@ struct AttendanceTabView: View {
         .background(DSColor.surface, in: RoundedRectangle(cornerRadius: DSRadius.hero, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: DSRadius.hero, style: .continuous)
-                .strokeBorder(DSColor.border, lineWidth: 0.75)
+                .strokeBorder(DSColor.border, lineWidth: 1)
         )
-        .shadow(color: colorScheme == .dark ? .clear : Color.black.opacity(0.04), radius: 12, x: 0, y: 4)
     }
 
     // MARK: - 2. Operational Banners (Non-Blocking)
 
     @ViewBuilder
     private func bannersStack(snapshot: DailyAttendanceSnapshot) -> some View {
+        if let draft = store.activeCheckInDraft, draft.hasMeaningfulChanges {
+            let siteLabel = store.site(by: draft.siteId)?.name ?? store.activeSiteName
+            let workerCount = draft.selectedWorkerIds.count
+            let eqCount = draft.assignedEquipmentCount
+            DSBanner(
+                icon: "doc.text.fill",
+                title: "Bản nháp Vào ca ngày \(draft.workDate.displayDDMMYYYY) · \(siteLabel)",
+                message: "\(workerCount) nhân công đã chọn, \(eqCount) máy đã gán\(draft.nestedNewWorker.hasContent ? ", có hồ sơ đang nhập dở" : "").",
+                tone: .completed,
+                actionTitle: "Tiếp tục"
+            ) {
+                DSHaptics.selection()
+                checkInSheetTarget = CheckInSheetTarget(preselectedWorker: nil, restoredDraft: draft)
+            }
+            .padding(.bottom, 10)
+        }
+
         if store.unresolvedConflictsCount > 0 {
             DSBanner(
                 icon: "exclamationmark.triangle.fill",
@@ -958,13 +980,11 @@ struct AttendanceTabView: View {
                         .background(
                             Group {
                                 if isSelected {
-                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous)
                                         .fill(DSColor.surfaceElevated)
-                                        .shadow(
-                                            color: colorScheme == .dark ? .clear : Color.black.opacity(0.06),
-                                            radius: 3,
-                                            x: 0,
-                                            y: 1
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous)
+                                                .strokeBorder(DSColor.border, lineWidth: 0.75)
                                         )
                                 }
                             }
@@ -1036,10 +1056,10 @@ private struct ActiveWorkerAttendanceCard: View {
         guard session.state == .completed,
               let st = session.startMinute,
               let en = session.endMinute else { return nil }
-        return MinuteFormatter.formatLiveElapsed(max(0, en - st))
+        return MinuteFormatter.formatDurationHMM(max(0, en - st))
     }
 
-    private func activeDurationText(_ session: AttendanceSession) -> String {
+    private func activeDurationMinutes(_ session: AttendanceSession) -> Int {
         let est = PayrollEngine.liveDailyEstimate(
             completedMinutes: 0,
             activeStartMinute: session.startMinute,
@@ -1047,7 +1067,7 @@ private struct ActiveWorkerAttendanceCard: View {
             rule: dayRule,
             now: liveNow
         )
-        return MinuteFormatter.formatLiveElapsed(est.activeElapsedMinutes)
+        return est.activeElapsedMinutes
     }
 
     var body: some View {
@@ -1104,8 +1124,8 @@ private struct ActiveWorkerAttendanceCard: View {
                                     Text("•")
                                         .font(.system(size: 11))
                                         .foregroundStyle(DSColor.inkMuted)
-                                    CasioBlinkText(
-                                        text: activeDurationText(session),
+                                    CasioColonDurationText(
+                                        totalMinutes: activeDurationMinutes(session),
                                         font: .system(size: 13.5, weight: .bold, design: .rounded).monospacedDigit(),
                                         color: DSColor.success
                                     )
@@ -1171,14 +1191,14 @@ private struct ActiveWorkerAttendanceCard: View {
                     .fill(DSColor.hairline)
                     .frame(height: 0.75)
 
-                // Copilot-Money balanced footer: left blinking total duration + right-aligned blinking ~wage
+                // Balanced footer: left colon-blinking cumulative duration + right-aligned continuously visible ~wage
                 HStack(alignment: .firstTextBaseline) {
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
                         Text("Tổng")
                             .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(DSColor.inkSecondary)
-                        CasioBlinkText(
-                            text: MinuteFormatter.formatLiveElapsed(est.cumulativeMinutes),
+                        CasioColonDurationText(
+                            totalMinutes: est.cumulativeMinutes,
                             font: .system(size: 14, weight: .bold, design: .rounded).monospacedDigit(),
                             color: DSColor.success
                         )
@@ -1196,11 +1216,10 @@ private struct ActiveWorkerAttendanceCard: View {
                         Text("~")
                             .font(.system(size: 13.5, weight: .medium, design: .rounded))
                             .foregroundStyle(DSColor.inkSecondary)
-                        CasioBlinkText(
-                            text: CurrencyFormatter.formatVND(est.estimatedWageVND),
-                            font: .system(size: 15, weight: .bold, design: .rounded).monospacedDigit(),
-                            color: DSColor.primaryText
-                        )
+                        Text(CurrencyFormatter.formatVND(est.estimatedWageVND))
+                            .font(.system(size: 15, weight: .bold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(DSColor.primaryText)
+                            .lineLimit(1)
                     }
                     .accessibilityLabel("Ước tính \(CurrencyFormatter.formatVND(est.estimatedWageVND))")
                 }
@@ -1212,9 +1231,8 @@ private struct ActiveWorkerAttendanceCard: View {
         .background(DSColor.surface, in: RoundedRectangle(cornerRadius: DSRadius.md, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: DSRadius.md, style: .continuous)
-                .strokeBorder(DSColor.border, lineWidth: 0.75)
+                .strokeBorder(DSColor.border, lineWidth: 1)
         )
-        .shadow(color: colorScheme == .dark ? .clear : Color.black.opacity(0.03), radius: 8, x: 0, y: 2)
         .contentShape(Rectangle())
         .onTapGesture(perform: onEdit)
     }
@@ -1292,7 +1310,7 @@ private struct IncompleteWorkerAttendanceCard: View {
                                 Text("•")
                                     .font(.system(size: 11))
                                     .foregroundStyle(DSColor.inkMuted)
-                                Text(MinuteFormatter.formatLiveElapsed(max(0, en - st)))
+                                Text(MinuteFormatter.formatDurationHMM(max(0, en - st)))
                                     .font(.system(size: 13.5, weight: .semibold, design: .rounded).monospacedDigit())
                                     .foregroundStyle(DSColor.durationAccent)
                             } else {
@@ -1326,7 +1344,7 @@ private struct IncompleteWorkerAttendanceCard: View {
                     .frame(height: 0.75)
 
                 HStack(alignment: .firstTextBaseline) {
-                    Text("Tổng \(MinuteFormatter.formatLiveElapsed(summary.totalCompletedMinutes))")
+                    Text("Tổng \(MinuteFormatter.formatDurationHMM(summary.totalCompletedMinutes))")
                         .font(.system(size: 13, weight: .semibold, design: .rounded).monospacedDigit())
                         .foregroundStyle(DSColor.inkSecondary)
                     Spacer()
@@ -1342,9 +1360,8 @@ private struct IncompleteWorkerAttendanceCard: View {
         .background(DSColor.surface, in: RoundedRectangle(cornerRadius: DSRadius.md, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: DSRadius.md, style: .continuous)
-                .strokeBorder(DSColor.warning.opacity(0.35), lineWidth: 0.75)
+                .strokeBorder(DSColor.warning.opacity(0.45), lineWidth: 1)
         )
-        .shadow(color: colorScheme == .dark ? .clear : Color.black.opacity(0.03), radius: 8, x: 0, y: 2)
         .contentShape(Rectangle())
         .onTapGesture(perform: onEdit)
     }
@@ -1398,7 +1415,7 @@ private struct CompletedWorkerAttendanceRow: View {
                                 Text("•")
                                     .font(.system(size: 10))
                                     .foregroundStyle(DSColor.inkMuted)
-                                Text(MinuteFormatter.formatLiveElapsed(max(0, en - st)))
+                                Text(MinuteFormatter.formatDurationHMM(max(0, en - st)))
                                     .font(.system(size: 13, weight: .semibold, design: .rounded).monospacedDigit())
                                     .foregroundStyle(DSColor.durationAccent)
                             } else {
@@ -1434,7 +1451,7 @@ private struct CompletedWorkerAttendanceRow: View {
                     .lineLimit(1)
 
                 HStack(spacing: 3) {
-                    Text(MinuteFormatter.formatLiveElapsed(summary.totalCompletedMinutes))
+                    Text(MinuteFormatter.formatDurationHMM(summary.totalCompletedMinutes))
                         .font(.system(size: 12.5, weight: .semibold, design: .rounded).monospacedDigit())
                         .foregroundStyle(DSColor.inkSecondary)
                         .lineLimit(1)
@@ -1476,12 +1493,13 @@ private struct CompletedWorkerAttendanceRow: View {
     }
 }
 
-/// Casio LCD-style gentler sharp binary blinking (1,500 ms visible, 500 ms invisible = 2,000 ms cycle) for active live values.
-/// Uses a lightweight 2 Hz periodic timeline anchored to a shared epoch (`timeIntervalSinceReferenceDate == 0`)
-/// so all blinking durations and estimated wages stay strictly phase-locked with instant binary transitions,
-/// zero fading/easing/layout shifts, zero wage/DB/API triggers, and full Reduce Motion compliance.
-private struct CasioBlinkText: View {
-    let text: String
+/// Casio LCD-style colon-only binary blinking (1,000 ms visible, 500 ms invisible = 1,500 ms cycle) for `H:MM` live durations.
+/// Hour and minute digits stay continuously visible with zero layout shift; ONLY the `:` character toggles opacity.
+/// Anchored to a shared epoch (`timeIntervalSinceReferenceDate == 0`) at 2 Hz (`0.5 s` tick: `phase 0, 1` ON = 1,000 ms,
+/// `phase 2` OFF = 500 ms) so all live colons across the screen blink in strict lockstep, with instant binary transitions,
+/// full Reduce Motion compliance, and zero payroll/DB/network triggers.
+private struct CasioColonDurationText: View {
+    let totalMinutes: Int
     var font: Font = .footnote.weight(.semibold).monospacedDigit()
     var color: Color = DSColor.success
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1489,22 +1507,29 @@ private struct CasioBlinkText: View {
     private static let sharedEpoch = Date(timeIntervalSinceReferenceDate: 0)
 
     var body: some View {
+        let parts = MinuteFormatter.formatDurationHMMParts(totalMinutes)
         if reduceMotion {
-            Text(text)
+            Text("\(parts.hours):\(parts.minutes)")
                 .font(font)
                 .foregroundStyle(color)
                 .lineLimit(1)
         } else {
             TimelineView(.periodic(from: Self.sharedEpoch, by: 0.5)) { context in
                 let step = Int64(floor(context.date.timeIntervalSinceReferenceDate * 2.0 + 1e-6))
-                let phase = ((step % 4) + 4) % 4
-                let isVisible = phase < 3
-                Text(text)
-                    .font(font)
-                    .foregroundStyle(color)
-                    .lineLimit(1)
-                    .opacity(isVisible ? 1.0 : 0.0)
-                    .transaction { $0.animation = nil }
+                let phase = ((step % 3) + 3) % 3
+                let isColonVisible = phase < 2
+                HStack(spacing: 0) {
+                    Text(parts.hours)
+                    Text(":")
+                        .opacity(isColonVisible ? 1.0 : 0.0)
+                    Text(parts.minutes)
+                }
+                .font(font)
+                .foregroundStyle(color)
+                .lineLimit(1)
+                .transaction { $0.animation = nil }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(parts.hours):\(parts.minutes)")
             }
         }
     }

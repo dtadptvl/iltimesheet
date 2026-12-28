@@ -154,12 +154,12 @@ struct ShiftCheckOutSheet: View {
                                     DSLedgerMetric(
                                         id: "session",
                                         label: "Phiên này (\(MinuteFormatter.formatClockColon(preview.startMinute))–\(MinuteFormatter.formatClockColon(preview.endMinute)))",
-                                        value: MinuteFormatter.formatDurationShortVietnamese(preview.sessionDurationMinutes),
+                                        value: MinuteFormatter.formatDurationHMM(preview.sessionDurationMinutes),
                                         tone: .completed
                                     ),
                                     DSLedgerMetric(
                                         id: "day",
-                                        label: "Tổng ngày · \(MinuteFormatter.formatDurationShortVietnamese(projected.totalMinutes))",
+                                        label: "Tổng ngày · \(MinuteFormatter.formatDurationHMM(projected.totalMinutes))",
                                         value: CurrencyFormatter.formatVND(projected.dailyWageVND),
                                         tone: .active
                                     )
@@ -231,7 +231,7 @@ struct ShiftCheckOutSheet: View {
     }
 }
 
-// MARK: - 3. Unified Daily Check-In Sheet (`Vào ca` — 1 or Many Workers)
+// MARK: - 3. Unified Daily Check-In Sheet (`Vào ca` — Durable Drafts, Smart Equipment & Integrated Worker Registration)
 
 struct BulkShiftCheckInSheet: View {
     @EnvironmentObject private var store: AppStore
@@ -240,7 +240,10 @@ struct BulkShiftCheckInSheet: View {
     let initialWorkDate: WorkDate
     let preselectedWorker: Worker?
     let defaultSiteId: UUID?
+    let initialRestoredDraft: CheckInDraft?
 
+    @State private var draftId: UUID = UUID()
+    @State private var draftCreatedAt: Date = Date()
     @State private var selectedDate: WorkDate
     @State private var query = ""
     @State private var selectedIds: Set<UUID> = []
@@ -248,7 +251,6 @@ struct BulkShiftCheckInSheet: View {
     @State private var customStartOverrides: [UUID: Int] = [:]
     @State private var customEndOverrides: [UUID: Int?] = [:]
     @State private var selectedSiteId: UUID? = nil
-    @State private var newEquipmentCode = ""
 
     @State private var sharedStartMinute: Int = 7 * 60 + 30
     @State private var useCurrentTimeForStart = false
@@ -256,9 +258,18 @@ struct BulkShiftCheckInSheet: View {
     @State private var didManuallyEditStart = false
     @State private var didManuallyEditEnd = false
     @State private var didInitializeDefaults = false
+    @State private var didFinishOrDiscard = false
 
     @State private var showAddWorkerSheet = false
+    @State private var nestedNewWorkerDraft = NestedNewWorkerDraft()
+    @State private var nestedEquipmentDraft = NestedEquipmentDraft()
     @State private var recentlyCreatedWorkerIds: [UUID] = []
+    @State private var approvedFutureStartWorkerIds: Set<UUID> = []
+    @State private var unresolvedSubmissions: [UnresolvedCheckInSubmission] = []
+    @State private var revalidationConflicts: [CheckInDraftConflict] = []
+    @State private var isPreviousDayRestoredDraft = false
+    @State private var draftStorageError: String? = nil
+    @State private var showCancelConfirm = false
     @State private var equipmentPickerWorker: Worker? = nil
     @State private var scrollToRecentToken = 0
     @State private var localErrorMessage: String? = nil
@@ -268,13 +279,16 @@ struct BulkShiftCheckInSheet: View {
     init(
         workDate: WorkDate,
         preselectedWorker: Worker? = nil,
-        defaultSiteId: UUID? = nil
+        defaultSiteId: UUID? = nil,
+        restoredDraft: CheckInDraft? = nil
     ) {
         self.initialWorkDate = workDate
         self.preselectedWorker = preselectedWorker
         self.defaultSiteId = defaultSiteId
-        _selectedDate = State(initialValue: min(workDate, .today()))
-        _selectedSiteId = State(initialValue: defaultSiteId)
+        self.initialRestoredDraft = restoredDraft
+        let startDate = restoredDraft?.workDate ?? min(workDate, .today())
+        _selectedDate = State(initialValue: startDate)
+        _selectedSiteId = State(initialValue: restoredDraft?.siteId ?? defaultSiteId)
     }
 
     private var isToday: Bool { selectedDate == .today() }
@@ -286,6 +300,84 @@ struct BulkShiftCheckInSheet: View {
 
     private var effectiveSiteScopeId: UUID? {
         selectedSiteId ?? store.resolvedDefaultSiteId
+    }
+
+    private func buildCurrentDraftSnapshot() -> CheckInDraft {
+        var draft = CheckInDraft(
+            draftId: draftId,
+            siteId: effectiveSiteScopeId,
+            workDate: selectedDate,
+            selectedWorkerIds: Array(selectedIds).sorted { $0.uuidString < $1.uuidString },
+            equipmentByWorkerId: equipmentByWorker,
+            sharedStartMinute: sharedStartMinute,
+            useCurrentTimeForStart: useCurrentTimeForStart,
+            sharedEndMinute: sharedEndMinute,
+            didManuallyEditStart: didManuallyEditStart,
+            didManuallyEditEnd: didManuallyEditEnd,
+            customStartOverrides: customStartOverrides,
+            recentlyCreatedWorkerIds: recentlyCreatedWorkerIds,
+            workerSearchQuery: query,
+            nestedNewWorker: nestedNewWorkerDraft,
+            nestedEquipment: nestedEquipmentDraft,
+            approvedFutureStartWorkerIds: Array(approvedFutureStartWorkerIds).sorted { $0.uuidString < $1.uuidString },
+            unresolvedSubmissions: unresolvedSubmissions,
+            validationMessage: localErrorMessage,
+            createdAt: draftCreatedAt,
+            updatedAt: Date()
+        )
+        draft.setCustomEndOverrides(customEndOverrides)
+        return draft
+    }
+
+    private var hasMeaningfulChanges: Bool {
+        buildCurrentDraftSnapshot().hasMeaningfulChanges
+    }
+
+    private func persistDraftNow() {
+        guard didInitializeDefaults && !didFinishOrDiscard else { return }
+        let draft = buildCurrentDraftSnapshot()
+        if draft.hasMeaningfulChanges {
+            switch store.saveCheckInDraft(draft) {
+            case .success:
+                draftStorageError = nil
+            case .failure(let err):
+                draftStorageError = "Không thể lưu tự động bản nháp: \(err.localizedDescription)"
+            }
+        } else {
+            _ = store.clearCheckInDraft(forSiteId: effectiveSiteScopeId)
+            draftStorageError = nil
+        }
+    }
+
+    private func discardDraftAndClose() {
+        guard unresolvedSubmissions.isEmpty else {
+            localErrorMessage = "Đang có thao tác đã gửi chưa rõ kết quả. Vui lòng kiểm tra hoặc thử lại trước khi xóa bản nháp."
+            return
+        }
+        didFinishOrDiscard = true
+        _ = store.clearCheckInDraft(forSiteId: effectiveSiteScopeId)
+        dismiss()
+    }
+
+    private func saveDraftAndExit() {
+        let draft = buildCurrentDraftSnapshot()
+        switch store.saveCheckInDraft(draft) {
+        case .success:
+            draftStorageError = nil
+            dismiss()
+        case .failure(let err):
+            draftStorageError = "Không thể lưu bản nháp vào máy: \(err.localizedDescription)"
+        }
+    }
+
+    private func requestCancel() {
+        if hasMeaningfulChanges {
+            showCancelConfirm = true
+        } else {
+            didFinishOrDiscard = true
+            _ = store.clearCheckInDraft(forSiteId: effectiveSiteScopeId)
+            dismiss()
+        }
     }
 
     private func blockedIntervals(for workerId: UUID) -> [DSBlockedTimeInterval] {
@@ -307,53 +399,6 @@ struct BulkShiftCheckInSheet: View {
 
     private var genuineActiveWorkerIds: Set<UUID> {
         Set(genuineActiveSessionByWorker.keys)
-    }
-
-    private var liveAvailability: (available: [Equipment], occupied: [(equipment: Equipment, holder: Worker, session: AttendanceSession, assignment: EquipmentAssignment?)]) {
-        AttendanceService.equipmentAvailability(in: store.db, siteId: effectiveSiteScopeId)
-    }
-
-    private var eligibleWorkers: [Worker] {
-        let all = VietnameseSearch.searchWorkers(query: query, in: store.db.workers, siteId: effectiveSiteScopeId)
-        let filtered = isActiveEntry ? all.filter { !genuineActiveWorkerIds.contains($0.id) } : all
-        if query.trimmingCharacters(in: .whitespaces).isEmpty,
-           let preId = preselectedWorker?.id,
-           let idx = filtered.firstIndex(where: { $0.id == preId }),
-           idx > 0 {
-            var reordered = filtered
-            let item = reordered.remove(at: idx)
-            reordered.insert(item, at: 0)
-            return reordered
-        }
-        return filtered
-    }
-
-    private var searchedActiveWorkers: [(worker: Worker, session: AttendanceSession)] {
-        guard isActiveEntry, !query.trimmingCharacters(in: .whitespaces).isEmpty else { return [] }
-        let matched = VietnameseSearch.searchWorkers(query: query, in: store.db.workers, siteId: effectiveSiteScopeId)
-        return matched.compactMap { w in
-            guard let active = genuineActiveSessionByWorker[w.id] else { return nil }
-            return (w, active)
-        }
-    }
-
-    private var selectableEquipmentPool: [Equipment] {
-        if isActiveEntry {
-            return liveAvailability.available
-        }
-        return VietnameseSearch.searchEquipment(query: "", in: store.db.equipment, siteId: effectiveSiteScopeId)
-    }
-
-    private var transferTargetWorker: Worker? {
-        guard isActiveEntry else { return nil }
-        let unassigned = selectedIds.filter { equipmentByWorker[$0] == nil }
-        if unassigned.count == 1, let wid = unassigned.first {
-            return store.worker(by: wid)
-        }
-        if selectedIds.count == 1, let wid = selectedIds.first {
-            return store.worker(by: wid)
-        }
-        return nil
     }
 
     private var missingEquipmentCount: Int {
@@ -387,6 +432,17 @@ struct BulkShiftCheckInSheet: View {
     private var timeValidationError: String? {
         if selectedDate > .today() {
             return "Không thể chấm công cho ngày trong tương lai."
+        }
+        if !isToday {
+            let hasAnyActive = selectedIds.isEmpty
+                ? (sharedEndMinute == nil)
+                : selectedIds.contains { wid in
+                    let wEnd: Int? = customEndOverrides.keys.contains(wid) ? (customEndOverrides[wid] ?? nil) : sharedEndMinute
+                    return wEnd == nil
+                }
+            if hasAnyActive {
+                return "Ngày \(selectedDate.displayDDMMYYYY) là ngày trước hôm nay. Hãy chọn giờ ra cụ thể hoặc đổi sang hôm nay (không tạo phiên Đang làm cho ngày cũ)."
+            }
         }
         let effStart = (isToday && useCurrentTimeForStart) ? nowMinute : sharedStartMinute
         if let end = sharedEndMinute {
@@ -461,13 +517,11 @@ struct BulkShiftCheckInSheet: View {
         }
     }
 
-    /// Single-pass render snapshot computed once per `body` evaluation to eliminate O(N*M) repeated
-    /// equipment-availability scans and Vietnamese sorting during rapid 20+ worker registration.
     private struct BulkCheckInRenderData {
         let genuineActiveSessionByWorker: [UUID: AttendanceSession]
         let genuineActiveWorkerIds: Set<UUID>
-        let occupiedEquipment: [(equipment: Equipment, holder: Worker, session: AttendanceSession, assignment: EquipmentAssignment?)]
-        let selectableEquipmentPool: [Equipment]
+        let occupiedTodayByEqId: [UUID: (holderName: String, sessionId: UUID)]
+        let siteEquipmentAll: [Equipment]
         let equipmentCodeById: [UUID: String]
         let recentlyCreatedWorkers: [Worker]
         let regularEligibleWorkers: [Worker]
@@ -484,16 +538,18 @@ struct BulkShiftCheckInSheet: View {
         let activeIds = Set(activeMap.keys)
 
         let avail = AttendanceService.equipmentAvailability(in: store.db, siteId: effectiveSiteScopeId)
-        let pool: [Equipment] = isActiveEntry
-            ? avail.available
-            : VietnameseSearch.searchEquipment(query: "", in: store.db.equipment, siteId: effectiveSiteScopeId)
+        let occupiedMap: [UUID: (holderName: String, sessionId: UUID)] = Dictionary(
+            uniqueKeysWithValues: avail.occupied.map { ($0.equipment.id, ($0.holder.fullName, $0.session.id)) }
+        )
+        let siteEqAll = store.db.equipment.filter { eq in
+            effectiveSiteScopeId == nil || eq.siteId == effectiveSiteScopeId
+        }
         let eqCodeMap = Dictionary(uniqueKeysWithValues: store.db.equipment.map { ($0.id, $0.code) })
 
         let allMatched = VietnameseSearch.searchWorkers(query: query, in: store.db.workers, siteId: effectiveSiteScopeId)
-        let eligibleAll = isActiveEntry ? allMatched.filter { !activeIds.contains($0.id) } : allMatched
+        let eligibleAll = isActiveEntry ? allMatched.filter { !activeIds.contains($0.id) || selectedIds.contains($0.id) } : allMatched
         let eligibleById = Dictionary(uniqueKeysWithValues: eligibleAll.map { ($0.id, $0) })
 
-        // Pin newly created workers at the top in newest-first order (modal-scoped, zero duplicates across sections)
         let recentOrdered: [Worker] = recentlyCreatedWorkerIds.compactMap { eligibleById[$0] }
         let recentSet = Set(recentOrdered.map(\.id))
 
@@ -509,7 +565,7 @@ struct BulkShiftCheckInSheet: View {
         let searchedActive: [(worker: Worker, session: AttendanceSession)]
         if isActiveEntry && !query.trimmingCharacters(in: .whitespaces).isEmpty {
             searchedActive = allMatched.compactMap { w in
-                guard let active = activeMap[w.id] else { return nil }
+                guard !selectedIds.contains(w.id), let active = activeMap[w.id] else { return nil }
                 return (w, active)
             }
         } else {
@@ -519,8 +575,8 @@ struct BulkShiftCheckInSheet: View {
         return BulkCheckInRenderData(
             genuineActiveSessionByWorker: activeMap,
             genuineActiveWorkerIds: activeIds,
-            occupiedEquipment: avail.occupied,
-            selectableEquipmentPool: pool,
+            occupiedTodayByEqId: occupiedMap,
+            siteEquipmentAll: siteEqAll,
             equipmentCodeById: eqCodeMap,
             recentlyCreatedWorkers: recentOrdered,
             regularEligibleWorkers: regular,
@@ -528,126 +584,307 @@ struct BulkShiftCheckInSheet: View {
         )
     }
 
+    private func draftSelectedMapForPicker(excludingWorkerId: UUID?) -> [UUID: (workerId: UUID, workerName: String)] {
+        var map: [UUID: (workerId: UUID, workerName: String)] = [:]
+        for (wid, eqId) in equipmentByWorker where wid != excludingWorkerId {
+            let name = store.worker(by: wid)?.fullName ?? "Nhân công khác"
+            map[eqId] = (wid, name)
+        }
+        return map
+    }
+
+    private func restoreFromDraft(_ draft: CheckInDraft) {
+        draftId = draft.draftId
+        draftCreatedAt = draft.createdAt
+        selectedDate = draft.workDate
+        selectedSiteId = draft.siteId ?? defaultSiteId ?? store.resolvedDefaultSiteId
+        sharedStartMinute = draft.sharedStartMinute
+        useCurrentTimeForStart = draft.useCurrentTimeForStart && (draft.workDate == .today())
+        sharedEndMinute = draft.sharedEndMinute
+        didManuallyEditStart = draft.didManuallyEditStart
+        didManuallyEditEnd = draft.didManuallyEditEnd
+        selectedIds = Set(draft.selectedWorkerIds)
+        equipmentByWorker = draft.equipmentByWorkerId
+        customStartOverrides = draft.customStartOverrides
+        customEndOverrides = draft.decodedCustomEndOverrides()
+        recentlyCreatedWorkerIds = draft.recentlyCreatedWorkerIds
+        query = draft.workerSearchQuery
+        nestedNewWorkerDraft = draft.nestedNewWorker
+        nestedEquipmentDraft = draft.nestedEquipment
+        approvedFutureStartWorkerIds = Set(draft.approvedFutureStartWorkerIds)
+        unresolvedSubmissions = draft.unresolvedSubmissions
+        localErrorMessage = draft.validationMessage
+
+        let reval = CheckInDraftStore.revalidate(draft: draft, against: store.db)
+        isPreviousDayRestoredDraft = reval.isPreviousDayDraft
+        revalidationConflicts = reval.conflicts
+        if !reval.confirmedSubmittedWorkerIds.isEmpty {
+            let confirmedSet = Set(reval.confirmedSubmittedWorkerIds)
+            selectedIds.subtract(confirmedSet)
+            for wid in confirmedSet {
+                equipmentByWorker.removeValue(forKey: wid)
+                customStartOverrides.removeValue(forKey: wid)
+                customEndOverrides.removeValue(forKey: wid)
+            }
+            unresolvedSubmissions.removeAll { confirmedSet.contains($0.workerId) }
+        }
+        if draft.nestedNewWorker.isOpen && draft.nestedNewWorker.hasContent {
+            showAddWorkerSheet = true
+        }
+    }
+
     var body: some View {
         let render = buildRenderData()
         NavigationStack {
-            ScrollViewReader { scrollProxy in
-                ScrollView {
-                    VStack(spacing: DSSpacing.md) {
-                        bulkTimeCard
-                        bulkEquipmentAndSiteCard(render: render)
-                        bulkBannersSection
-                        bulkWorkerSearchAndList(render: render)
+            bulkScrollContent(render: render)
+                .scrollDismissesKeyboard(.interactively)
+                .background(DSColor.canvas)
+                .navigationTitle("Vào ca")
+                .navigationBarTitleDisplayMode(.inline)
+                .interactiveDismissDisabled(hasMeaningfulChanges)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Hủy") { requestCancel() }
                     }
-                    .padding(DSSpacing.lg)
-                }
-                .onChange(of: scrollToRecentToken) { _, _ in
-                    withAnimation(.easeOut(duration: 0.2)) {
-                        scrollProxy.scrollTo("bulk-worker-search-anchor", anchor: .top)
-                    }
-                }
-            }
-            .scrollDismissesKeyboard(.interactively)
-            .background(DSColor.canvas)
-            .navigationTitle("Vào ca")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Hủy") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(confirmButtonTitle) { submit() }
-                        .fontWeight(.semibold)
-                        .disabled(!canSubmit)
-                }
-            }
-            .onAppear {
-                guard !didInitializeDefaults else { return }
-                didInitializeDefaults = true
-                if selectedSiteId == nil {
-                    selectedSiteId = defaultSiteId ?? store.ensureDefaultSiteId()
-                }
-                applyDefaults(forceReset: true)
-                if let pre = preselectedWorker, !pre.isDeleted {
-                    if !isActiveEntry || !genuineActiveWorkerIds.contains(pre.id) {
-                        selectedIds.insert(pre.id)
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(confirmButtonTitle) { submit() }
+                            .fontWeight(.semibold)
+                            .disabled(!canSubmit)
                     }
                 }
-            }
-            .onChange(of: selectedDate) { _, _ in
-                didManuallyEditStart = false
-                didManuallyEditEnd = false
-                localErrorMessage = nil
-                applyDefaults(forceReset: true)
-                if isActiveEntry {
-                    let blocked = genuineActiveWorkerIds
-                    for bid in blocked {
-                        selectedIds.remove(bid)
-                        equipmentByWorker.removeValue(forKey: bid)
-                        customStartOverrides.removeValue(forKey: bid)
-                        customEndOverrides.removeValue(forKey: bid)
+                .confirmationDialog(
+                    "Bạn đang có chấm công chưa hoàn tất",
+                    isPresented: $showCancelConfirm,
+                    titleVisibility: .visible
+                ) {
+                    Button("Tiếp tục nhập") {}
+                    Button("Lưu nháp và thoát") {
+                        saveDraftAndExit()
                     }
-                }
-            }
-            .sheet(isPresented: $showAddWorkerSheet) {
-                WorkerEditorSheet(
-                    existing: nil,
-                    siteId: effectiveSiteScopeId,
-                    onCreatedWorker: { created in
-                        localErrorMessage = nil
-                        query = ""
-                        recentlyCreatedWorkerIds.removeAll { $0 == created.id }
-                        recentlyCreatedWorkerIds.insert(created.id, at: 0)
-                        if !isActiveEntry || !genuineActiveWorkerIds.contains(created.id) {
-                            selectedIds.insert(created.id)
-                        }
-                        scrollToRecentToken += 1
-                    }
-                )
-                .environmentObject(store)
-            }
-            .sheet(item: $equipmentPickerWorker) { targetWorker in
-                let usedByOthers = Set(equipmentByWorker.filter { $0.key != targetWorker.id }.values)
-                let choices = render.selectableEquipmentPool.filter { !usedByOthers.contains($0.id) || $0.id == equipmentByWorker[targetWorker.id] }
-                DSEquipmentQuickPickerSheet(
-                    workerName: targetWorker.fullName,
-                    currentEquipmentId: equipmentByWorker[targetWorker.id],
-                    availableEquipment: choices,
-                    onSelect: { chosenId in
-                        if let chosenId {
-                            equipmentByWorker[targetWorker.id] = chosenId
-                        } else {
-                            equipmentByWorker.removeValue(forKey: targetWorker.id)
+                    if unresolvedSubmissions.isEmpty {
+                        Button("Xóa bản nháp", role: .destructive) {
+                            discardDraftAndClose()
                         }
                     }
-                )
-            }
-            .sheet(item: Binding(
-                get: { checkoutTargetFromSheet?.session },
-                set: { if $0 == nil { checkoutTargetFromSheet = nil } }
-            )) { session in
-                if let target = checkoutTargetFromSheet {
-                    ShiftCheckOutSheet(worker: target.worker, session: session)
-                        .environmentObject(store)
+                } message: {
+                    if !unresolvedSubmissions.isEmpty {
+                        Text("Có thao tác đã gửi chưa rõ kết quả nên không thể xóa bản nháp. Bạn có thể lưu nháp để tiếp tục đối chiếu.")
+                    } else {
+                        Text("Các nhân công và mã máy mới tạo trong danh bạ vẫn được giữ lại ngay cả khi xóa bản nháp.")
+                    }
                 }
-            }
-            .alert("Chuyển máy & vào ca", isPresented: Binding(
-                get: { transferAlertInfo != nil },
-                set: { if !$0 { transferAlertInfo = nil } }
-            )) {
-                Button("Chuyển máy & vào ca") {
-                    if let info = transferAlertInfo {
+                .onAppear { handleOnAppear() }
+                .onChange(of: selectedDate) { _, _ in handleDateChanged() }
+                .onChange(of: selectedIds) { _, _ in persistDraftNow() }
+                .onChange(of: equipmentByWorker) { _, _ in persistDraftNow() }
+                .onChange(of: sharedStartMinute) { _, _ in persistDraftNow() }
+                .onChange(of: sharedEndMinute) { _, _ in persistDraftNow() }
+                .onChange(of: useCurrentTimeForStart) { _, _ in persistDraftNow() }
+                .onChange(of: customStartOverrides) { _, _ in persistDraftNow() }
+                .onChange(of: query) { _, _ in persistDraftNow() }
+                .sheet(isPresented: $showAddWorkerSheet, onDismiss: {
+                    nestedNewWorkerDraft.isOpen = false
+                    persistDraftNow()
+                }) {
+                    addWorkerSheetContent(render: render)
+                }
+                .sheet(item: $equipmentPickerWorker, onDismiss: {
+                    nestedEquipmentDraft = NestedEquipmentDraft()
+                    persistDraftNow()
+                }) { targetWorker in
+                    equipmentPickerSheetContent(targetWorker: targetWorker, render: render)
+                }
+                .sheet(item: Binding(
+                    get: { checkoutTargetFromSheet?.session },
+                    set: { if $0 == nil { checkoutTargetFromSheet = nil } }
+                )) { session in
+                    if let target = checkoutTargetFromSheet {
+                        ShiftCheckOutSheet(worker: target.worker, session: session)
+                            .environmentObject(store)
+                    }
+                }
+                .alert("Chuyển máy & vào ca", isPresented: Binding(
+                    get: { transferAlertInfo != nil },
+                    set: { if !$0 { transferAlertInfo = nil } }
+                )) {
+                    Button("Chuyển máy & vào ca") {
+                        if let info = transferAlertInfo {
+                            transferAlertInfo = nil
+                            performEquipmentTransfer(info)
+                        }
+                    }
+                    Button("Hủy", role: .cancel) {
                         transferAlertInfo = nil
-                        performEquipmentTransfer(info)
+                    }
+                } message: {
+                    if let info = transferAlertInfo {
+                        Text("Máy \(info.code) đang do \(info.holder) giữ hôm nay. Chuyển máy sang \(info.targetWorkerName) và bắt đầu phiên mới? (Phiên đang làm của \(info.holder) sẽ không bị tự chốt giờ.)")
                     }
                 }
-                Button("Hủy", role: .cancel) {
-                    transferAlertInfo = nil
+        }
+    }
+
+    @ViewBuilder
+    private func bulkScrollContent(render: BulkCheckInRenderData) -> some View {
+        ScrollViewReader { scrollProxy in
+            ScrollView {
+                VStack(spacing: DSSpacing.md) {
+                    bulkTimeCard
+                    bulkBannersSection
+                    bulkWorkerSearchAndList(render: render)
                 }
-            } message: {
-                if let info = transferAlertInfo {
-                    Text("Máy \(info.code) đang do \(info.holder) giữ. Chuyển máy sang \(info.targetWorkerName) và bắt đầu phiên mới? (Phiên đang làm của \(info.holder) sẽ không bị tự chốt giờ.)")
+                .padding(DSSpacing.lg)
+            }
+            .onChange(of: scrollToRecentToken) { _, _ in
+                withAnimation(.easeOut(duration: 0.2)) {
+                    scrollProxy.scrollTo("bulk-worker-search-anchor", anchor: .top)
                 }
             }
         }
+    }
+
+    private func handleOnAppear() {
+        _ = store.reconcileStaleSessionsIfNeeded()
+        guard !didInitializeDefaults else { return }
+        let existingDraft = initialRestoredDraft ?? store.loadCheckInDraft(forSiteId: defaultSiteId ?? store.resolvedDefaultSiteId)
+        if let existingDraft, existingDraft.hasMeaningfulChanges {
+            restoreFromDraft(existingDraft)
+            if let pre = preselectedWorker, !pre.isDeleted {
+                if !isActiveEntry || !genuineActiveWorkerIds.contains(pre.id) {
+                    selectedIds.insert(pre.id)
+                }
+            }
+            didInitializeDefaults = true
+            persistDraftNow()
+            return
+        }
+        didInitializeDefaults = true
+        if selectedSiteId == nil {
+            selectedSiteId = defaultSiteId ?? store.ensureDefaultSiteId()
+        }
+        applyDefaults(forceReset: true)
+        if let pre = preselectedWorker, !pre.isDeleted {
+            if !isActiveEntry || !genuineActiveWorkerIds.contains(pre.id) {
+                selectedIds.insert(pre.id)
+            }
+        }
+        persistDraftNow()
+    }
+
+    private func handleDateChanged() {
+        guard didInitializeDefaults else { return }
+        didManuallyEditStart = false
+        didManuallyEditEnd = false
+        localErrorMessage = nil
+        isPreviousDayRestoredDraft = selectedDate < .today()
+        revalidationConflicts.removeAll { $0.id == "previous_day_active" }
+        applyDefaults(forceReset: true)
+        if isActiveEntry {
+            let blocked = genuineActiveWorkerIds
+            for bid in blocked {
+                selectedIds.remove(bid)
+                equipmentByWorker.removeValue(forKey: bid)
+                customStartOverrides.removeValue(forKey: bid)
+                customEndOverrides.removeValue(forKey: bid)
+            }
+        }
+        persistDraftNow()
+    }
+
+    @ViewBuilder
+    private func addWorkerSheetContent(render: BulkCheckInRenderData) -> some View {
+        let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prefillName = nestedNewWorkerDraft.fullName.isEmpty && !trimmedQuery.isEmpty && render.regularEligibleWorkers.isEmpty && render.recentlyCreatedWorkers.isEmpty
+            ? trimmedQuery
+            : nestedNewWorkerDraft.fullName
+        let initialNested: NestedNewWorkerDraft = {
+            var d = nestedNewWorkerDraft
+            d.isOpen = true
+            if d.fullName.isEmpty && !prefillName.isEmpty { d.fullName = prefillName }
+            return d
+        }()
+        CheckInNewWorkerSheet(
+            siteId: effectiveSiteScopeId,
+            workDate: selectedDate,
+            sharedStartMinute: (isToday && useCurrentTimeForStart) ? nowMinute : sharedStartMinute,
+            sharedEndMinute: sharedEndMinute,
+            initialDraft: initialNested,
+            siteEquipmentAll: render.siteEquipmentAll,
+            occupiedTodayByEqId: render.occupiedTodayByEqId,
+            draftSelectedByEqId: draftSelectedMapForPicker(excludingWorkerId: nil),
+            onDraftChange: { updatedNested in
+                nestedNewWorkerDraft = updatedNested
+                persistDraftNow()
+            },
+            onCreatedWorkerForCheckIn: { createdWorker, chosenEqId, customStart, hasCustomEnd, customEnd, keepAdding in
+                localErrorMessage = nil
+                query = ""
+                recentlyCreatedWorkerIds.removeAll { $0 == createdWorker.id }
+                recentlyCreatedWorkerIds.insert(createdWorker.id, at: 0)
+                if !isActiveEntry || !genuineActiveWorkerIds.contains(createdWorker.id) {
+                    selectedIds.insert(createdWorker.id)
+                    if let chosenEqId {
+                        equipmentByWorker[createdWorker.id] = chosenEqId
+                    }
+                    if let customStart {
+                        customStartOverrides[createdWorker.id] = customStart
+                    }
+                    if hasCustomEnd {
+                        customEndOverrides[createdWorker.id] = customEnd
+                    }
+                }
+                nestedNewWorkerDraft = NestedNewWorkerDraft(isOpen: keepAdding)
+                persistDraftNow()
+                scrollToRecentToken += 1
+            }
+        )
+        .environmentObject(store)
+    }
+
+    @ViewBuilder
+    private func equipmentPickerSheetContent(targetWorker: Worker, render: BulkCheckInRenderData) -> some View {
+        DSEquipmentQuickPickerSheet(
+            workerName: targetWorker.fullName,
+            currentWorkerId: targetWorker.id,
+            currentEquipmentId: equipmentByWorker[targetWorker.id],
+            siteEquipment: render.siteEquipmentAll,
+            occupiedTodayByEquipmentId: isActiveEntry ? render.occupiedTodayByEqId : [:],
+            draftSelectedByEquipmentId: draftSelectedMapForPicker(excludingWorkerId: targetWorker.id),
+            allowTransferOccupied: isActiveEntry && isToday,
+            initialSearchText: nestedEquipmentDraft.targetWorkerId == targetWorker.id ? nestedEquipmentDraft.searchText : "",
+            initialCustomCodeInput: nestedEquipmentDraft.targetWorkerId == targetWorker.id ? nestedEquipmentDraft.customCodeInput : "",
+            initialCustomExpanded: nestedEquipmentDraft.targetWorkerId == targetWorker.id ? nestedEquipmentDraft.isCustomCodeExpanded : false,
+            onDraftInputChange: { sText, cCode, expanded in
+                nestedEquipmentDraft = NestedEquipmentDraft(
+                    targetWorkerId: targetWorker.id,
+                    searchText: sText,
+                    customCodeInput: cCode,
+                    isCustomCodeExpanded: expanded
+                )
+                persistDraftNow()
+            },
+            onSelect: { chosenId in
+                if let chosenId {
+                    equipmentByWorker[targetWorker.id] = chosenId
+                } else {
+                    equipmentByWorker.removeValue(forKey: targetWorker.id)
+                }
+                revalidationConflicts.removeAll { $0.workerId == targetWorker.id }
+                persistDraftNow()
+            },
+            onCreateOrRestoreCode: { rawCode in
+                store.createOrRestoreEquipmentForPicker(code: rawCode, siteId: effectiveSiteScopeId)
+            },
+            onRequestTransfer: { eq, holderName in
+                transferAlertInfo = (
+                    eq.id,
+                    eq.code,
+                    holderName,
+                    targetWorker.id,
+                    targetWorker.displayNameWithBirthYear
+                )
+            }
+        )
     }
 
     private var bulkTimeCard: some View {
@@ -668,6 +905,7 @@ struct BulkShiftCheckInSheet: View {
                         useCurrentTimeForStart = true
                         didManuallyEditStart = true
                         localErrorMessage = nil
+                        persistDraftNow()
                     },
                     onUserChanged: {
                         useCurrentTimeForStart = false
@@ -676,6 +914,7 @@ struct BulkShiftCheckInSheet: View {
                         if let curEnd = sharedEndMinute, curEnd <= sharedStartMinute {
                             sharedEndMinute = nil
                         }
+                        persistDraftNow()
                     }
                 )
                 DSEndTimeDropdown(
@@ -691,84 +930,34 @@ struct BulkShiftCheckInSheet: View {
                         if sharedEndMinute != nil && useCurrentTimeForStart {
                             useCurrentTimeForStart = false
                         }
+                        persistDraftNow()
                     }
                 )
             }
         }
     }
 
-    private func bulkEquipmentAndSiteCard(render: BulkCheckInRenderData) -> some View {
-        DSCard(padding: DSSpacing.md) {
-            VStack(alignment: .leading, spacing: DSSpacing.sm) {
-                HStack(spacing: DSSpacing.sm) {
-                    TextField("Thêm nhanh mã máy mới (VD: IL43)", text: $newEquipmentCode)
-                        .textInputAutocapitalization(.characters)
-                        .autocorrectionDisabled()
-                        .padding(9)
-                        .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 9))
-                        .onChange(of: newEquipmentCode) { _, newValue in
-                            let upper = Equipment.uppercaseInput(newValue)
-                            if upper != newValue { newEquipmentCode = upper }
-                        }
-                    Button("Thêm") {
-                        localErrorMessage = nil
-                        switch store.findOrCreateEquipmentResult(code: newEquipmentCode, siteId: effectiveSiteScopeId) {
-                        case .success(let eq):
-                            newEquipmentCode = ""
-                            let unassigned = selectedIds.filter { equipmentByWorker[$0] == nil }
-                            if unassigned.count == 1, let soleWorkerId = unassigned.first,
-                               !equipmentByWorker.values.contains(eq.id) {
-                                equipmentByWorker[soleWorkerId] = eq.id
-                            }
-                        case .failure(let error):
-                            localErrorMessage = error.localizedDescription
-                        }
-                    }
-                    .buttonStyle(DSActionButtonStyle(variant: .compactPrimary))
-                    .disabled(newEquipmentCode.trimmingCharacters(in: .whitespaces).isEmpty)
-                }
-
-                if isActiveEntry && !render.occupiedEquipment.isEmpty {
-                    DisclosureGroup("Máy đang bận (\(render.occupiedEquipment.count))") {
-                        VStack(spacing: 6) {
-                            ForEach(render.occupiedEquipment, id: \.equipment.id) { item in
-                                HStack(spacing: 8) {
-                                    Label(item.equipment.code, systemImage: "camera.fill")
-                                        .font(.caption.weight(.bold).monospacedDigit())
-                                        .foregroundStyle(DSColor.inkSecondary)
-                                    Spacer()
-                                    Text(item.holder.fullName)
-                                        .font(.caption)
-                                        .foregroundStyle(DSColor.inkMuted)
-                                        .lineLimit(1)
-                                    if let target = transferTargetWorker {
-                                        Button("Chuyển") {
-                                            DSHaptics.selection()
-                                            transferAlertInfo = (
-                                                item.equipment.id,
-                                                item.equipment.code,
-                                                item.holder.displayNameWithBirthYear,
-                                                target.id,
-                                                target.displayNameWithBirthYear
-                                            )
-                                        }
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(DSColor.warning)
-                                    }
-                                }
-                            }
-                        }
-                        .padding(.top, 6)
-                    }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(DSColor.inkSecondary)
-                }
-            }
-        }
-    }
-
     @ViewBuilder
     private var bulkBannersSection: some View {
+        if let storageErr = draftStorageError {
+            DSBanner(icon: "externaldrive.badge.exclamationmark", title: storageErr, tone: .warning)
+        }
+        if isPreviousDayRestoredDraft {
+            DSBanner(
+                icon: "calendar.badge.clock",
+                title: "Đang khôi phục bản nháp ngày \(selectedDate.displayDDMMYYYY)",
+                message: "Ngày và giờ cũ được giữ nguyên. Chọn giờ ra cụ thể nếu ghi nhận bổ sung cho ngày cũ, hoặc đổi sang hôm nay.",
+                tone: .warning
+            )
+        }
+        if !revalidationConflicts.isEmpty {
+            DSBanner(
+                icon: "exclamationmark.triangle.fill",
+                title: "Cần kiểm tra \(revalidationConflicts.count) thay đổi từ khi lưu nháp",
+                message: revalidationConflicts.map(\.message).joined(separator: "\n"),
+                tone: .warning
+            )
+        }
         if let err = localErrorMessage {
             DSBanner(icon: "exclamationmark.triangle.fill", title: err, tone: .destructive)
         }
@@ -779,7 +968,7 @@ struct BulkShiftCheckInSheet: View {
             DSBanner(
                 icon: "exclamationmark.triangle.fill",
                 title: "Còn \(missingEquipmentCount) người chưa chọn mã máy",
-                message: "Mỗi nhân công cần một mã máy riêng.",
+                message: "Chạm \"Chọn máy\" trên từng nhân công để tìm hoặc tạo mã máy mới ngay.",
                 tone: .warning
             )
         }
@@ -794,6 +983,8 @@ struct BulkShiftCheckInSheet: View {
                 actionTitle: "Vẫn thêm",
                 isEnabled: canApproveFutureStart
             ) {
+                approvedFutureStartWorkerIds = selectedIds
+                persistDraftNow()
                 submit(allowFutureStartToday: true)
             }
         }
@@ -825,15 +1016,17 @@ struct BulkShiftCheckInSheet: View {
 
             Button {
                 DSHaptics.selection()
+                nestedNewWorkerDraft.isOpen = true
+                persistDraftNow()
                 showAddWorkerSheet = true
             } label: {
                 Label("Thêm người", systemImage: "person.badge.plus")
                     .font(.footnote.weight(.semibold))
                     .lineLimit(1)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(DSColor.primaryInk)
                     .padding(.horizontal, 12)
                     .frame(minHeight: 42)
-                    .background(DSColor.primary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .background(DSColor.primary, in: RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous))
             }
             .buttonStyle(.plain)
             .fixedSize(horizontal: true, vertical: false)
@@ -862,18 +1055,22 @@ struct BulkShiftCheckInSheet: View {
         )
 
         if render.recentlyCreatedWorkers.isEmpty && render.regularEligibleWorkers.isEmpty && render.searchedActiveWorkers.isEmpty {
+            let trimmed = query.trimmingCharacters(in: .whitespaces)
             DSCard(padding: DSSpacing.md) {
                 VStack(spacing: 8) {
-                    Text(query.trimmingCharacters(in: .whitespaces).isEmpty
+                    Text(trimmed.isEmpty
                          ? "Chưa có nhân công sẵn sàng tại Site này."
-                         : "Không tìm thấy \"\(query.trimmingCharacters(in: .whitespaces))\"")
+                         : "Không tìm thấy \"\(trimmed)\"")
                         .font(.footnote)
                         .foregroundStyle(DSColor.inkSecondary)
                     Button {
                         DSHaptics.selection()
+                        nestedNewWorkerDraft.isOpen = true
+                        if !trimmed.isEmpty { nestedNewWorkerDraft.fullName = trimmed }
+                        persistDraftNow()
                         showAddWorkerSheet = true
                     } label: {
-                        Label("Thêm người mới", systemImage: "person.badge.plus")
+                        Label(trimmed.isEmpty ? "Thêm người mới" : "Thêm \"\(trimmed)\"", systemImage: "person.badge.plus")
                             .font(.footnote.weight(.semibold))
                     }
                     .buttonStyle(DSActionButtonStyle(variant: .compactPrimary))
@@ -928,6 +1125,7 @@ struct BulkShiftCheckInSheet: View {
                     } else {
                         selectedIds.insert(worker.id)
                     }
+                    persistDraftNow()
                 } label: {
                     HStack(spacing: 8) {
                         if isRecentlyCreated {
@@ -945,7 +1143,7 @@ struct BulkShiftCheckInSheet: View {
                                 .foregroundStyle(DSColor.inkPrimary)
                                 .fixedSize(horizontal: false, vertical: true)
                             if isRecentlyCreated {
-                                Text("Mới tạo · Chọn mã máy bên dưới")
+                                Text(chosenEqCode != nil ? "Mới tạo · Đã chọn \(chosenEqCode!)" : "Mới tạo · Chọn mã máy bên dưới")
                                     .font(.caption)
                                     .foregroundStyle(DSColor.primaryText)
                             } else if !isActiveEntry && render.genuineActiveWorkerIds.contains(worker.id) {
@@ -972,6 +1170,7 @@ struct BulkShiftCheckInSheet: View {
         HStack(spacing: 8) {
             Button {
                 DSHaptics.selection()
+                _ = store.reconcileStaleSessionsIfNeeded()
                 equipmentPickerWorker = worker
             } label: {
                 HStack(spacing: 5) {
@@ -1009,6 +1208,7 @@ struct BulkShiftCheckInSheet: View {
                     customStartOverrides[worker.id] = baseStart
                     customEndOverrides[worker.id] = sharedEndMinute
                 }
+                persistDraftNow()
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "clock")
@@ -1029,7 +1229,10 @@ struct BulkShiftCheckInSheet: View {
         if hasOverride {
             let workerStartBinding = Binding<Int>(
                 get: { customStartOverrides[worker.id] ?? sharedStartMinute },
-                set: { customStartOverrides[worker.id] = $0 }
+                set: {
+                    customStartOverrides[worker.id] = $0
+                    persistDraftNow()
+                }
             )
             let workerEndBinding = Binding<Int?>(
                 get: {
@@ -1038,7 +1241,10 @@ struct BulkShiftCheckInSheet: View {
                     }
                     return sharedEndMinute
                 },
-                set: { customEndOverrides[worker.id] = $0 }
+                set: {
+                    customEndOverrides[worker.id] = $0
+                    persistDraftNow()
+                }
             )
             let wStartVal = customStartOverrides[worker.id] ?? sharedStartMinute
             let workerBlocked = blockedIntervals(for: worker.id)
@@ -1065,6 +1271,7 @@ struct BulkShiftCheckInSheet: View {
 
     private func submit(allowFutureStartToday: Bool = false) {
         localErrorMessage = nil
+        _ = store.reconcileStaleSessionsIfNeeded()
         let res = store.bulkRecordAttendance(
             workerIds: Array(selectedIds),
             workDate: selectedDate,
@@ -1084,8 +1291,12 @@ struct BulkShiftCheckInSheet: View {
             equipmentByWorker.removeValue(forKey: sid)
             customStartOverrides.removeValue(forKey: sid)
             customEndOverrides.removeValue(forKey: sid)
+            unresolvedSubmissions.removeAll { $0.workerId == sid }
+            revalidationConflicts.removeAll { $0.workerId == sid }
         }
         if res.failures.isEmpty {
+            didFinishOrDiscard = true
+            _ = store.clearCheckInDraft(forSiteId: effectiveSiteScopeId)
             DSHaptics.success()
             dismiss()
         } else {
@@ -1093,6 +1304,7 @@ struct BulkShiftCheckInSheet: View {
                 let name = store.worker(by: pair.0)?.fullName ?? "Nhân công"
                 return "\(name): \(pair.1)"
             }.joined(separator: "\n")
+            persistDraftNow()
         }
     }
 
@@ -1120,10 +1332,345 @@ struct BulkShiftCheckInSheet: View {
             customEndOverrides.removeValue(forKey: info.targetWorkerId)
             DSHaptics.success()
             if selectedIds.isEmpty {
+                didFinishOrDiscard = true
+                _ = store.clearCheckInDraft(forSiteId: effectiveSiteScopeId)
                 dismiss()
+            } else {
+                persistDraftNow()
             }
         case .failure(let error):
             localErrorMessage = error.localizedDescription
+        }
+    }
+}
+
+// MARK: - 3b. Integrated New-Worker Registration Inside `Vào ca` (v2.9.0)
+
+private struct CheckInNewWorkerSheet: View {
+    @EnvironmentObject private var store: AppStore
+    @Environment(\.dismiss) private var dismiss
+
+    let siteId: UUID?
+    let workDate: WorkDate
+    let sharedStartMinute: Int
+    let sharedEndMinute: Int?
+    let siteEquipmentAll: [Equipment]
+    let occupiedTodayByEqId: [UUID: (holderName: String, sessionId: UUID)]
+    let draftSelectedByEqId: [UUID: (workerId: UUID, workerName: String)]
+    let onDraftChange: (NestedNewWorkerDraft) -> Void
+    let onCreatedWorkerForCheckIn: (Worker, UUID?, Int?, Bool, Int?, Bool) -> Void
+
+    @State private var fullName: String
+    @State private var identifierText: String
+    @State private var notes: String
+    @State private var selectedEquipmentId: UUID?
+    @State private var useCustomTime: Bool
+    @State private var customStartMinute: Int
+    @State private var customEndMinute: Int?
+    @State private var showEquipmentPicker = false
+    @State private var duplicateWarnings: [Worker] = []
+    @State private var pendingKeepAdding = false
+    @State private var showDuplicateAlert = false
+    @State private var validationError: String? = nil
+    @State private var createdCountInSession = 0
+    @FocusState private var nameFocused: Bool
+
+    init(
+        siteId: UUID?,
+        workDate: WorkDate,
+        sharedStartMinute: Int,
+        sharedEndMinute: Int?,
+        initialDraft: NestedNewWorkerDraft,
+        siteEquipmentAll: [Equipment],
+        occupiedTodayByEqId: [UUID: (holderName: String, sessionId: UUID)],
+        draftSelectedByEqId: [UUID: (workerId: UUID, workerName: String)],
+        onDraftChange: @escaping (NestedNewWorkerDraft) -> Void,
+        onCreatedWorkerForCheckIn: @escaping (Worker, UUID?, Int?, Bool, Int?, Bool) -> Void
+    ) {
+        self.siteId = siteId
+        self.workDate = workDate
+        self.sharedStartMinute = sharedStartMinute
+        self.sharedEndMinute = sharedEndMinute
+        self.siteEquipmentAll = siteEquipmentAll
+        self.occupiedTodayByEqId = occupiedTodayByEqId
+        self.draftSelectedByEqId = draftSelectedByEqId
+        self.onDraftChange = onDraftChange
+        self.onCreatedWorkerForCheckIn = onCreatedWorkerForCheckIn
+        _fullName = State(initialValue: initialDraft.fullName)
+        _identifierText = State(initialValue: initialDraft.identifierText)
+        _notes = State(initialValue: initialDraft.notes)
+        _selectedEquipmentId = State(initialValue: initialDraft.equipmentId)
+        _useCustomTime = State(initialValue: initialDraft.useCustomTime)
+        _customStartMinute = State(initialValue: initialDraft.customStartMinute ?? sharedStartMinute)
+        _customEndMinute = State(initialValue: initialDraft.useCustomTime ? (initialDraft.customIsActive ? nil : initialDraft.customEndMinute) : sharedEndMinute)
+    }
+
+    private var isToday: Bool { workDate == .today() }
+    private var nowMinute: Int { MinuteFormatter.minuteOfDay(from: Date()) }
+
+    private var selectedEquipmentCode: String? {
+        guard let id = selectedEquipmentId else { return nil }
+        return store.equipment(by: id)?.code
+    }
+
+    private func emitDraft(isOpen: Bool = true) {
+        onDraftChange(NestedNewWorkerDraft(
+            isOpen: isOpen,
+            fullName: fullName,
+            identifierText: identifierText,
+            notes: notes,
+            equipmentId: selectedEquipmentId,
+            useCustomTime: useCustomTime,
+            customStartMinute: useCustomTime ? customStartMinute : nil,
+            customEndMinute: useCustomTime ? customEndMinute : nil,
+            customIsActive: customEndMinute == nil
+        ))
+    }
+
+    private func resetForNextWorker() {
+        fullName = ""
+        identifierText = ""
+        notes = ""
+        selectedEquipmentId = nil
+        useCustomTime = false
+        customStartMinute = sharedStartMinute
+        customEndMinute = sharedEndMinute
+        validationError = nil
+        emitDraft(isOpen: true)
+        nameFocused = true
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if createdCountInSession > 0 {
+                    Section {
+                        Label("Đã thêm \(createdCountInSession) người vào bản nháp Vào ca · Tiếp tục nhập người tiếp theo", systemImage: "checkmark.circle.fill")
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(DSColor.success)
+                    }
+                }
+
+                Section("Thông tin nhân công") {
+                    TextField("Họ và tên", text: $fullName)
+                        .focused($nameFocused)
+                        .textInputAutocapitalization(.words)
+                        .onChange(of: fullName) { oldValue, newValue in
+                            let normalized = VietnameseSearch.normalizePastedWorkerName(oldValue: oldValue, newValue: newValue)
+                            if normalized != newValue { fullName = normalized }
+                            validationError = nil
+                            emitDraft()
+                        }
+                    TextField("Năm sinh / CCCD", text: $identifierText)
+                        .keyboardType(.numberPad)
+                        .onChange(of: identifierText) { _, _ in
+                            validationError = nil
+                            emitDraft()
+                        }
+                    TextField("Ghi chú (tùy chọn)", text: $notes)
+                        .onChange(of: notes) { _, _ in emitDraft() }
+                }
+
+                Section("Mã máy & giờ vào ca") {
+                    Button {
+                        DSHaptics.selection()
+                        showEquipmentPicker = true
+                    } label: {
+                        HStack {
+                            Label("Mã máy", systemImage: "camera.fill")
+                                .foregroundStyle(DSColor.inkPrimary)
+                            Spacer()
+                            Text(selectedEquipmentCode ?? "Chọn hoặc tạo mã máy")
+                                .font(.subheadline.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(selectedEquipmentCode != nil ? DSColor.primaryText : DSColor.inkMuted)
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(DSColor.inkMuted)
+                        }
+                    }
+
+                    Toggle("Giờ riêng cho người này", isOn: $useCustomTime)
+                        .onChange(of: useCustomTime) { _, enabled in
+                            if enabled {
+                                customStartMinute = sharedStartMinute
+                                customEndMinute = sharedEndMinute
+                            }
+                            emitDraft()
+                        }
+
+                    if useCustomTime {
+                        DSTimeMinuteDropdown(
+                            title: "Giờ vào riêng",
+                            minute: $customStartMinute,
+                            minMinute: 0,
+                            maxMinute: 23 * 60 + 55,
+                            quickCurrentMinute: isToday ? nowMinute : nil,
+                            quickSuggestedMinute: isToday ? MinuteFormatter.suggestedRoundedStartMinute(fromMinute: nowMinute) : nil,
+                            onUserChanged: { emitDraft() }
+                        )
+                        DSEndTimeDropdown(
+                            title: "Giờ ra riêng",
+                            endMinute: $customEndMinute,
+                            startMinute: customStartMinute,
+                            maxMinute: 23 * 60 + 55,
+                            quickCurrentMinute: isToday ? nowMinute : nil,
+                            quickSuggestedMinute: isToday ? MinuteFormatter.safeSuggestedCheckoutMinute(fromMinute: nowMinute, startMinute: customStartMinute, maxAllowedMinute: 23 * 60 + 55) : nil,
+                            onUserChanged: { emitDraft() }
+                        )
+                    } else {
+                        let endLabel = sharedEndMinute.map(MinuteFormatter.formatClockColon) ?? "Đang làm"
+                        HStack {
+                            Text("Giờ theo bản nháp chung")
+                                .font(.footnote)
+                                .foregroundStyle(DSColor.inkSecondary)
+                            Spacer()
+                            Text("\(MinuteFormatter.formatClockColon(sharedStartMinute)) – \(endLabel)")
+                                .font(.footnote.weight(.semibold).monospacedDigit())
+                                .foregroundStyle(DSColor.inkPrimary)
+                        }
+                    }
+                }
+
+                if let err = validationError {
+                    Section {
+                        Text(err)
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(DSColor.destructive)
+                    }
+                }
+
+                Section {
+                    Button {
+                        save(forceDuplicate: false, keepAdding: true)
+                    } label: {
+                        HStack {
+                            Image(systemName: "person.badge.plus")
+                            Text("Lưu & thêm người tiếp")
+                                .fontWeight(.semibold)
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .disabled(fullName.trimmingCharacters(in: .whitespaces).isEmpty)
+                } footer: {
+                    Text("Lưu chỉ thêm nhân công vào danh bạ và chọn sẵn trong Vào ca. Phiên chấm công chỉ được tạo khi bấm Xong ở màn hình Vào ca.")
+                }
+            }
+            .navigationTitle("Thêm người vào ca")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Đóng") {
+                        emitDraft(isOpen: false)
+                        dismiss()
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Lưu") { save(forceDuplicate: false, keepAdding: false) }
+                        .fontWeight(.semibold)
+                        .disabled(fullName.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+            .sheet(isPresented: $showEquipmentPicker) {
+                let latestSiteEq = store.db.equipment.filter { siteId == nil || $0.siteId == siteId }
+                DSEquipmentQuickPickerSheet(
+                    workerName: fullName.trimmingCharacters(in: .whitespaces).isEmpty ? "Nhân công mới" : fullName,
+                    currentWorkerId: nil,
+                    currentEquipmentId: selectedEquipmentId,
+                    siteEquipment: latestSiteEq,
+                    occupiedTodayByEquipmentId: (useCustomTime ? customEndMinute == nil : sharedEndMinute == nil) ? occupiedTodayByEqId : [:],
+                    draftSelectedByEquipmentId: draftSelectedByEqId,
+                    allowTransferOccupied: false,
+                    onSelect: { chosenId in
+                        selectedEquipmentId = chosenId
+                        emitDraft()
+                    },
+                    onCreateOrRestoreCode: { rawCode in
+                        store.createOrRestoreEquipmentForPicker(code: rawCode, siteId: siteId)
+                    }
+                )
+            }
+            .alert("Cảnh báo có thể trùng hồ sơ", isPresented: $showDuplicateAlert) {
+                Button("Vẫn lưu") { save(forceDuplicate: true, keepAdding: pendingKeepAdding) }
+                Button("Kiểm tra lại", role: .cancel) {}
+            } message: {
+                let list = duplicateWarnings.map(\.displayNameWithBirthYear).joined(separator: ", ")
+                Text("Trong danh bạ Site này đã có: \(list). Nếu đây là người khác trùng tên/năm sinh, bạn vẫn có thể lưu.")
+            }
+        }
+    }
+
+    private func save(forceDuplicate: Bool, keepAdding: Bool) {
+        validationError = nil
+        let parsed: ParsedWorkerIdentifier
+        switch Worker.parseIdentifier(identifierText) {
+        case .success(let value):
+            parsed = value
+        case .failure(let err):
+            validationError = err.localizedDescription
+            return
+        }
+
+        let resolvedYear: Int?
+        let resolvedCCCD: String?
+        switch parsed {
+        case .empty:
+            resolvedYear = nil
+            resolvedCCCD = nil
+        case .birthYear(let year):
+            resolvedYear = year
+            resolvedCCCD = nil
+        case .cccd(let digits):
+            resolvedYear = nil
+            resolvedCCCD = digits
+        }
+
+        if useCustomTime, let endMin = customEndMinute, endMin <= customStartMinute {
+            validationError = "Giờ ra riêng phải sau giờ vào riêng."
+            return
+        }
+
+        if !forceDuplicate {
+            let dups = VietnameseSearch.potentialDuplicates(
+                fullName: fullName,
+                birthYear: resolvedYear,
+                cccd: resolvedCCCD,
+                excludingId: nil,
+                siteId: siteId,
+                in: store.db.workers
+            )
+            if !dups.isEmpty {
+                duplicateWarnings = dups
+                pendingKeepAdding = keepAdding
+                showDuplicateAlert = true
+                return
+            }
+        }
+
+        switch store.createWorkerResult(
+            fullName: fullName,
+            birthYear: resolvedYear,
+            cccd: resolvedCCCD,
+            siteId: siteId,
+            notes: notes
+        ) {
+        case .success(let res):
+            DSHaptics.success()
+            createdCountInSession += 1
+            onCreatedWorkerForCheckIn(
+                res.worker,
+                selectedEquipmentId,
+                useCustomTime ? customStartMinute : nil,
+                useCustomTime,
+                useCustomTime ? customEndMinute : nil,
+                keepAdding
+            )
+            if keepAdding {
+                resetForNextWorker()
+            } else {
+                dismiss()
+            }
+        case .failure(let error):
+            validationError = error.localizedDescription
         }
     }
 }
@@ -2140,7 +2687,7 @@ struct EditDayAttendanceSheet: View {
                                 DSLedgerMetric(
                                     id: "hours",
                                     label: "Tổng giờ · \(rateLabel)",
-                                    value: MinuteFormatter.formatDurationShortVietnamese(summary.totalCompletedMinutes),
+                                    value: MinuteFormatter.formatDurationHMM(summary.totalCompletedMinutes),
                                     tone: .completed
                                 ),
                                 DSLedgerMetric(
@@ -2174,7 +2721,7 @@ struct EditDayAttendanceSheet: View {
                                                 .foregroundStyle(DSColor.inkPrimary)
                                             HStack(spacing: 6) {
                                                 if let dur = session.durationMinutes {
-                                                    Text(MinuteFormatter.formatDurationShortVietnamese(dur))
+                                                    Text(MinuteFormatter.formatDurationHMM(dur))
                                                         .font(.caption.monospacedDigit())
                                                         .foregroundStyle(DSColor.inkSecondary)
                                                 }
@@ -2470,8 +3017,8 @@ struct EditDayAttendanceSheet: View {
                                         HStack {
                                             Text(
                                                 activeCount > 0
-                                                    ? "\(quickParsePreview.tokens.count) phiên (\(activeCount) đang làm) · \(MinuteFormatter.formatDurationShortVietnamese(mins))"
-                                                    : "\(quickParsePreview.tokens.count) phiên · \(MinuteFormatter.formatDurationShortVietnamese(mins))"
+                                                    ? "\(quickParsePreview.tokens.count) phiên (\(activeCount) đang làm) · \(MinuteFormatter.formatDurationHMM(mins))"
+                                                    : "\(quickParsePreview.tokens.count) phiên · \(MinuteFormatter.formatDurationHMM(mins))"
                                             )
                                             Spacer()
                                             Text(CurrencyFormatter.formatVND(wage))

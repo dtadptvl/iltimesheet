@@ -417,7 +417,7 @@ struct PayrollTabView: View {
                     Text("\(Int(paidRatio * 100))% đã trả")
                         .font(.system(size: 13, weight: .semibold).monospacedDigit())
                         .foregroundStyle(paidRatio >= 1.0 && totalWageVND > 0 ? DSColor.success : DSColor.inkPrimary)
-                    Text("\(allPayrolls.count) người · \(MinuteFormatter.formatLiveElapsed(totalMinutes))")
+                    Text("\(allPayrolls.count) người · \(MinuteFormatter.formatDurationHMM(totalMinutes))")
                         .font(.system(size: 12.5, weight: .medium).monospacedDigit())
                         .foregroundStyle(DSColor.inkSecondary)
                 }
@@ -480,9 +480,8 @@ struct PayrollTabView: View {
         .background(DSColor.surface, in: RoundedRectangle(cornerRadius: DSRadius.hero, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: DSRadius.hero, style: .continuous)
-                .strokeBorder(DSColor.border, lineWidth: 0.75)
+                .strokeBorder(DSColor.border, lineWidth: 1)
         )
-        .shadow(color: colorScheme == .dark ? .clear : Color.black.opacity(0.04), radius: 12, x: 0, y: 4)
     }
 
     /// Prominent, primary-level Cash Payment Sheet export action (`Xuất bảng ký nhận`),
@@ -539,7 +538,7 @@ struct PayrollTabView: View {
                     .minimumScaleFactor(0.82)
             }
             .font(.system(size: 14, weight: .semibold).monospacedDigit())
-            .foregroundStyle(.white)
+            .foregroundStyle(DSColor.primaryInk)
             .padding(.horizontal, 14)
             .frame(maxWidth: .infinity)
             .frame(minHeight: 44)
@@ -581,13 +580,11 @@ struct PayrollTabView: View {
                     .background(
                         Group {
                             if isSelected {
-                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous)
                                     .fill(DSColor.surfaceElevated)
-                                    .shadow(
-                                        color: colorScheme == .dark ? .clear : Color.black.opacity(0.06),
-                                        radius: 3,
-                                        x: 0,
-                                        y: 1
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous)
+                                            .strokeBorder(DSColor.border, lineWidth: 0.75)
                                     )
                             }
                         }
@@ -671,7 +668,7 @@ private struct WeeklyPayrollRow: View {
             }
 
             HStack(alignment: .center, spacing: 6) {
-                Text("\(payroll.scopedAttendanceDayCount) ngày · \(MinuteFormatter.formatLiveElapsed(payroll.scopedMinutes))")
+                Text("\(payroll.scopedAttendanceDayCount) ngày · \(MinuteFormatter.formatDurationHMM(payroll.scopedMinutes))")
                     .font(.system(size: 13, weight: .medium).monospacedDigit())
                     .foregroundStyle(DSColor.inkSecondary)
 
@@ -833,7 +830,7 @@ struct WorkerWeeklyPaymentSheet: View {
                             .foregroundStyle(DSColor.inkSecondary)
                     }
                     Spacer()
-                    Text(MinuteFormatter.formatDurationShortVietnamese(p.totalMinutes))
+                    Text(MinuteFormatter.formatDurationHMM(p.totalMinutes))
                         .font(.subheadline.bold().monospacedDigit())
                         .foregroundStyle(DSColor.primaryText)
                 }
@@ -974,7 +971,7 @@ struct WorkerWeeklyPaymentSheet: View {
                     .foregroundStyle(DSColor.inkPrimary)
 
                 let appliedRule = PayrollEngine.rule(for: day.workDate, rules: store.db.payrollRules)
-                Text("Tổng: \(MinuteFormatter.formatDurationShortVietnamese(day.totalCompletedMinutes)) · Đơn giá \(CurrencyFormatter.formatVND(day.hourlyRateVND))/h (làm tròn lên \(CurrencyFormatter.formatVND(appliedRule.roundingStepVND)))")
+                Text("Tổng: \(MinuteFormatter.formatDurationHMM(day.totalCompletedMinutes)) · Đơn giá \(CurrencyFormatter.formatVND(day.hourlyRateVND))/h (làm tròn lên \(CurrencyFormatter.formatVND(appliedRule.roundingStepVND)))")
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(DSColor.inkMuted)
                     .padding(.top, 2)

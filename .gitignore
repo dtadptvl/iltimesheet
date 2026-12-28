@@ -45,3 +45,4 @@ backend/server/public/
 *.enc
 *.passphrase
 .wrangler/
+.hallmark/

@@ -296,12 +296,25 @@ public enum MinuteFormatter {
         return "\(h)h\(m)p"
     }
 
-    /// Formats a total duration in minutes into "5:15".
-    public static func formatDurationColon(_ totalMinutes: Int) -> String {
+    /// Formats a total duration in minutes into `H:MM` (v2.9.0 display format):
+    /// unbounded elapsed hours, zero-padded two-digit minutes, never wraps at 24h.
+    /// Examples: `0 -> "0:00"`, `35 -> "0:35"`, `240 -> "4:00"`, `255 -> "4:15"`, `485 -> "8:05"`, `10955 -> "182:35"`.
+    public static func formatDurationHMM(_ totalMinutes: Int) -> String {
         let safe = max(0, totalMinutes)
         let h = safe / 60
         let m = safe % 60
         return String(format: "%d:%02d", h, m)
+    }
+
+    /// Returns separated `(hours, minutes)` strings for colon-only Casio blinking (`H` + blinking `:` + `MM`).
+    public static func formatDurationHMMParts(_ totalMinutes: Int) -> (hours: String, minutes: String) {
+        let safe = max(0, totalMinutes)
+        return (String(safe / 60), String(format: "%02d", safe % 60))
+    }
+
+    /// Formats a total duration in minutes into "5:15".
+    public static func formatDurationColon(_ totalMinutes: Int) -> String {
+        formatDurationHMM(totalMinutes)
     }
 
     /// Computes live elapsed minutes for an active session starting at `startMinute` on `workDate` relative to `now`.

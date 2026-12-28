@@ -39,20 +39,32 @@ export class DomainValidationError extends Error {
   }
 }
 
-export function activeSessionForEquipment(dataset: AppDataset, equipmentId: string, excludingSessionId?: string): AttendanceSession | undefined {
+export function activeSessionForEquipment(
+  dataset: AppDataset,
+  equipmentId: string,
+  excludingSessionId?: string,
+  now: Date = new Date()
+): AttendanceSession | undefined {
+  const today = todayVN(now);
   return dataset.sessions.find(
-    (s) => !s.deletedAt && s.state === 'active' && s.equipmentId === equipmentId && s.id !== excludingSessionId
+    (s) => !s.deletedAt && s.state === 'active' && s.workDate >= today && s.equipmentId === equipmentId && s.id !== excludingSessionId
   );
 }
 
-export function activeSessionForWorker(dataset: AppDataset, workerId: string, excludingSessionId?: string): AttendanceSession | undefined {
+export function activeSessionForWorker(
+  dataset: AppDataset,
+  workerId: string,
+  excludingSessionId?: string,
+  now: Date = new Date()
+): AttendanceSession | undefined {
+  const today = todayVN(now);
   return dataset.sessions.find(
-    (s) => !s.deletedAt && s.state === 'active' && s.workerId === workerId && s.id !== excludingSessionId
+    (s) => !s.deletedAt && s.state === 'active' && s.workDate >= today && s.workerId === workerId && s.id !== excludingSessionId
   );
 }
 
-export function isEquipmentAvailable(dataset: AppDataset, equipmentId: string): boolean {
-  return !activeSessionForEquipment(dataset, equipmentId);
+export function isEquipmentAvailable(dataset: AppDataset, equipmentId: string, now: Date = new Date()): boolean {
+  return !activeSessionForEquipment(dataset, equipmentId, undefined, now);
 }
 
 /**
@@ -804,7 +816,8 @@ export function buildRecordSessionOps(
         const returnedStale: EquipmentAssignment = {
           ...staleAssign,
           returnedAt: nowIso,
-          notes: 'Giải phóng khóa máy từ phiên cũ chưa chốt giờ',
+          releaseReason: 'auto_day_rollover',
+          notes: 'Tự động giải phóng khóa máy qua ngày (chưa chốt giờ ra)',
           updatedAt: nowIso,
           revision: staleAssign.revision + 1
         };
@@ -851,6 +864,7 @@ export function buildRecordSessionOps(
           const returnedHolder: EquipmentAssignment = {
             ...holderAssign,
             returnedAt: nowIso,
+            releaseReason: 'equipment_transfer',
             notes: 'Chuyển máy sang nhân công khác',
             updatedAt: nowIso,
             revision: holderAssign.revision + 1
@@ -1016,8 +1030,8 @@ export function buildUpdateSessionOps(
       );
     }
   }
-  if (isActive && !isToday && session.state !== 'active') {
-    throw new DomainValidationError('Phiên ngày quá khứ cần có giờ ra cụ thể.');
+  if (isActive && !isToday) {
+    throw new DomainValidationError('Không thể đặt trạng thái Đang làm cho ngày trước hôm nay. Hãy nhập giờ ra để hoàn tất phiên ngày cũ.');
   }
   if (!isActive) {
     if (input.endMinute! <= input.startMinute) {

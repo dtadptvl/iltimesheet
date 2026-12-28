@@ -21,6 +21,8 @@ import {
   cycleEndISO,
   defaultPayrollCycleStartISO,
   formatClockVietnamese,
+  formatDurationHMM,
+  formatDurationHMMParts,
   formatDurationShortVietnamese,
   formatLiveElapsed,
   liveElapsedMinutes,
@@ -41,6 +43,22 @@ import {
   parseWorkerIdentifier,
   workerDisplayName
 } from './vietnamese.ts';
+import {
+  evaluateSmartEquipmentPicker,
+  extractSiteEquipmentPrefixes,
+  validateNewEquipmentCode
+} from './equipmentSuggestions.ts';
+import {
+  clearWebCheckInDraft,
+  emptyNestedEquipmentDraft,
+  emptyNestedNewWorkerDraft,
+  hasMeaningfulWebDraftChanges,
+  loadWebCheckInDraft,
+  revalidateWebCheckInDraft,
+  saveWebCheckInDraft,
+  type DraftStorageAdapter,
+  type WebCheckInDraft
+} from './checkInDraft.ts';
 import {
   buildArchiveSiteOps,
   buildBulkPayGroups,
@@ -1163,4 +1181,139 @@ test('v2.8.1: 7-state mixed attendance partitioning & transitions preserve activ
   assert.equal(checkoutOps.length, 2);
   assert.equal((checkoutOps[0].payload as any).session.state, 'completed');
   assert.equal((checkoutOps[0].payload as any).session.endMinute, 900);
+});
+
+test('v2.9.0 Build 40: Smart equipment picker dynamic Site prefixes, durable check-in drafts, revalidation & H:MM duration formatting', () => {
+  // 1. H:MM formatting & parts while formatLiveElapsed stays untouched
+  assert.equal(formatDurationHMM(0), '0:00');
+  assert.equal(formatDurationHMM(35), '0:35');
+  assert.equal(formatDurationHMM(240), '4:00');
+  assert.equal(formatDurationHMM(255), '4:15');
+  assert.equal(formatDurationHMM(485), '8:05');
+  assert.equal(formatDurationHMM(182 * 60 + 35), '182:35');
+  assert.deepEqual(formatDurationHMMParts(485), { hours: '8', minutes: '05' });
+  assert.equal(formatLiveElapsed(255), '4h15p');
+
+  // 2. Smart equipment picker with dynamic Site prefixes (never hardcoded IL/EX)
+  const siteEq = [
+    { id: 'E1', code: 'IL04', normalizedCode: 'IL04', siteId: 'S1', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 },
+    { id: 'E2', code: 'IL36', normalizedCode: 'IL36', siteId: 'S1', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 },
+    { id: 'E3', code: 'EX12', normalizedCode: 'EX12', siteId: 'S1', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 },
+    { id: 'E4', code: 'IL98', normalizedCode: 'IL98', siteId: 'S1', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 },
+    { id: 'E5', code: 'IL77', normalizedCode: 'IL77', siteId: 'S1', notes: '', isActive: false, deletedAt: '2026-12-20T00:00:00Z', createdAt: '', updatedAt: '', revision: 1 }
+  ];
+  assert.deepEqual(extractSiteEquipmentPrefixes(siteEq), ['IL', 'EX']);
+  assert.deepEqual(extractSiteEquipmentPrefixes([
+    { id: 'C1', code: 'CAM01', normalizedCode: 'CAM01', siteId: 'S2', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 },
+    { id: 'C2', code: 'VN-05', normalizedCode: 'VN-05', siteId: 'S2', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 }
+  ]), ['CAM', 'VN-']);
+
+  // Query "36" when IL36 is occupied today -> shows IL36 as occupied_today, NEVER suggests duplicate IL36, DOES suggest EX36 + custom action!
+  const res36 = evaluateSmartEquipmentPicker({
+    query: '36',
+    siteEquipment: siteEq,
+    occupiedTodayByEqId: new Map([['E2', { holderName: 'Nguyễn Thị Hằng', sessionId: 'S-OCC' }]]),
+    draftSelectedByEqId: new Map([['E4', { workerId: 'W2', workerName: 'Trần Văn B' }]]),
+    currentWorkerId: 'W1',
+    currentEquipmentId: 'E1'
+  });
+  assert.equal(res36.matches.length, 1);
+  assert.equal(res36.matches[0].state.kind, 'occupied_today');
+  assert.deepEqual(res36.creationSuggestions.map((s) => s.canonicalCode), ['EX36']);
+  assert.equal(res36.showCustomCodeAction, true);
+
+  // Archived IL77 surfaces as archived_restorable on search "77"
+  const res77 = evaluateSmartEquipmentPicker({
+    query: '77',
+    siteEquipment: siteEq,
+    occupiedTodayByEqId: new Map(),
+    draftSelectedByEqId: new Map(),
+    currentWorkerId: 'W1',
+    currentEquipmentId: null
+  });
+  assert.equal(res77.matches[0].state.kind, 'archived_restorable');
+
+  // Numeric-only code rejected; valid code normalized preserving leading zeros
+  assert.equal(validateNewEquipmentCode('36').ok, false);
+  const validCode = validateNewEquipmentCode(' ex007 ');
+  assert.equal(validCode.ok, true);
+  if (validCode.ok) assert.equal(validCode.canonicalCode, 'EX007');
+
+  // 3. Durable Web Check-In Draft persistence, storage failure handling & previous-day revalidation
+  const backing = new Map<string, string>();
+  const memStorage: DraftStorageAdapter = {
+    getItem: (k) => backing.get(k) ?? null,
+    setItem: (k, v) => { backing.set(k, v); },
+    removeItem: (k) => { backing.delete(k); }
+  };
+  const draft: WebCheckInDraft = {
+    version: 1,
+    draftId: 'DRAFT-1',
+    siteId: 'S1',
+    workDate: '2026-12-27',
+    startMinute: 780,
+    endMinute: null,
+    didManuallyEditStart: true,
+    didManuallyEditEnd: false,
+    selectedMap: { W1: 'E1' },
+    customStartMap: {},
+    customEndMap: {},
+    recentlyCreatedIds: ['W1'],
+    query: 'Tuấn Anh',
+    nestedNewWorker: { ...emptyNestedNewWorkerDraft(), isOpen: true, fullName: 'Nguyễn Tuấn Anh', equipmentId: 'E3' },
+    nestedEquipment: { ...emptyNestedEquipmentDraft(), customCodeInput: 'EX36', isCustomExpanded: true },
+    approvedFutureStartWorkerIds: [],
+    unresolvedMap: {
+      W1: {
+        workerId: 'W1',
+        label: 'Nguyễn Văn An',
+        sessionId: 'S-PENDING',
+        intentFingerprint: 'W1|2026-12-27|780|null|E1',
+        approvedFutureStartToday: false,
+        workDate: '2026-12-27',
+        startMinute: 780,
+        endMinute: null,
+        equipmentId: 'E1',
+        operations: [{ operationId: 'OP-ORIG-1', entity: 'session', entityId: 'S-PENDING', baseRevision: 0, payload: {} }]
+      }
+    },
+    validationMessage: null,
+    createdAt: '2026-12-27T06:00:00Z',
+    updatedAt: '2026-12-27T06:05:00Z'
+  };
+  assert.equal(hasMeaningfulWebDraftChanges(draft), true);
+  assert.equal(saveWebCheckInDraft(draft, memStorage).ok, true);
+  const restored = loadWebCheckInDraft('S1', memStorage);
+  assert.deepEqual(restored, draft);
+  assert.equal(restored?.unresolvedMap.W1.operations[0].operationId, 'OP-ORIG-1');
+
+  // Failing storage surfaces clear error instead of silent swallow
+  const failingStorage: DraftStorageAdapter = {
+    getItem: () => null,
+    setItem: () => { throw new Error('QuotaExceededError'); },
+    removeItem: () => {}
+  };
+  assert.equal(saveWebCheckInDraft(draft, failingStorage).ok, false);
+
+  // Revalidating Dec 27 draft on Dec 28 flags previous-day active intent & reconciles already-committed session
+  const ds: AppDataset = {
+    latestSeq: 5,
+    sites: [{ id: 'S1', name: 'Trịnh Xá', normalizedName: 'trinh xa', isActive: true, createdAt: '', updatedAt: '', revision: 1 }],
+    workers: [{ id: 'W1', fullName: 'Nguyễn Văn An', birthYear: 1990, cccd: null, siteId: 'S1', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 }],
+    equipment: siteEq,
+    equipmentAssignments: [],
+    sessions: [
+      { id: 'S-PENDING', workerId: 'W1', workDate: '2026-12-27', startMinute: 780, endMinute: 1020, state: 'completed', equipmentId: 'E1', siteId: 'S1', notes: '', source: 'server', createdAt: '', updatedAt: '', revision: 1 }
+    ],
+    payments: [],
+    payrollRules: [V1_PAYROLL_RULE, V2_PAYROLL_RULE]
+  };
+  const reval = revalidateWebCheckInDraft(draft, ds, new Date('2026-12-28T08:00:00+07:00'));
+  assert.equal(reval.isPreviousDayDraft, true);
+  assert.equal(reval.requiresHistoricalEndTime, true);
+  assert.deepEqual(reval.confirmedSubmittedWorkerIds, ['W1']);
+  assert.ok(reval.conflicts.some((c) => c.id === 'previous_day_active'));
+
+  clearWebCheckInDraft('S1', memStorage);
+  assert.equal(loadWebCheckInDraft('S1', memStorage), null);
 });

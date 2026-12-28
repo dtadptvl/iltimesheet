@@ -27,6 +27,7 @@ import {
 } from './core/api';
 import { Modal } from './components/Modal';
 import { findDefaultSiteId } from './core/operations';
+import { clearAllWebCheckInDrafts } from './core/checkInDraft';
 import { compareSites } from './core/vietnamese';
 import { todayVN } from './core/time';
 import { LoginScreen } from './components/LoginScreen';
@@ -188,14 +189,30 @@ export const App: React.FC = () => {
     };
   }, []);
 
+  const lastObservedDayRef = useRef<string>(todayVN());
+
   useEffect(() => {
     if (!authenticated) return;
+    lastObservedDayRef.current = todayVN();
     refreshData(true);
-    const onFocus = () => refreshData(false);
-    window.addEventListener('focus', onFocus);
-    const timer = window.setInterval(() => refreshData(false), 30_000);
+    const handleResumeOrRollover = () => {
+      const currentDay = todayVN();
+      if (currentDay !== lastObservedDayRef.current) {
+        const prevDay = lastObservedDayRef.current;
+        lastObservedDayRef.current = currentDay;
+        setSelectedDate((cur) => (cur === prevDay ? currentDay : cur));
+      }
+      refreshData(false);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') handleResumeOrRollover();
+    };
+    window.addEventListener('focus', handleResumeOrRollover);
+    document.addEventListener('visibilitychange', onVisibility);
+    const timer = window.setInterval(handleResumeOrRollover, 30_000);
     return () => {
-      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('focus', handleResumeOrRollover);
+      document.removeEventListener('visibilitychange', onVisibility);
       window.clearInterval(timer);
     };
   }, [authenticated, refreshData]);
@@ -294,6 +311,7 @@ export const App: React.FC = () => {
     try {
       if (csrfToken) await logoutWeb(csrfToken);
     } finally {
+      clearAllWebCheckInDrafts();
       setAuthenticated(false);
       setCsrfToken('');
       setDataset(null);
@@ -304,7 +322,7 @@ export const App: React.FC = () => {
   if (!authChecked) {
     return (
       <div className="min-h-[100dvh] flex items-center justify-center il-canvas text-sm text-[var(--color-ink-secondary)]">
-        Đang tải IL Timesheet...
+        Đang tải IL Timesheet…
       </div>
     );
   }
@@ -331,21 +349,21 @@ export const App: React.FC = () => {
 
   return (
     <div className="min-h-[100dvh] flex flex-col il-canvas">
-      {/* Desktop Single-Line Native Top Navigation Bar */}
-      <header className="hidden md:block sticky top-0 z-30 bg-[var(--color-surface)]/92 backdrop-blur-xl border-b border-[var(--color-border)]">
+      {/* Desktop Single-Line Console Top Navigation Bar */}
+      <header className="hidden md:block sticky top-0 z-30 bg-[var(--color-surface)] border-b border-[var(--color-border)]">
         <div className="max-w-6xl mx-auto px-5 h-16 flex items-center justify-between gap-4">
-          {/* Brand Masthead + Quiet Site Capsule */}
+          {/* Brand Masthead + Quiet Site Selector */}
           <div className="flex items-center gap-3.5 min-w-0">
             <div className="flex items-center gap-2.5 shrink-0">
-              <div className="w-8 h-8 rounded-[9px] bg-[#13161D] dark:bg-[#1E222D] flex items-center justify-center shrink-0">
+              <div className="w-8 h-8 rounded-[6px] bg-[var(--color-contrast-fill)] flex items-center justify-center shrink-0">
                 <svg viewBox="0 0 64 64" className="w-5 h-5" aria-hidden="true">
-                  <circle cx="30" cy="32" r="18" fill="none" stroke="#FFFFFF" strokeWidth="5" />
-                  <path d="M30 21v11l7 4" fill="none" stroke="#FFFFFF" strokeWidth="5" strokeLinecap="round" strokeLinejoin="round" />
-                  <circle cx="47" cy="46" r="10" fill="#1D61EB" />
-                  <path d="M42.5 46l3 3 6-6.5" fill="none" stroke="#FFFFFF" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round" />
+                  <circle cx="30" cy="32" r="18" fill="none" stroke="var(--color-contrast-ink)" strokeWidth="5" />
+                  <path d="M30 21v11l7 4" fill="none" stroke="var(--color-contrast-ink)" strokeWidth="5" strokeLinecap="round" strokeLinejoin="round" />
+                  <circle cx="47" cy="46" r="10" fill="var(--color-accent)" />
+                  <path d="M42.5 46l3 3 6-6.5" fill="none" stroke="var(--color-accent-ink)" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round" />
                 </svg>
               </div>
-              <span className="text-[1.0625rem] font-bold tracking-[-0.02em] text-[var(--color-ink-primary)] whitespace-nowrap">
+              <span className="text-[1.0625rem] font-semibold tracking-[-0.02em] text-[var(--color-ink-primary)] whitespace-nowrap">
                 IL Timesheet
               </span>
             </div>
@@ -494,7 +512,7 @@ export const App: React.FC = () => {
 
           {!dataset ? (
             <div className="il-card p-8 text-center text-[0.9375rem] text-[var(--color-ink-secondary)]">
-              Đang tải dữ liệu từ máy chủ...
+              Đang tải dữ liệu từ máy chủ…
             </div>
           ) : (
             <>
@@ -664,7 +682,7 @@ export const App: React.FC = () => {
           </div>
 
           <div className="pt-3 border-t border-[var(--color-border)] flex items-center justify-between">
-            <span className="text-[0.8125rem] text-[var(--color-ink-muted)]">IL Timesheet v2.8.3 Web</span>
+            <span className="text-[0.8125rem] text-[var(--color-ink-muted)]">IL Timesheet v2.9.0 Web</span>
             <button
               type="button"
               onClick={handleLogout}

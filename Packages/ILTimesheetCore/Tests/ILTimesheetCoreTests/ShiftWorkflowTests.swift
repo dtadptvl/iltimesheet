@@ -251,7 +251,7 @@ struct ShiftWorkflowTests {
             _ = try AttendanceService.endRealTimeSession(in: &db, sessionId: s1.id, endTime: t1700, now: t1500)
         }
         #expect(db.sessions.first { $0.id == s1.id }?.state == .active)
-        #expect(!AttendanceService.isEquipmentAvailable(eq1.id, in: db))
+        #expect(!AttendanceService.isEquipmentAvailable(eq1.id, in: db, now: t1500))
         #expect(db.pendingMutations.count == mutationsBeforeReject)
 
         // 3. Structured editor completing s1 into 17:00 at 15:00 MUST be rejected
@@ -263,7 +263,7 @@ struct ShiftWorkflowTests {
             )
         }
         #expect(db.sessions.first { $0.id == s1.id }?.state == .active)
-        #expect(!AttendanceService.isEquipmentAvailable(eq1.id, in: db))
+        #expect(!AttendanceService.isEquipmentAvailable(eq1.id, in: db, now: t1500))
 
         // 4. Quick-text completing s1 into 13h-17h at 15:00 MUST be rejected
         #expect(throws: DomainError.self) {
@@ -273,7 +273,7 @@ struct ShiftWorkflowTests {
             )
         }
         #expect(db.sessions.first { $0.id == s1.id }?.state == .active)
-        #expect(!AttendanceService.isEquipmentAvailable(eq1.id, in: db))
+        #expect(!AttendanceService.isEquipmentAvailable(eq1.id, in: db, now: t1500))
         #expect(db.pendingMutations.count == mutationsBeforeReject)
 
         // 5. Bulk checkout at 15:00: w1 override 14:50 (VALID) + w2 override 17:00 (FUTURE -> REJECTED)
@@ -297,7 +297,7 @@ struct ShiftWorkflowTests {
 
         // w2 STILL active & holding eq2!
         #expect(db.sessions.first { $0.id == s2.id }?.state == .active)
-        #expect(!AttendanceService.isEquipmentAvailable(eq2.id, in: db))
+        #expect(!AttendanceService.isEquipmentAvailable(eq2.id, in: db, now: t1500))
 
         // 6. At 17:00, standard checkout at 17:00 for w2 IS accepted and returns eq2!
         let validPreview = ShiftEngine.checkoutPreview(session: s2, proposedEndDate: t1700, allDaySessions: db.sessions, schedules: db.shiftSchedules, now: t1700)
@@ -335,11 +335,13 @@ struct ShiftWorkflowTests {
         #expect(win24.standardDurationMinutes == 240)
         #expect(win24.endMinute - win24.startMinute == 240)
 
-        // 2. Check-in at 20:30 Dec 24 -> still active at 00:15 Dec 25 (provisional elapsed = 225m, continuous eq43 custody)
+        // 2. Check-in at 20:30 Dec 24 -> occupied on Dec 24; once Dec 25 starts (no-overnight-work policy v2.9.0),
+        //    previous-day active session is stale and no longer locks equipment on Dec 25.
         let s1 = try AttendanceService.startRealTimeSession(
             in: &db, workerId: w1.id, equipmentId: eq43.id, shift: .evening,
             startTime: makeVNDate(2026, 12, 24, 20, 30), now: makeVNDate(2026, 12, 24, 20, 30)
         )
+        #expect(!AttendanceService.isEquipmentAvailable(eq43.id, in: db, now: makeVNDate(2026, 12, 24, 22, 0)))
         let activeAfterMidnight = ShiftEngine.workerShiftSummary(
             workerId: w1.id, shift: .evening, date: dec24,
             sessions: db.sessions, schedules: db.shiftSchedules,
@@ -347,7 +349,7 @@ struct ShiftWorkflowTests {
         )
         #expect(activeAfterMidnight.status == .active)
         #expect(activeAfterMidnight.provisionalElapsedMinutes == 225)
-        #expect(!AttendanceService.isEquipmentAvailable(eq43.id, in: db))
+        #expect(ShiftEngine.isStalePreviousDayActive(s1, schedules: db.shiftSchedules, now: makeVNDate(2026, 12, 25, 0, 15)) == true)
 
         // At 00:15 Dec 25, checking out at 00:30 Dec 25 (future!) MUST fail
         #expect(throws: DomainError.self) {
@@ -357,7 +359,7 @@ struct ShiftWorkflowTests {
                 now: makeVNDate(2026, 12, 25, 0, 15)
             )
         }
-        #expect(!AttendanceService.isEquipmentAvailable(eq43.id, in: db))
+        #expect(!AttendanceService.isEquipmentAvailable(eq43.id, in: db, now: makeVNDate(2026, 12, 24, 23, 59)))
 
         // 3. Checkout at 00:30 Dec 25 -> splits cleanly into 210m (Dec 24) + 30m (Dec 25), both .evening + shiftDate = Dec 24!
         let segments = try AttendanceService.endRealTimeSession(
@@ -528,13 +530,13 @@ struct ShiftWorkflowTests {
         )
         #expect(ShiftEngine.isStalePreviousDayActive(staleDec24, schedules: db.shiftSchedules, now: makeVNDate(2026, 12, 25, 7, 30)) == true)
 
-        // Genuine overnight evening shift on Dec 24 (20:30->00:30 +1) checked at 00:25 on Dec 25 is NOT stale!
+        // Authoritative v2.9.0 no-overnight-work policy: even an evening session from Dec 24 is stale at 00:25 on Dec 25!
         _ = try AttendanceService.setEveningShiftSchedule(in: &db, workDate: dec24, startMinute: 20 * 60 + 30)
         let overnightDec24 = try AttendanceService.startRealTimeSession(
             in: &db, workerId: wC.id, equipmentId: eq50.id, siteId: site1.id, shift: .evening,
             startTime: makeVNDate(2026, 12, 24, 20, 30), now: makeVNDate(2026, 12, 24, 20, 35)
         )
-        #expect(ShiftEngine.isStalePreviousDayActive(overnightDec24, schedules: db.shiftSchedules, now: makeVNDate(2026, 12, 25, 0, 25)) == false)
+        #expect(ShiftEngine.isStalePreviousDayActive(overnightDec24, schedules: db.shiftSchedules, now: makeVNDate(2026, 12, 25, 0, 25)) == true)
 
         // Check in Worker A on Dec 25 morning with SAME IL43 -> automatically transitions Dec 24 stale session to .incomplete (endMinute == nil!)
         let todayA = try AttendanceService.startRealTimeSession(
@@ -763,7 +765,7 @@ struct ShiftWorkflowTests {
         #expect(Set(bulkRes1.succeededWorkerIds) == Set([wB.id, wC.id]))
         #expect(bulkRes1.equipmentOverlapConflictWorkerIds == [wD.id])
         #expect(restarted.sessions.first { $0.id == sD.id }?.state == .active) // Still active!
-        #expect(!AttendanceService.isEquipmentAvailable(eq60.id, in: restarted)) // Custody preserved!
+        #expect(!AttendanceService.isEquipmentAvailable(eq60.id, in: restarted, now: makeVNDate(2026, 12, 25, 17, 0))) // Custody preserved!
 
         // Retry ONLY failed conflicting worker wD with explicit override -> succeeds, persists approval for newHistA, returns eq60!
         let bulkRes2 = AttendanceService.bulkCheckOut(
@@ -833,8 +835,8 @@ struct ShiftWorkflowTests {
             in: &db, workerId: wB.id, equipmentId: eq50.id, siteId: site.id, shift: .morning,
             startTime: makeVNDate(2026, 12, 25, 7, 35), now: nowDec25
         )
-        #expect(!AttendanceService.isEquipmentAvailable(eq43.id, in: db))
-        #expect(!AttendanceService.isEquipmentAvailable(eq50.id, in: db))
+        #expect(!AttendanceService.isEquipmentAvailable(eq43.id, in: db, now: nowDec25))
+        #expect(!AttendanceService.isEquipmentAvailable(eq50.id, in: db, now: nowDec25))
 
         // 2. Single historical completed entry on Dec 24 (13:00-17:00) for active Worker A using SAME IL43 -> SUCCEEDS without touching Dec 25!
         let histA = try AttendanceService.upsertStructuredSession(
@@ -847,7 +849,7 @@ struct ShiftWorkflowTests {
         // Dec 25 active session & live custody remain 100% untouched!
         let stillActiveA = db.sessions.first { $0.id == activeA.id }!
         #expect(stillActiveA.state == .active && stillActiveA.endMinute == nil && stillActiveA.equipmentId == eq43.id)
-        #expect(!AttendanceService.isEquipmentAvailable(eq43.id, in: db))
+        #expect(!AttendanceService.isEquipmentAvailable(eq43.id, in: db, now: nowDec25))
 
         // 3. Bulk completed historical entry on Dec 24 (07:30-11:30) for BOTH active workers (wA & wB) using their same today equipment -> SUCCEEDS!
         let bulkHist = AttendanceService.bulkRecordAttendance(
@@ -911,7 +913,7 @@ struct ShiftWorkflowTests {
             equipmentId: eq60.id, siteId: site.id, now: nowDec25
         )[0]
         #expect(activeC2.state == .active && activeC2.endMinute == nil && activeC2.startMinute == 10 * 60 + 30)
-        #expect(!AttendanceService.isEquipmentAvailable(eq60.id, in: db))
+        #expect(!AttendanceService.isEquipmentAvailable(eq60.id, in: db, now: nowDec25))
 
         // 5. Editing active session: change start time (10:30 -> 10:25) while keeping Giờ ra = Đang làm -> stays active!
         let editedActiveC2 = try AttendanceService.upsertStructuredSession(

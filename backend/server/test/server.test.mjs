@@ -111,7 +111,7 @@ test('Auth pairing, single-use code, unauthorized 401, revocation, and health ch
 test('Transactional push, idempotent retry, conflict detection, equipment handover enforcement, reinstall recovery, and online backup', async () => {
   const dir = makeTempDir();
   const dbPath = path.join(dir, 'test.db');
-  const app = buildApp({ dbPath });
+  const app = buildApp({ dbPath, nowProvider: () => new Date('2026-12-21T10:00:00+07:00') });
 
   try {
     const code = generatePairingCode(app.db, { ttlMinutes: 15 });
@@ -388,7 +388,7 @@ test('Transactional push, idempotent retry, conflict detection, equipment handov
 test('P1 Equipment Assignment Integrity (Tests A, B, C, D & SQLite FK enforcement)', async () => {
   const dir = makeTempDir();
   const dbPath = path.join(dir, 'integrity.db');
-  const app = buildApp({ dbPath });
+  const app = buildApp({ dbPath, nowProvider: () => new Date('2026-12-21T13:00:00+07:00') });
 
   try {
     // Verify SQLite schema version and actual FOREIGN KEY (session_id) constraint on equipment_assignments
@@ -688,7 +688,7 @@ test('Schema v1 -> v2 migration preserves valid assignments and safely quarantin
 test('Build 6 P1-2: correcting active session equipment updates assignment in-place and immediately frees old equipment', async () => {
   const dir = makeTempDir();
   const dbPath = path.join(dir, 'active-equip-edit.db');
-  const app = buildApp({ dbPath, logger: false });
+  const app = buildApp({ dbPath, logger: false, nowProvider: () => new Date('2026-12-24T13:00:00+07:00') });
 
   try {
     const code = generatePairingCode(app.db, { label: 'test-b6', ttlMinutes: 10 });
@@ -996,7 +996,8 @@ test('Build 9 P1-1 & P1-3: shift_schedules persistence, overnight schedules, con
 test('Build 10: Build 8->10 shiftSchedule backfill, stale previous-day transition, explicit equipment transfer, and historical overlap', async () => {
   const dir = makeTempDir();
   const dbPath = path.join(dir, 'build10.db');
-  const app = buildApp({ dbPath, logger: false });
+  let simNow = new Date('2026-12-24T19:00:00+07:00');
+  const app = buildApp({ dbPath, logger: false, nowProvider: () => simNow });
 
   try {
     const code = generatePairingCode(app.db, { label: 'test-b10', ttlMinutes: 10 });
@@ -1061,8 +1062,9 @@ test('Build 10: Build 8->10 shiftSchedule backfill, stale previous-day transitio
     assert.equal(b10Backfill.shiftSchedules[0].id, sched24);
     assert.equal(b10Backfill.shiftSchedules[0].eveningStartMinute, 1110);
 
-    // 2. Stale previous-day transition: sAStale becomes .incomplete (endMinute stays null!), aAStale returns lock,
-    //    and Worker A immediately starts a new Dec 25 active session sAToday on IL43 in the same batch!
+    // 2. Stale previous-day transition: on Dec 25, server auto-reconciles Dec 24 active session to .incomplete & releases IL43,
+    //    allowing Worker A to immediately start a new Dec 25 active session sAToday on IL43!
+    simNow = new Date('2026-12-25T08:00:00+07:00');
     const sAToday = crypto.randomUUID().toUpperCase();
     const aAToday = crypto.randomUUID().toUpperCase();
     const staleTransitionRes = (await app.inject({
@@ -1072,8 +1074,6 @@ test('Build 10: Build 8->10 shiftSchedule backfill, stale previous-day transitio
       payload: {
         deviceId: pair.deviceId,
         operations: [
-          { operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: sAStale, baseRevision: 1, payload: { session: { id: sAStale, workerId: wA, workDate: '2026-12-24', startMinute: 1080, endMinute: null, state: 'incomplete', validationIssue: 'Chưa chốt giờ ra', equipmentId: eq1, source: 'ios_app', notes: '', createdAt: tDay1, updatedAt: tDay2, revision: 2 } } },
-          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: aAStale, baseRevision: 1, payload: { equipmentAssignment: { id: aAStale, equipmentId: eq1, workerId: wA, workDate: '2026-12-24', sessionId: sAStale, assignedAt: tDay1, returnedAt: tDay2, notes: 'Giải phóng khóa máy từ phiên cũ chưa chốt giờ', updatedAt: tDay2, revision: 2 } } },
           { operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: sAToday, baseRevision: 0, payload: { session: { id: sAToday, workerId: wA, workDate: '2026-12-25', startMinute: 450, endMinute: null, state: 'active', equipmentId: eq1, source: 'ios_app', notes: '', createdAt: tDay2, updatedAt: tDay2, revision: 1 } } },
           { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: aAToday, baseRevision: 0, payload: { equipmentAssignment: { id: aAToday, equipmentId: eq1, workerId: wA, workDate: '2026-12-25', sessionId: sAToday, assignedAt: tDay2, returnedAt: null, notes: '', updatedAt: tDay2, revision: 1 } } }
         ]
@@ -1246,7 +1246,8 @@ test('Build 18: Web auth, cookies, CSRF, per-IP + global rate limit, CCCD backwa
     webLoginPerIpMax: 3,
     webLoginGlobalMax: 5,
     webLoginFailureDelayMs: 0,
-    forceSecureCookie: true
+    forceSecureCookie: true,
+    nowProvider: () => new Date('2026-12-25T16:00:00+07:00')
   });
 
   try {
@@ -1548,8 +1549,8 @@ test('Build 19: RecordSource wire compatibility, atomic web rollback, bulk per-w
     assert.equal(retryRes.rolledBack, false);
     assert.ok(retryRes.results.every((r) => r.status === 'duplicate'));
 
-    const fullSnap = pullSince(app.db, 0);
-    const incChanges = pullSince(app.db, seqBeforeWebSession);
+    const fullSnap = pullSince(app.db, 0, { now: fixedNow });
+    const incChanges = pullSince(app.db, seqBeforeWebSession, { now: fixedNow });
     assert.equal(fullSnap.snapshot.sessions[0].source, 'server');
     assert.equal(incChanges.changes.find((c) => c.entity === 'session').payload.session.source, 'server');
     assert.ok(!JSON.stringify(fullSnap).includes('web_app'));
@@ -2589,7 +2590,7 @@ test('v2.6.3 Build 27: Authoritative same-day future-start override, strict bool
   });
   try {
     const health = (await app.inject({ method: 'GET', url: '/health/ready' })).json();
-    assert.equal(health.version, '2.8.3');
+    assert.equal(health.version, '2.9.0');
 
     const loginRes = await app.inject({ method: 'POST', url: '/api/web/auth/login', payload: { passcode: '272727' } });
     const cookiePair = String(loginRes.headers['set-cookie']).split(';')[0];
@@ -2885,7 +2886,8 @@ test('v2.7.0 Build 29: Authoritative Site management (create, rename, empty-only
     webPasscodeHash,
     webPasscodeHashFile: '',
     webLoginFailureDelayMs: 0,
-    forceSecureCookie: false
+    forceSecureCookie: false,
+    nowProvider: () => new Date('2026-12-25T15:00:00+07:00')
   });
   try {
     // 1. Health readiness & auth endpoints (read-only verification)
@@ -2893,7 +2895,7 @@ test('v2.7.0 Build 29: Authoritative Site management (create, rename, empty-only
     assert.equal(health.statusCode, 200);
     assert.equal(health.json().ok, true);
     assert.equal(health.json().db, 'ok');
-    assert.equal(health.json().version, '2.8.3');
+    assert.equal(health.json().version, '2.9.0');
 
     const badAuth = await app.inject({ method: 'GET', url: '/api/v1/auth/me', headers: { authorization: 'Bearer invalid-token' } });
     assert.equal(badAuth.statusCode, 401);
@@ -2946,7 +2948,7 @@ test('v2.7.0 Build 29: Authoritative Site management (create, rename, empty-only
       { operationId: id(), entity: 'session', entityId: sActive, baseRevision: 0, payload: { session: { id: sActive, workerId: wB, workDate: '2026-12-25', startMinute: 480, endMinute: null, state: 'active', equipmentId: eqB, siteId: site2, notes: '', source: 'server', createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
       { operationId: id(), entity: 'equipmentAssignment', entityId: aActive, baseRevision: 0, payload: { equipmentAssignment: { id: aActive, equipmentId: eqB, workerId: wB, workDate: '2026-12-25', sessionId: sActive, assignedAt: nowIso, returnedAt: null, siteId: site2, notes: '', updatedAt: nowIso, revision: 1 } } },
       { operationId: id(), entity: 'worker', entityId: wSoft, baseRevision: 0, payload: { worker: { id: wSoft, fullName: 'Nhân Công Đã Xóa', birthYear: 1985, cccd: null, siteId: siteSoftRef, notes: '', isActive: false, deletedAt: nowIso, createdAt: nowIso, updatedAt: nowIso, revision: 1 } } }
-    ], { now: new Date('2026-12-26T08:00:00+07:00') });
+    ], { now: new Date('2026-12-25T15:00:00+07:00') });
     assert.ok(seedRecords.results.every((r) => r.status === 'applied'), JSON.stringify(seedRecords.results));
 
     // 4. Rename Khu B -> Khu B Mới preserves immutable UUID & all linked records; duplicate name rejected
@@ -2964,40 +2966,41 @@ test('v2.7.0 Build 29: Authoritative Site management (create, rename, empty-only
     assert.equal(renameOk.json().results[0].status, 'applied');
     assert.equal(app.db.prepare('SELECT site_id FROM workers WHERE id = ?').get(wB).site_id, site2);
 
+    const b29Now = new Date('2026-12-25T15:00:00+07:00');
     const renameDup = applyPushOperations(app.db, 'dev-b29', [
       { operationId: id(), entity: 'workSite', entityId: site2, baseRevision: 2, payload: { workSite: { id: site2, name: 'Trịnh Xá', normalizedName: 'trinh xa', isActive: true, createdAt: nowIso, updatedAt: nowIso, revision: 3 } } }
-    ]);
+    ], { now: b29Now });
     assert.equal(renameDup.results[0].status, 'conflict');
     assert.match(renameDup.results[0].reason, /đã tồn tại/);
 
     // 5. Reject deleting non-empty Site (Khu B Mới) AND Site with only soft-deleted worker (Khu SoftRef)
     const delNonEmpty = applyPushOperations(app.db, 'dev-b29', [
       { operationId: id(), entity: 'workSite', entityId: site2, baseRevision: 2, payload: { workSite: { id: site2, name: 'Khu B Mới', normalizedName: 'khu b moi', isActive: false, deletedAt: nowIso, createdAt: nowIso, updatedAt: nowIso, revision: 3 } } }
-    ]);
+    ], { now: b29Now });
     assert.equal(delNonEmpty.results[0].status, 'conflict');
 
     const delSoftRef = applyPushOperations(app.db, 'dev-b29', [
       { operationId: id(), entity: 'workSite', entityId: siteSoftRef, baseRevision: 1, payload: { workSite: { id: siteSoftRef, name: 'Khu SoftRef', normalizedName: 'khu softref', isActive: false, deletedAt: nowIso, createdAt: nowIso, updatedAt: nowIso, revision: 2 } } }
-    ]);
+    ], { now: b29Now });
     assert.equal(delSoftRef.results[0].status, 'conflict');
     assert.match(delSoftRef.results[0].reason, /dữ liệu lịch sử/);
 
     // 6. Delete genuinely empty Site (Khu Trống) succeeds & stale offline mutation CANNOT resurrect it!
     const delEmpty = applyPushOperations(app.db, 'dev-b29', [
       { operationId: id(), entity: 'workSite', entityId: siteEmpty, baseRevision: 1, payload: { workSite: { id: siteEmpty, name: 'Khu Trống', normalizedName: 'khu trong', isActive: false, deletedAt: nowIso, createdAt: nowIso, updatedAt: nowIso, revision: 2 } } }
-    ]);
+    ], { now: b29Now });
     assert.equal(delEmpty.results[0].status, 'applied');
 
     const resurrectAttempt = applyPushOperations(app.db, 'dev-stale', [
       { operationId: id(), entity: 'workSite', entityId: siteEmpty, baseRevision: 2, payload: { workSite: { id: siteEmpty, name: 'Khu Trống', normalizedName: 'khu trong', isActive: true, deletedAt: null, createdAt: nowIso, updatedAt: nowIso, revision: 3 } } }
-    ]);
+    ], { now: b29Now });
     assert.equal(resurrectAttempt.results[0].status, 'conflict');
     assert.match(resurrectAttempt.results[0].reason, /đã bị xóa/);
 
     // 7. Reject archiving Khu B Mới while active session/custody exist
     const archBlocked = applyPushOperations(app.db, 'dev-b29', [
       { operationId: id(), entity: 'workSite', entityId: site2, baseRevision: 2, payload: { workSite: { id: site2, name: 'Khu B Mới', normalizedName: 'khu b moi', isActive: false, deletedAt: null, createdAt: nowIso, updatedAt: nowIso, revision: 3 } } }
-    ]);
+    ], { now: b29Now });
     assert.equal(archBlocked.results[0].status, 'conflict');
     assert.match(archBlocked.results[0].reason, /phiên đang làm|mã máy đang được giao/);
 
@@ -3005,7 +3008,7 @@ test('v2.7.0 Build 29: Authoritative Site management (create, rename, empty-only
     const closeActive = applyPushOperations(app.db, 'dev-b29', [
       { operationId: id(), entity: 'session', entityId: sActive, baseRevision: 1, payload: { session: { id: sActive, workerId: wB, workDate: '2026-12-25', startMinute: 480, endMinute: 720, state: 'completed', equipmentId: eqB, siteId: site2, notes: '', source: 'server', createdAt: nowIso, updatedAt: nowIso, revision: 2 } } },
       { operationId: id(), entity: 'equipmentAssignment', entityId: aActive, baseRevision: 1, payload: { equipmentAssignment: { id: aActive, equipmentId: eqB, workerId: wB, workDate: '2026-12-25', sessionId: sActive, assignedAt: nowIso, returnedAt: nowIso, siteId: site2, notes: '', updatedAt: nowIso, revision: 2 } } }
-    ], { now: new Date('2026-12-26T08:00:00+07:00') });
+    ], { now: new Date('2026-12-25T15:00:00+07:00') });
     assert.ok(closeActive.results.every((r) => r.status === 'applied'));
 
     const archOk = applyPushOperations(app.db, 'dev-b29', [
@@ -3021,7 +3024,7 @@ test('v2.7.0 Build 29: Authoritative Site management (create, rename, empty-only
     const staleSessExactId = id();
     const staleSess2 = applyPushOperations(app.db, 'dev-stale', [
       { operationId: id(), entity: 'session', entityId: staleSessExactId, baseRevision: 0, payload: { session: { id: staleSessExactId, workerId: wB, workDate: '2026-12-26', startMinute: 450, endMinute: null, state: 'active', equipmentId: eqB, siteId: site2, notes: '', source: 'ios_app', createdAt: nowIso, updatedAt: nowIso, revision: 1 } } }
-    ], { now: new Date('2026-12-26T08:00:00+07:00') });
+    ], { now: new Date('2026-12-25T15:00:00+07:00') });
     assert.equal(staleSess2.results[0].status, 'conflict');
     assert.match(staleSess2.results[0].reason, /đã được lưu trữ/);
 
@@ -3975,6 +3978,94 @@ test('v2.7.5 Universal 1,000 VND rounding: all 11 examples, DB migration with ch
     assert.equal(JSON.parse(customLog.payload_json).payrollRule.roundingStepVND, 1000);
   } finally {
     await reopenedApp.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('v2.9.0 Build 40: Previous-day active session auto-rollover (IL98 incident), administrative releaseReason, stale offline push rejection & same-day custody protection', async () => {
+  const dir = makeTempDir();
+  const dbPath = path.join(dir, 'v290.db');
+  const id = () => crypto.randomUUID().toUpperCase();
+  const siteId = id();
+  const wA = id(), wB = id();
+  const eq98 = id(), eq04 = id();
+  const sComp = id(), sStale = id(), aStale = id();
+
+  // Phase 1: Seed on Dec 27 20:30 VN with 1 completed session + 1 active evening session locking IL98
+  const dec27Now = new Date('2026-12-27T20:30:00+07:00');
+  const appDec27 = buildApp({ dbPath, logger: false, nowProvider: () => dec27Now });
+  try {
+    const nowIso = dec27Now.toISOString();
+    const seeded = applyPushOperations(appDec27.db, 'dev-dec27', [
+      { operationId: id(), entity: 'workSite', entityId: siteId, baseRevision: 0, payload: { workSite: { id: siteId, name: 'Trịnh Xá', normalizedName: 'trinh xa', isActive: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+      { operationId: id(), entity: 'worker', entityId: wA, baseRevision: 0, payload: { worker: { id: wA, fullName: 'Nguyễn Văn An', birthYear: 1990, cccd: null, siteId, notes: '', isActive: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+      { operationId: id(), entity: 'worker', entityId: wB, baseRevision: 0, payload: { worker: { id: wB, fullName: 'Trần Thị Bình', birthYear: 1988, cccd: null, siteId, notes: '', isActive: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+      { operationId: id(), entity: 'equipment', entityId: eq98, baseRevision: 0, payload: { equipment: { id: eq98, code: 'IL98', normalizedCode: 'IL98', siteId, notes: '', isActive: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+      { operationId: id(), entity: 'equipment', entityId: eq04, baseRevision: 0, payload: { equipment: { id: eq04, code: 'IL04', normalizedCode: 'IL04', siteId, notes: '', isActive: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+      { operationId: id(), entity: 'session', entityId: sComp, baseRevision: 0, payload: { session: { id: sComp, workerId: wA, workDate: '2026-12-27', startMinute: 450, endMinute: 690, state: 'completed', equipmentId: eq04, siteId, notes: '', source: 'ios_app', createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+      { operationId: id(), entity: 'session', entityId: sStale, baseRevision: 0, payload: { session: { id: sStale, workerId: wA, workDate: '2026-12-27', startMinute: 1230, endMinute: null, state: 'active', equipmentId: eq98, siteId, notes: '', source: 'ios_app', createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+      { operationId: id(), entity: 'equipmentAssignment', entityId: aStale, baseRevision: 0, payload: { equipmentAssignment: { id: aStale, equipmentId: eq98, workerId: wA, workDate: '2026-12-27', sessionId: sStale, assignedAt: nowIso, returnedAt: null, siteId, notes: '', updatedAt: nowIso, revision: 1 } } }
+    ], { now: dec27Now });
+    assert.ok(seeded.results.every((r) => r.status === 'applied'), JSON.stringify(seeded.results));
+  } finally {
+    await appDec27.close();
+  }
+
+  // Phase 2: Reopen server on Dec 28 07:35 VN -> startup automatically reconciles Dec 27 stale session & unlocks IL98!
+  const dec28Now = new Date('2026-12-28T07:35:00+07:00');
+  const appDec28 = buildApp({ dbPath, logger: false, nowProvider: () => dec28Now });
+  try {
+    const staleRow = appDec28.db.prepare('SELECT state, revision, payload_json FROM attendance_sessions WHERE id = ?').get(sStale);
+    assert.equal(staleRow.state, 'incomplete');
+    assert.equal(staleRow.revision, 2);
+    assert.equal(JSON.parse(staleRow.payload_json).state, 'incomplete');
+    assert.equal(JSON.parse(staleRow.payload_json).endMinute, null);
+
+    const assignRow = appDec28.db.prepare('SELECT returned_at, revision, payload_json FROM equipment_assignments WHERE id = ?').get(aStale);
+    assert.ok(assignRow.returned_at);
+    assert.equal(assignRow.revision, 2);
+    assert.equal(JSON.parse(assignRow.payload_json).releaseReason, 'auto_day_rollover');
+
+    // Completed session untouched (4h = 240 mins)
+    const compRow = appDec28.db.prepare('SELECT state, revision, payload_json FROM attendance_sessions WHERE id = ?').get(sComp);
+    assert.equal(compRow.state, 'completed');
+    const compPayload = JSON.parse(compRow.payload_json);
+    assert.equal(compPayload.endMinute - compPayload.startMinute, 240);
+    assert.equal(compRow.revision, 1);
+
+    // Offline/older client trying to create OR resurrect a previous-day .active session or open assignment is REJECTED!
+    const sResurrect = id(), aResurrect = id();
+    const stalePush = applyPushOperations(appDec28.db, 'dev-offline-old', [
+      { operationId: id(), entity: 'session', entityId: sResurrect, baseRevision: 0, payload: { session: { id: sResurrect, workerId: wB, workDate: '2026-12-27', startMinute: 1200, endMinute: null, state: 'active', equipmentId: eq98, siteId, notes: '', source: 'ios_app', createdAt: dec27Now.toISOString(), updatedAt: dec27Now.toISOString(), revision: 1 } } },
+      { operationId: id(), entity: 'equipmentAssignment', entityId: aResurrect, baseRevision: 0, payload: { equipmentAssignment: { id: aResurrect, equipmentId: eq98, workerId: wB, workDate: '2026-12-27', sessionId: sStale, assignedAt: dec27Now.toISOString(), returnedAt: null, siteId, notes: '', updatedAt: dec27Now.toISOString(), revision: 1 } } }
+    ], { now: dec28Now });
+    assert.equal(stalePush.results[0].status, 'conflict');
+    assert.equal(stalePush.results[1].status, 'conflict');
+
+    // Today (Dec 28) check-in with IL98 succeeds immediately!
+    const sToday = id(), aToday = id();
+    const todayPush = applyPushOperations(appDec28.db, 'dev-dec28', [
+      { operationId: id(), entity: 'session', entityId: sToday, baseRevision: 0, payload: { session: { id: sToday, workerId: wB, workDate: '2026-12-28', startMinute: 450, endMinute: null, state: 'active', equipmentId: eq98, siteId, notes: '', source: 'ios_app', createdAt: dec28Now.toISOString(), updatedAt: dec28Now.toISOString(), revision: 1 } } },
+      { operationId: id(), entity: 'equipmentAssignment', entityId: aToday, baseRevision: 0, payload: { equipmentAssignment: { id: aToday, equipmentId: eq98, workerId: wB, workDate: '2026-12-28', sessionId: sToday, assignedAt: dec28Now.toISOString(), returnedAt: null, siteId, notes: '', updatedAt: dec28Now.toISOString(), revision: 1 } } }
+    ], { now: dec28Now });
+    assert.ok(todayPush.results.every((r) => r.status === 'applied'), JSON.stringify(todayPush.results));
+
+    // Second worker trying to take IL98 on the SAME day is still blocked!
+    const sDup = id();
+    const dupPush = applyPushOperations(appDec28.db, 'dev-dec28', [
+      { operationId: id(), entity: 'session', entityId: sDup, baseRevision: 0, payload: { session: { id: sDup, workerId: wA, workDate: '2026-12-28', startMinute: 455, endMinute: null, state: 'active', equipmentId: eq98, siteId, notes: '', source: 'ios_app', createdAt: dec28Now.toISOString(), updatedAt: dec28Now.toISOString(), revision: 1 } } }
+    ], { now: dec28Now });
+    assert.equal(dupPush.results[0].status, 'conflict');
+
+    // Sync pull returns the reconciled incomplete session + released assignment in BOTH full snapshot & incremental changes!
+    const pulledFull = pullSince(appDec28.db, 0, { now: dec28Now });
+    assert.ok(pulledFull.snapshot.sessions.some((s) => s.id === sStale && s.state === 'incomplete' && s.endMinute === null));
+    assert.ok(pulledFull.snapshot.equipmentAssignments.some((a) => a.id === aStale && a.releaseReason === 'auto_day_rollover' && Boolean(a.returnedAt)));
+    const pulledInc = pullSince(appDec28.db, 1, { now: dec28Now });
+    assert.ok(pulledInc.changes.some((c) => c.entity === 'session' && c.entityId === sStale && c.payload.session.state === 'incomplete'));
+    assert.ok(pulledInc.changes.some((c) => c.entity === 'equipmentAssignment' && c.entityId === aStale && c.payload.equipmentAssignment.releaseReason === 'auto_day_rollover'));
+  } finally {
+    await appDec28.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
