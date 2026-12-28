@@ -2590,7 +2590,7 @@ test('v2.6.3 Build 27: Authoritative same-day future-start override, strict bool
   });
   try {
     const health = (await app.inject({ method: 'GET', url: '/health/ready' })).json();
-    assert.equal(health.version, '2.9.4');
+    assert.equal(health.version, '2.10.0');
 
     const loginRes = await app.inject({ method: 'POST', url: '/api/web/auth/login', payload: { passcode: '272727' } });
     const cookiePair = String(loginRes.headers['set-cookie']).split(';')[0];
@@ -2895,7 +2895,7 @@ test('v2.7.0 Build 29: Authoritative Site management (create, rename, empty-only
     assert.equal(health.statusCode, 200);
     assert.equal(health.json().ok, true);
     assert.equal(health.json().db, 'ok');
-    assert.equal(health.json().version, '2.9.4');
+    assert.equal(health.json().version, '2.10.0');
 
     const badAuth = await app.inject({ method: 'GET', url: '/api/v1/auth/me', headers: { authorization: 'Bearer invalid-token' } });
     assert.equal(badAuth.statusCode, 401);
@@ -4082,7 +4082,7 @@ test('v2.9.2 Build 42: Web auth returns operatorScopeId & recoveryKey ONLY when 
   try {
     const ready = await app1.inject({ method: 'GET', url: '/health/ready' });
     assert.equal(ready.statusCode, 200);
-    assert.equal(ready.json().version, '2.9.4');
+    assert.equal(ready.json().version, '2.10.0');
 
     // Unauthenticated session MUST NOT leak operatorScopeId or recoveryKey
     const unauth = await app1.inject({ method: 'GET', url: '/api/web/auth/session' });

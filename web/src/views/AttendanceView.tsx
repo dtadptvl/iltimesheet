@@ -5,11 +5,14 @@ import {
   Camera,
   ChevronLeft,
   ChevronRight,
+  Clock,
   FileText,
+  LogOut,
   Pencil,
   Plus,
   Search,
   Square,
+  Timer,
   Zap
 } from 'lucide-react';
 import type { AppDataset, AttendanceSession, CommitFn, Worker } from '../core/types';
@@ -23,11 +26,11 @@ import {
   addDaysISO,
   displayDDMM,
   displayDDMMYYYY,
-  formatClockVietnamese,
   formatDurationHMM,
   formatDurationHMMParts,
-  formatSessionRangeVietnamese,
   formatVND,
+  formatWallClockRangeVietnamese,
+  formatWallClockVietnamese,
   todayVN,
   weekdayVietnamese
 } from '../core/time';
@@ -42,6 +45,17 @@ import {
   saveWebCheckInDraft,
   type WebCheckInDraft
 } from '../core/checkInDraft';
+import {
+  applyWebCheckOutDraftRevalidation,
+  checkoutDraftSummaryCounts,
+  clearWebCheckOutDraft,
+  hasMeaningfulWebCheckOutDraftChanges,
+  hasUnresolvedWebCheckOutOperations,
+  loadWebCheckOutDraft,
+  revalidateWebCheckOutDraft,
+  saveWebCheckOutDraft,
+  type WebCheckOutDraft
+} from '../core/checkoutDraft';
 import {
   computeLiveDailyEstimate,
   dailySiteSummaryForWorker,
@@ -138,6 +152,8 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   const [draftRev, setDraftRev] = useState(0);
   const [showDiscardConfirm, setShowDiscardConfirm] = useState(false);
   const [showBulkOut, setShowBulkOut] = useState(false);
+  const [checkoutDraftRev, setCheckoutDraftRev] = useState(0);
+  const [showDiscardCheckoutConfirm, setShowDiscardCheckoutConfirm] = useState(false);
 
   const handleDraftChanged = useCallback(() => {
     setDraftRev((v) => v + 1);
@@ -148,12 +164,20 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     setDraftRev((v) => v + 1);
   }, []);
 
+  const handleCheckoutDraftChanged = useCallback(() => {
+    setCheckoutDraftRev((v) => v + 1);
+  }, []);
+
+  const handleCloseBulkOut = useCallback(() => {
+    setShowBulkOut(false);
+    setCheckoutDraftRev((v) => v + 1);
+  }, []);
+
   const savedDraft: WebCheckInDraft | null = useMemo(() => {
     void draftRev;
     void vaultReconcileRev;
     const loaded = loadWebCheckInDraft(selectedSiteId, undefined, operatorScopeId);
     if (!loaded || !hasMeaningfulWebDraftChanges(loaded)) return null;
-    // Reconcile persisted draft against authoritative dataset when check-in modal is closed
     if (!showCheckIn && hasUnresolvedWebOperations(loaded)) {
       const reval = revalidateWebCheckInDraft(loaded, dataset);
       const { nextDraft, didChange } = applyWebDraftRevalidation(loaded, reval);
@@ -168,6 +192,28 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     }
     return loaded;
   }, [selectedSiteId, operatorScopeId, draftRev, vaultReconcileRev, showCheckIn, dataset]);
+
+  const savedCheckoutDraft: WebCheckOutDraft | null = useMemo(() => {
+    void checkoutDraftRev;
+    void vaultReconcileRev;
+    const loaded = loadWebCheckOutDraft(selectedSiteId, undefined, operatorScopeId);
+    if (!loaded || (!hasMeaningfulWebCheckOutDraftChanges(loaded) && Object.keys(loaded.failedMessagesBySessionId || {}).length === 0)) {
+      return null;
+    }
+    if (!showBulkOut && hasUnresolvedWebCheckOutOperations(loaded)) {
+      const reval = revalidateWebCheckOutDraft(loaded, dataset);
+      const { nextDraft, didChange } = applyWebCheckOutDraftRevalidation(loaded, reval);
+      if (didChange) {
+        if (!nextDraft) {
+          clearWebCheckOutDraft(selectedSiteId, undefined, operatorScopeId);
+          return null;
+        }
+        saveWebCheckOutDraft(nextDraft);
+        return nextDraft;
+      }
+    }
+    return loaded;
+  }, [selectedSiteId, operatorScopeId, checkoutDraftRev, vaultReconcileRev, showBulkOut, dataset]);
 
   const activeSiteName = useMemo(() => {
     if (!selectedSiteId) return 'Mặc định';
@@ -303,116 +349,199 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
 
   return (
     <div className="space-y-3.5 pb-28 md:pb-8">
-      {/* 0. Prominent Operational Draft Recovery Hero Card — ABOVE daily stats (Hallmark Cobalt v2.9.1) */}
-      {savedDraft && (() => {
-        const summary = draftSummaryCounts(savedDraft);
-        const siteLabel =
-          (savedDraft.siteId && dataset.sites.find((s) => s.id === savedDraft.siteId)?.name) || activeSiteName;
-        const hasUnresolved = summary.unresolvedCount > 0;
-        const hasNested = Boolean(savedDraft.nestedNewWorker.fullName.trim());
-        return (
-          <section
-            data-testid="checkin-draft-recovery-banner"
-            className={`rounded-[10px] border overflow-hidden flex items-stretch ${
-              hasUnresolved
-                ? 'border-[var(--color-warning)]/50 bg-[var(--color-warning-bg)]'
-                : 'border-[var(--color-primary-border)] bg-[var(--color-primary-soft)]'
-            }`}
-          >
-            <div className={`w-1 shrink-0 ${hasUnresolved ? 'bg-[var(--color-warning)]' : 'bg-[var(--color-primary)]'}`} />
-            <div className="flex-1 min-w-0 px-4 py-3.5 space-y-2.5">
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <p className="inline-flex items-center gap-1.5 text-[0.9375rem] font-bold text-[var(--color-ink-primary)]">
-                    {hasUnresolved ? (
-                      <AlertTriangle className="w-4 h-4 text-[var(--color-warning)] shrink-0" />
-                    ) : (
-                      <FileText className="w-4 h-4 text-[var(--color-primary-text)] shrink-0" />
+      {/* 0. Unified Operational Recovery Dock — Supports Check-In & Check-Out Coexistence (Gemini Mineral & Marine v2.10.0) */}
+      {(savedDraft || savedCheckoutDraft) && (
+        <section
+          data-testid="attendance-recovery-dock"
+          className="il-grouped-card divide-y divide-[var(--color-hairline)]"
+        >
+          {savedDraft && (() => {
+            const summary = draftSummaryCounts(savedDraft);
+            const siteLabel =
+              (savedDraft.siteId && dataset.sites.find((s) => s.id === savedDraft.siteId)?.name) || activeSiteName;
+            const hasUnresolved = summary.unresolvedCount > 0;
+            const hasNested = Boolean(savedDraft.nestedNewWorker.fullName.trim());
+            return (
+              <div
+                data-testid="checkin-draft-recovery-banner"
+                className="flex items-stretch bg-[var(--color-surface)]"
+              >
+                <div className={`w-1 shrink-0 ${hasUnresolved ? 'bg-[var(--color-warning)]' : 'bg-[var(--color-primary)]'}`} />
+                <div className="flex-1 min-w-0 px-4 py-3 space-y-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="inline-flex items-center gap-1.5 text-[0.9375rem] font-bold text-[var(--color-ink-primary)]">
+                        {hasUnresolved ? (
+                          <AlertTriangle className="w-4 h-4 text-[var(--color-warning)] shrink-0" />
+                        ) : (
+                          <FileText className="w-4 h-4 text-[var(--color-primary-text)] shrink-0" />
+                        )}
+                        <span>{hasUnresolved ? 'Vào ca cần đối chiếu' : 'Vào ca đang nhập dở'}</span>
+                      </p>
+                      <p className="text-[0.8125rem] font-medium text-[var(--color-ink-secondary)] tabular-nums mt-0.5 flex items-center gap-2 flex-wrap">
+                        <span>Ngày {displayDDMMYYYY(savedDraft.workDate)} · {siteLabel}</span>
+                        <span className="inline-flex items-center gap-1 text-[var(--color-ink-primary)] font-semibold">
+                          <Clock className="w-3.5 h-3.5 text-[var(--color-ink-muted)]" />
+                          {formatWallClockVietnamese(savedDraft.startMinute)}
+                        </span>
+                        <span>· {summary.selectedWorkers} nhân công · {summary.assignedEquipment} máy</span>
+                        {hasNested && <span className="text-[var(--color-primary-text)] font-semibold">· Đang thêm người</span>}
+                        {hasUnresolved && <span className="text-[var(--color-warning)] font-semibold">· {summary.unresolvedCount} chờ đối chiếu</span>}
+                      </p>
+                    </div>
+                    {!hasUnresolved && !showDiscardConfirm && (
+                      <button
+                        type="button"
+                        data-testid="discard-checkin-draft-btn"
+                        onClick={() => setShowDiscardConfirm(true)}
+                        className="h-8 px-2.5 rounded-[7px] border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[0.75rem] font-semibold text-[var(--color-ink-secondary)] hover:text-[var(--color-destructive)] il-transition cursor-pointer shrink-0"
+                      >
+                        Hủy nháp
+                      </button>
                     )}
-                    <span>{hasUnresolved ? 'Vào ca cần đối chiếu' : 'Vào ca đang nhập dở'}</span>
-                  </p>
-                  <p className="text-[0.8125rem] font-medium text-[var(--color-ink-secondary)] tabular-nums mt-0.5">
-                    Ngày {displayDDMMYYYY(savedDraft.workDate)} · {siteLabel}
-                  </p>
-                </div>
-                {!hasUnresolved && !showDiscardConfirm && (
-                  <button
-                    type="button"
-                    data-testid="discard-checkin-draft-btn"
-                    onClick={() => setShowDiscardConfirm(true)}
-                    className="min-h-8 px-2.5 rounded-[7px] border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[0.75rem] font-semibold text-[var(--color-ink-secondary)] hover:text-[var(--color-destructive)] il-transition cursor-pointer shrink-0"
-                  >
-                    Xóa nháp
-                  </button>
-                )}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-1.5 text-[0.75rem] font-semibold tabular-nums">
-                <span className="px-2 py-0.5 rounded-[6px] bg-[var(--color-surface)] border border-[var(--color-border)] text-[var(--color-ink-primary)]">
-                  {summary.selectedWorkers} nhân công
-                </span>
-                <span className="px-2 py-0.5 rounded-[6px] bg-[var(--color-surface)] border border-[var(--color-border)] text-[var(--color-ink-primary)]">
-                  {summary.assignedEquipment} máy đã gán
-                </span>
-                {hasNested && (
-                  <span className="px-2 py-0.5 rounded-[6px] bg-[var(--color-surface)] border border-[var(--color-primary-border)] text-[var(--color-primary-text)]">
-                    Đang thêm người
-                  </span>
-                )}
-                {hasUnresolved && (
-                  <span className="px-2 py-0.5 rounded-[6px] bg-[var(--color-surface)] border border-[var(--color-warning)]/40 text-[var(--color-warning)]">
-                    {summary.unresolvedCount} chờ đối chiếu
-                  </span>
-                )}
-              </div>
-
-              {showDiscardConfirm && !hasUnresolved ? (
-                <div
-                  data-testid="discard-draft-inline-confirm"
-                  className="p-2.5 rounded-[8px] bg-[var(--color-surface)] border border-[var(--color-destructive-border)] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[0.8125rem]"
-                >
-                  <span className="text-[var(--color-ink-secondary)]">
-                    Xóa bản nháp này? Nhân công & mã máy mới tạo vẫn giữ trong danh bạ.
-                  </span>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => setShowDiscardConfirm(false)}
-                      className="min-h-8 px-3 rounded-[6px] border border-[var(--color-border-strong)] text-[0.75rem] font-semibold text-[var(--color-ink-primary)] cursor-pointer"
-                    >
-                      Giữ lại
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="confirm-discard-checkin-draft-btn"
-                      onClick={() => {
-                        if (!hasUnresolvedWebOperations(savedDraft)) {
-                          clearWebCheckInDraft(savedDraft.siteId, undefined, operatorScopeId);
-                          setShowDiscardConfirm(false);
-                          setDraftRev((v) => v + 1);
-                        }
-                      }}
-                      className="min-h-8 px-3 rounded-[6px] il-btn-destructive-solid text-[0.75rem] font-semibold cursor-pointer"
-                    >
-                      Xác nhận xóa
-                    </button>
                   </div>
+
+                  {showDiscardConfirm && !hasUnresolved ? (
+                    <div
+                      data-testid="discard-draft-inline-confirm"
+                      className="p-2.5 rounded-[8px] bg-[var(--color-surface-subtle)] border border-[var(--color-destructive-border)] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[0.8125rem]"
+                    >
+                      <span className="text-[var(--color-ink-secondary)]">
+                        Bản nháp vào ca sẽ bị bỏ. Chấm công đã lưu và danh bạ không bị ảnh hưởng.
+                      </span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setShowDiscardConfirm(false)}
+                          className="h-8 px-3 rounded-[7px] border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[0.75rem] font-semibold text-[var(--color-ink-primary)] cursor-pointer"
+                        >
+                          Tiếp tục nhập
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="confirm-discard-checkin-draft-btn"
+                          onClick={() => {
+                            if (!hasUnresolvedWebOperations(savedDraft)) {
+                              clearWebCheckInDraft(savedDraft.siteId, undefined, operatorScopeId);
+                              setShowDiscardConfirm(false);
+                              setDraftRev((v) => v + 1);
+                            }
+                          }}
+                          className="h-8 px-3 rounded-[7px] il-btn-destructive-solid text-[0.75rem] font-semibold cursor-pointer"
+                        >
+                          Xác nhận hủy
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      data-testid="resume-checkin-draft-btn"
+                      onClick={() => setShowCheckIn(true)}
+                      className="w-full sm:w-auto min-h-9 px-3.5 rounded-[8px] il-btn-primary text-[0.8125rem] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <span>{hasUnresolved ? 'Mở Vào ca để đối chiếu' : 'Tiếp tục vào ca'}</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
-              ) : (
-                <button
-                  type="button"
-                  data-testid="resume-checkin-draft-btn"
-                  onClick={() => setShowCheckIn(true)}
-                  className="w-full sm:w-auto min-h-10 px-4 rounded-[8px] il-btn-primary text-[0.875rem] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <span>{hasUnresolved ? 'Mở để đối chiếu & hoàn tất' : 'Tiếp tục vào ca'}</span>
-                  <ArrowRight className="w-4 h-4" />
-                </button>
-              )}
-            </div>
-          </section>
-        );
-      })()}
+              </div>
+            );
+          })()}
+
+          {savedCheckoutDraft && (() => {
+            const coSummary = checkoutDraftSummaryCounts(savedCheckoutDraft);
+            const siteLabel =
+              (savedCheckoutDraft.siteId && dataset.sites.find((s) => s.id === savedCheckoutDraft.siteId)?.name) || activeSiteName;
+            const hasUnresolved = coSummary.unresolvedCount > 0;
+            return (
+              <div
+                data-testid="checkout-draft-recovery-banner"
+                className="flex items-stretch bg-[var(--color-surface)]"
+              >
+                <div className={`w-1 shrink-0 ${hasUnresolved ? 'bg-[var(--color-warning)]' : 'bg-[var(--color-destructive)]'}`} />
+                <div className="flex-1 min-w-0 px-4 py-3 space-y-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="inline-flex items-center gap-1.5 text-[0.9375rem] font-bold text-[var(--color-ink-primary)]">
+                        {hasUnresolved ? (
+                          <AlertTriangle className="w-4 h-4 text-[var(--color-warning)] shrink-0" />
+                        ) : (
+                          <LogOut className="w-4 h-4 text-[var(--color-destructive)] shrink-0" />
+                        )}
+                        <span>{hasUnresolved ? 'Ra ca cần đối chiếu' : 'Ra ca đang nhập dở'}</span>
+                      </p>
+                      <p className="text-[0.8125rem] font-medium text-[var(--color-ink-secondary)] tabular-nums mt-0.5 flex items-center gap-2 flex-wrap">
+                        <span>Ngày {displayDDMMYYYY(savedCheckoutDraft.workDate)} · {siteLabel}</span>
+                        <span className="inline-flex items-center gap-1 text-[var(--color-ink-primary)] font-semibold">
+                          <Clock className="w-3.5 h-3.5 text-[var(--color-ink-muted)]" />
+                          {formatWallClockVietnamese(savedCheckoutDraft.sharedEndMinute)}
+                        </span>
+                        <span>· {coSummary.selectedSessions} phiên</span>
+                        {hasUnresolved && <span className="text-[var(--color-warning)] font-semibold">· {coSummary.unresolvedCount} chờ đối chiếu</span>}
+                      </p>
+                    </div>
+                    {!hasUnresolved && !showDiscardCheckoutConfirm && (
+                      <button
+                        type="button"
+                        data-testid="discard-checkout-draft-btn"
+                        onClick={() => setShowDiscardCheckoutConfirm(true)}
+                        className="h-8 px-2.5 rounded-[7px] border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[0.75rem] font-semibold text-[var(--color-ink-secondary)] hover:text-[var(--color-destructive)] il-transition cursor-pointer shrink-0"
+                      >
+                        Hủy nháp
+                      </button>
+                    )}
+                  </div>
+
+                  {showDiscardCheckoutConfirm && !hasUnresolved ? (
+                    <div
+                      data-testid="discard-checkout-draft-inline-confirm"
+                      className="p-2.5 rounded-[8px] bg-[var(--color-surface-subtle)] border border-[var(--color-destructive-border)] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[0.8125rem]"
+                    >
+                      <span className="text-[var(--color-ink-secondary)]">
+                        Bản nháp ra ca sẽ bị bỏ. Các phiên đã chốt trước đó không bị hoàn tác.
+                      </span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setShowDiscardCheckoutConfirm(false)}
+                          className="h-8 px-3 rounded-[7px] border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[0.75rem] font-semibold text-[var(--color-ink-primary)] cursor-pointer"
+                        >
+                          Tiếp tục nhập
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="confirm-discard-checkout-draft-btn"
+                          onClick={() => {
+                            if (!hasUnresolvedWebCheckOutOperations(savedCheckoutDraft)) {
+                              clearWebCheckOutDraft(savedCheckoutDraft.siteId, undefined, operatorScopeId);
+                              setShowDiscardCheckoutConfirm(false);
+                              setCheckoutDraftRev((v) => v + 1);
+                            }
+                          }}
+                          className="h-8 px-3 rounded-[7px] il-btn-destructive-solid text-[0.75rem] font-semibold cursor-pointer"
+                        >
+                          Xác nhận hủy
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      data-testid="resume-checkout-draft-btn"
+                      onClick={() => setShowBulkOut(true)}
+                      className="w-full sm:w-auto min-h-9 px-3.5 rounded-[8px] il-btn-destructive-solid text-[0.8125rem] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <span>{hasUnresolved ? 'Mở Ra ca để đối chiếu' : 'Tiếp tục ra ca'}</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
+        </section>
+      )}
 
       {/* 1. Hero Daily Summary Card */}
       <section className="il-hero-card px-4 py-3.5 sm:px-5 sm:py-4 space-y-3">
@@ -472,10 +601,10 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           <div className="hidden md:flex items-center gap-2">
             <button
               type="button"
-              disabled={counts.active === 0}
+              disabled={counts.active === 0 && !savedCheckoutDraft}
               onClick={() => setShowBulkOut(true)}
               className={`h-10 px-4 rounded-full text-[0.875rem] font-semibold inline-flex items-center gap-1.5 tabular-nums il-transition cursor-pointer disabled:opacity-40 ${
-                counts.active > 0
+                counts.active > 0 || savedCheckoutDraft
                   ? 'il-btn-destructive-soft'
                   : 'il-surface-muted text-[var(--color-ink-muted)]'
               }`}
@@ -497,31 +626,35 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
         {/* Hero Metric + Live Workforce Snapshot */}
         <div className="flex items-end justify-between gap-3">
           <div className="min-w-0">
-            <p className="text-[0.8125rem] font-medium text-[var(--color-ink-secondary)]">{headlineLabel}</p>
-            <p className="il-font-rounded text-[1.875rem] leading-[1.1] font-bold tracking-[-0.03em] text-[var(--color-ink-primary)] mt-0.5">
+            <p className="text-[0.8125rem] font-medium text-[var(--color-ink-secondary)] whitespace-nowrap">{headlineLabel}</p>
+            <p className="il-font-rounded text-[1.625rem] sm:text-[1.875rem] leading-[1.1] font-bold tracking-[-0.03em] text-[var(--color-ink-primary)] mt-0.5 whitespace-nowrap">
               {formatNumberNoSymbol(headlineWageVND)}{' '}
-              <span className="text-[1.0625rem] font-semibold text-[var(--color-ink-secondary)]">đ</span>
+              <span className="text-[1rem] sm:text-[1.0625rem] font-semibold text-[var(--color-ink-secondary)]">đ</span>
             </p>
           </div>
 
           <div className="text-right space-y-1 shrink-0">
             {counts.active > 0 ? (
-              <p className="inline-flex items-center justify-end gap-1.5 text-[0.8125rem] font-semibold tabular-nums text-[var(--color-active)]">
+              <p className="flex items-center justify-end gap-1.5 text-[0.8125rem] font-semibold tabular-nums text-[var(--color-active)] whitespace-nowrap">
                 <span className="w-1.5 h-1.5 rounded-full bg-[var(--color-active)]" />
                 <span>{counts.active} đang làm</span>
               </p>
             ) : counts.incomplete > 0 ? (
-              <p className="inline-flex items-center justify-end gap-1.5 text-[0.8125rem] font-semibold tabular-nums text-[var(--color-warning)]">
+              <p className="flex items-center justify-end gap-1.5 text-[0.8125rem] font-semibold tabular-nums text-[var(--color-warning)] whitespace-nowrap">
                 <span className="w-1.5 h-1.5 rounded-full bg-[var(--color-warning)]" />
                 <span>{counts.incomplete} thiếu giờ</span>
               </p>
             ) : (
-              <p className="text-[0.8125rem] font-semibold tabular-nums text-[var(--color-ink-primary)]">
+              <p className="text-[0.8125rem] font-semibold tabular-nums text-[var(--color-ink-primary)] whitespace-nowrap">
                 {counts.total} người đi làm
               </p>
             )}
-            <p className="text-[0.8125rem] font-medium tabular-nums text-[var(--color-ink-secondary)]">
-              {counts.completed} đã xong · {formatDurationHMM(headlineMinutes)}
+            <p className="flex items-center justify-end gap-1.5 text-[0.8125rem] font-medium tabular-nums text-[var(--color-ink-secondary)] whitespace-nowrap">
+              <span>{counts.completed} đã xong ·</span>
+              <span className="inline-flex items-center gap-1 text-[var(--color-ink-primary)] font-semibold" aria-label={`Tổng thời lượng ${formatDurationHMM(headlineMinutes)}`}>
+                <Timer className="w-3.5 h-3.5 text-[var(--color-ink-muted)]" aria-hidden="true" />
+                {formatDurationHMM(headlineMinutes)}
+              </span>
             </p>
           </div>
         </div>
@@ -680,34 +813,40 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                           </div>
                         </div>
 
-                        {/* Clean Session Lines with Quiet Right-Aligned Inline Equipment */}
+                        {/* Clean Session Lines — Clock icon + Vietnamese wall-clock vs Timer icon + H:MM duration */}
                         <div className="space-y-1">
                           {summary.sessions.map((s) => (
-                            <div key={s.id} className="flex items-baseline justify-between gap-2 text-[0.8125rem] tabular-nums">
+                            <div key={s.id} className="flex items-center justify-between gap-2 text-[0.8125rem] tabular-nums">
                               {s.state === 'active' ? (
-                                <span className="inline-flex items-baseline gap-1.5">
-                                  <span className="font-medium text-[var(--color-ink-primary)]">
-                                    {formatClockVietnamese(s.startMinute ?? 0)}
+                                <span className="inline-flex items-center gap-2 flex-wrap">
+                                  <span className="inline-flex items-center gap-1 font-medium text-[var(--color-ink-primary)]" aria-label={`Giờ vào ${formatWallClockVietnamese(s.startMinute ?? 0)}`}>
+                                    <Clock className="w-3.5 h-3.5 text-[var(--color-ink-muted)] shrink-0" aria-hidden="true" />
+                                    {formatWallClockVietnamese(s.startMinute ?? 0)}
                                   </span>
-                                  <span className="text-[var(--color-ink-muted)]">•</span>
-                                  <CasioColonDuration
-                                    minutes={computeLiveDailyEstimate(0, s.startMinute, summary.workDate, dayRule, liveNow).activeElapsedMinutes}
-                                    className="il-font-rounded font-bold text-[var(--color-active)]"
-                                  />
+                                  <span className="text-[0.75rem] font-semibold text-[var(--color-active)]">Đang làm</span>
+                                  <span className="inline-flex items-center gap-1 text-[var(--color-active)]">
+                                    <Timer className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                    <CasioColonDuration
+                                      minutes={computeLiveDailyEstimate(0, s.startMinute, summary.workDate, dayRule, liveNow).activeElapsedMinutes}
+                                      className="il-font-rounded font-bold"
+                                    />
+                                  </span>
                                 </span>
                               ) : s.state === 'completed' ? (
-                                <span className="inline-flex items-baseline gap-1.5">
-                                  <span className="font-medium text-[var(--color-ink-primary)]">
-                                    {formatSessionRangeVietnamese(s)}
+                                <span className="inline-flex items-center gap-2 flex-wrap">
+                                  <span className="inline-flex items-center gap-1 font-medium text-[var(--color-ink-primary)]" aria-label={`Khung giờ ${formatWallClockRangeVietnamese(s)}`}>
+                                    <Clock className="w-3.5 h-3.5 text-[var(--color-ink-muted)] shrink-0" aria-hidden="true" />
+                                    {formatWallClockRangeVietnamese(s)}
                                   </span>
-                                  <span className="text-[var(--color-ink-muted)]">•</span>
-                                  <span className="il-font-rounded font-semibold text-[var(--color-duration)]">
+                                  <span className="inline-flex items-center gap-1 il-font-rounded font-semibold text-[var(--color-duration)]" aria-label={`Thời lượng ${formatDurationHMM(sessionCompletedMinutes(s))}`}>
+                                    <Timer className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                                     {formatDurationHMM(sessionCompletedMinutes(s))}
                                   </span>
                                 </span>
                               ) : (
-                                <span className="inline-flex items-baseline gap-1.5 font-semibold text-[var(--color-warning)]">
-                                  <span>{formatSessionRangeVietnamese(s)}</span>
+                                <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--color-warning)]">
+                                  <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                  <span>{formatWallClockRangeVietnamese(s)}</span>
                                   <span className="text-[0.75rem] font-semibold">· Thiếu giờ</span>
                                 </span>
                               )}
@@ -728,16 +867,19 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
 
                         <div className="h-[1px] bg-[var(--color-hairline)]" />
 
-                        {/* Balanced Footer: colon-blinking cumulative duration + continuously visible ~wage */}
-                        <div className="flex items-baseline justify-between gap-2">
-                          <div className="inline-flex items-baseline gap-1.5 text-[0.8125rem]">
+                        {/* Balanced Footer: Timer icon + colon-blinking cumulative duration + continuously visible ~wage */}
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="inline-flex items-center gap-1.5 text-[0.8125rem]">
                             <span className="font-medium text-[var(--color-ink-secondary)]">Tổng</span>
-                            <CasioColonDuration
-                              minutes={liveEst.cumulativeMinutes}
-                              className="il-font-rounded text-[0.875rem] font-bold text-[var(--color-active)]"
-                            />
+                            <span className="inline-flex items-center gap-1 text-[var(--color-active)]">
+                              <Timer className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                              <CasioColonDuration
+                                minutes={liveEst.cumulativeMinutes}
+                                className="il-font-rounded text-[0.875rem] font-bold"
+                              />
+                            </span>
                             {liveEst.reachedThreshold && (
-                              <Zap className="w-3.5 h-3.5 text-[var(--color-warning)] fill-[var(--color-warning)] self-center shrink-0" aria-label="Đã đạt 8 giờ" />
+                              <Zap className="w-3.5 h-3.5 text-[var(--color-warning)] fill-[var(--color-warning)] shrink-0" aria-label="Đã đạt 8 giờ" />
                             )}
                           </div>
 
@@ -824,20 +966,22 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                         </div>
                         <div className="space-y-1 text-[0.8125rem] tabular-nums">
                           {summary.sessions.map((s) => (
-                            <div key={s.id} className="flex items-baseline justify-between gap-2">
+                            <div key={s.id} className="flex items-center justify-between gap-2">
                               {s.state === 'completed' ? (
-                                <span className="inline-flex items-baseline gap-1.5">
-                                  <span className="font-medium text-[var(--color-ink-primary)]">
-                                    {formatSessionRangeVietnamese(s)}
+                                <span className="inline-flex items-center gap-2 flex-wrap">
+                                  <span className="inline-flex items-center gap-1 font-medium text-[var(--color-ink-primary)]">
+                                    <Clock className="w-3.5 h-3.5 text-[var(--color-ink-muted)] shrink-0" aria-hidden="true" />
+                                    {formatWallClockRangeVietnamese(s)}
                                   </span>
-                                  <span className="text-[var(--color-ink-muted)]">•</span>
-                                  <span className="il-font-rounded font-semibold text-[var(--color-duration)]">
+                                  <span className="inline-flex items-center gap-1 il-font-rounded font-semibold text-[var(--color-duration)]">
+                                    <Timer className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                                     {formatDurationHMM(sessionCompletedMinutes(s))}
                                   </span>
                                 </span>
                               ) : (
-                                <span className="font-semibold text-[var(--color-warning)]">
-                                  {formatSessionRangeVietnamese(s)}
+                                <span className="inline-flex items-center gap-1 font-semibold text-[var(--color-warning)]">
+                                  <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                  {formatWallClockRangeVietnamese(s)}
                                 </span>
                               )}
                               {s.equipmentId && eqById.get(s.equipmentId) ? (
@@ -854,9 +998,10 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                           ))}
                         </div>
                         <div className="h-[1px] bg-[var(--color-hairline)]" />
-                        <div className="flex items-baseline justify-between gap-2 text-[0.8125rem]">
-                          <span className="il-font-rounded font-semibold text-[var(--color-ink-secondary)]">
-                            Tổng {formatDurationHMM(summary.totalCompletedMinutes)}
+                        <div className="flex items-center justify-between gap-2 text-[0.8125rem]">
+                          <span className="inline-flex items-center gap-1 il-font-rounded font-semibold text-[var(--color-ink-secondary)]">
+                            <Timer className="w-3.5 h-3.5 text-[var(--color-ink-muted)]" aria-hidden="true" />
+                            <span>Tổng {formatDurationHMM(summary.totalCompletedMinutes)}</span>
                           </span>
                           <span className="il-font-rounded text-[0.9375rem] font-bold text-[var(--color-primary-text)]">
                             {formatVND(summary.dailyWageVND)}
@@ -907,16 +1052,17 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
 
                         <div className="space-y-0.5 text-[0.8125rem] tabular-nums">
                           {summary.sessions.map((s) => (
-                            <div key={s.id} className="flex items-baseline gap-1.5 flex-wrap">
-                              <span className="text-[var(--color-ink-secondary)]">
-                                {formatSessionRangeVietnamese(s)}
+                            <div key={s.id} className="flex items-center gap-2 flex-wrap">
+                              <span className="inline-flex items-center gap-1 text-[var(--color-ink-secondary)]" aria-label={`Khung giờ ${formatWallClockRangeVietnamese(s)}`}>
+                                <Clock className="w-3 h-3 text-[var(--color-ink-muted)] shrink-0" aria-hidden="true" />
+                                {formatWallClockRangeVietnamese(s)}
                               </span>
-                              <span className="text-[var(--color-ink-muted)]">•</span>
-                              <span className="il-font-rounded font-semibold text-[var(--color-duration)]">
+                              <span className="inline-flex items-center gap-1 il-font-rounded font-semibold text-[var(--color-duration)]" aria-label={`Thời lượng ${formatDurationHMM(sessionCompletedMinutes(s))}`}>
+                                <Timer className="w-3 h-3 shrink-0" aria-hidden="true" />
                                 {formatDurationHMM(sessionCompletedMinutes(s))}
                               </span>
-                              <span className="text-[var(--color-ink-muted)]">·</span>
-                              <span className="il-font-rounded text-[0.75rem] font-medium text-[var(--color-ink-muted)]">
+                              <span className="inline-flex items-center gap-1 il-font-rounded text-[0.75rem] font-medium text-[var(--color-ink-muted)]">
+                                <Camera className="w-3 h-3 shrink-0" aria-hidden="true" />
                                 {s.equipmentId && eqById.get(s.equipmentId) ? eqById.get(s.equipmentId) : 'Thiếu máy'}
                               </span>
                             </div>
@@ -924,12 +1070,13 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                         </div>
                       </div>
 
-                      {/* 2. Right: Official daily wage paired with total duration & 8h indicator */}
+                      {/* 2. Right: Official daily wage paired with Timer icon + total duration & 8h indicator */}
                       <div className="shrink-0 text-right space-y-0.5">
                         <div className="il-font-rounded text-[0.9375rem] font-bold text-[var(--color-primary-text)] leading-tight">
                           {formatVND(summary.dailyWageVND)}
                         </div>
                         <div className="inline-flex items-center justify-end gap-1 il-font-rounded text-[0.8125rem] font-semibold text-[var(--color-ink-secondary)]">
+                          <Timer className="w-3 h-3 text-[var(--color-ink-muted)] shrink-0" aria-hidden="true" />
                           <span>{formatDurationHMM(summary.totalCompletedMinutes)}</span>
                           {reachedEight && (
                             <Zap className="w-3 h-3 text-[var(--color-warning)] fill-[var(--color-warning)] shrink-0" aria-label="Đã đạt 8 giờ" />
@@ -977,11 +1124,11 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           </button>
           <button
             type="button"
-            disabled={counts.active === 0}
+            disabled={counts.active === 0 && !savedCheckoutDraft}
             onClick={() => setShowBulkOut(true)}
             aria-label="Ra ca"
             style={
-              counts.active > 0
+              counts.active > 0 || savedCheckoutDraft
                 ? {
                     backgroundColor: 'var(--color-surface)',
                     backgroundImage: 'linear-gradient(var(--color-destructive-bg), var(--color-destructive-bg))',
@@ -1024,7 +1171,10 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           dataset={dataset}
           workDate={selectedDate}
           selectedSiteId={selectedSiteId}
-          onClose={() => setShowBulkOut(false)}
+          operatorScopeId={operatorScopeId}
+          restoredDraft={savedCheckoutDraft}
+          onDraftChanged={handleCheckoutDraftChanged}
+          onClose={handleCloseBulkOut}
           onCommit={onCommit}
           onRefresh={onRefresh}
         />

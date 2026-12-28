@@ -18,6 +18,7 @@ final class AppStore: ObservableObject {
     @Published var errorBanner: String?
     @Published var successToast: String?
     @Published var activeCheckInDraft: CheckInDraft? = nil
+    @Published var activeCheckOutDraft: CheckOutDraft? = nil
 
     private static let defaultSiteUserDefaultsKey = "il_default_site_id"
 
@@ -25,6 +26,7 @@ final class AppStore: ObservableObject {
     private let localStore: LocalDatabaseStore
     private let persistenceCoordinator: DurableSnapshotCoordinator
     private let checkInDraftStore: CheckInDraftStore
+    private let checkOutDraftStore: CheckOutDraftStore
     private let pathMonitor = NWPathMonitor()
     private let monitorQueue = DispatchQueue(label: "com.dtadptvl.iltimesheet.network")
     private var syncCoordinator: SyncCoordinator!
@@ -49,6 +51,11 @@ final class AppStore: ObservableObject {
         self.localStore = store
         self.persistenceCoordinator = DurableSnapshotCoordinator(store: store)
         self.checkInDraftStore = CheckInDraftStore(
+            directoryURL: appDir,
+            writeHandler: draftWriteHandler ?? writeHandler,
+            clearHandler: draftClearHandler
+        )
+        self.checkOutDraftStore = CheckOutDraftStore(
             directoryURL: appDir,
             writeHandler: draftWriteHandler ?? writeHandler,
             clearHandler: draftClearHandler
@@ -84,6 +91,11 @@ final class AppStore: ObservableObject {
             against: self.db,
             draftStore: self.checkInDraftStore
         ).draft
+        self.activeCheckOutDraft = CheckOutSubmissionCoordinator.reconcilePersistedDraft(
+            siteId: self.defaultSiteId,
+            against: self.db,
+            draftStore: self.checkOutDraftStore
+        ).draft
 
         self.syncCoordinator = SyncCoordinator(
             policy: .production,
@@ -113,6 +125,7 @@ final class AppStore: ObservableObject {
                     self.db = candidate
                     self.ensureValidSelectedSiteSelection(notifyIfChanged: true)
                     self.refreshActiveCheckInDraft()
+                    self.refreshActiveCheckOutDraft()
                     self.syncCoordinator?.refreshDerivedState()
                 } catch {
                     self.errorBanner = "Lỗi lưu dữ liệu đồng bộ vào thiết bị: \(error.localizedDescription)"
@@ -311,6 +324,7 @@ final class AppStore: ObservableObject {
             }
             _ = reconcileStaleSessionsIfNeeded(now: Date(), triggerSyncIfChanged: false)
             refreshActiveCheckInDraft()
+            refreshActiveCheckOutDraft()
             syncCoordinator.handleAppBecameActive()
             if auth.isPaired && (needsSiteOwnershipBackfill || dayChanged) {
                 syncCoordinator.scheduleSync(immediate: true)
@@ -500,6 +514,7 @@ final class AppStore: ObservableObject {
             UserDefaults.standard.removeObject(forKey: Self.defaultSiteUserDefaultsKey)
         }
         refreshActiveCheckInDraft()
+        refreshActiveCheckOutDraft()
     }
 
     // MARK: - Durable Check-In Draft Persistence (Site-Scoped)
@@ -743,6 +758,118 @@ final class AppStore: ObservableObject {
             return .success(())
         } catch {
             return .failure(error)
+        }
+    }
+
+    // MARK: - Durable Check-Out Draft Persistence (Independent of Check-In Drafts, Site-Scoped)
+
+    func refreshActiveCheckOutDraft() {
+        activeCheckOutDraft = CheckOutSubmissionCoordinator.reconcilePersistedDraft(
+            siteId: resolvedDefaultSiteId,
+            against: db,
+            draftStore: checkOutDraftStore
+        ).draft
+    }
+
+    func loadCheckOutDraft(forSiteId siteId: UUID?) -> CheckOutDraft? {
+        let outcome = CheckOutSubmissionCoordinator.reconcilePersistedDraft(
+            siteId: siteId,
+            against: db,
+            draftStore: checkOutDraftStore
+        )
+        if siteId == resolvedDefaultSiteId {
+            activeCheckOutDraft = outcome.draft
+        }
+        return outcome.draft
+    }
+
+    @discardableResult
+    func saveCheckOutDraft(_ draft: CheckOutDraft) -> Result<Void, Error> {
+        do {
+            try checkOutDraftStore.save(draft)
+            if draft.siteId == resolvedDefaultSiteId {
+                activeCheckOutDraft = draft
+            }
+            return .success(())
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    @discardableResult
+    func clearCheckOutDraft(forSiteId siteId: UUID?) -> Result<Void, Error> {
+        if let existing = checkOutDraftStore.load(forSiteId: siteId), existing.hasUnresolvedSubmissions {
+            // Never discard unresolved checkout submissions; prune only ordinary unsent selections.
+            if let preserved = existing.discardingOrdinaryWork() {
+                return saveCheckOutDraft(preserved)
+            }
+        }
+        do {
+            try checkOutDraftStore.clear(forSiteId: siteId)
+            if siteId == resolvedDefaultSiteId {
+                activeCheckOutDraft = nil
+            }
+            return .success(())
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    /// Crash-safe session-specific checkout submission: persists planned operation IDs & frozen checkout times
+    /// into `CheckOutDraftStore` BEFORE committing via `DurableSnapshotCoordinator`, ALWAYS advances `self.db`
+    /// to `outcome.committedSnapshot` even if post-commit draft cleanup fails, and coordinates with the outbox.
+    func submitCheckOutDraft(
+        _ draft: CheckOutDraft,
+        allowEquipmentTimeOverlap: Bool = true,
+        now: Date = Date(),
+        faultHook: ((CheckOutSubmissionFaultPoint) throws -> Void)? = nil
+    ) -> CheckOutDraftSubmissionOutcome {
+        do {
+            let outcome = try CheckOutSubmissionCoordinator.submitDraft(
+                draft,
+                allowEquipmentTimeOverlap: allowEquipmentTimeOverlap,
+                currentSnapshot: db,
+                persistence: persistenceCoordinator,
+                draftStore: checkOutDraftStore,
+                now: now,
+                source: .iosApp,
+                faultHook: faultHook
+            )
+            db = outcome.committedSnapshot
+            if draft.siteId == resolvedDefaultSiteId {
+                activeCheckOutDraft = outcome.remainingDraft
+            }
+            syncCoordinator?.refreshDerivedState()
+            if !outcome.succeededSessionIds.isEmpty {
+                scheduleAutoSync()
+                showToast("Đã ra ca & trả máy cho \(outcome.succeededSessionIds.count) nhân công")
+            }
+            if let storageErr = outcome.draftStorageError {
+                errorBanner = storageErr
+            } else if !outcome.failures.isEmpty {
+                let summary = outcome.failures.prefix(2).map { "\($0.label): \($0.message)" }.joined(separator: " • ")
+                errorBanner = "Không thể ra ca cho \(outcome.failures.count) phiên: \(summary)"
+            }
+            return outcome
+        } catch {
+            let msg = error.localizedDescription
+            errorBanner = msg
+            return CheckOutDraftSubmissionOutcome(
+                committedSnapshot: db,
+                succeededSessionIds: [],
+                failures: draft.selectedSessionIds.map { sid in
+                    let ctx = draft.sessionContextBySessionId[sid]
+                    return CheckOutSessionFailure(
+                        sessionId: sid,
+                        workerId: ctx?.workerId,
+                        label: ctx?.workerLabel ?? "Nhân công",
+                        message: msg
+                    )
+                },
+                remainingDraft: draft,
+                didClearDraft: false,
+                draftStorageError: msg
+            )
         }
     }
 

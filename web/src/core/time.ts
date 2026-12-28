@@ -127,6 +127,26 @@ export function formatClockVietnamese(minuteOfDay: number): string {
   return m === 0 ? `${h}h` : `${h}h${String(m).padStart(2, '0')}`;
 }
 
+/**
+ * Presentation-only wall-clock timestamp formatter (v2.10.0) using explicit Vietnamese `HhMM`
+ * with two-digit minutes (`7h30`, `11h45`, `12h00`, `13h00`, `17h00`) so wall-clock times
+ * are unmistakably distinct from `H:MM` elapsed durations (`4:15`, `4:00`).
+ * Never alters stored minutes, quick-text syntax, payroll math, or PDF/XLSX exports.
+ */
+export function formatWallClockVietnamese(minuteOfDay: number): string {
+  const clamped = Math.max(0, Math.min(1440, Math.round(minuteOfDay)));
+  const h = Math.floor(clamped / 60);
+  const m = clamped % 60;
+  return `${h}h${String(m).padStart(2, '0')}`;
+}
+
+export function formatWallClockRangeVietnamese(session: AttendanceSession): string {
+  const start = session.startMinute != null ? formatWallClockVietnamese(session.startMinute) : '?';
+  if (session.state === 'active') return start;
+  if (session.endMinute == null) return `${start}–?`;
+  return `${start}–${formatWallClockVietnamese(session.endMinute)}`;
+}
+
 export function formatSessionRangeVietnamese(session: AttendanceSession): string {
   const start = session.startMinute != null ? formatClockVietnamese(session.startMinute) : '?';
   if (session.state === 'active') return `${start}–Đang làm`;

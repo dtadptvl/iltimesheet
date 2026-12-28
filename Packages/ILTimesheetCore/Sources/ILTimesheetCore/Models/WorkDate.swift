@@ -238,6 +238,24 @@ public enum MinuteFormatter {
         return String(format: "%dh%02d", h, m)
     }
 
+    /// Presentation-only wall-clock timestamp formatter (v2.10.0) using explicit Vietnamese `HhMM`
+    /// with two-digit minutes (`7h30`, `11h45`, `12h00`, `13h00`, `17h00`) so wall-clock times
+    /// are unmistakably distinct from `H:MM` elapsed durations (`4:15`, `4:00`).
+    /// Never alters stored minutes, quick-text syntax, payroll math, or PDF/XLSX exports.
+    public static func formatWallClockVietnamese(_ minute: Int) -> String {
+        let clamped = max(0, min(1440, minute))
+        let h = clamped / 60
+        let m = clamped % 60
+        return String(format: "%dh%02d", h, m)
+    }
+
+    /// Formats a wall-clock time range in Vietnamese `HhMM–HhMM` notation (e.g. `7h30–12h00`, `13h00–17h00`).
+    public static func formatWallClockRangeVietnamese(startMinute: Int?, endMinute: Int?) -> String {
+        let start = startMinute.map { formatWallClockVietnamese($0) } ?? "?"
+        guard let endMinute else { return "\(start)–?" }
+        return "\(start)–\(formatWallClockVietnamese(endMinute))"
+    }
+
     /// Formats a minute offset relative to operational shift start day, clearly annotating next-day times
     /// (e.g. `1470` -> `"00h30 (+1 ngày)"`, `1500` -> `"01h00 (+1 ngày)"`).
     public static func formatClockVietnameseWithNextDay(_ minute: Int) -> String {

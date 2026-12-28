@@ -1,57 +1,79 @@
 :root {
   color-scheme: light dark;
-  --space-3xs: 2px; --space-2xs: 4px; --space-xs: 8px; --space-sm: 12px; --space-md: 16px; --space-lg: 24px; --space-xl: 40px; --space-2xl: 64px; --space-3xl: 96px; --space-4xl: 144px;
-  --text-xs: 0.75rem; --text-sm: 0.875rem; --text-md: 1rem; --text-lg: 1.2rem; --text-xl: 1.44rem; --text-2xl: 1.728rem; --text-3xl: 2.074rem;
-  --text-display-s: 1.44rem; --text-display: 1.728rem; --text-section: 1.2rem; --text-title: 1rem; --text-lead: 1rem;
-  --ease-out: cubic-bezier(0.16, 1, 0.3, 1); --ease-in: cubic-bezier(0.7, 0, 0.84, 0); --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
-  --dur-micro: 120ms; --dur-short: 220ms; --dur-long: 420ms;
-  --container: 1200px; --gutter: 24px; --gap-columns: 24px; --section-gap-s: 48px; --section-gap: 64px; --section-gap-l: 96px;
-  --z-base: 1; --z-raised: 10; --z-dropdown: 100; --z-sticky: 200; --z-sticky-nav: 300; --z-modal: 400; --z-toast: 500; --z-tooltip: 600;
+  --space-3xs: 2px;
+  --space-2xs: 4px;
+  --space-xs: 8px;
+  --space-sm: 12px;
+  --space-md: 16px;
+  --space-lg: 24px;
+  --space-xl: 40px;
 
-  /* Hallmark Cobalt — Light "paper" colourway (cool near-white paper, blue-grey ink & hairlines, refined cobalt primary) */
-  --color-paper: oklch(98.2% 0.005 250);
-  --color-paper-2: oklch(99.8% 0.002 250);
-  --color-paper-3: oklch(94.6% 0.009 252);
-  --color-ink: oklch(20% 0.028 260);
-  --color-ink-2: oklch(37% 0.022 258);
-  --color-muted: oklch(49% 0.018 256);
-  --color-rule: oklch(89.5% 0.011 252);
-  --color-rule-2: oklch(80.5% 0.016 254);
+  --text-xs: 0.8125rem;
+  --text-sm: 0.875rem;
+  --text-md: 0.9375rem;
+  --text-lg: 1.125rem;
+  --text-xl: 1.5rem;
+  --text-2xl: 1.875rem;
 
-  /* Cobalt Primary Action (WCAG 2.1 AA >= 5.5:1 with paper-white ink) */
-  --color-accent: oklch(46.5% 0.19 258);
-  --color-accent-hover: oklch(40.5% 0.19 258);
-  --color-accent-ink: oklch(99.5% 0.002 250);
-  --color-accent-soft: oklch(95% 0.026 256);
-  --color-accent-border: oklch(78% 0.075 256);
-  --color-focus: oklch(46.5% 0.19 258);
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-micro: 150ms;
+  --dur-short: 210ms;
 
-  --color-cool: oklch(46% 0.175 258);
-  --color-cool-soft: oklch(94.8% 0.026 256);
-  --color-cool-border: oklch(78% 0.075 256);
+  --z-base: 1;
+  --z-raised: 10;
+  --z-dropdown: 100;
+  --z-sticky: 200;
+  --z-sticky-nav: 300;
+  --z-modal: 400;
+  --z-toast: 500;
+  --z-tooltip: 600;
 
-  /* Semantic Signals (Emerald live / Selective semantic amber ONLY for warnings, 8h lightning & completed duration / Crimson checkout) */
-  --color-ok: oklch(47% 0.13 155);
-  --color-ok-soft: oklch(94% 0.03 155);
-  --color-warn: oklch(51% 0.135 65);
-  --color-warn-soft: oklch(95% 0.035 78);
-  --color-bad: oklch(49% 0.175 25);
-  --color-bad-soft: oklch(94.8% 0.026 25);
-  --color-bad-border: oklch(78% 0.08 25);
+  /* Gemini Mineral & Marine — Light (Architectural Limestone + Deep Marine Teal, WCAG 2.1 AA >= 5.23:1) */
+  --color-paper: #F4F5F2;
+  --color-paper-2: #FFFFFF;
+  --color-paper-3: #EAECE7;
+  --color-ink: #10191B;
+  --color-ink-2: #3B4A4E;
+  --color-muted: #59696E;
+  --color-rule: #D9DDD5;
+  --color-rule-2: #BFC6BC;
+  --color-hairline-raw: #E3E6DF;
+
+  --color-accent: #0E6275;
+  --color-accent-hover: #0A4E5E;
+  --color-accent-ink: #FFFFFF;
+  --color-accent-soft: #E6F2F5;
+  --color-accent-border: #A8D0DA;
+  --color-focus: #0E6275;
+
+  --color-cool: #0B5566;
+  --color-cool-soft: #E6F2F5;
+  --color-cool-border: #A8D0DA;
+
+  --color-ok: #0E7A4B;
+  --color-ok-soft: #E6F5EE;
+  --color-warn: #A6530A;
+  --color-warn-soft: #FBF1E4;
+  --color-warn-border: #E6C49A;
+  --color-bad: #C22D32;
+  --color-bad-solid: #C22D32;
+  --color-bad-ink: #FFFFFF;
+  --color-bad-soft: #FCECEC;
+  --color-bad-border: #EAB5B7;
 
   --color-error: var(--color-bad);
   --color-success: var(--color-ok);
-  --color-scrim: oklch(15% 0.018 258 / 0.54);
+  --color-scrim: rgba(11, 18, 20, 0.54);
 
   /* Semantic aliases consumed across IL Timesheet app screens */
   --color-canvas: var(--color-paper);
   --color-surface: var(--color-paper-2);
   --color-surface-elevated: var(--color-paper-2);
-  --color-surface-subtle: var(--color-paper);
+  --color-surface-subtle: #F8F9F7;
   --color-surface-muted: var(--color-paper-3);
   --color-border: var(--color-rule);
   --color-border-strong: var(--color-rule-2);
-  --color-hairline: var(--color-rule);
+  --color-hairline: var(--color-hairline-raw);
 
   --color-ink-primary: var(--color-ink);
   --color-ink-secondary: var(--color-ink-2);
@@ -72,60 +94,71 @@
   --color-duration: var(--color-warn);
   --color-warning: var(--color-warn);
   --color-warning-bg: var(--color-warn-soft);
+  --color-warning-border: var(--color-warn-border);
   --color-destructive: var(--color-bad);
+  --color-destructive-solid: var(--color-bad-solid);
+  --color-destructive-ink: var(--color-bad-ink);
   --color-destructive-bg: var(--color-bad-soft);
   --color-destructive-border: var(--color-bad-border);
 
-  --color-disabled-bg: oklch(92% 0.008 252);
-  --color-disabled-ink: oklch(45% 0.012 256);
+  --color-disabled-bg: #E4E7E1;
+  --color-disabled-ink: #647174;
 
-  --font-display: "Familjen Grotesk", ui-sans-serif, system-ui, -apple-system, sans-serif;
-  --font-body: "IBM Plex Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
-  --font-outlier: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  /* Strict 2-font Vietnamese pairing (Plus Jakarta Sans + Be Vietnam Pro — zero 3rd monospace font) */
+  --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-body: "Be Vietnam Pro", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-outlier: "Be Vietnam Pro", ui-sans-serif, system-ui, -apple-system, sans-serif;
 
-  --radius-card: 10px;
-  --radius-pill: 8px;
+  --radius-card: 12px;
+  --radius-pill: 9px;
   --rule-hair: 1px;
   --shadow-card: none;
   --tracking-display: -0.025em;
-  --display-weight: 600;
+  --display-weight: 700;
 }
 
 .dark,
 [data-mode="dark"] {
   color-scheme: dark;
-  /* Hallmark Cobalt — Dark "graphite" colourway (deep blue-slate graphite, luminous cool ink, refined cobalt primary) */
-  --color-paper: oklch(17.5% 0.015 258);
-  --color-paper-2: oklch(21.5% 0.018 258);
-  --color-paper-3: oklch(14% 0.014 258);
-  --color-ink: oklch(95.5% 0.006 250);
-  --color-ink-2: oklch(82% 0.012 252);
-  --color-muted: oklch(68% 0.016 254);
-  --color-rule: oklch(30.5% 0.02 258);
-  --color-rule-2: oklch(41.5% 0.024 258);
+  /* Gemini Mineral & Marine — Dark (Deep Marine Obsidian + Luminous Teal, WCAG 2.1 AA >= 5.29:1) */
+  --color-paper: #0B1214;
+  --color-paper-2: #121C20;
+  --color-paper-3: #070D0F;
+  --color-ink: #EDF3F4;
+  --color-ink-2: #AFC0C5;
+  --color-muted: #84989E;
+  --color-rule: #24343B;
+  --color-rule-2: #354A53;
+  --color-hairline-raw: #1C2A30;
 
-  --color-accent: oklch(53% 0.19 258);
-  --color-accent-hover: oklch(59% 0.19 258);
-  --color-accent-ink: oklch(99.5% 0.002 250);
-  --color-accent-soft: oklch(25.5% 0.052 258);
-  --color-accent-border: oklch(46% 0.115 258);
-  --color-focus: oklch(68% 0.16 256);
+  --color-surface-elevated: #18252A;
+  --color-surface-subtle: #0F181B;
 
-  --color-cool: oklch(74% 0.145 254);
-  --color-cool-soft: oklch(25.5% 0.052 258);
-  --color-cool-border: oklch(46% 0.115 258);
+  --color-accent: #2BB3C9;
+  --color-accent-hover: #3FC4DA;
+  --color-accent-ink: #061518;
+  --color-accent-soft: #112D35;
+  --color-accent-border: #245B6B;
+  --color-focus: #54CFE3;
 
-  --color-ok: oklch(76% 0.15 152);
-  --color-ok-soft: oklch(24.5% 0.032 152);
-  --color-warn: oklch(79% 0.155 78);
-  --color-warn-soft: oklch(27% 0.045 78);
-  --color-bad: oklch(71% 0.165 25);
-  --color-bad-soft: oklch(24.5% 0.036 25);
-  --color-bad-border: oklch(44% 0.095 25);
+  --color-cool: #54CFE3;
+  --color-cool-soft: #112D35;
+  --color-cool-border: #245B6B;
 
-  --color-scrim: oklch(8% 0.014 258 / 0.72);
-  --color-contrast-fill: oklch(14% 0.014 258);
-  --color-contrast-ink: oklch(95.5% 0.006 250);
-  --color-disabled-bg: oklch(23.5% 0.014 258);
-  --color-disabled-ink: oklch(66% 0.014 254);
+  --color-ok: #3FD17E;
+  --color-ok-soft: #0F2B1D;
+  --color-warn: #F5A623;
+  --color-warn-soft: #2E210C;
+  --color-warn-border: #634618;
+  --color-bad: #F87171;
+  --color-bad-solid: #C83238;
+  --color-bad-ink: #FFFFFF;
+  --color-bad-soft: #2D1416;
+  --color-bad-border: #63282C;
+
+  --color-scrim: rgba(4, 8, 10, 0.74);
+  --color-contrast-fill: #EDF3F4;
+  --color-contrast-ink: #0B1214;
+  --color-disabled-bg: #1B272C;
+  --color-disabled-ink: #72858B;
 }

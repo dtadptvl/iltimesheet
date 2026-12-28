@@ -17,6 +17,14 @@ private struct CheckInSheetTarget: Identifiable {
     }
 }
 
+private struct CheckOutSheetTarget: Identifiable {
+    let id = UUID()
+    let restoredDraft: CheckOutDraft?
+    init(restoredDraft: CheckOutDraft? = nil) {
+        self.restoredDraft = restoredDraft
+    }
+}
+
 private struct DailyWorkerRowItem: Identifiable {
     let id: String
     let workDate: WorkDate
@@ -91,8 +99,9 @@ struct AttendanceTabView: View {
     @State private var statusFilter: DailyStatusFilter = Self.initialFilterFromLaunchArgs()
     @State private var showDatePickerSheet = false
     @State private var checkInSheetTarget: CheckInSheetTarget? = nil
-    @State private var showBulkCheckOut = false
+    @State private var checkOutSheetTarget: CheckOutSheetTarget? = nil
     @State private var showDiscardDraftAlert = false
+    @State private var showDiscardCheckOutDraftAlert = false
     @State private var foregroundTick = Date()
 
     private static func initialFilterFromLaunchArgs() -> DailyStatusFilter {
@@ -312,9 +321,12 @@ struct AttendanceTabView: View {
                     )
                     .environmentObject(store)
                 }
-                .sheet(isPresented: $showBulkCheckOut) {
-                    BulkShiftCheckOutSheet(workDate: store.selectedDate)
-                        .environmentObject(store)
+                .sheet(item: $checkOutSheetTarget) { target in
+                    BulkShiftCheckOutSheet(
+                        workDate: store.selectedDate,
+                        restoredDraft: target.restoredDraft ?? store.activeCheckOutDraft
+                    )
+                    .environmentObject(store)
                 }
                 .sheet(item: Binding(
                     get: { checkoutTarget?.session },
@@ -353,10 +365,15 @@ struct AttendanceTabView: View {
                         )
                         .padding(.bottom, 14)
 
-                        // Prominent Operational Draft Recovery Hero Card — positioned ABOVE daily stats
-                        if let draft = store.activeCheckInDraft, draft.hasMeaningfulChanges {
-                            draftRecoveryHeroCard(draft: draft)
-                                .padding(.bottom, 12)
+                        // Unified Operational Recovery Dock — supports Vào ca, Ra ca, or BOTH simultaneously
+                        let hasCheckInDraft = store.activeCheckInDraft?.hasMeaningfulChanges == true
+                        let hasCheckOutDraft = store.activeCheckOutDraft?.hasMeaningfulChanges == true || !(store.activeCheckOutDraft?.failedMessagesBySessionId.isEmpty ?? true)
+                        if hasCheckInDraft || hasCheckOutDraft {
+                            unifiedDraftRecoveryDock(
+                                checkInDraft: hasCheckInDraft ? store.activeCheckInDraft : nil,
+                                checkOutDraft: hasCheckOutDraft ? store.activeCheckOutDraft : nil
+                            )
+                            .padding(.bottom, 12)
                         }
 
                         heroDailySummaryCard(snapshot: snapshot, liveNow: liveNow, dayRule: dayRule)
@@ -690,10 +707,11 @@ struct AttendanceTabView: View {
                 #endif
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
+                let checkoutDraftActive = store.activeCheckOutDraft?.hasMeaningfulChanges == true
                 DSDockedAttendanceActionBar(
-                    bulkCheckOutCount: snapshot.activeCountForCheckoutButton,
+                    bulkCheckOutCount: max(snapshot.activeCountForCheckoutButton, checkoutDraftActive ? 1 : 0),
                     onCheckIn: { checkInSheetTarget = CheckInSheetTarget(preselectedWorker: nil) },
-                    onCheckOut: { showBulkCheckOut = true }
+                    onCheckOut: { checkOutSheetTarget = CheckOutSheetTarget(restoredDraft: store.activeCheckOutDraft) }
                 )
             }
         }
@@ -881,10 +899,20 @@ struct AttendanceTabView: View {
                             .foregroundStyle(DSColor.inkPrimary)
                     }
 
-                    Text("\(snapshot.completedCount) đã xong · \(MinuteFormatter.formatDurationHMM(headlineMinutes))")
-                        .font(.system(size: 12.5, weight: .medium).monospacedDigit())
-                        .foregroundStyle(DSColor.inkSecondary)
-                        .lineLimit(1)
+                    HStack(spacing: 4) {
+                        Text("\(snapshot.completedCount) đã xong ·")
+                            .font(.system(size: 12.5, weight: .medium).monospacedDigit())
+                            .foregroundStyle(DSColor.inkSecondary)
+                        Image(systemName: "stopwatch")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(DSColor.inkMuted)
+                        Text(MinuteFormatter.formatDurationHMM(headlineMinutes))
+                            .font(.system(size: 12.5, weight: .semibold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(DSColor.inkPrimary)
+                    }
+                    .lineLimit(1)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("\(snapshot.completedCount) đã xong, tổng thời lượng \(MinuteFormatter.formatDurationHMM(headlineMinutes))")
                 }
             }
 
@@ -927,9 +955,54 @@ struct AttendanceTabView: View {
         )
     }
 
-    // MARK: - 0. Prominent Operational Draft Recovery Hero Card (Hallmark Cobalt v2.9.1)
+    // MARK: - 0. Unified Operational Recovery Dock (Check-In + Check-Out Coexistence, v2.10.0)
 
-    private func draftRecoveryHeroCard(draft: CheckInDraft) -> some View {
+    private func unifiedDraftRecoveryDock(
+        checkInDraft: CheckInDraft?,
+        checkOutDraft: CheckOutDraft?
+    ) -> some View {
+        VStack(spacing: 0) {
+            if let draft = checkInDraft {
+                checkInRecoveryRow(draft: draft)
+            }
+            if checkInDraft != nil && checkOutDraft != nil {
+                Rectangle()
+                    .fill(DSColor.hairline)
+                    .frame(height: 1)
+            }
+            if let coDraft = checkOutDraft {
+                checkOutRecoveryRow(draft: coDraft)
+            }
+        }
+        .background(DSColor.surface, in: RoundedRectangle(cornerRadius: DSRadius.hero, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: DSRadius.hero, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: DSRadius.hero, style: .continuous)
+                .strokeBorder(DSColor.borderStrong, lineWidth: 1)
+        )
+        .alert("Hủy bản nháp vào ca?", isPresented: $showDiscardDraftAlert) {
+            Button("Tiếp tục nhập", role: .cancel) {}
+            Button("Xác nhận hủy", role: .destructive) {
+                if let current = store.activeCheckInDraft, !current.hasUnresolvedSubmissions {
+                    _ = store.clearCheckInDraft(forSiteId: current.siteId)
+                }
+            }
+        } message: {
+            Text("Bản nháp vào ca sẽ bị bỏ. Chấm công đã lưu và danh bạ không bị ảnh hưởng.")
+        }
+        .alert("Hủy bản nháp ra ca?", isPresented: $showDiscardCheckOutDraftAlert) {
+            Button("Tiếp tục nhập", role: .cancel) {}
+            Button("Xác nhận hủy", role: .destructive) {
+                if let current = store.activeCheckOutDraft, !current.hasUnresolvedSubmissions {
+                    _ = store.clearCheckOutDraft(forSiteId: current.siteId)
+                }
+            }
+        } message: {
+            Text("Bản nháp ra ca sẽ bị bỏ. Các phiên đã ra ca trước đó không bị hoàn tác.")
+        }
+    }
+
+    private func checkInRecoveryRow(draft: CheckInDraft) -> some View {
         let siteLabel = store.site(by: draft.siteId)?.name ?? store.activeSiteName
         let workerCount = draft.selectedWorkerIds.count
         let eqCount = draft.assignedEquipmentCount
@@ -941,7 +1014,7 @@ struct AttendanceTabView: View {
                 .fill(hasUnresolved ? DSColor.warning : DSColor.primary)
                 .frame(width: 4)
 
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 9) {
                 HStack(alignment: .top, spacing: 8) {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
@@ -952,9 +1025,19 @@ struct AttendanceTabView: View {
                                 .font(.system(size: 15, weight: .bold))
                                 .foregroundStyle(DSColor.inkPrimary)
                         }
-                        Text("Ngày \(draft.workDate.displayDDMMYYYY) · \(siteLabel)")
-                            .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(DSColor.inkSecondary)
+                        HStack(spacing: 5) {
+                            Text("Ngày \(draft.workDate.displayDDMMYYYY) · \(siteLabel) ·")
+                                .font(.system(size: 12.5, weight: .medium).monospacedDigit())
+                                .foregroundStyle(DSColor.inkSecondary)
+                            Image(systemName: "clock")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(DSColor.inkMuted)
+                            Text(MinuteFormatter.formatWallClockVietnamese(draft.sharedStartMinute))
+                                .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(DSColor.inkPrimary)
+                        }
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                     }
                     Spacer(minLength: 4)
                     if !hasUnresolved {
@@ -962,59 +1045,28 @@ struct AttendanceTabView: View {
                             DSHaptics.selection()
                             showDiscardDraftAlert = true
                         } label: {
-                            Text("Xóa nháp")
-                                .font(.system(size: 12.5, weight: .semibold))
+                            Text("Hủy nháp")
+                                .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(DSColor.inkSecondary)
-                                .padding(.horizontal, 10)
-                                .frame(minHeight: 32)
-                                .background(DSColor.surface, in: RoundedRectangle(cornerRadius: DSRadius.xs, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: DSRadius.xs, style: .continuous)
-                                        .strokeBorder(DSColor.borderStrong, lineWidth: 1)
-                                )
+                                .padding(.horizontal, 9)
+                                .frame(minHeight: 30)
+                                .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: DSRadius.xs, style: .continuous))
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("Xóa bản nháp vào ca")
+                        .accessibilityLabel("Hủy bản nháp vào ca")
                     }
                 }
 
-                // Scannable operational context chips
-                HStack(spacing: 6) {
-                    Text("\(workerCount) nhân công")
-                        .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(DSColor.inkPrimary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(DSColor.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(DSColor.border, lineWidth: 0.75))
-
-                    Text("\(eqCount) máy đã gán")
-                        .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(DSColor.inkPrimary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(DSColor.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(DSColor.border, lineWidth: 0.75))
-
-                    if hasNested {
-                        Text("Đang thêm người")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(DSColor.primaryText)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(DSColor.surface, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(DSColor.primaryBorder, lineWidth: 0.75))
-                    }
-
-                    if hasUnresolved {
-                        Text("\(draft.unresolvedSubmissions.count) chờ đối chiếu")
-                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(DSColor.warning)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(DSColor.warningBg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    }
-                }
+                Text(
+                    [
+                        "\(workerCount) nhân công",
+                        "\(eqCount) máy đã gán",
+                        hasNested ? "Đang thêm người" : nil,
+                        hasUnresolved ? "\(draft.unresolvedSubmissions.count + draft.pendingDirectoryOperations.count) chờ đối chiếu" : nil
+                    ].compactMap { $0 }.joined(separator: " · ")
+                )
+                .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                .foregroundStyle(hasUnresolved ? DSColor.warning : DSColor.inkSecondary)
 
                 Button {
                     DSHaptics.impactLight()
@@ -1023,40 +1075,104 @@ struct AttendanceTabView: View {
                     HStack(spacing: 6) {
                         Image(systemName: "arrow.uturn.forward.circle.fill")
                             .font(.system(size: 14, weight: .semibold))
-                        Text(hasUnresolved ? "Mở để đối chiếu & hoàn tất" : "Tiếp tục vào ca")
-                            .font(.system(size: 14.5, weight: .semibold))
+                        Text(hasUnresolved ? "Mở Vào ca để đối chiếu" : "Tiếp tục vào ca")
+                            .font(.system(size: 14, weight: .semibold))
                     }
                     .foregroundStyle(DSColor.primaryInk)
                     .frame(maxWidth: .infinity)
-                    .frame(minHeight: 42)
+                    .frame(minHeight: 40)
                     .background(DSColor.primary, in: RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Tiếp tục bản nháp vào ca")
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 12)
+            .padding(.vertical, 11)
         }
-        .background(
-            ZStack {
-                DSColor.surface
-                (hasUnresolved ? DSColor.warningBg : DSColor.primarySoft)
-            }
-        )
-        .clipShape(RoundedRectangle(cornerRadius: DSRadius.hero, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: DSRadius.hero, style: .continuous)
-                .strokeBorder(hasUnresolved ? DSColor.warning.opacity(0.45) : DSColor.primaryBorder, lineWidth: 1.25)
-        )
-        .alert("Xóa bản nháp vào ca?", isPresented: $showDiscardDraftAlert) {
-            Button("Giữ lại", role: .cancel) {}
-            Button("Xóa bản nháp", role: .destructive) {
-                if let current = store.activeCheckInDraft, !current.hasUnresolvedSubmissions {
-                    _ = store.clearCheckInDraft(forSiteId: current.siteId)
+    }
+
+    private func checkOutRecoveryRow(draft: CheckOutDraft) -> some View {
+        let siteLabel = store.site(by: draft.siteId)?.name ?? store.activeSiteName
+        let sessionCount = draft.trackedSessionCount
+        let hasUnresolved = draft.hasUnresolvedSubmissions
+
+        return HStack(spacing: 0) {
+            Rectangle()
+                .fill(hasUnresolved ? DSColor.warning : DSColor.destructive)
+                .frame(width: 4)
+
+            VStack(alignment: .leading, spacing: 9) {
+                HStack(alignment: .top, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Image(systemName: hasUnresolved ? "exclamationmark.arrow.trianglehead.2.clockwise.rotate.90" : "stop.circle.fill")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(hasUnresolved ? DSColor.warning : DSColor.destructive)
+                            Text(hasUnresolved ? "Ra ca cần đối chiếu" : "Ra ca đang nhập dở")
+                                .font(.system(size: 15, weight: .bold))
+                                .foregroundStyle(DSColor.inkPrimary)
+                        }
+                        HStack(spacing: 5) {
+                            Text("Ngày \(draft.workDate.displayDDMMYYYY) · \(siteLabel) ·")
+                                .font(.system(size: 12.5, weight: .medium).monospacedDigit())
+                                .foregroundStyle(DSColor.inkSecondary)
+                            Image(systemName: "clock")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(DSColor.inkMuted)
+                            Text(MinuteFormatter.formatWallClockVietnamese(draft.sharedEndMinute))
+                                .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(DSColor.inkPrimary)
+                        }
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                    }
+                    Spacer(minLength: 4)
+                    if !hasUnresolved {
+                        Button {
+                            DSHaptics.selection()
+                            showDiscardCheckOutDraftAlert = true
+                        } label: {
+                            Text("Hủy nháp")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(DSColor.inkSecondary)
+                                .padding(.horizontal, 9)
+                                .frame(minHeight: 30)
+                                .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: DSRadius.xs, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Hủy bản nháp ra ca")
+                    }
                 }
+
+                Text(
+                    [
+                        "\(sessionCount) phiên đang chọn",
+                        hasUnresolved ? "\(draft.unresolvedSubmissions.count) chờ đối chiếu" : nil
+                    ].compactMap { $0 }.joined(separator: " · ")
+                )
+                .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                .foregroundStyle(hasUnresolved ? DSColor.warning : DSColor.inkSecondary)
+
+                Button {
+                    DSHaptics.impactLight()
+                    checkOutSheetTarget = CheckOutSheetTarget(restoredDraft: draft)
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.uturn.forward.circle.fill")
+                            .font(.system(size: 14, weight: .semibold))
+                        Text(hasUnresolved ? "Mở Ra ca để đối chiếu" : "Tiếp tục ra ca")
+                            .font(.system(size: 14, weight: .semibold))
+                    }
+                    .foregroundStyle(Color.white)
+                    .frame(maxWidth: .infinity)
+                    .frame(minHeight: 40)
+                    .background(DSColor.destructiveSolid, in: RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Tiếp tục bản nháp ra ca")
             }
-        } message: {
-            Text("Lựa chọn chấm công chưa lưu sẽ bị xóa. Nhân công và mã máy mới tạo trong danh bạ vẫn được giữ lại.")
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
         }
     }
 
@@ -1181,17 +1297,11 @@ private struct ActiveWorkerAttendanceCard: View {
     private func sessionTimeText(_ session: AttendanceSession) -> String {
         switch session.state {
         case .completed:
-            if let st = session.startMinute, let en = session.endMinute {
-                return "\(MinuteFormatter.formatClockVietnamese(st))–\(MinuteFormatter.formatClockVietnamese(en))"
-            }
-            return session.formattedRangeVietnamese
+            return MinuteFormatter.formatWallClockRangeVietnamese(startMinute: session.startMinute, endMinute: session.endMinute)
         case .active:
-            return MinuteFormatter.formatClockVietnamese(session.startMinute ?? 0)
+            return MinuteFormatter.formatWallClockVietnamese(session.startMinute ?? 0)
         case .incomplete:
-            if let st = session.startMinute, session.endMinute == nil {
-                return "\(MinuteFormatter.formatClockVietnamese(st))–?"
-            }
-            return session.formattedRangeVietnamese
+            return MinuteFormatter.formatWallClockRangeVietnamese(startMinute: session.startMinute, endMinute: session.endMinute)
         }
     }
 
@@ -1254,46 +1364,77 @@ private struct ActiveWorkerAttendanceCard: View {
                     }
                 }
 
-                // Clean session lines — refined right-aligned inline equipment text
-                VStack(alignment: .leading, spacing: 4.5) {
+                // Clean session lines — Clock icon + Vietnamese wall-clock vs Stopwatch icon + H:MM duration
+                VStack(alignment: .leading, spacing: 5) {
                     ForEach(orderedSessions) { session in
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        HStack(alignment: .center, spacing: 6) {
                             if session.state == .active {
-                                HStack(alignment: .firstTextBaseline, spacing: 5) {
-                                    Text(sessionTimeText(session))
-                                        .font(.system(size: 13.5, weight: .medium).monospacedDigit())
-                                        .foregroundStyle(DSColor.inkPrimary)
-                                        .lineLimit(1)
-                                    Text("•")
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(DSColor.inkMuted)
-                                    CasioColonDurationText(
-                                        totalMinutes: activeDurationMinutes(session),
-                                        font: .system(size: 13.5, weight: .bold, design: .rounded).monospacedDigit(),
-                                        color: DSColor.success
-                                    )
-                                    if isFutureStartToday(session) {
-                                        Text("Sắp vào")
-                                            .font(.system(size: 11, weight: .semibold))
-                                            .foregroundStyle(DSColor.warning)
+                                HStack(alignment: .center, spacing: 7) {
+                                    HStack(spacing: 3) {
+                                        Image(systemName: "clock")
+                                            .font(.system(size: 11, weight: .medium))
+                                            .foregroundStyle(DSColor.inkMuted)
+                                            .accessibilityHidden(true)
+                                        Text(sessionTimeText(session))
+                                            .font(.system(size: 13.5, weight: .medium).monospacedDigit())
+                                            .foregroundStyle(DSColor.inkPrimary)
+                                            .lineLimit(1)
                                     }
+                                    .accessibilityElement(children: .combine)
+                                    .accessibilityLabel("Giờ vào \(sessionTimeText(session))")
+
+                                    Text(isFutureStartToday(session) ? "Sắp vào" : "Đang làm")
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .foregroundStyle(isFutureStartToday(session) ? DSColor.warning : DSColor.success)
+
+                                    HStack(spacing: 3) {
+                                        Image(systemName: "stopwatch")
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .foregroundStyle(DSColor.success)
+                                            .accessibilityHidden(true)
+                                        CasioColonDurationText(
+                                            totalMinutes: activeDurationMinutes(session),
+                                            font: .system(size: 13.5, weight: .bold, design: .rounded).monospacedDigit(),
+                                            color: DSColor.success
+                                        )
+                                    }
+                                    .accessibilityElement(children: .combine)
+                                    .accessibilityLabel("Thời lượng đang làm \(MinuteFormatter.formatDurationHMM(activeDurationMinutes(session)))")
                                 }
                             } else if session.state == .completed, let dur = completedDurationText(session) {
-                                HStack(alignment: .firstTextBaseline, spacing: 5) {
-                                    Text(sessionTimeText(session))
-                                        .font(.system(size: 13.5, weight: .medium).monospacedDigit())
-                                        .foregroundStyle(DSColor.inkPrimary)
-                                        .lineLimit(1)
-                                    Text("•")
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(DSColor.inkMuted)
-                                    Text(dur)
-                                        .font(.system(size: 13.5, weight: .semibold, design: .rounded).monospacedDigit())
-                                        .foregroundStyle(DSColor.durationAccent)
-                                        .lineLimit(1)
+                                HStack(alignment: .center, spacing: 7) {
+                                    HStack(spacing: 3) {
+                                        Image(systemName: "clock")
+                                            .font(.system(size: 11, weight: .medium))
+                                            .foregroundStyle(DSColor.inkMuted)
+                                            .accessibilityHidden(true)
+                                        Text(sessionTimeText(session))
+                                            .font(.system(size: 13.5, weight: .medium).monospacedDigit())
+                                            .foregroundStyle(DSColor.inkPrimary)
+                                            .lineLimit(1)
+                                    }
+                                    .accessibilityElement(children: .combine)
+                                    .accessibilityLabel("Khung giờ \(sessionTimeText(session))")
+
+                                    HStack(spacing: 3) {
+                                        Image(systemName: "stopwatch")
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .foregroundStyle(DSColor.durationAccent)
+                                            .accessibilityHidden(true)
+                                        Text(dur)
+                                            .font(.system(size: 13.5, weight: .semibold, design: .rounded).monospacedDigit())
+                                            .foregroundStyle(DSColor.durationAccent)
+                                            .lineLimit(1)
+                                    }
+                                    .accessibilityElement(children: .combine)
+                                    .accessibilityLabel("Thời lượng \(dur)")
                                 }
                             } else {
-                                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                                HStack(alignment: .center, spacing: 4) {
+                                    Image(systemName: "clock")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(DSColor.warning)
+                                        .accessibilityHidden(true)
                                     Text(sessionTimeText(session))
                                         .font(.system(size: 13.5, weight: .semibold).monospacedDigit())
                                         .foregroundStyle(DSColor.warning)
@@ -1334,12 +1475,16 @@ private struct ActiveWorkerAttendanceCard: View {
                     .fill(DSColor.hairline)
                     .frame(height: 0.75)
 
-                // Balanced footer: left colon-blinking cumulative duration + right-aligned continuously visible ~wage
-                HStack(alignment: .firstTextBaseline) {
-                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                // Balanced footer: left Stopwatch + colon-blinking cumulative duration + right-aligned continuously visible ~wage
+                HStack(alignment: .center) {
+                    HStack(alignment: .center, spacing: 4) {
                         Text("Tổng")
                             .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(DSColor.inkSecondary)
+                        Image(systemName: "stopwatch")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(DSColor.success)
+                            .accessibilityHidden(true)
                         CasioColonDurationText(
                             totalMinutes: est.cumulativeMinutes,
                             font: .system(size: 14, weight: .bold, design: .rounded).monospacedDigit(),
@@ -1443,23 +1588,35 @@ private struct IncompleteWorkerAttendanceCard: View {
                     .padding(.trailing, -4)
                 }
 
-                VStack(alignment: .leading, spacing: 3.5) {
+                VStack(alignment: .leading, spacing: 4) {
                     ForEach(orderedSessions) { session in
                         HStack(spacing: 6) {
                             if session.state == .completed, let st = session.startMinute, let en = session.endMinute {
-                                Text("\(MinuteFormatter.formatClockVietnamese(st))–\(MinuteFormatter.formatClockVietnamese(en))")
-                                    .font(.system(size: 13.5, weight: .medium).monospacedDigit())
-                                    .foregroundStyle(DSColor.inkPrimary)
-                                Text("•")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(DSColor.inkMuted)
-                                Text(MinuteFormatter.formatDurationHMM(max(0, en - st)))
-                                    .font(.system(size: 13.5, weight: .semibold, design: .rounded).monospacedDigit())
-                                    .foregroundStyle(DSColor.durationAccent)
+                                HStack(spacing: 3) {
+                                    Image(systemName: "clock")
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundStyle(DSColor.inkMuted)
+                                    Text(MinuteFormatter.formatWallClockRangeVietnamese(startMinute: st, endMinute: en))
+                                        .font(.system(size: 13.5, weight: .medium).monospacedDigit())
+                                        .foregroundStyle(DSColor.inkPrimary)
+                                }
+                                HStack(spacing: 3) {
+                                    Image(systemName: "stopwatch")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(DSColor.durationAccent)
+                                    Text(MinuteFormatter.formatDurationHMM(max(0, en - st)))
+                                        .font(.system(size: 13.5, weight: .semibold, design: .rounded).monospacedDigit())
+                                        .foregroundStyle(DSColor.durationAccent)
+                                }
                             } else {
-                                Text(session.startMinute.map { "\(MinuteFormatter.formatClockVietnamese($0))–?" } ?? session.formattedRangeVietnamese)
-                                    .font(.system(size: 13.5, weight: .semibold).monospacedDigit())
-                                    .foregroundStyle(DSColor.warning)
+                                HStack(spacing: 3) {
+                                    Image(systemName: "clock")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(DSColor.warning)
+                                    Text(MinuteFormatter.formatWallClockRangeVietnamese(startMinute: session.startMinute, endMinute: session.endMinute))
+                                        .font(.system(size: 13.5, weight: .semibold).monospacedDigit())
+                                        .foregroundStyle(DSColor.warning)
+                                }
                             }
 
                             Spacer(minLength: 6)
@@ -1486,10 +1643,15 @@ private struct IncompleteWorkerAttendanceCard: View {
                     .fill(DSColor.hairline)
                     .frame(height: 0.75)
 
-                HStack(alignment: .firstTextBaseline) {
-                    Text("Tổng \(MinuteFormatter.formatDurationHMM(summary.totalCompletedMinutes))")
-                        .font(.system(size: 13, weight: .semibold, design: .rounded).monospacedDigit())
-                        .foregroundStyle(DSColor.inkSecondary)
+                HStack(alignment: .center) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "stopwatch")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(DSColor.inkMuted)
+                        Text("Tổng \(MinuteFormatter.formatDurationHMM(summary.totalCompletedMinutes))")
+                            .font(.system(size: 13, weight: .semibold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(DSColor.inkSecondary)
+                    }
                     Spacer()
                     Text(CurrencyFormatter.formatVND(summary.dailyWageVND))
                         .font(.system(size: 14.5, weight: .bold, design: .rounded).monospacedDigit())
@@ -1548,31 +1710,53 @@ private struct CompletedWorkerAttendanceRow: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .multilineTextAlignment(.leading)
 
-                VStack(alignment: .leading, spacing: 2.5) {
+                VStack(alignment: .leading, spacing: 3) {
                     ForEach(orderedSessions) { session in
-                        HStack(spacing: 4.5) {
+                        HStack(spacing: 6) {
                             if let st = session.startMinute, let en = session.endMinute {
-                                Text("\(MinuteFormatter.formatClockVietnamese(st))–\(MinuteFormatter.formatClockVietnamese(en))")
-                                    .font(.system(size: 13, weight: .regular).monospacedDigit())
-                                    .foregroundStyle(DSColor.inkSecondary)
-                                Text("•")
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(DSColor.inkMuted)
-                                Text(MinuteFormatter.formatDurationHMM(max(0, en - st)))
-                                    .font(.system(size: 13, weight: .semibold, design: .rounded).monospacedDigit())
-                                    .foregroundStyle(DSColor.durationAccent)
+                                HStack(spacing: 3) {
+                                    Image(systemName: "clock")
+                                        .font(.system(size: 10.5, weight: .medium))
+                                        .foregroundStyle(DSColor.inkMuted)
+                                        .accessibilityHidden(true)
+                                    Text(MinuteFormatter.formatWallClockRangeVietnamese(startMinute: st, endMinute: en))
+                                        .font(.system(size: 13, weight: .regular).monospacedDigit())
+                                        .foregroundStyle(DSColor.inkSecondary)
+                                }
+                                .accessibilityElement(children: .combine)
+                                .accessibilityLabel("Khung giờ \(MinuteFormatter.formatWallClockRangeVietnamese(startMinute: st, endMinute: en))")
+
+                                HStack(spacing: 2.5) {
+                                    Image(systemName: "stopwatch")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundStyle(DSColor.durationAccent)
+                                        .accessibilityHidden(true)
+                                    Text(MinuteFormatter.formatDurationHMM(max(0, en - st)))
+                                        .font(.system(size: 13, weight: .semibold, design: .rounded).monospacedDigit())
+                                        .foregroundStyle(DSColor.durationAccent)
+                                }
+                                .accessibilityElement(children: .combine)
+                                .accessibilityLabel("Thời lượng \(MinuteFormatter.formatDurationHMM(max(0, en - st)))")
                             } else {
-                                Text(session.formattedRangeVietnamese)
-                                    .font(.system(size: 13).monospacedDigit())
-                                    .foregroundStyle(DSColor.inkSecondary)
+                                HStack(spacing: 3) {
+                                    Image(systemName: "clock")
+                                        .font(.system(size: 10.5, weight: .medium))
+                                        .foregroundStyle(DSColor.inkMuted)
+                                    Text(MinuteFormatter.formatWallClockRangeVietnamese(startMinute: session.startMinute, endMinute: session.endMinute))
+                                        .font(.system(size: 13).monospacedDigit())
+                                        .foregroundStyle(DSColor.inkSecondary)
+                                }
                             }
 
                             if let eq = equipmentLookup(session.equipmentId) {
-                                Text("·")
-                                    .foregroundStyle(DSColor.inkMuted)
-                                Text(eq)
-                                    .font(.system(size: 12.5, weight: .medium, design: .rounded).monospacedDigit())
-                                    .foregroundStyle(DSColor.inkMuted)
+                                HStack(spacing: 2.5) {
+                                    Image(systemName: "camera.fill")
+                                        .font(.system(size: 9.5, weight: .medium))
+                                        .foregroundStyle(DSColor.inkMuted)
+                                    Text(eq)
+                                        .font(.system(size: 12.5, weight: .medium, design: .rounded).monospacedDigit())
+                                        .foregroundStyle(DSColor.inkMuted)
+                                }
                             } else {
                                 Text("· Thiếu máy")
                                     .font(.system(size: 11.5, weight: .semibold))
@@ -1580,13 +1764,13 @@ private struct CompletedWorkerAttendanceRow: View {
                             }
                         }
                         .lineLimit(1)
-                        .minimumScaleFactor(0.9)
+                        .minimumScaleFactor(0.88)
                     }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            // 2. Right: Official daily wage paired directly with total working duration & 8h lightning indicator
+            // 2. Right: Official daily wage paired directly with Stopwatch icon + total duration & 8h lightning indicator
             VStack(alignment: .trailing, spacing: 3) {
                 Text(CurrencyFormatter.formatVND(summary.dailyWageVND))
                     .font(.system(size: 14.5, weight: .bold, design: .rounded).monospacedDigit())
@@ -1594,6 +1778,10 @@ private struct CompletedWorkerAttendanceRow: View {
                     .lineLimit(1)
 
                 HStack(spacing: 3) {
+                    Image(systemName: "stopwatch")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(DSColor.inkMuted)
+                        .accessibilityHidden(true)
                     Text(MinuteFormatter.formatDurationHMM(summary.totalCompletedMinutes))
                         .font(.system(size: 12.5, weight: .semibold, design: .rounded).monospacedDigit())
                         .foregroundStyle(DSColor.inkSecondary)

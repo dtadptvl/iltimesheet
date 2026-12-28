@@ -1734,7 +1734,9 @@ public enum AttendanceService {
         endTime: Date? = nil,
         allowEquipmentTimeOverlap: Bool = true,
         now: Date = Date(),
-        source: RecordSource = .iosApp
+        source: RecordSource = .iosApp,
+        plannedSessionOperationId: UUID? = nil,
+        plannedAssignmentOperationId: UUID? = nil
     ) throws -> [AttendanceSession] {
         guard let idx = db.sessions.firstIndex(where: { $0.id == sessionId && !$0.isDeleted && $0.state == .active }) else {
             throw DomainError.noActiveSessionToClose
@@ -1823,7 +1825,7 @@ public enum AttendanceService {
             db.sessions[idx] = updated
             resultingSessions.append(updated)
 
-            recordMutation(in: &db, entity: .session, entityId: updated.id, baseRevision: before.revision, now: now, workDate: updated.workDate, workerId: updated.workerId)
+            recordMutation(in: &db, entity: .session, entityId: updated.id, baseRevision: before.revision, now: now, workDate: updated.workDate, workerId: updated.workerId, operationId: plannedSessionOperationId)
             let eqLabel = updated.equipmentId.flatMap { id in db.equipment.first(where: { $0.id == id })?.code }.map { " · trả máy \($0)" } ?? ""
             recordAudit(
                 in: &db,
@@ -2013,7 +2015,8 @@ public enum AttendanceService {
             equipmentId: before.equipmentId,
             workerId: before.workerId,
             now: now,
-            source: source
+            source: source,
+            plannedOperationId: plannedAssignmentOperationId
         )
 
         return resultingSessions
@@ -3982,7 +3985,8 @@ public enum AttendanceService {
         equipmentId: UUID?,
         workerId: UUID,
         now: Date,
-        source: RecordSource
+        source: RecordSource,
+        plannedOperationId: UUID? = nil
     ) {
         var matchedAny = false
         for idx in db.equipmentAssignments.indices {
@@ -3992,7 +3996,7 @@ public enum AttendanceService {
                 db.equipmentAssignments[idx].updatedAt = now
                 db.equipmentAssignments[idx].revision += 1
                 let after = db.equipmentAssignments[idx]
-                recordMutation(in: &db, entity: .equipmentAssignment, entityId: after.id, baseRevision: before.revision, now: now, workDate: after.workDate, workerId: after.workerId)
+                recordMutation(in: &db, entity: .equipmentAssignment, entityId: after.id, baseRevision: before.revision, now: now, workDate: after.workDate, workerId: after.workerId, operationId: matchedAny ? nil : plannedOperationId)
                 recordAudit(
                     in: &db,
                     entityType: "equipment_assignment",

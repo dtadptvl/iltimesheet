@@ -10,6 +10,7 @@ import {
   RefreshCw,
   Search,
   Square,
+  Timer,
   Trash2,
   UserPlus,
   X
@@ -43,6 +44,20 @@ import {
   type UnresolvedDirectoryOperation,
   type WebCheckInDraft
 } from '../core/checkInDraft';
+import {
+  applyWebCheckOutDraftRevalidation,
+  clearWebCheckOutDraft,
+  discardOrdinaryWebCheckOutWork,
+  hasMeaningfulWebCheckOutDraftChanges,
+  hasUnresolvedWebCheckOutOperations,
+  loadWebCheckOutDraft,
+  revalidateWebCheckOutDraft,
+  saveWebCheckOutDraft,
+  webCheckOutDraftContentFingerprint,
+  type WebCheckOutDraft,
+  type WebCheckOutDraftConflict,
+  type WebCheckOutSessionContext
+} from '../core/checkoutDraft';
 import { SmartEquipmentPickerModal } from './SmartEquipmentPickerModal';
 import {
   compareEquipment,
@@ -61,6 +76,8 @@ import {
   formatSessionRangeVietnamese,
   formatSessionsForQuickEditing,
   formatVND,
+  formatWallClockRangeVietnamese,
+  formatWallClockVietnamese,
   nowMinuteOfDayVN,
   parseQuickSessionsText,
   safeSuggestedCheckoutMinute,
@@ -789,27 +806,35 @@ export const DayDetailModal: React.FC<{
                   ) : (
                     <div className="flex items-center justify-between gap-2">
                       <div className="min-w-0 space-y-1">
-                        <p className="text-sm font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-                          {formatSessionRangeVietnamese(s)}
-                        </p>
-                        <div className="flex items-center gap-1.5 flex-wrap text-xs">
+                        <p className="text-sm font-semibold tabular-nums text-[var(--color-ink-primary)] inline-flex items-center gap-1.5 flex-wrap">
+                          <span className="inline-flex items-center gap-1">
+                            <Clock className="w-3.5 h-3.5 text-[var(--color-ink-muted)]" aria-hidden="true" />
+                            <span>
+                              {s.state === 'active'
+                                ? `${formatWallClockVietnamese(s.startMinute ?? 0)} · Đang làm`
+                                : formatWallClockRangeVietnamese(s)}
+                            </span>
+                          </span>
                           {s.state === 'completed' && s.startMinute != null && s.endMinute != null && (
-                            <span className="text-slate-500 tabular-nums">
+                            <span className="inline-flex items-center gap-1 text-[var(--color-duration)]">
+                              <Timer className="w-3.5 h-3.5" aria-hidden="true" />
                               {formatDurationHMM(s.endMinute - s.startMinute)}
                             </span>
                           )}
+                        </p>
+                        <div className="flex items-center gap-2 flex-wrap text-xs">
                           {s.equipmentId && eqMap.get(s.equipmentId) ? (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 font-semibold">
+                            <span className="inline-flex items-center gap-1 text-[var(--color-primary-text)] font-semibold">
                               <Camera className="w-3 h-3" />
                               {eqMap.get(s.equipmentId)}
                             </span>
                           ) : (
-                            <span className="px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 font-medium">
+                            <span className="text-[var(--color-warning)] font-semibold">
                               Thiếu mã máy
                             </span>
                           )}
                           {s.siteId && siteMap.get(s.siteId) && (
-                            <span className="text-slate-500">{siteMap.get(s.siteId)}</span>
+                            <span className="text-[var(--color-ink-muted)]">{siteMap.get(s.siteId)}</span>
                           )}
                         </div>
                       </div>
@@ -1108,6 +1133,7 @@ export const BulkCheckInModal: React.FC<{
   const initialHasDraft = Boolean(initialSavedDraft && hasMeaningfulWebDraftChanges(initialSavedDraft));
 
   const [draftId] = useState<string>(() => (initialHasDraft && initialSavedDraft ? initialSavedDraft.draftId : newUUID()));
+  const [expandedWorkerIds, setExpandedWorkerIds] = useState<Record<string, boolean>>({});
   const [draftCreatedAt] = useState<string>(() =>
     initialHasDraft && initialSavedDraft ? initialSavedDraft.createdAt : new Date().toISOString()
   );
@@ -1994,6 +2020,7 @@ export const BulkCheckInModal: React.FC<{
     } else {
       setCustomStartMap((p) => ({ ...p, [id]: startMinute }));
       setCustomEndMap((p) => ({ ...p, [id]: endMinute }));
+      setExpandedWorkerIds((p) => ({ ...p, [id]: true }));
     }
   };
 
@@ -2192,52 +2219,56 @@ export const BulkCheckInModal: React.FC<{
     const isUnresolved = w.id in unresolvedMap;
     const isConcurrentlyActive = !isUnresolved && isToday && endMinute === null && activeTodayWorkerIds.has(w.id);
     const rowStart = customStartMap[w.id] ?? startMinute;
+    const rowEnd = w.id in customEndMap ? customEndMap[w.id] : endMinute;
     const eqOccupiedByOther =
-      selectedEq && isToday && (w.id in customEndMap ? customEndMap[w.id] : endMinute) === null
+      selectedEq && isToday && rowEnd === null
         ? occupiedTodayByEqId.get(selectedEq.id)
         : null;
+    const isDetailExpanded = Boolean(expandedWorkerIds[w.id]);
+    const hoursSummary = `${formatWallClockVietnamese(rowStart)}–${rowEnd != null ? formatWallClockVietnamese(rowEnd) : 'Đang làm'}`;
 
     return (
       <div
         key={w.id}
         data-testid={isRecentlyCreated ? `recent-worker-${w.id}` : `worker-row-${w.id}`}
-        className={`p-2.5 space-y-2 ${
+        className={`px-3 py-2 space-y-1.5 ${
           isRecentlyCreated
-            ? 'pl-3 border-l-3 border-l-[var(--color-primary)] bg-[var(--color-primary-soft)]/50'
+            ? 'pl-3 border-l-[3px] border-l-[var(--color-primary)] bg-[var(--color-primary-soft)]/50'
             : checked
-              ? 'bg-[var(--color-primary-soft)]/35'
+              ? 'bg-[var(--color-primary-soft)]/30'
               : ''
         }`}
       >
-        <label className="flex items-center gap-2.5 text-[0.875rem] font-semibold cursor-pointer">
-          <input
-            type="checkbox"
-            checked={checked}
-            onChange={() => toggleWorker(w.id)}
-            className="w-4 h-4 rounded accent-[var(--color-primary)] shrink-0"
-          />
-          <span className="break-words leading-snug text-[var(--color-ink-primary)]">
-            {workerDisplayName(w)}
-            {isRecentlyCreated && (
-              <span className="ml-2 text-[0.75rem] font-medium text-[var(--color-primary-text)]">
-                Mới tạo
-              </span>
-            )}
-            {isUnresolved && (
-              <span className="ml-1.5 text-[0.75rem] font-semibold text-[var(--color-warning)]">
-                (Chưa rõ kết quả)
-              </span>
-            )}
-            {isConcurrentlyActive && (
-              <span className="ml-1.5 text-[0.75rem] font-semibold text-[var(--color-warning)]">
-                (Đang làm)
-              </span>
-            )}
-          </span>
-        </label>
-        {checked && (
-          <div className="pl-6 space-y-2">
-            <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center justify-between gap-2">
+          <label className="flex items-center gap-2.5 min-w-0 flex-1 text-[0.875rem] font-semibold cursor-pointer">
+            <input
+              type="checkbox"
+              checked={checked}
+              onChange={() => toggleWorker(w.id)}
+              className="w-4 h-4 rounded accent-[var(--color-primary)] shrink-0"
+            />
+            <span className="break-words leading-snug text-[var(--color-ink-primary)]">
+              {workerDisplayName(w)}
+              {isRecentlyCreated && (
+                <span className="ml-1.5 text-[0.75rem] font-medium text-[var(--color-primary-text)]">
+                  Mới tạo
+                </span>
+              )}
+              {isUnresolved && (
+                <span className="ml-1.5 text-[0.75rem] font-semibold text-[var(--color-warning)]">
+                  (Chưa rõ kết quả)
+                </span>
+              )}
+              {isConcurrentlyActive && (
+                <span className="ml-1.5 text-[0.75rem] font-semibold text-[var(--color-warning)]">
+                  (Đang làm)
+                </span>
+              )}
+            </span>
+          </label>
+
+          {checked && !isDetailExpanded && (
+            <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
                 data-testid={`open-equip-picker-${w.id}`}
@@ -2246,7 +2277,72 @@ export const BulkCheckInModal: React.FC<{
                   setPickerTargetWorker(w);
                 }}
                 aria-label={`Chọn mã máy cho ${w.fullName}`}
-                className={`h-9 px-2.5 rounded-[8px] border text-[0.8125rem] font-semibold tabular-nums inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                className={`h-8 px-2 rounded-[7px] border text-[0.75rem] font-semibold tabular-nums inline-flex items-center gap-1 whitespace-nowrap cursor-pointer ${
+                  selectedEq
+                    ? eqOccupiedByOther
+                      ? 'border-[var(--color-warning)] bg-[var(--color-warning-bg)] text-[var(--color-warning)]'
+                      : 'border-[var(--color-primary-border)] bg-[var(--color-primary-soft)] text-[var(--color-primary-text)]'
+                    : 'border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[var(--color-ink-secondary)]'
+                }`}
+              >
+                <Camera className="w-3 h-3 shrink-0" />
+                <span>{selectedEq ? selectedEq.code : 'Chọn máy'}</span>
+                <ChevronDown className="w-3 h-3 opacity-70 shrink-0" />
+              </button>
+
+              <button
+                type="button"
+                data-testid={`expand-worker-details-${w.id}`}
+                onClick={() => setExpandedWorkerIds((p) => ({ ...p, [w.id]: true }))}
+                aria-label={`Chỉnh giờ riêng cho ${w.fullName}`}
+                className={`h-8 px-2 rounded-[7px] text-[0.75rem] font-semibold tabular-nums inline-flex items-center gap-1 whitespace-nowrap il-transition cursor-pointer ${
+                  hasOverride
+                    ? 'bg-[var(--color-warning-bg)] text-[var(--color-warning)] border border-[var(--color-warning-border)]'
+                    : 'bg-[var(--color-surface-muted)] text-[var(--color-ink-secondary)] hover:text-[var(--color-primary-text)]'
+                }`}
+              >
+                <Clock className="w-3 h-3 shrink-0" />
+                <span>{hasOverride ? hoursSummary : 'Giờ riêng'}</span>
+              </button>
+            </div>
+          )}
+
+          {checked && isDetailExpanded && (
+            <button
+              type="button"
+              data-testid={`worker-row-confirm-collapse-${w.id}`}
+              onClick={() => setExpandedWorkerIds((p) => ({ ...p, [w.id]: false }))}
+              aria-label={`Xác nhận và thu gọn chỉnh sửa của ${w.fullName}`}
+              title="Xác nhận & thu gọn"
+              className="h-8 px-2.5 rounded-[7px] il-btn-primary text-[0.75rem] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+            >
+              <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+              <span>Xong</span>
+            </button>
+          )}
+        </div>
+
+        {checked && eqOccupiedByOther && (
+          <p className="pl-6 text-[0.75rem] font-medium text-[var(--color-warning)]">
+            Máy {selectedEq?.code} hiện đang được {eqOccupiedByOther.holderName} giữ hôm nay. Chạm để chọn máy khác hoặc chuyển máy.
+          </p>
+        )}
+
+        {checked && isDetailExpanded && (
+          <div
+            data-testid={`worker-row-expanded-${w.id}`}
+            className="ml-6 p-2.5 rounded-[9px] border border-[var(--color-border)] bg-[var(--color-surface)] space-y-2"
+          >
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <button
+                type="button"
+                data-testid={`open-equip-picker-${w.id}`}
+                onClick={() => {
+                  onRefresh?.();
+                  setPickerTargetWorker(w);
+                }}
+                aria-label={`Chọn mã máy cho ${w.fullName}`}
+                className={`h-8 px-2.5 rounded-[7px] border text-[0.75rem] font-semibold tabular-nums inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
                   selectedEq
                     ? eqOccupiedByOther
                       ? 'border-[var(--color-warning)] bg-[var(--color-warning-bg)] text-[var(--color-warning)]'
@@ -2256,28 +2352,20 @@ export const BulkCheckInModal: React.FC<{
               >
                 <Camera className="w-3.5 h-3.5 shrink-0" />
                 <span>{selectedEq ? selectedEq.code : 'Chọn máy'}</span>
-                <ChevronDown className="w-3.5 h-3.5 opacity-70 shrink-0" />
+                <ChevronDown className="w-3 h-3 opacity-70 shrink-0" />
               </button>
+
               <button
                 type="button"
                 onClick={() => toggleCustomTime(w.id)}
-                className={`h-9 px-2.5 rounded-[8px] text-[0.8125rem] font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 il-transition cursor-pointer ${
-                  hasOverride
-                    ? 'bg-[var(--color-warning-bg)] text-[var(--color-warning)]'
-                    : 'il-surface-muted text-[var(--color-primary-text)]'
-                }`}
+                className="h-8 px-2.5 rounded-[7px] bg-[var(--color-surface-muted)] text-[0.75rem] font-semibold text-[var(--color-ink-secondary)] hover:text-[var(--color-ink-primary)] cursor-pointer"
               >
-                <Clock className="w-3.5 h-3.5" />
-                <span>{hasOverride ? 'Giờ chung' : 'Giờ riêng'}</span>
+                {hasOverride ? 'Về giờ chung' : 'Đặt giờ riêng'}
               </button>
             </div>
-            {eqOccupiedByOther && (
-              <p className="text-[0.75rem] font-medium text-[var(--color-warning)]">
-                Máy {selectedEq?.code} hiện đang được {eqOccupiedByOther.holderName} giữ hôm nay. Chạm để chọn máy khác hoặc chuyển máy.
-              </p>
-            )}
-            {hasOverride && (
-              <div className="space-y-2 pt-1">
+
+            {hasOverride ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <TimePickerControl
                   label="Giờ vào riêng"
                   value={rowStart}
@@ -2287,13 +2375,18 @@ export const BulkCheckInModal: React.FC<{
                 />
                 <TimePickerControl
                   label="Giờ ra riêng"
-                  value={w.id in customEndMap ? customEndMap[w.id] : endMinute}
+                  value={rowEnd}
                   onChange={(m) => setCustomEndMap((p) => ({ ...p, [w.id]: m }))}
                   allowActive={isToday}
                   quickSuggestedMinute={isToday ? safeSuggestedCheckoutMinute(nowMin, rowStart) : null}
                   quickCurrentMinute={isToday ? nowMin : null}
                 />
               </div>
+            ) : (
+              <p className="text-[0.75rem] text-[var(--color-ink-secondary)] tabular-nums inline-flex items-center gap-1.5">
+                <Clock className="w-3 h-3 text-[var(--color-ink-muted)]" />
+                <span>Đang dùng giờ chung: <strong>{hoursSummary}</strong></span>
+              </p>
             )}
           </div>
         )}
@@ -2568,13 +2661,205 @@ export const BulkCheckInModal: React.FC<{
           <button
             type="button"
             data-testid="checkin-add-worker-btn"
-            onClick={() => openIntegratedAddWorker(true)}
+            onClick={() => {
+              if (showAddWorker) {
+                setShowAddWorker(false);
+                setDupWorkerConfirm(null);
+                setAddWorkerError(null);
+              } else {
+                openIntegratedAddWorker(true);
+              }
+            }}
             className="min-h-10 px-3.5 rounded-[10px] il-btn-primary text-[0.8125rem] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 il-transition cursor-pointer"
           >
             <UserPlus className="w-3.5 h-3.5" />
             <span>Thêm người</span>
           </button>
         </div>
+
+        {/* Compact Inline Expandable Worker Registration Panel with Checkmark Collapse (v2.10.0) */}
+        {showAddWorker && (
+          <div
+            data-testid="inline-add-worker-panel"
+            className="p-3 rounded-[11px] border border-[var(--color-primary-border)] bg-[var(--color-surface-subtle)] space-y-2.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-[0.8125rem] font-bold text-[var(--color-ink-primary)]">
+                  Thêm người vào bản nháp Vào ca
+                </p>
+                {createdWorkersInNestedSession > 0 && (
+                  <p className="text-[0.75rem] font-semibold text-[var(--color-active)]">
+                    Đã thêm {createdWorkersInNestedSession} người · Nhập người tiếp theo hoặc bấm ✓ để thu gọn
+                  </p>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  data-testid="nested-worker-confirm-collapse"
+                  disabled={saving || !nestedNewWorker.fullName.trim()}
+                  onClick={() => handleCreateNestedWorker(false, false)}
+                  aria-label="Xác nhận lưu nhân công mới và thu gọn"
+                  title="Lưu nhân công & thu gọn"
+                  className="h-8 w-8 rounded-[8px] il-btn-primary disabled:opacity-40 inline-flex items-center justify-center cursor-pointer"
+                >
+                  <Check className="w-4 h-4 stroke-[2.6]" />
+                </button>
+                <button
+                  type="button"
+                  data-testid="nested-worker-close"
+                  onClick={() => {
+                    setShowAddWorker(false);
+                    setDupWorkerConfirm(null);
+                    setAddWorkerError(null);
+                  }}
+                  aria-label="Đóng khung thêm người"
+                  className="h-8 w-8 rounded-[8px] border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[var(--color-ink-secondary)] inline-flex items-center justify-center cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <input
+                type="text"
+                data-testid="nested-worker-name"
+                placeholder="Họ và tên (VD: Nguyễn Văn An)"
+                value={nestedNewWorker.fullName}
+                onChange={(e) => setNestedNewWorker((p) => ({ ...p, fullName: e.target.value }))}
+                className="w-full h-9 px-2.5 rounded-[8px] border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[0.8125rem] text-[var(--color-ink-primary)]"
+              />
+              <input
+                type="text"
+                data-testid="nested-worker-ident"
+                inputMode="numeric"
+                placeholder="Năm sinh (4 số) hoặc CCCD (12 số)"
+                value={nestedNewWorker.identifierText}
+                onChange={(e) => setNestedNewWorker((p) => ({ ...p, identifierText: e.target.value }))}
+                className="w-full h-9 px-2.5 rounded-[8px] border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[0.8125rem] text-[var(--color-ink-primary)] tabular-nums"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                placeholder="Ghi chú (tùy chọn)"
+                value={nestedNewWorker.notes}
+                onChange={(e) => setNestedNewWorker((p) => ({ ...p, notes: e.target.value }))}
+                className="flex-1 min-w-[130px] h-9 px-2.5 rounded-[8px] border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[0.8125rem] text-[var(--color-ink-primary)]"
+              />
+              <button
+                type="button"
+                data-testid="nested-worker-pick-equipment"
+                onClick={() => setAddWorkerEqPickerOpen(true)}
+                className="h-9 px-2.5 rounded-[8px] border border-[var(--color-primary-border)] bg-[var(--color-primary-soft)] text-[var(--color-primary-text)] text-[0.75rem] font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+              >
+                <Camera className="w-3.5 h-3.5" />
+                <span>
+                  {nestedNewWorker.equipmentId
+                    ? equipmentById.get(nestedNewWorker.equipmentId)?.code || 'Đã chọn'
+                    : 'Chọn mã máy'}
+                </span>
+              </button>
+              <label className="h-9 px-2.5 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] inline-flex items-center gap-1.5 text-[0.75rem] font-semibold text-[var(--color-ink-primary)] cursor-pointer shrink-0">
+                <input
+                  type="checkbox"
+                  data-testid="nested-worker-custom-time-toggle"
+                  checked={nestedNewWorker.useCustomTime}
+                  onChange={(e) => {
+                    const enabled = e.target.checked;
+                    setNestedNewWorker((p) => ({
+                      ...p,
+                      useCustomTime: enabled,
+                      customStartMinute: enabled ? (p.customStartMinute ?? startMinute) : null,
+                      customEndMinute: enabled ? endMinute : null
+                    }));
+                  }}
+                  className="w-3.5 h-3.5 accent-[var(--color-primary)]"
+                />
+                <span>Giờ riêng</span>
+              </label>
+            </div>
+
+            {nestedNewWorker.useCustomTime && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-0.5">
+                <TimePickerControl
+                  label="Giờ vào riêng"
+                  value={nestedNewWorker.customStartMinute ?? startMinute}
+                  onChange={(m) => m !== null && setNestedNewWorker((p) => ({ ...p, customStartMinute: m }))}
+                  quickSuggestedMinute={isToday ? suggestedRoundedStartMinute(nowMin) : null}
+                  quickCurrentMinute={isToday ? nowMin : null}
+                />
+                <TimePickerControl
+                  label="Giờ ra riêng"
+                  value={nestedNewWorker.customEndMinute}
+                  onChange={(m) => setNestedNewWorker((p) => ({ ...p, customEndMinute: m }))}
+                  allowActive={isToday}
+                  quickSuggestedMinute={isToday ? safeSuggestedCheckoutMinute(nowMin, nestedNewWorker.customStartMinute ?? startMinute) : null}
+                  quickCurrentMinute={isToday ? nowMin : null}
+                />
+              </div>
+            )}
+
+            {dupWorkerConfirm && (
+              <div className="p-2 rounded-[8px] bg-[var(--color-warning-bg)] border border-[var(--color-warning-border)] space-y-1.5 text-xs">
+                <p className="text-[var(--color-ink-primary)]">
+                  Đã có tại Site này: <strong>{dupWorkerConfirm.map(workerDisplayName).join(', ')}</strong>. Nếu là người khác, vẫn có thể lưu.
+                </p>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => handleCreateNestedWorker(true, pendingKeepAdding)}
+                    className="h-7 px-2.5 rounded-[6px] bg-[var(--color-warning)] text-white font-semibold cursor-pointer"
+                  >
+                    Vẫn lưu
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDupWorkerConfirm(null)}
+                    className="h-7 px-2.5 rounded-[6px] border border-[var(--color-border-strong)] bg-[var(--color-surface)] cursor-pointer"
+                  >
+                    Kiểm tra lại
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {addWorkerError && <p className="text-xs text-[var(--color-destructive)] font-medium">{addWorkerError}</p>}
+
+            <div className="flex items-center justify-between gap-2 pt-0.5">
+              <span className="text-[0.75rem] text-[var(--color-ink-muted)] tabular-nums">
+                {nestedNewWorker.useCustomTime
+                  ? `${formatWallClockVietnamese(nestedNewWorker.customStartMinute ?? startMinute)}–${nestedNewWorker.customEndMinute != null ? formatWallClockVietnamese(nestedNewWorker.customEndMinute) : 'Đang làm'}`
+                  : `Giờ chung: ${formatWallClockVietnamese(startMinute)}–${endMinute != null ? formatWallClockVietnamese(endMinute) : 'Đang làm'}`}
+              </span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  data-testid="nested-worker-save-and-next"
+                  disabled={saving || !nestedNewWorker.fullName.trim()}
+                  onClick={() => handleCreateNestedWorker(false, true)}
+                  className="h-8 px-2.5 rounded-[7px] border border-[var(--color-primary-border)] bg-[var(--color-primary-soft)] text-[var(--color-primary-text)] disabled:opacity-40 text-[0.75rem] font-semibold cursor-pointer"
+                >
+                  Lưu & thêm tiếp
+                </button>
+                <button
+                  type="button"
+                  data-testid="nested-worker-save"
+                  disabled={saving || !nestedNewWorker.fullName.trim()}
+                  onClick={() => handleCreateNestedWorker(false, false)}
+                  className="h-8 px-3 rounded-[7px] il-btn-primary disabled:opacity-40 text-[0.75rem] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                  <span>{saving ? 'Đang lưu...' : 'Lưu'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
         <div
           ref={workerListRef}
           className="max-h-72 overflow-y-auto rounded-[10px] border border-[var(--color-border)] bg-[var(--color-surface)] divide-y divide-[var(--color-border)]"
@@ -2660,14 +2945,14 @@ export const BulkCheckInModal: React.FC<{
             onClick={handleDiscardDraft}
             className="w-full min-h-10 px-4 rounded-[8px] text-[0.875rem] font-semibold text-[var(--color-destructive)] hover:bg-[var(--color-destructive-bg)] il-transition cursor-pointer"
           >
-            Xóa bản nháp
+            Xác nhận hủy
           </button>
         )}
       </div>
       <p className="text-[0.75rem] text-[var(--color-ink-muted)] text-center pt-1">
         {hasUnresolvedOps
-          ? 'Không thể xóa khi còn thao tác đã gửi chưa đối chiếu kết quả.'
-          : 'Nhân công và mã máy mới tạo vẫn được giữ lại trong danh bạ.'}
+          ? 'Không thể hủy khi còn thao tác đã gửi chưa đối chiếu kết quả.'
+          : 'Bản nháp đang nhập dở sẽ bị bỏ. Chấm công đã lưu và danh bạ không bị ảnh hưởng.'}
       </p>
     </Modal>
 
@@ -2720,183 +3005,7 @@ export const BulkCheckInModal: React.FC<{
       />
     )}
 
-    {/* Integrated New-Worker Registration Modal (Name + CCCD/BirthYear + Smart Equipment + Hours) */}
-    <Modal
-      open={showAddWorker}
-      title="Thêm người vào ca"
-      subtitle="Tự động chọn trong Vào ca · Phiên chấm công chỉ tạo khi bấm Xong"
-      onClose={() => {
-        setShowAddWorker(false);
-        setDupWorkerConfirm(null);
-        setAddWorkerError(null);
-      }}
-      maxWidthClass="max-w-md"
-      footer={
-        <div className="flex flex-wrap justify-end gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              setShowAddWorker(false);
-              setDupWorkerConfirm(null);
-              setAddWorkerError(null);
-            }}
-            className="min-h-10 px-3.5 rounded-xl border border-[var(--color-border-strong)] text-sm cursor-pointer"
-          >
-            Đóng
-          </button>
-          <button
-            type="button"
-            data-testid="nested-worker-save-and-next"
-            disabled={saving || !nestedNewWorker.fullName.trim()}
-            onClick={() => handleCreateNestedWorker(false, true)}
-            className="min-h-10 px-3.5 rounded-xl border border-[var(--color-primary-border)] bg-[var(--color-primary-soft)] text-[var(--color-primary-text)] disabled:opacity-40 text-sm font-semibold cursor-pointer"
-          >
-            Lưu & thêm tiếp
-          </button>
-          <button
-            type="button"
-            data-testid="nested-worker-save"
-            disabled={saving || !nestedNewWorker.fullName.trim()}
-            onClick={() => handleCreateNestedWorker(false, false)}
-            className="min-h-10 px-4 rounded-xl il-btn-primary disabled:opacity-40 text-sm font-semibold cursor-pointer"
-          >
-            {saving ? 'Đang lưu...' : 'Lưu'}
-          </button>
-        </div>
-      }
-    >
-      <div className="space-y-3">
-        {createdWorkersInNestedSession > 0 && (
-          <div className="p-2.5 rounded-xl bg-[var(--color-active-bg)] text-[var(--color-active)] text-xs font-semibold">
-            Đã thêm {createdWorkersInNestedSession} người vào bản nháp Vào ca · Tiếp tục nhập người tiếp theo
-          </div>
-        )}
-        <div className="space-y-1">
-          <label className="text-xs font-semibold text-[var(--color-ink-secondary)]">Họ và tên</label>
-          <input
-            type="text"
-            data-testid="nested-worker-name"
-            placeholder="VD: Nguyễn Văn An"
-            value={nestedNewWorker.fullName}
-            onChange={(e) => setNestedNewWorker((p) => ({ ...p, fullName: e.target.value }))}
-            className="w-full min-h-10 px-3 rounded-xl border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-sm text-[var(--color-ink-primary)]"
-          />
-        </div>
-        <div className="space-y-1">
-          <label className="text-xs font-semibold text-[var(--color-ink-secondary)]">Năm sinh / CCCD</label>
-          <input
-            type="text"
-            data-testid="nested-worker-ident"
-            inputMode="numeric"
-            placeholder="4 số năm sinh hoặc 12 số CCCD"
-            value={nestedNewWorker.identifierText}
-            onChange={(e) => setNestedNewWorker((p) => ({ ...p, identifierText: e.target.value }))}
-            className="w-full min-h-10 px-3 rounded-xl border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-sm text-[var(--color-ink-primary)]"
-          />
-        </div>
-        <div className="space-y-1">
-          <label className="text-xs font-semibold text-[var(--color-ink-secondary)]">Ghi chú (tùy chọn)</label>
-          <input
-            type="text"
-            placeholder="Ghi chú..."
-            value={nestedNewWorker.notes}
-            onChange={(e) => setNestedNewWorker((p) => ({ ...p, notes: e.target.value }))}
-            className="w-full min-h-10 px-3 rounded-xl border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-sm text-[var(--color-ink-primary)]"
-          />
-        </div>
-
-        {/* Integrated Smart Equipment Selection */}
-        <div className="p-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface-subtle)] space-y-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-[var(--color-ink-secondary)]">Mã máy</span>
-            <button
-              type="button"
-              data-testid="nested-worker-pick-equipment"
-              onClick={() => setAddWorkerEqPickerOpen(true)}
-              className="min-h-9 px-3 rounded-[9px] border border-[var(--color-primary-border)] bg-[var(--color-primary-soft)] text-[var(--color-primary-text)] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <Camera className="w-3.5 h-3.5" />
-              <span>
-                {nestedNewWorker.equipmentId
-                  ? equipmentById.get(nestedNewWorker.equipmentId)?.code || 'Đã chọn'
-                  : 'Chọn hoặc tạo mã máy'}
-              </span>
-            </button>
-          </div>
-
-          <label className="flex items-center justify-between gap-2 text-xs font-semibold text-[var(--color-ink-primary)] cursor-pointer pt-1 border-t border-[var(--color-border)]">
-            <span>Giờ riêng cho người này</span>
-            <input
-              type="checkbox"
-              data-testid="nested-worker-custom-time-toggle"
-              checked={nestedNewWorker.useCustomTime}
-              onChange={(e) => {
-                const enabled = e.target.checked;
-                setNestedNewWorker((p) => ({
-                  ...p,
-                  useCustomTime: enabled,
-                  customStartMinute: enabled ? (p.customStartMinute ?? startMinute) : null,
-                  customEndMinute: enabled ? endMinute : null
-                }));
-              }}
-              className="w-4 h-4 accent-[var(--color-primary)]"
-            />
-          </label>
-
-          {nestedNewWorker.useCustomTime ? (
-            <div className="space-y-2">
-              <TimePickerControl
-                label="Giờ vào riêng"
-                value={nestedNewWorker.customStartMinute ?? startMinute}
-                onChange={(m) => m !== null && setNestedNewWorker((p) => ({ ...p, customStartMinute: m }))}
-                quickSuggestedMinute={isToday ? suggestedRoundedStartMinute(nowMin) : null}
-                quickCurrentMinute={isToday ? nowMin : null}
-              />
-              <TimePickerControl
-                label="Giờ ra riêng"
-                value={nestedNewWorker.customEndMinute}
-                onChange={(m) => setNestedNewWorker((p) => ({ ...p, customEndMinute: m }))}
-                allowActive={isToday}
-                quickSuggestedMinute={isToday ? safeSuggestedCheckoutMinute(nowMin, nestedNewWorker.customStartMinute ?? startMinute) : null}
-                quickCurrentMinute={isToday ? nowMin : null}
-              />
-            </div>
-          ) : (
-            <p className="text-xs text-[var(--color-ink-secondary)] tabular-nums">
-              Theo giờ chung: <strong>{formatClockColon(startMinute)} đến {endMinute != null ? formatClockColon(endMinute) : 'Đang làm'}</strong>
-            </p>
-          )}
-        </div>
-
-        {dupWorkerConfirm && (
-          <div className="p-2.5 rounded-xl bg-[var(--color-warning-bg)] border border-[var(--color-warning)]/40 space-y-2 text-xs">
-            <p className="text-[var(--color-ink-primary)]">
-              Trong danh bạ Site này đã có: <strong>{dupWorkerConfirm.map(workerDisplayName).join(', ')}</strong>. Nếu đây là người khác trùng tên/năm sinh, bạn vẫn có thể lưu.
-            </p>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => handleCreateNestedWorker(true, pendingKeepAdding)}
-                className="min-h-8 px-3 rounded-lg bg-[var(--color-warning)] text-white font-semibold cursor-pointer"
-              >
-                Vẫn lưu
-              </button>
-              <button
-                type="button"
-                onClick={() => setDupWorkerConfirm(null)}
-                className="min-h-8 px-3 rounded-lg border border-[var(--color-border-strong)] cursor-pointer"
-              >
-                Kiểm tra lại
-              </button>
-            </div>
-          </div>
-        )}
-        {addWorkerError && <p className="text-xs text-[var(--color-destructive)] font-medium">{addWorkerError}</p>}
-      </div>
-    </Modal>
-
-    {/* Smart Equipment Picker launched from Integrated New-Worker Form */}
+    {/* Smart Equipment Picker launched from Compact Inline New-Worker Form */}
     {addWorkerEqPickerOpen && (
       <SmartEquipmentPickerModal
         open={addWorkerEqPickerOpen}
@@ -2927,14 +3036,97 @@ export const BulkCheckoutModal: React.FC<{
   dataset: AppDataset;
   workDate: string;
   selectedSiteId: string | null;
+  operatorScopeId?: string | null;
+  restoredDraft?: WebCheckOutDraft | null;
+  onDraftChanged?: () => void;
   onClose: () => void;
   onCommit: CommitFn;
   onRefresh?: () => Promise<AppDataset | null>;
-}> = ({ open, dataset, workDate, selectedSiteId, onClose, onCommit, onRefresh }) => {
-  const isToday = workDate === todayVN();
+}> = ({
+  open,
+  dataset,
+  workDate: initialWorkDate,
+  selectedSiteId,
+  operatorScopeId = null,
+  restoredDraft = null,
+  onDraftChanged,
+  onClose,
+  onCommit,
+  onRefresh
+}) => {
+  const today = todayVN();
+  const effectiveSiteId = selectedSiteId || findDefaultSiteId(dataset) || null;
+  const legacyDefaultSiteId = useMemo(() => canonicalLegacyDefaultSiteId(dataset), [dataset]);
+
+  const initialSavedDraft = useMemo(
+    () => restoredDraft || loadWebCheckOutDraft(effectiveSiteId, undefined, operatorScopeId),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [open, effectiveSiteId, operatorScopeId]
+  );
+  const initialHasDraft = Boolean(
+    initialSavedDraft &&
+      (hasMeaningfulWebCheckOutDraftChanges(initialSavedDraft) ||
+        Object.keys(initialSavedDraft.failedMessagesBySessionId || {}).length > 0)
+  );
+
+  const [draftId] = useState<string>(() => (initialHasDraft && initialSavedDraft ? initialSavedDraft.draftId : newUUID()));
+  const [draftCreatedAt] = useState<string>(() =>
+    initialHasDraft && initialSavedDraft ? initialSavedDraft.createdAt : new Date().toISOString()
+  );
+  const [workDate] = useState<string>(() => (initialHasDraft && initialSavedDraft ? initialSavedDraft.workDate : initialWorkDate));
+  const isToday = workDate === today;
+  const isPreviousDayRestoredDraft = workDate < today;
   const nowMin = nowMinuteOfDayVN();
   const suggested = isToday ? safeSuggestedCheckoutMinute(nowMin, null) : 17 * 60;
-  const legacyDefaultSiteId = useMemo(() => canonicalLegacyDefaultSiteId(dataset), [dataset]);
+
+  const [selectedIds, setSelectedIds] = useState<string[]>(() =>
+    initialHasDraft && initialSavedDraft ? [...initialSavedDraft.selectedSessionIds] : []
+  );
+  const [endMinute, setEndMinute] = useState<number>(() =>
+    initialHasDraft && initialSavedDraft ? initialSavedDraft.sharedEndMinute : suggested
+  );
+  const [useCurrentTime, setUseCurrentTime] = useState<boolean>(() =>
+    initialHasDraft && initialSavedDraft ? initialSavedDraft.useCurrentTime : false
+  );
+  const [didManuallyEditSharedEnd, setDidManuallyEditSharedEnd] = useState<boolean>(() =>
+    initialHasDraft && initialSavedDraft ? initialSavedDraft.didManuallyEditSharedEnd : false
+  );
+  const [customEndMap, setCustomEndMap] = useState<Record<string, number>>(() =>
+    initialHasDraft && initialSavedDraft ? { ...initialSavedDraft.customEndMap } : {}
+  );
+  const [expandedCustomId, setExpandedCustomId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [draftStorageError, setDraftStorageError] = useState<string | null>(null);
+  const [revalidationConflicts, setRevalidationConflicts] = useState<WebCheckOutDraftConflict[]>([]);
+  const [failedMessagesBySessionId, setFailedMessagesBySessionId] = useState<Record<string, string>>(() =>
+    initialHasDraft && initialSavedDraft ? { ...initialSavedDraft.failedMessagesBySessionId } : {}
+  );
+  const [groupFeedback, setGroupFeedback] = useState<{
+    summary: string;
+    succeededCount: number;
+    failures: BulkGroupFailureItem[];
+  } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [showCancelConfirm, setShowCancelConfirm] = useState(false);
+
+  const [unresolvedMap, setUnresolvedMap] = useState<Record<string, UnresolvedCheckoutGroup>>(() =>
+    initialHasDraft && initialSavedDraft ? { ...initialSavedDraft.unresolvedMap } : {}
+  );
+  const unresolvedRef = useRef<Record<string, UnresolvedCheckoutGroup>>(unresolvedMap);
+  const retainedMetaRef = useRef<Record<string, WebCheckOutSessionContext>>(
+    initialHasDraft && initialSavedDraft ? { ...initialSavedDraft.sessionContextMap } : {}
+  );
+  const finishedOrDiscardedRef = useRef(false);
+  const lastSavedFingerprintRef = useRef<string>(
+    initialHasDraft && initialSavedDraft ? webCheckOutDraftContentFingerprint(initialSavedDraft) : '__empty__'
+  );
+  const onDraftChangedRef = useRef(onDraftChanged);
+  onDraftChangedRef.current = onDraftChanged;
+
+  const syncUnresolved = (next: Record<string, UnresolvedCheckoutGroup>) => {
+    unresolvedRef.current = next;
+    setUnresolvedMap(next);
+  };
 
   const activeItems = useMemo(() => {
     const workerById = new Map(dataset.workers.map((w) => [w.id, w]));
@@ -2944,38 +3136,104 @@ export const BulkCheckoutModal: React.FC<{
           !s.deletedAt &&
           s.workDate === workDate &&
           s.state === 'active' &&
-          (!selectedSiteId || sessionMatchesSite(s, selectedSiteId, legacyDefaultSiteId))
+          (!effectiveSiteId || sessionMatchesSite(s, effectiveSiteId, legacyDefaultSiteId))
       )
       .map((s) => ({ session: s, worker: workerById.get(s.workerId) }))
       .filter((x): x is { session: AttendanceSession; worker: Worker } => Boolean(x.worker))
       .sort((a, b) => compareWorkers(a.worker, b.worker));
-  }, [dataset, workDate, selectedSiteId, legacyDefaultSiteId]);
+  }, [dataset, workDate, effectiveSiteId, legacyDefaultSiteId]);
 
-  // ALWAYS start with 0/N selected every time BulkCheckoutModal opens!
-  const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [endMinute, setEndMinute] = useState<number>(suggested);
-  const [customEndMap, setCustomEndMap] = useState<Record<string, number>>({});
-  const [expandedCustomId, setExpandedCustomId] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [groupFeedback, setGroupFeedback] = useState<{
-    summary: string;
-    succeededCount: number;
-    failures: BulkGroupFailureItem[];
-  } | null>(null);
-  const [saving, setSaving] = useState(false);
-  // Preserves exact submitted checkout ops & metadata independently of activeItems across lost responses
-  const [unresolvedMap, setUnresolvedMap] = useState<Record<string, UnresolvedCheckoutGroup>>({});
-  const unresolvedRef = useRef<Record<string, UnresolvedCheckoutGroup>>({});
-  const retainedMetaRef = useRef<
-    Record<string, { sessionId: string; workerId: string; label: string; startMinute: number | null; equipmentCode: string | null }>
-  >({});
-  const syncUnresolved = (next: Record<string, UnresolvedCheckoutGroup>) => {
-    unresolvedRef.current = next;
-    setUnresolvedMap(next);
+  const buildSnapshotNow = (overrides?: Partial<WebCheckOutDraft>): WebCheckOutDraft => {
+    const activeById = new Map(activeItems.map((x) => [x.session.id, x]));
+    const contexts: Record<string, WebCheckOutSessionContext> = { ...retainedMetaRef.current };
+    const currentSelected = overrides?.selectedSessionIds ?? selectedIds;
+    for (const sid of currentSelected) {
+      const item = activeById.get(sid);
+      if (item) {
+        const eq = dataset.equipment.find((e) => e.id === item.session.equipmentId);
+        contexts[sid] = {
+          sessionId: sid,
+          workerId: item.worker.id,
+          label: workerDisplayName(item.worker),
+          startMinute: item.session.startMinute,
+          equipmentId: item.session.equipmentId,
+          equipmentCode: eq?.code || null,
+          baseRevision: item.session.revision
+        };
+      }
+    }
+    return {
+      version: 1,
+      workflowType: 'checkout',
+      draftId,
+      ...(operatorScopeId ? { operatorScopeId } : {}),
+      siteId: effectiveSiteId,
+      workDate,
+      selectedSessionIds: currentSelected,
+      sessionContextMap: contexts,
+      sharedEndMinute: endMinute,
+      useCurrentTime,
+      didManuallyEditSharedEnd,
+      customEndMap,
+      unresolvedMap: unresolvedRef.current,
+      failedMessagesBySessionId,
+      validationMessage: revalidationConflicts.length > 0 ? revalidationConflicts.map((c) => c.message).join('\n') : null,
+      createdAt: draftCreatedAt,
+      updatedAt: new Date().toISOString(),
+      ...overrides
+    };
   };
 
-  // Display all currently active sessions PLUS any selected unresolved/conflicted sessions
-  // that disappeared from `activeItems` after a best-effort refresh, preventing ghost selections.
+  // Revalidate restored draft on open / authoritative dataset update
+  useEffect(() => {
+    if (!open || !initialHasDraft) return;
+    const snap = buildSnapshotNow();
+    const reval = revalidateWebCheckOutDraft(snap, dataset);
+    setRevalidationConflicts(reval.conflicts);
+    if (reval.confirmedCompletedSessionIds.length > 0) {
+      const { nextDraft } = applyWebCheckOutDraftRevalidation(snap, reval);
+      if (!nextDraft) {
+        finishedOrDiscardedRef.current = true;
+        clearWebCheckOutDraft(effectiveSiteId, undefined, operatorScopeId);
+        lastSavedFingerprintRef.current = '__empty__';
+        onDraftChangedRef.current?.();
+      } else {
+        setSelectedIds(nextDraft.selectedSessionIds);
+        setCustomEndMap(nextDraft.customEndMap);
+        syncUnresolved(nextDraft.unresolvedMap);
+        setFailedMessagesBySessionId(nextDraft.failedMessagesBySessionId);
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, dataset.latestSeq]);
+
+  // Zero-loop autosave (writes strictly when content fingerprint excluding updatedAt changes)
+  const currentDraftSnapshot = buildSnapshotNow();
+  const currentFingerprint = hasMeaningfulWebCheckOutDraftChanges(currentDraftSnapshot)
+    ? webCheckOutDraftContentFingerprint(currentDraftSnapshot)
+    : '__empty__';
+
+  useEffect(() => {
+    if (!open || finishedOrDiscardedRef.current) return;
+    if (currentFingerprint === lastSavedFingerprintRef.current) return;
+    if (currentFingerprint === '__empty__') {
+      clearWebCheckOutDraft(effectiveSiteId, undefined, operatorScopeId);
+      lastSavedFingerprintRef.current = '__empty__';
+      setDraftStorageError(null);
+      onDraftChangedRef.current?.();
+      return;
+    }
+    const saved = saveWebCheckOutDraft(currentDraftSnapshot);
+    if (!saved.ok) {
+      setDraftStorageError(saved.error);
+    } else {
+      lastSavedFingerprintRef.current = currentFingerprint;
+      setDraftStorageError(null);
+      onDraftChangedRef.current?.();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, currentFingerprint, effectiveSiteId, operatorScopeId]);
+
   const displayItems = useMemo(() => {
     const activeById = new Map(activeItems.map((x) => [x.session.id, x]));
     const workerById = new Map(dataset.workers.map((w) => [w.id, w]));
@@ -2988,6 +3246,7 @@ export const BulkCheckoutModal: React.FC<{
       activeItem: { session: AttendanceSession; worker: Worker } | null;
       isUnresolved: boolean;
       disappearedFromActive: boolean;
+      failureMessage: string | null;
     }> = [];
 
     for (const item of activeItems) {
@@ -3000,11 +3259,13 @@ export const BulkCheckoutModal: React.FC<{
         equipmentCode: eq?.code || null,
         activeItem: item,
         isUnresolved: item.session.id in unresolvedMap,
-        disappearedFromActive: false
+        disappearedFromActive: false,
+        failureMessage: failedMessagesBySessionId[item.session.id] || null
       });
     }
 
-    for (const sid of selectedIds) {
+    const extraIds = Array.from(new Set([...selectedIds, ...Object.keys(unresolvedMap)]));
+    for (const sid of extraIds) {
       if (activeById.has(sid)) continue;
       const unres = unresolvedMap[sid];
       const retained = retainedMetaRef.current[sid];
@@ -3018,23 +3279,65 @@ export const BulkCheckoutModal: React.FC<{
         equipmentCode: unres?.equipmentCode ?? retained?.equipmentCode ?? null,
         activeItem: null,
         isUnresolved: Boolean(unres),
-        disappearedFromActive: true
+        disappearedFromActive: true,
+        failureMessage: failedMessagesBySessionId[sid] || null
       });
     }
     return extras;
-  }, [activeItems, selectedIds, unresolvedMap, dataset.workers, dataset.equipment]);
+  }, [activeItems, selectedIds, unresolvedMap, failedMessagesBySessionId, dataset.workers, dataset.equipment]);
 
   const hasUnresolved = Object.keys(unresolvedMap).length > 0;
+  const hasMeaningfulChanges = hasMeaningfulWebCheckOutDraftChanges(currentDraftSnapshot);
   const allSelected = displayItems.length > 0 && selectedIds.length === displayItems.length;
+
+  const requestClose = () => {
+    if (hasMeaningfulChanges) {
+      setShowCancelConfirm(true);
+    } else {
+      finishedOrDiscardedRef.current = true;
+      clearWebCheckOutDraft(effectiveSiteId, undefined, operatorScopeId);
+      lastSavedFingerprintRef.current = '__empty__';
+      onDraftChangedRef.current?.();
+      onClose();
+    }
+  };
+
+  const handleSaveDraftAndExit = () => {
+    const snap = buildSnapshotNow();
+    if (hasMeaningfulWebCheckOutDraftChanges(snap)) {
+      const res = saveWebCheckOutDraft(snap);
+      if (!res.ok) {
+        setDraftStorageError(res.error);
+        return;
+      }
+      lastSavedFingerprintRef.current = webCheckOutDraftContentFingerprint(snap);
+      onDraftChangedRef.current?.();
+    }
+    setShowCancelConfirm(false);
+    onClose();
+  };
+
+  const handleDiscardDraft = () => {
+    const snap = buildSnapshotNow();
+    const preserved = discardOrdinaryWebCheckOutWork(snap);
+    if (preserved) {
+      saveWebCheckOutDraft(preserved);
+      lastSavedFingerprintRef.current = webCheckOutDraftContentFingerprint(preserved);
+    } else {
+      finishedOrDiscardedRef.current = true;
+      clearWebCheckOutDraft(effectiveSiteId, undefined, operatorScopeId);
+      lastSavedFingerprintRef.current = '__empty__';
+    }
+    onDraftChangedRef.current?.();
+    setShowCancelConfirm(false);
+    onClose();
+  };
 
   const toggle = (sid: string) => {
     setSelectedIds((prev) => {
       if (prev.includes(sid)) {
-        if (sid in unresolvedRef.current) {
-          const nextUnres = { ...unresolvedRef.current };
-          delete nextUnres[sid];
-          syncUnresolved(nextUnres);
-        }
+        // Never allow silently wiping an unresolved submitted checkout by unchecking
+        if (sid in unresolvedRef.current) return prev;
         delete retainedMetaRef.current[sid];
         setCustomEndMap((p) => {
           const c = { ...p };
@@ -3060,12 +3363,13 @@ export const BulkCheckoutModal: React.FC<{
     const groups: SyncOperationGroup[] = [];
     const submittedMeta: Array<{ sessionId: string; workerId: string; label: string }> = [];
     try {
-      // If any selected unresolved checkout had its end time edited, refresh authoritative state first
+      const effectiveSharedEnd = isToday && useCurrentTime ? nowMinuteOfDayVN() : endMinute;
+
       let needsAuthRefresh = false;
       for (const sid of selectedEntries) {
         const unresolved = unresolvedRef.current[sid];
         if (!unresolved) continue;
-        const targetEnd = sid in customEndMap ? customEndMap[sid] : endMinute;
+        const targetEnd = sid in customEndMap ? customEndMap[sid] : effectiveSharedEnd;
         if (targetEnd !== unresolved.targetEnd) {
           needsAuthRefresh = true;
           break;
@@ -3087,7 +3391,7 @@ export const BulkCheckoutModal: React.FC<{
       const nextUnresolved: Record<string, UnresolvedCheckoutGroup> = { ...unresolvedRef.current };
 
       for (const sid of selectedEntries) {
-        const targetEnd = sid in customEndMap ? customEndMap[sid] : endMinute;
+        const targetEnd = sid in customEndMap ? customEndMap[sid] : effectiveSharedEnd;
         const plan = planBulkCheckoutGroupRetry({
           sessionId: sid,
           targetEnd,
@@ -3126,9 +3430,11 @@ export const BulkCheckoutModal: React.FC<{
         retainedMetaRef.current[sid] = {
           sessionId: sid,
           workerId: plan.worker.id,
-          label: plan.worker.fullName,
+          label: workerDisplayName(plan.worker),
           startMinute: plan.session.startMinute,
-          equipmentCode: eq?.code || null
+          equipmentId: plan.session.equipmentId,
+          equipmentCode: eq?.code || null,
+          baseRevision: plan.session.revision
         };
         groups.push({
           workerId: plan.worker.id,
@@ -3147,10 +3453,24 @@ export const BulkCheckoutModal: React.FC<{
         return;
       }
 
+      // MANDATORY PRE-COMMIT DURABILITY GATE: persist exact operationIds & frozen targetEnd BEFORE network push!
+      const preCommitDraft = buildSnapshotNow({
+        unresolvedMap: nextUnresolved,
+        sessionContextMap: { ...retainedMetaRef.current }
+      });
+      const preSaved = saveWebCheckOutDraft(preCommitDraft);
+      if (!preSaved.ok) {
+        setDraftStorageError(preSaved.error);
+        setError(`${preSaved.error} Đã dừng gửi để tránh mất dữ liệu đối chiếu.`);
+        return;
+      }
+      lastSavedFingerprintRef.current = webCheckOutDraftContentFingerprint(preCommitDraft);
       syncUnresolved(nextUnresolved);
+      onDraftChangedRef.current?.();
+
       setSaving(true);
       let capturedOutcome: GroupedCommitOutcome | null = null;
-      const ok = await onCommit([], `Đã trả máy & ra cho ${groups.length} nhân công`, {
+      const ok = await onCommit([], `Đã trả máy & ra ca cho ${groups.length} nhân công`, {
         groups,
         onGroupOutcome: (outcome) => {
           capturedOutcome = outcome;
@@ -3163,8 +3483,10 @@ export const BulkCheckoutModal: React.FC<{
           submittedMeta,
           resolvedOutcome
         );
+        let nextPrunedUnres = unresolvedRef.current;
         if (!resolvedOutcome.networkError && resolvedOutcome.groupResults.length > 0) {
           const pruned = { ...unresolvedRef.current };
+          const nextFailed: Record<string, string> = {};
           for (const sid of reconciled.succeededKeys) {
             delete pruned[sid];
             delete retainedMetaRef.current[sid];
@@ -3172,12 +3494,20 @@ export const BulkCheckoutModal: React.FC<{
           }
           for (const item of reconciled.failedItems) {
             delete pruned[item.key];
+            nextFailed[item.key] = item.reason;
           }
+          nextPrunedUnres = pruned;
           syncUnresolved(pruned);
+          setFailedMessagesBySessionId(nextFailed);
         }
         setSelectedIds(reconciled.nextDraft.selectedIds);
         setCustomEndMap(reconciled.nextDraft.customEndMap);
-        if (reconciled.shouldClose) {
+        const stillHasUnresolved = hasUnresolvedWebCheckOutOperations({ unresolvedMap: nextPrunedUnres });
+        if (reconciled.shouldClose && !stillHasUnresolved) {
+          finishedOrDiscardedRef.current = true;
+          clearWebCheckOutDraft(effectiveSiteId, undefined, operatorScopeId);
+          lastSavedFingerprintRef.current = '__empty__';
+          onDraftChangedRef.current?.();
           setGroupFeedback(null);
           onClose();
         } else if (reconciled.summaryMessage) {
@@ -3188,53 +3518,99 @@ export const BulkCheckoutModal: React.FC<{
           });
         }
       } else if (ok) {
+        finishedOrDiscardedRef.current = true;
         syncUnresolved({});
         retainedMetaRef.current = {};
+        clearWebCheckOutDraft(effectiveSiteId, undefined, operatorScopeId);
+        lastSavedFingerprintRef.current = '__empty__';
+        onDraftChangedRef.current?.();
         setGroupFeedback(null);
         onClose();
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Không thể ra hàng loạt.');
+      setError(e instanceof Error ? e.message : 'Không thể ra ca hàng loạt.');
     } finally {
       setSaving(false);
     }
   };
 
   return (
+    <>
     <Modal
       open={open}
       title="Ra ca"
-      subtitle={`${selectedIds.length}/${displayItems.length} nhân công`}
-      onClose={onClose}
+      subtitle={`${selectedIds.length}/${displayItems.length} phiên đang làm`}
+      onClose={requestClose}
       maxWidthClass="max-w-lg"
       footer={
         <div className="flex justify-end gap-2">
           <button
             type="button"
-            onClick={onClose}
-            className="min-h-11 px-4 rounded-xl border border-slate-300 dark:border-slate-700 text-sm cursor-pointer"
+            data-testid="checkout-cancel-btn"
+            onClick={requestClose}
+            className="min-h-11 px-4 rounded-[9px] border border-[var(--color-border-strong)] text-sm font-medium text-[var(--color-ink-primary)] cursor-pointer"
           >
             Hủy
           </button>
           <button
             type="button"
-            disabled={saving || selectedIds.length === 0}
+            data-testid="checkout-submit-btn"
+            disabled={saving || selectedIds.length === 0 || isPreviousDayRestoredDraft}
             onClick={handleConfirm}
-            className="min-h-11 px-4 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-40 text-white text-sm font-semibold cursor-pointer"
+            className="min-h-11 px-4 rounded-[9px] il-btn-destructive-solid disabled:opacity-40 text-sm font-semibold tabular-nums cursor-pointer"
           >
             {saving
               ? 'Đang lưu...'
               : hasUnresolved
-                ? `Thử lại / Đối soát (${selectedIds.length})`
+                ? `Thử lại / Đối chiếu (${selectedIds.length})`
                 : `Trả máy & ra (${selectedIds.length})`}
           </button>
         </div>
       }
     >
+      {draftStorageError && (
+        <div className="p-2.5 rounded-[9px] bg-[var(--color-warning-bg)] border border-[var(--color-warning-border)] text-xs text-[var(--color-warning)] font-medium">
+          {draftStorageError}
+        </div>
+      )}
+
+      {isPreviousDayRestoredDraft && (
+        <div className="p-2.5 rounded-[9px] bg-[var(--color-warning-bg)] border border-[var(--color-warning-border)] text-xs text-[var(--color-ink-primary)]">
+          <p className="font-semibold text-[var(--color-warning)]">
+            Bản nháp Ra ca thuộc ngày {displayDDMMYYYY(workDate)} (ngày trước)
+          </p>
+          <p className="mt-0.5 text-[var(--color-ink-secondary)]">
+            Phiên ngày cũ đã tự chuyển sang Chưa chốt giờ. Mở Chi tiết chấm công ngày {displayDDMMYYYY(workDate)} để bổ sung giờ ra thực tế.
+          </p>
+        </div>
+      )}
+
+      {revalidationConflicts.length > 0 && (
+        <div
+          data-testid="checkout-revalidation-conflicts"
+          className="p-2.5 rounded-[9px] bg-[var(--color-warning-bg)] border border-[var(--color-warning-border)] text-xs space-y-1"
+        >
+          <p className="font-semibold text-[var(--color-warning)]">
+            Cần kiểm tra {revalidationConflicts.length} thay đổi từ khi lưu nháp
+          </p>
+          <ul className="list-disc pl-4 space-y-0.5 text-[var(--color-ink-secondary)]">
+            {revalidationConflicts.map((c) => (
+              <li key={c.id}>{c.message}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       <TimePickerControl
         label="Giờ ra chung"
         value={endMinute}
-        onChange={(m) => m !== null && setEndMinute(m)}
+        onChange={(m) => {
+          if (m !== null && m !== endMinute) {
+            setEndMinute(m);
+            setUseCurrentTime(false);
+            setDidManuallyEditSharedEnd(true);
+          }
+        }}
         quickSuggestedMinute={isToday ? suggested : null}
         quickCurrentMinute={isToday ? nowMin : null}
       />
@@ -3242,10 +3618,10 @@ export const BulkCheckoutModal: React.FC<{
       {groupFeedback && (
         <div
           data-testid="bulk-checkout-feedback"
-          className={`p-3 rounded-xl border text-xs space-y-1.5 ${
+          className={`p-3 rounded-[9px] border text-xs space-y-1.5 ${
             groupFeedback.succeededCount > 0
-              ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-100'
-              : 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-900 text-red-700 dark:text-red-300'
+              ? 'bg-[var(--color-warning-bg)] border-[var(--color-warning-border)] text-[var(--color-ink-primary)]'
+              : 'bg-[var(--color-destructive-bg)] border-[var(--color-destructive-border)] text-[var(--color-destructive)]'
           }`}
         >
           <p className="font-semibold">{groupFeedback.summary}</p>
@@ -3263,32 +3639,37 @@ export const BulkCheckoutModal: React.FC<{
 
       {displayItems.length > 0 && (
         <div className="flex items-center justify-between text-xs">
-          <span className="font-semibold text-slate-600 dark:text-slate-400 tabular-nums">
+          <span className="font-semibold text-[var(--color-ink-secondary)] tabular-nums">
             Đã chọn {selectedIds.length}/{displayItems.length}
           </span>
           <button
             type="button"
             onClick={() => {
               if (allSelected) {
-                syncUnresolved({});
-                retainedMetaRef.current = {};
-                setSelectedIds([]);
-                setCustomEndMap({});
+                const keptUnres = selectedIds.filter((sid) => sid in unresolvedRef.current);
+                setSelectedIds(keptUnres);
+                setCustomEndMap((prev) => {
+                  const next: Record<string, number> = {};
+                  for (const sid of keptUnres) {
+                    if (sid in prev) next[sid] = prev[sid];
+                  }
+                  return next;
+                });
                 setExpandedCustomId(null);
               } else {
                 setSelectedIds(displayItems.map((x) => x.sessionId));
               }
             }}
-            className="font-semibold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+            className="font-semibold text-[var(--color-primary-text)] hover:underline cursor-pointer"
           >
             {allSelected ? 'Bỏ chọn hết' : 'Chọn tất cả'}
           </button>
         </div>
       )}
 
-      <div className="max-h-64 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800">
+      <div className="max-h-64 overflow-y-auto rounded-[10px] border border-[var(--color-border)] bg-[var(--color-surface)] divide-y divide-[var(--color-hairline)]">
         {displayItems.length === 0 ? (
-          <p className="text-xs text-slate-500 p-4 text-center">Không có nhân công nào đang làm trong ngày này.</p>
+          <p className="text-xs text-[var(--color-ink-muted)] p-4 text-center">Không có nhân công nào đang làm trong ngày này.</p>
         ) : (
           displayItems.map((item) => {
             const sid = item.sessionId;
@@ -3298,7 +3679,8 @@ export const BulkCheckoutModal: React.FC<{
             return (
               <div
                 key={sid}
-                className={`p-2.5 space-y-2 transition-colors ${checked ? 'bg-blue-50/50 dark:bg-blue-950/25' : ''}`}
+                data-testid={`checkout-session-row-${sid}`}
+                className={`p-2.5 space-y-2 il-transition ${checked ? 'bg-[var(--color-primary-soft)]/35' : ''}`}
               >
                 <div className="flex items-center justify-between gap-2">
                   <label className="flex items-center gap-2.5 min-w-0 flex-1 cursor-pointer">
@@ -3306,31 +3688,34 @@ export const BulkCheckoutModal: React.FC<{
                       type="checkbox"
                       checked={checked}
                       onChange={() => toggle(sid)}
-                      className="w-4 h-4 rounded accent-blue-600 shrink-0"
+                      className="w-4 h-4 rounded accent-[var(--color-primary)] shrink-0"
                     />
                     <div className="min-w-0">
-                      <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 leading-snug break-words">
+                      <p className="text-sm font-semibold text-[var(--color-ink-primary)] leading-snug break-words">
                         {item.label}
                         {item.isUnresolved && (
-                          <span className="ml-1.5 text-[11px] font-semibold text-amber-600 dark:text-amber-400">
-                            (Chưa rõ kết quả)
+                          <span className="ml-1.5 text-[11px] font-semibold text-[var(--color-warning)]">
+                            (Chờ đối chiếu)
                           </span>
                         )}
                         {!item.isUnresolved && item.disappearedFromActive && (
-                          <span className="ml-1.5 text-[11px] font-semibold text-red-600 dark:text-red-400">
+                          <span className="ml-1.5 text-[11px] font-semibold text-[var(--color-destructive)]">
                             (Đã thay đổi)
                           </span>
                         )}
                       </p>
-                      <p className="text-xs text-slate-500 tabular-nums flex items-center gap-1.5 flex-wrap">
-                        <span>Vào {item.startMinute != null ? formatClockColon(item.startMinute) : '?'}</span>
+                      <p className="text-xs text-[var(--color-ink-secondary)] tabular-nums flex items-center gap-2 flex-wrap mt-0.5">
+                        <span className="inline-flex items-center gap-1">
+                          <Clock className="w-3 h-3 text-[var(--color-ink-muted)]" />
+                          <span>{item.startMinute != null ? formatWallClockVietnamese(item.startMinute) : '?'}</span>
+                        </span>
                         {isToday && item.startMinute != null && nowMin < item.startMinute && (
-                          <span className="text-[11px] font-semibold text-red-600 dark:text-red-400">
+                          <span className="text-[11px] font-semibold text-[var(--color-destructive)]">
                             Chưa đến giờ vào
                           </span>
                         )}
                         {item.equipmentCode && (
-                          <span className="inline-flex items-center gap-1 text-blue-700 dark:text-blue-300 font-semibold">
+                          <span className="inline-flex items-center gap-1 text-[var(--color-primary-text)] font-semibold">
                             <Camera className="w-3 h-3" />
                             {item.equipmentCode}
                           </span>
@@ -3339,9 +3724,9 @@ export const BulkCheckoutModal: React.FC<{
                     </div>
                   </label>
 
-                  {/* Right-side compact clock icon or actual custom checkout time */}
                   <button
                     type="button"
+                    data-testid={`checkout-custom-time-${sid}`}
                     onClick={() => {
                       if (!checked) setSelectedIds((p) => [...p, sid]);
                       if (customMin === undefined) {
@@ -3356,19 +3741,25 @@ export const BulkCheckoutModal: React.FC<{
                     }}
                     aria-label={
                       customMin !== undefined
-                        ? `Giờ ra riêng ${formatClockColon(customMin)} cho ${item.worker?.fullName || item.label}`
+                        ? `Giờ ra riêng ${formatWallClockVietnamese(customMin)} cho ${item.worker?.fullName || item.label}`
                         : `Đặt giờ ra riêng cho ${item.worker?.fullName || item.label}`
                     }
-                    className={`shrink-0 h-9 rounded-full inline-flex items-center justify-center gap-1 cursor-pointer ${
+                    className={`shrink-0 h-8 rounded-[8px] inline-flex items-center justify-center gap-1 cursor-pointer ${
                       customMin !== undefined
-                        ? 'px-2.5 bg-blue-100 dark:bg-blue-950/70 text-blue-700 dark:text-blue-300 text-xs font-semibold tabular-nums'
-                        : 'w-9 bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-blue-600'
+                        ? 'px-2.5 bg-[var(--color-primary-soft)] border border-[var(--color-primary-border)] text-[var(--color-primary-text)] text-xs font-semibold tabular-nums'
+                        : 'w-8 bg-[var(--color-surface-muted)] text-[var(--color-ink-secondary)] hover:text-[var(--color-primary-text)]'
                     }`}
                   >
-                    <Clock className="w-4 h-4" />
-                    {customMin !== undefined && <span>{formatClockColon(customMin)}</span>}
+                    <Clock className="w-3.5 h-3.5" />
+                    {customMin !== undefined && <span>{formatWallClockVietnamese(customMin)}</span>}
                   </button>
                 </div>
+
+                {item.failureMessage && (
+                  <p className="pl-6 text-[0.75rem] font-medium text-[var(--color-destructive)]">
+                    {item.failureMessage}
+                  </p>
+                )}
 
                 {checked && isExpanded && customMin !== undefined && (
                   <div className="pl-6 space-y-1.5">
@@ -3378,7 +3769,7 @@ export const BulkCheckoutModal: React.FC<{
                       onChange={(m) => m !== null && setCustomEndMap((p) => ({ ...p, [sid]: m }))}
                       quickCurrentMinute={isToday ? nowMin : null}
                     />
-                    <div className="flex justify-end">
+                    <div className="flex justify-end gap-2">
                       <button
                         type="button"
                         onClick={() => {
@@ -3389,9 +3780,17 @@ export const BulkCheckoutModal: React.FC<{
                           });
                           setExpandedCustomId(null);
                         }}
-                        className="text-xs font-semibold text-slate-500 hover:text-slate-700 cursor-pointer"
+                        className="text-xs font-semibold text-[var(--color-ink-secondary)] hover:underline cursor-pointer"
                       >
                         Dùng giờ chung
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setExpandedCustomId(null)}
+                        className="h-7 px-2.5 rounded-[6px] il-btn-primary text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Check className="w-3 h-3 stroke-[2.5]" />
+                        <span>Xong</span>
                       </button>
                     </div>
                   </div>
@@ -3402,7 +3801,57 @@ export const BulkCheckoutModal: React.FC<{
         )}
       </div>
 
-      {error && <p className="text-xs text-red-600 dark:text-red-400 font-medium">{error}</p>}
+      {error && <p className="text-xs text-[var(--color-destructive)] font-medium">{error}</p>}
     </Modal>
+
+    {/* 3-Way Checkout Cancellation Confirmation with Owner-Approved `Xác nhận hủy` Wording */}
+    <Modal
+      open={showCancelConfirm}
+      title="Chưa hoàn tất ra ca"
+      subtitle={
+        hasUnresolved
+          ? 'Có thao tác ra ca đã gửi đang chờ đối chiếu'
+          : selectedIds.length > 0
+            ? `${selectedIds.length} phiên đang làm đã chọn để ra ca`
+            : 'Có giờ ra ca đã chỉnh dở'
+      }
+      onClose={() => setShowCancelConfirm(false)}
+      maxWidthClass="max-w-sm"
+    >
+      <div className="space-y-2">
+        <button
+          type="button"
+          data-testid="checkout-cancel-confirm-continue"
+          onClick={() => setShowCancelConfirm(false)}
+          className="w-full min-h-11 px-4 rounded-[9px] il-btn-primary text-[0.9375rem] font-semibold cursor-pointer"
+        >
+          Tiếp tục nhập
+        </button>
+        <button
+          type="button"
+          data-testid="checkout-cancel-confirm-save-exit"
+          onClick={handleSaveDraftAndExit}
+          className="w-full min-h-11 px-4 rounded-[9px] border border-[var(--color-border-strong)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-muted)] text-[0.9375rem] font-semibold text-[var(--color-ink-primary)] il-transition cursor-pointer"
+        >
+          Lưu nháp và thoát
+        </button>
+        {!hasUnresolved && (
+          <button
+            type="button"
+            data-testid="checkout-cancel-confirm-discard"
+            onClick={handleDiscardDraft}
+            className="w-full min-h-10 px-4 rounded-[9px] text-[0.875rem] font-semibold text-[var(--color-destructive)] hover:bg-[var(--color-destructive-bg)] il-transition cursor-pointer"
+          >
+            Xác nhận hủy
+          </button>
+        )}
+      </div>
+      <p className="text-[0.75rem] text-[var(--color-ink-muted)] text-center pt-1">
+        {hasUnresolved
+          ? 'Không thể hủy khi còn thao tác ra ca đã gửi chưa đối chiếu.'
+          : 'Bản nháp ra ca sẽ bị bỏ. Các phiên đã chốt trước đó không bị hoàn tác.'}
+      </p>
+    </Modal>
+    </>
   );
 };

@@ -153,7 +153,7 @@ struct ShiftCheckOutSheet: View {
                                 DSLedgerMetricStrip(items: [
                                     DSLedgerMetric(
                                         id: "session",
-                                        label: "Phiên này (\(MinuteFormatter.formatClockColon(preview.startMinute))–\(MinuteFormatter.formatClockColon(preview.endMinute)))",
+                                        label: "Phiên này (\(MinuteFormatter.formatWallClockRangeVietnamese(startMinute: preview.startMinute, endMinute: preview.endMinute)))",
                                         value: MinuteFormatter.formatDurationHMM(preview.sessionDurationMinutes),
                                         tone: .completed
                                     ),
@@ -1469,7 +1469,7 @@ private struct CheckInCancelConfirmSheet: View {
                         DSHaptics.selection()
                         onDiscard()
                     } label: {
-                        Text("Xóa bản nháp")
+                        Text("Xác nhận hủy")
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(DSColor.destructive)
                             .frame(maxWidth: .infinity)
@@ -1482,8 +1482,8 @@ private struct CheckInCancelConfirmSheet: View {
 
             Text(
                 hasUnresolvedSubmissions
-                    ? "Không thể xóa khi còn thao tác đã gửi chưa đối chiếu."
-                    : "Nhân công và mã máy mới tạo vẫn được giữ lại trong danh bạ."
+                    ? "Không thể hủy khi còn thao tác đã gửi chưa đối chiếu."
+                    : "Bản nháp đang nhập dở sẽ bị bỏ. Chấm công đã lưu và danh bạ không bị ảnh hưởng."
             )
             .font(.system(size: 12))
             .foregroundStyle(DSColor.inkMuted)
@@ -1844,33 +1844,48 @@ private struct CheckInNewWorkerSheet: View {
     }
 }
 
-// MARK: - 4. Compact Daily Check-Out Sheet (`Ra ca`)
+// MARK: - 4. Compact Durable Daily Check-Out Sheet (`Ra ca`, v2.10.0)
 
 struct BulkShiftCheckOutSheet: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
 
     let workDate: WorkDate
+    var restoredDraft: CheckOutDraft? = nil
 
-    @State private var selectedIds: Set<UUID> = []
+    @State private var draftId = UUID()
+    @State private var draftWorkDate: WorkDate = .today()
+    @State private var draftCreatedAt = Date()
+    @State private var selectedSessionIds: [UUID] = []
+    @State private var sessionContextBySessionId: [UUID: CheckOutDraftSessionContext] = [:]
     @State private var sharedEndMinute: Int = 17 * 60
     @State private var useCurrentTime = false
-    @State private var customEndOverrides: [UUID: Int] = [:]
-    @State private var expandedCustomWorkerId: UUID? = nil
+    @State private var didManuallyEditSharedEnd = false
+    @State private var customEndOverridesBySessionId: [UUID: Int] = [:]
+    @State private var unresolvedSubmissions: [UnresolvedCheckOutSubmission] = []
+    @State private var failedMessagesBySessionId: [UUID: String] = [:]
+    @State private var revalidationConflicts: [CheckOutDraftConflict] = []
+    @State private var draftStorageError: String? = nil
+    @State private var expandedCustomSessionId: UUID? = nil
+    @State private var showCancelConfirmSheet = false
+    @State private var hasInitialized = false
+    @State private var finishedOrDiscarded = false
 
-    private var isToday: Bool { workDate == .today() }
+    private var activeSiteId: UUID? { store.resolvedDefaultSiteId }
+    private var isToday: Bool { draftWorkDate == .today() }
+    private var isPreviousDayRestoredDraft: Bool { draftWorkDate < .today() }
     private var nowMinute: Int { MinuteFormatter.minuteOfDay(from: Date()) }
     private var maxAuthorizedEndMinute: Int {
         min(MinuteFormatter.suggestedRoundedEndMinute(from: Date()), 23 * 60 + 59)
     }
 
     private var activeItems: [(worker: Worker, session: AttendanceSession)] {
-        let activeSiteId = store.resolvedDefaultSiteId
+        let siteId = activeSiteId
         let legacySiteId = store.legacyDefaultSiteId
         let activeSessions = store.db.sessions.filter { session in
-            guard !session.isDeleted && session.state == .active && session.workDate == workDate else { return false }
-            if let activeSiteId {
-                return AttendanceService.sessionMatchesSite(session, siteId: activeSiteId, legacyDefaultSiteId: legacySiteId)
+            guard !session.isDeleted && session.state == .active && session.workDate == draftWorkDate else { return false }
+            if let siteId {
+                return AttendanceService.sessionMatchesSite(session, siteId: siteId, legacyDefaultSiteId: legacySiteId)
             }
             return true
         }
@@ -1880,23 +1895,182 @@ struct BulkShiftCheckOutSheet: View {
         }.sorted { VietnameseSearch.compareWorkers($0.worker, $1.worker) }
     }
 
+    private struct DisplaySessionRow: Identifiable {
+        let sessionId: UUID
+        let worker: Worker?
+        let session: AttendanceSession?
+        let label: String
+        let startMinute: Int?
+        let equipmentCode: String?
+        let isUnresolved: Bool
+        let failureMessage: String?
+        var id: UUID { sessionId }
+    }
+
+    private var displayRows: [DisplaySessionRow] {
+        let activeById = Dictionary(uniqueKeysWithValues: activeItems.map { ($0.session.id, $0) })
+        let unresolvedSet = Set(unresolvedSubmissions.map(\.sessionId))
+        var rows: [DisplaySessionRow] = activeItems.map { item in
+            DisplaySessionRow(
+                sessionId: item.session.id,
+                worker: item.worker,
+                session: item.session,
+                label: item.worker.displayNameWithBirthYear,
+                startMinute: item.session.startMinute,
+                equipmentCode: store.equipment(by: item.session.equipmentId)?.code,
+                isUnresolved: unresolvedSet.contains(item.session.id),
+                failureMessage: failedMessagesBySessionId[item.session.id]
+            )
+        }
+        let orderedExtras = selectedSessionIds + unresolvedSubmissions.map(\.sessionId)
+        var seen = Set(rows.map(\.sessionId))
+        for sid in orderedExtras where seen.insert(sid).inserted {
+            guard activeById[sid] == nil else { continue }
+            let ctx = sessionContextBySessionId[sid]
+            let sub = unresolvedSubmissions.first(where: { $0.sessionId == sid })
+            let worker = (sub?.workerId ?? ctx?.workerId).flatMap { store.worker(by: $0) }
+            rows.append(DisplaySessionRow(
+                sessionId: sid,
+                worker: worker,
+                session: store.db.sessions.first(where: { $0.id == sid }),
+                label: worker?.displayNameWithBirthYear ?? sub?.workerLabel ?? ctx?.workerLabel ?? "Nhân công",
+                startMinute: sub?.startMinute ?? ctx?.startMinute,
+                equipmentCode: sub?.equipmentCode ?? ctx?.equipmentCode,
+                isUnresolved: unresolvedSet.contains(sid),
+                failureMessage: failedMessagesBySessionId[sid]
+            ))
+        }
+        return rows
+    }
+
+    private var hasUnresolvedSubmissions: Bool { !unresolvedSubmissions.isEmpty }
+
+    private var hasMeaningfulChanges: Bool {
+        !selectedSessionIds.isEmpty ||
+        didManuallyEditSharedEnd ||
+        !customEndOverridesBySessionId.isEmpty ||
+        !unresolvedSubmissions.isEmpty
+    }
+
     private var hasAnyFutureCheckoutSelection: Bool {
         guard isToday else { return false }
-        if !useCurrentTime && sharedEndMinute > maxAuthorizedEndMinute {
-            return true
-        }
-        for wid in selectedIds {
-            if let customMin = customEndOverrides[wid], customMin > maxAuthorizedEndMinute {
+        let selectedSet = Set(selectedSessionIds)
+        for sid in selectedSet {
+            if let customMin = customEndOverridesBySessionId[sid] {
+                if customMin > maxAuthorizedEndMinute { return true }
+            } else if !useCurrentTime && sharedEndMinute > maxAuthorizedEndMinute {
                 return true
             }
         }
         return false
     }
 
+    private var draftSignature: String {
+        let sel = selectedSessionIds.map(\.uuidString).joined(separator: ",")
+        let ov = customEndOverridesBySessionId.keys.sorted { $0.uuidString < $1.uuidString }
+            .map { "\($0.uuidString)=\(customEndOverridesBySessionId[$0] ?? -1)" }
+            .joined(separator: ",")
+        let unres = unresolvedSubmissions.map { "\($0.sessionId.uuidString):\($0.sessionOperationId.uuidString):\($0.targetEndMinute)" }.joined(separator: ",")
+        return "\(draftWorkDate.isoString)|\(sharedEndMinute)|\(useCurrentTime)|\(didManuallyEditSharedEnd)|\(sel)|\(ov)|\(unres)"
+    }
+
+    private func buildCurrentDraft() -> CheckOutDraft {
+        var contexts = sessionContextBySessionId
+        let activeById = Dictionary(uniqueKeysWithValues: activeItems.map { ($0.session.id, $0) })
+        for sid in selectedSessionIds {
+            if let item = activeById[sid] {
+                contexts[sid] = CheckOutDraftSessionContext(
+                    sessionId: sid,
+                    workerId: item.worker.id,
+                    workerLabel: item.worker.fullName,
+                    startMinute: item.session.startMinute,
+                    equipmentId: item.session.equipmentId,
+                    equipmentCode: store.equipment(by: item.session.equipmentId)?.code,
+                    baseRevision: item.session.revision
+                )
+            }
+        }
+        return CheckOutDraft(
+            draftId: draftId,
+            workflowType: "checkout",
+            siteId: activeSiteId,
+            workDate: draftWorkDate,
+            selectedSessionIds: selectedSessionIds,
+            sessionContextBySessionId: contexts,
+            sharedEndMinute: sharedEndMinute,
+            useCurrentTime: useCurrentTime,
+            didManuallyEditSharedEnd: didManuallyEditSharedEnd,
+            customEndOverridesBySessionId: customEndOverridesBySessionId,
+            unresolvedSubmissions: unresolvedSubmissions,
+            failedMessagesBySessionId: failedMessagesBySessionId,
+            validationMessage: revalidationConflicts.isEmpty ? nil : revalidationConflicts.map(\.message).joined(separator: "\n"),
+            createdAt: draftCreatedAt,
+            updatedAt: Date()
+        )
+    }
+
+    private func persistDraftIfNeeded() {
+        guard hasInitialized, !finishedOrDiscarded else { return }
+        let draft = buildCurrentDraft()
+        if draft.hasMeaningfulChanges {
+            if case .failure(let err) = store.saveCheckOutDraft(draft) {
+                draftStorageError = "Không thể lưu bản nháp Ra ca: \(err.localizedDescription)"
+            } else {
+                draftStorageError = nil
+            }
+        } else {
+            _ = store.clearCheckOutDraft(forSiteId: activeSiteId)
+            draftStorageError = nil
+        }
+    }
+
+    private func requestClose() {
+        if hasMeaningfulChanges {
+            showCancelConfirmSheet = true
+        } else {
+            finishedOrDiscarded = true
+            _ = store.clearCheckOutDraft(forSiteId: activeSiteId)
+            dismiss()
+        }
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: DSSpacing.md) {
+                    if let draftStorageError {
+                        DSBanner(
+                            icon: "exclamationmark.triangle.fill",
+                            title: draftStorageError,
+                            tone: .warning
+                        )
+                    }
+
+                    if isPreviousDayRestoredDraft {
+                        DSBanner(
+                            icon: "clock.badge.exclamationmark",
+                            title: "Bản nháp Ra ca ngày \(draftWorkDate.displayDDMMYYYY)",
+                            message: "Ngày cũ không còn phiên đang chạy. Bổ sung giờ ra trong Chi tiết chấm công ngày \(draftWorkDate.displayDDMMYYYY) hoặc hủy bản nháp cũ.",
+                            tone: .warning
+                        )
+                    }
+
+                    if !revalidationConflicts.isEmpty {
+                        DSCard(padding: DSSpacing.md, borderColor: DSColor.warning.opacity(0.45)) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Label("Cần kiểm tra \(revalidationConflicts.count) thay đổi từ khi lưu nháp", systemImage: "exclamationmark.triangle.fill")
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(DSColor.warning)
+                                ForEach(revalidationConflicts) { conflict in
+                                    Text("• \(conflict.message)")
+                                        .font(.caption)
+                                        .foregroundStyle(DSColor.inkSecondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                        }
+                    }
+
                     DSCard(padding: DSSpacing.md) {
                         VStack(alignment: .leading, spacing: DSSpacing.sm) {
                             DSTimeMinuteDropdown(
@@ -1909,16 +2083,18 @@ struct BulkShiftCheckOutSheet: View {
                                 isCurrentTimeLive: isToday && useCurrentTime,
                                 onSelectCurrentTime: {
                                     useCurrentTime = true
+                                    didManuallyEditSharedEnd = true
                                 },
                                 onUserChanged: {
                                     useCurrentTime = false
+                                    didManuallyEditSharedEnd = true
                                 }
                             )
 
                             if hasAnyFutureCheckoutSelection {
                                 DSBanner(
                                     icon: "exclamationmark.triangle.fill",
-                                    title: "Giờ ra tối đa hiện tại là \(MinuteFormatter.formatClockColon(maxAuthorizedEndMinute)).",
+                                    title: "Giờ ra tối đa hiện tại là \(MinuteFormatter.formatWallClockVietnamese(maxAuthorizedEndMinute)).",
                                     tone: .destructive
                                 )
                             }
@@ -1928,32 +2104,36 @@ struct BulkShiftCheckOutSheet: View {
                     HStack {
                         DSSectionHeader(
                             title: "Đang làm việc",
-                            trailingText: "\(selectedIds.count)/\(activeItems.count)"
+                            trailingText: "\(selectedSessionIds.count)/\(displayRows.count)"
                         )
-                        if !activeItems.isEmpty {
-                            Button(selectedIds.count == activeItems.count ? "Bỏ chọn hết" : "Chọn tất cả") {
+                        if !displayRows.isEmpty {
+                            Button(selectedSessionIds.count == displayRows.count ? "Bỏ chọn hết" : "Chọn tất cả") {
                                 DSHaptics.selection()
-                                if selectedIds.count == activeItems.count {
-                                    selectedIds.removeAll()
-                                    expandedCustomWorkerId = nil
+                                if selectedSessionIds.count == displayRows.count {
+                                    let unresolvedSet = Set(unresolvedSubmissions.map(\.sessionId))
+                                    selectedSessionIds = selectedSessionIds.filter { unresolvedSet.contains($0) }
+                                    for sid in Array(customEndOverridesBySessionId.keys) where !unresolvedSet.contains(sid) {
+                                        customEndOverridesBySessionId.removeValue(forKey: sid)
+                                    }
+                                    expandedCustomSessionId = nil
                                 } else {
-                                    selectedIds = Set(activeItems.map(\.worker.id))
+                                    selectedSessionIds = displayRows.map(\.sessionId)
                                 }
                             }
                             .font(.caption.weight(.semibold))
                         }
                     }
 
-                    if activeItems.isEmpty {
+                    if displayRows.isEmpty {
                         DSEmptyState(
                             icon: "checkmark.circle",
                             title: "Không có nhân công đang làm",
-                            message: "Tất cả nhân công ngày \(workDate.displayDDMMYYYY) tại \(store.activeSiteName) đã ra ca."
+                            message: "Tất cả nhân công ngày \(draftWorkDate.displayDDMMYYYY) tại \(store.activeSiteName) đã ra ca."
                         )
                     } else {
                         LazyVStack(spacing: 8) {
-                            ForEach(activeItems, id: \.worker.id) { item in
-                                bulkCheckoutWorkerRow(worker: item.worker, session: item.session)
+                            ForEach(displayRows) { row in
+                                bulkCheckoutSessionRow(row: row)
                             }
                         }
                     }
@@ -1961,10 +2141,14 @@ struct BulkShiftCheckOutSheet: View {
                     Button {
                         submit()
                     } label: {
-                        Text("Ra ca & trả máy (\(selectedIds.count) nhân công)")
+                        Text(
+                            hasUnresolvedSubmissions
+                                ? "Thử lại / Đối chiếu (\(selectedSessionIds.count) phiên)"
+                                : "Ra ca & trả máy (\(selectedSessionIds.count) nhân công)"
+                        )
                     }
                     .buttonStyle(DSActionButtonStyle(variant: .destructive))
-                    .disabled(selectedIds.isEmpty || hasAnyFutureCheckoutSelection)
+                    .disabled(selectedSessionIds.isEmpty || hasAnyFutureCheckoutSelection || isPreviousDayRestoredDraft)
                     .padding(.top, DSSpacing.sm)
                 }
                 .padding(DSSpacing.lg)
@@ -1972,72 +2156,151 @@ struct BulkShiftCheckOutSheet: View {
             .background(DSColor.canvas)
             .navigationTitle("Ra ca")
             .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(hasMeaningfulChanges)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Hủy") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Hủy") { requestClose() }
+                }
+            }
+            .sheet(isPresented: $showCancelConfirmSheet) {
+                CheckOutCancelConfirmSheet(
+                    selectedCount: selectedSessionIds.count,
+                    hasUnresolvedSubmissions: hasUnresolvedSubmissions,
+                    onContinue: { showCancelConfirmSheet = false },
+                    onSaveAndExit: {
+                        showCancelConfirmSheet = false
+                        persistDraftIfNeeded()
+                        dismiss()
+                    },
+                    onDiscard: {
+                        showCancelConfirmSheet = false
+                        finishedOrDiscarded = true
+                        _ = store.clearCheckOutDraft(forSiteId: activeSiteId)
+                        dismiss()
+                    }
+                )
+            }
+            .onChange(of: draftSignature) { _, _ in
+                persistDraftIfNeeded()
             }
             .onAppear {
-                // ALWAYS open with 0/N selected so operator selects workers as equipment is returned.
-                selectedIds = []
-                customEndOverrides = [:]
-                expandedCustomWorkerId = nil
-                if isToday {
-                    useCurrentTime = false
-                    sharedEndMinute = MinuteFormatter.safeSuggestedCheckoutMinute(
-                        fromMinute: nowMinute,
-                        startMinute: nil,
-                        maxAllowedMinute: 23 * 60 + 55
-                    )
+                guard !hasInitialized else { return }
+                let existing = restoredDraft ?? store.loadCheckOutDraft(forSiteId: activeSiteId)
+                if let existing, existing.hasMeaningfulChanges {
+                    draftId = existing.draftId
+                    draftWorkDate = existing.workDate
+                    draftCreatedAt = existing.createdAt
+                    selectedSessionIds = existing.selectedSessionIds
+                    sessionContextBySessionId = existing.sessionContextBySessionId
+                    sharedEndMinute = existing.sharedEndMinute
+                    useCurrentTime = existing.useCurrentTime
+                    didManuallyEditSharedEnd = existing.didManuallyEditSharedEnd
+                    customEndOverridesBySessionId = existing.customEndOverridesBySessionId
+                    unresolvedSubmissions = existing.unresolvedSubmissions
+                    failedMessagesBySessionId = existing.failedMessagesBySessionId
+                    let reval = CheckOutDraftStore.revalidate(draft: existing, against: store.db)
+                    revalidationConflicts = reval.conflicts
                 } else {
+                    draftId = UUID()
+                    draftWorkDate = workDate
+                    draftCreatedAt = Date()
+                    selectedSessionIds = []
+                    sessionContextBySessionId = [:]
+                    customEndOverridesBySessionId = [:]
+                    unresolvedSubmissions = []
+                    failedMessagesBySessionId = [:]
+                    revalidationConflicts = []
+                    didManuallyEditSharedEnd = false
                     useCurrentTime = false
-                    sharedEndMinute = 17 * 60
+                    if workDate == .today() {
+                        sharedEndMinute = MinuteFormatter.safeSuggestedCheckoutMinute(
+                            fromMinute: nowMinute,
+                            startMinute: nil,
+                            maxAllowedMinute: 23 * 60 + 55
+                        )
+                    } else {
+                        sharedEndMinute = 17 * 60
+                    }
                 }
+                expandedCustomSessionId = nil
+                hasInitialized = true
             }
         }
     }
 
-    private func bulkCheckoutWorkerRow(worker: Worker, session: AttendanceSession) -> some View {
-        let isSelected = selectedIds.contains(worker.id)
-        let customMinute = customEndOverrides[worker.id]
-        let isExpanded = expandedCustomWorkerId == worker.id
-        let eqCode = store.equipment(by: session.equipmentId)?.code
+    private func bulkCheckoutSessionRow(row: DisplaySessionRow) -> some View {
+        let sid = row.sessionId
+        let isSelected = selectedSessionIds.contains(sid)
+        let customMinute = customEndOverridesBySessionId[sid]
+        let isExpanded = expandedCustomSessionId == sid
+
         return DSCard(
             padding: 10,
-            borderColor: isSelected ? DSColor.primary.opacity(0.45) : DSColor.border
+            borderColor: row.isUnresolved
+                ? DSColor.warning.opacity(0.6)
+                : (isSelected ? DSColor.primaryBorder : DSColor.border)
         ) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
                     Button {
                         DSHaptics.selection()
                         if isSelected {
-                            selectedIds.remove(worker.id)
-                            customEndOverrides.removeValue(forKey: worker.id)
-                            if expandedCustomWorkerId == worker.id {
-                                expandedCustomWorkerId = nil
+                            // Never silently strip an unresolved submission by unchecking
+                            guard !row.isUnresolved else { return }
+                            selectedSessionIds.removeAll { $0 == sid }
+                            customEndOverridesBySessionId.removeValue(forKey: sid)
+                            failedMessagesBySessionId.removeValue(forKey: sid)
+                            if expandedCustomSessionId == sid {
+                                expandedCustomSessionId = nil
                             }
                         } else {
-                            selectedIds.insert(worker.id)
+                            selectedSessionIds.append(sid)
+                            if let item = activeItems.first(where: { $0.session.id == sid }) {
+                                sessionContextBySessionId[sid] = CheckOutDraftSessionContext(
+                                    sessionId: sid,
+                                    workerId: item.worker.id,
+                                    workerLabel: item.worker.fullName,
+                                    startMinute: item.session.startMinute,
+                                    equipmentId: item.session.equipmentId,
+                                    equipmentCode: store.equipment(by: item.session.equipmentId)?.code,
+                                    baseRevision: item.session.revision
+                                )
+                            }
                         }
                     } label: {
                         HStack(spacing: 8) {
                             Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                                 .font(.title3)
                                 .foregroundStyle(isSelected ? DSColor.primary : DSColor.inkMuted)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(worker.displayNameWithBirthYear)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(DSColor.inkPrimary)
-                                    .fixedSize(horizontal: false, vertical: true)
+                            VStack(alignment: .leading, spacing: 2.5) {
                                 HStack(spacing: 6) {
-                                    Text("Vào \(MinuteFormatter.formatClockVietnamese(session.startMinute ?? 0))")
-                                        .font(.caption.monospacedDigit())
-                                        .foregroundStyle(DSColor.inkSecondary)
-                                    if let startMin = session.startMinute,
-                                       !AttendanceService.hasSessionStartArrived(workDate: session.workDate, startMinute: startMin) {
+                                    Text(row.label)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(DSColor.inkPrimary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    if row.isUnresolved {
+                                        Text("Chờ đối chiếu")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundStyle(DSColor.warning)
+                                    }
+                                }
+                                HStack(spacing: 8) {
+                                    HStack(spacing: 3) {
+                                        Image(systemName: "clock")
+                                            .font(.system(size: 10.5, weight: .medium))
+                                            .foregroundStyle(DSColor.inkMuted)
+                                        Text(row.startMinute.map { MinuteFormatter.formatWallClockVietnamese($0) } ?? "?")
+                                            .font(.caption.monospacedDigit())
+                                            .foregroundStyle(DSColor.inkSecondary)
+                                    }
+                                    if let startMin = row.startMinute,
+                                       let liveSess = row.session,
+                                       !AttendanceService.hasSessionStartArrived(workDate: liveSess.workDate, startMinute: startMin) {
                                         Text("Chưa đến giờ vào")
                                             .font(.caption2.weight(.semibold))
                                             .foregroundStyle(DSColor.destructive)
                                     }
-                                    if let eqCode {
+                                    if let eqCode = row.equipmentCode {
                                         HStack(spacing: 3) {
                                             Image(systemName: "camera.fill")
                                                 .font(.system(size: 10, weight: .semibold))
@@ -2060,32 +2323,32 @@ struct BulkShiftCheckOutSheet: View {
                     Button {
                         DSHaptics.selection()
                         if !isSelected {
-                            selectedIds.insert(worker.id)
+                            selectedSessionIds.append(sid)
                         }
                         if customMinute == nil {
                             let seedMin: Int
                             if isToday {
                                 seedMin = MinuteFormatter.safeSuggestedCheckoutMinute(
                                     fromMinute: nowMinute,
-                                    startMinute: session.startMinute,
+                                    startMinute: row.startMinute,
                                     maxAllowedMinute: 23 * 60 + 55
                                 )
                             } else {
-                                seedMin = max(sharedEndMinute, (session.startMinute ?? 0) + 5)
+                                seedMin = max(sharedEndMinute, (row.startMinute ?? 0) + 5)
                             }
-                            customEndOverrides[worker.id] = seedMin
-                            expandedCustomWorkerId = worker.id
+                            customEndOverridesBySessionId[sid] = seedMin
+                            expandedCustomSessionId = sid
                         } else if isExpanded {
-                            expandedCustomWorkerId = nil
+                            expandedCustomSessionId = nil
                         } else {
-                            expandedCustomWorkerId = worker.id
+                            expandedCustomSessionId = sid
                         }
                     } label: {
                         if let customMinute {
                             HStack(spacing: 4) {
                                 Image(systemName: "clock.fill")
                                     .font(.caption2)
-                                Text(MinuteFormatter.formatClockColon(customMinute))
+                                Text(MinuteFormatter.formatWallClockVietnamese(customMinute))
                                     .font(.caption.weight(.semibold).monospacedDigit())
                                     .lineLimit(1)
                             }
@@ -2103,19 +2366,26 @@ struct BulkShiftCheckOutSheet: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(
-                        customMinute.map { "Giờ ra riêng \(MinuteFormatter.formatClockColon($0)) cho \(worker.fullName)" }
-                            ?? "Đặt giờ ra riêng cho \(worker.fullName)"
+                        customMinute.map { "Giờ ra riêng \(MinuteFormatter.formatWallClockVietnamese($0)) cho \(row.label)" }
+                            ?? "Đặt giờ ra riêng cho \(row.label)"
                     )
                 }
 
+                if let failureMsg = row.failureMessage {
+                    Text(failureMsg)
+                        .font(.caption)
+                        .foregroundStyle(DSColor.destructive)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
                 if isSelected && isExpanded, customMinute != nil {
-                    let itemStartMin = session.startMinute ?? 0
+                    let itemStartMin = row.startMinute ?? 0
                     VStack(spacing: 6) {
                         DSTimeMinuteDropdown(
                             title: "Giờ ra riêng",
                             minute: Binding(
-                                get: { customEndOverrides[worker.id] ?? sharedEndMinute },
-                                set: { customEndOverrides[worker.id] = $0 }
+                                get: { customEndOverridesBySessionId[sid] ?? sharedEndMinute },
+                                set: { customEndOverridesBySessionId[sid] = $0 }
                             ),
                             minMinute: min(itemStartMin + 1, 23 * 60 + 55),
                             maxMinute: 23 * 60 + 55,
@@ -2125,8 +2395,8 @@ struct BulkShiftCheckOutSheet: View {
                         HStack {
                             Spacer()
                             Button("Dùng giờ chung") {
-                                customEndOverrides.removeValue(forKey: worker.id)
-                                expandedCustomWorkerId = nil
+                                customEndOverridesBySessionId.removeValue(forKey: sid)
+                                expandedCustomSessionId = nil
                             }
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(DSColor.inkSecondary)
@@ -2140,29 +2410,122 @@ struct BulkShiftCheckOutSheet: View {
     }
 
     private func submit() {
-        let sharedEnd: Date? = (isToday && useCurrentTime)
-            ? nil
-            : workDate.toStartOfDayDate().addingTimeInterval(TimeInterval(sharedEndMinute * 60))
-        let targetSet = selectedIds
-        var anchoredOverrides: [UUID: Date] = [:]
-        for (wid, mins) in customEndOverrides where targetSet.contains(wid) {
-            anchoredOverrides[wid] = workDate.toStartOfDayDate().addingTimeInterval(TimeInterval(mins * 60))
-        }
-        let res = store.bulkCheckOut(
-            workerIds: Array(selectedIds),
-            operationalDate: workDate,
-            shift: nil,
-            endTime: sharedEnd,
-            endTimeByWorker: anchoredOverrides,
-            allowEquipmentTimeOverlap: true
-        )
-        for sid in res.succeededWorkerIds {
-            selectedIds.remove(sid)
-        }
-        if res.failures.isEmpty {
+        let draft = buildCurrentDraft()
+        let outcome = store.submitCheckOutDraft(draft, allowEquipmentTimeOverlap: true)
+        if outcome.didClearDraft && outcome.failures.isEmpty {
+            finishedOrDiscarded = true
             DSHaptics.success()
             dismiss()
+        } else if let remaining = outcome.remainingDraft {
+            selectedSessionIds = remaining.selectedSessionIds
+            sessionContextBySessionId = remaining.sessionContextBySessionId
+            customEndOverridesBySessionId = remaining.customEndOverridesBySessionId
+            unresolvedSubmissions = remaining.unresolvedSubmissions
+            failedMessagesBySessionId = remaining.failedMessagesBySessionId
+            draftStorageError = outcome.draftStorageError
+            if outcome.failures.isEmpty && outcome.draftStorageError == nil {
+                finishedOrDiscarded = true
+                DSHaptics.success()
+                dismiss()
+            }
         }
+    }
+}
+
+/// Compact native bottom confirmation sheet when cancelling an unfinished `Ra ca` draft.
+/// Mirrors `CheckInCancelConfirmSheet` with owner-approved `Xác nhận hủy` wording.
+private struct CheckOutCancelConfirmSheet: View {
+    let selectedCount: Int
+    let hasUnresolvedSubmissions: Bool
+    let onContinue: () -> Void
+    let onSaveAndExit: () -> Void
+    let onDiscard: () -> Void
+
+    private var contextSubtitle: String {
+        if hasUnresolvedSubmissions {
+            return "Đang có thao tác ra ca đã gửi chờ đối chiếu kết quả"
+        }
+        if selectedCount > 0 {
+            return "\(selectedCount) phiên đang làm đã chọn để ra ca"
+        }
+        return "Đang có giờ ra ca đã chỉnh dở"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Chưa hoàn tất ra ca")
+                    .font(.system(size: 18, weight: .bold))
+                    .foregroundStyle(DSColor.inkPrimary)
+                Text(contextSubtitle)
+                    .font(.system(size: 13.5, weight: .medium).monospacedDigit())
+                    .foregroundStyle(DSColor.inkSecondary)
+            }
+
+            VStack(spacing: 9) {
+                Button {
+                    DSHaptics.selection()
+                    onContinue()
+                } label: {
+                    Text("Tiếp tục nhập")
+                        .font(.system(size: 15.5, weight: .semibold))
+                        .foregroundStyle(DSColor.primaryInk)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 46)
+                        .background(DSColor.primary, in: RoundedRectangle(cornerRadius: DSRadius.md, style: .continuous))
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    DSHaptics.selection()
+                    onSaveAndExit()
+                } label: {
+                    Text("Lưu nháp và thoát")
+                        .font(.system(size: 15.5, weight: .semibold))
+                        .foregroundStyle(DSColor.inkPrimary)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 46)
+                        .background(DSColor.surface, in: RoundedRectangle(cornerRadius: DSRadius.md, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: DSRadius.md, style: .continuous)
+                                .strokeBorder(DSColor.borderStrong, lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+
+                if !hasUnresolvedSubmissions {
+                    Button {
+                        DSHaptics.selection()
+                        onDiscard()
+                    } label: {
+                        Text("Xác nhận hủy")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(DSColor.destructive)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 42)
+                            .background(DSColor.destructiveBg, in: RoundedRectangle(cornerRadius: DSRadius.md, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            Text(
+                hasUnresolvedSubmissions
+                    ? "Không thể hủy khi còn thao tác ra ca đã gửi chưa đối chiếu."
+                    : "Bản nháp ra ca sẽ bị bỏ. Các phiên đã ra ca trước đó không bị hoàn tác."
+            )
+            .font(.system(size: 12))
+            .foregroundStyle(DSColor.inkMuted)
+            .frame(maxWidth: .infinity, alignment: .center)
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 20)
+        .padding(.bottom, 16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(DSColor.canvas.ignoresSafeArea())
+        .presentationDetents([.height(hasUnresolvedSubmissions ? 245 : 292)])
+        .presentationDragIndicator(.visible)
+        .presentationCornerRadius(20)
     }
 }
 
@@ -2884,16 +3247,32 @@ struct EditDayAttendanceSheet: View {
                                 ForEach(Array(orderedSessions.enumerated()), id: \.element.id) { idx, session in
                                     if idx > 0 { Divider().padding(.vertical, 4) }
                                     HStack(spacing: DSSpacing.sm) {
-                                        VStack(alignment: .leading, spacing: 3) {
-                                            Text(session.formattedRangeVietnamese)
-                                                .font(.subheadline.weight(.semibold).monospacedDigit())
-                                                .foregroundStyle(DSColor.inkPrimary)
-                                            HStack(spacing: 6) {
-                                                if let dur = session.durationMinutes {
-                                                    Text(MinuteFormatter.formatDurationHMM(dur))
-                                                        .font(.caption.monospacedDigit())
-                                                        .foregroundStyle(DSColor.inkSecondary)
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            HStack(spacing: 8) {
+                                                HStack(spacing: 3.5) {
+                                                    Image(systemName: "clock")
+                                                        .font(.system(size: 11.5, weight: .medium))
+                                                        .foregroundStyle(DSColor.inkMuted)
+                                                    Text(
+                                                        session.state == .active
+                                                            ? "\(MinuteFormatter.formatWallClockVietnamese(session.startMinute ?? 0)) · Đang làm"
+                                                            : MinuteFormatter.formatWallClockRangeVietnamese(startMinute: session.startMinute, endMinute: session.endMinute)
+                                                    )
+                                                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                                                    .foregroundStyle(DSColor.inkPrimary)
                                                 }
+                                                if let dur = session.durationMinutes {
+                                                    HStack(spacing: 3) {
+                                                        Image(systemName: "stopwatch")
+                                                            .font(.system(size: 11, weight: .semibold))
+                                                            .foregroundStyle(DSColor.durationAccent)
+                                                        Text(MinuteFormatter.formatDurationHMM(dur))
+                                                            .font(.caption.weight(.semibold).monospacedDigit())
+                                                            .foregroundStyle(DSColor.durationAccent)
+                                                    }
+                                                }
+                                            }
+                                            HStack(spacing: 6) {
                                                 if let eq = store.equipment(by: session.equipmentId)?.code {
                                                     DSStatusPill(text: eq, icon: "camera.fill", tone: .completed)
                                                 } else {

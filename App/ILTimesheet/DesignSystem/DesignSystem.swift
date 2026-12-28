@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 import ILTimesheetCore
 
-// MARK: - Design Tokens (Hallmark Console — paper Light + graphite Dark, v2.9.0 DESIGN.md)
+// MARK: - Design Tokens (Gemini Mineral & Marine — Limestone Light + Marine Obsidian Dark, v2.10.0 DESIGN.md)
 
 enum DSSpacing {
     static let xxs: CGFloat = 4
@@ -14,13 +14,13 @@ enum DSSpacing {
 }
 
 enum DSRadius {
-    static let xs: CGFloat = 6
-    static let sm: CGFloat = 6
-    static let md: CGFloat = 10
-    static let hero: CGFloat = 10
+    static let xs: CGFloat = 7
+    static let sm: CGFloat = 8
+    static let md: CGFloat = 12
+    static let hero: CGFloat = 14
     static let floating: CGFloat = 999
-    static let lg: CGFloat = 10
-    static let pill: CGFloat = 6
+    static let lg: CGFloat = 12
+    static let pill: CGFloat = 9
 }
 
 enum DSColor {
@@ -35,52 +35,53 @@ enum DSColor {
         })
     }
 
-    // Hallmark Cobalt Surfaces — Light "paper" (#F7F9FC / #FFFFFF / #EEF2F7) & Dark "graphite" (#0F141D / #171E2B / #0B0F17)
-    // Non-yellow refined Cobalt Blue primary action & accent (WCAG 2.1 AA verified in both Light & Dark)
-    static let primary = adaptive(light: 0x235FD6, dark: 0x3474F0)
-    static let primaryInk = adaptive(light: 0xFFFFFF, dark: 0xFFFFFF)
-    // Refined cobalt text for measured wages, links, selected states, and active tab highlights
-    static let primaryText = adaptive(light: 0x1D55C4, dark: 0x73A9FF)
-    static let primarySoft = adaptive(light: 0x235FD6, dark: 0x5C9BFF, lightAlpha: 0.09, darkAlpha: 0.16)
-    static let primaryBorder = adaptive(light: 0x235FD6, dark: 0x5C9BFF, lightAlpha: 0.28, darkAlpha: 0.36)
+    // Gemini Mineral & Marine Surfaces — Architectural Limestone Light (#F4F5F2 / #FFFFFF / #EAECE7)
+    // & Deep Marine Obsidian Dark (#0B1214 / #121C20 / #070D0F), WCAG 2.1 AA >= 5.23:1 verified
+    static let primary = adaptive(light: 0x0E6275, dark: 0x2BB3C9)
+    static let primaryInk = adaptive(light: 0xFFFFFF, dark: 0x061518)
+    // Crisp Deep Marine Teal text for measured wages, links, selected states, and active tab highlights
+    static let primaryText = adaptive(light: 0x0B5566, dark: 0x54CFE3)
+    static let primarySoft = adaptive(light: 0x0E6275, dark: 0x2BB3C9, lightAlpha: 0.09, darkAlpha: 0.16)
+    static let primaryBorder = adaptive(light: 0x0E6275, dark: 0x2BB3C9, lightAlpha: 0.28, darkAlpha: 0.36)
 
     // High-Contrast Monochrome Companion CTA (Kiểm tra kết nối, Xuất bảng ký nhận)
-    static let contrastFill = adaptive(light: 0x151D2E, dark: 0xEEF2FA)
-    static let contrastInk = adaptive(light: 0xFFFFFF, dark: 0x0F141D)
+    static let contrastFill = adaptive(light: 0x10191B, dark: 0xEDF3F4)
+    static let contrastInk = adaptive(light: 0xFFFFFF, dark: 0x0B1214)
 
-    static let canvas = adaptive(light: 0xF7F9FC, dark: 0x0F141D)
-    static let surface = adaptive(light: 0xFFFFFF, dark: 0x171E2B)
-    static let surfaceElevated = adaptive(light: 0xFFFFFF, dark: 0x1F2737)
-    static let surfaceMuted = adaptive(light: 0xEEF2F7, dark: 0x0B0F17)
-    static let surfaceSubtle = adaptive(light: 0xF7F9FC, dark: 0x0F141D)
+    static let canvas = adaptive(light: 0xF4F5F2, dark: 0x0B1214)
+    static let surface = adaptive(light: 0xFFFFFF, dark: 0x121C20)
+    static let surfaceElevated = adaptive(light: 0xFFFFFF, dark: 0x18252A)
+    static let surfaceMuted = adaptive(light: 0xEAECE7, dark: 0x070D0F)
+    static let surfaceSubtle = adaptive(light: 0xF8F9F7, dark: 0x0F181B)
 
-    // Crisp 1pt Blue-Grey Hairline Rules (flat panels cut from one calm surface, zero drop shadows)
-    static let border = adaptive(light: 0xDCE3EE, dark: 0x283244)
-    static let borderStrong = adaptive(light: 0xC4CEDF, dark: 0x3B4860)
-    static let hairline = adaptive(light: 0xE6ECF4, dark: 0x222B3B)
+    // Crisp 1pt Mineral Stone / Marine Slate Hairlines (zero drop shadows)
+    static let border = adaptive(light: 0xD9DDD5, dark: 0x24343B)
+    static let borderStrong = adaptive(light: 0xBFC6BC, dark: 0x354A53)
+    static let hairline = adaptive(light: 0xE3E6DF, dark: 0x1C2A30)
 
-    // Calibrated Blue-Grey Neutral Ink Hierarchy (WCAG 2.1 AA >= 5.2:1 in both Light paper and Dark graphite)
-    static let inkPrimary = adaptive(light: 0x151D2E, dark: 0xEEF2FA)
-    static let inkSecondary = adaptive(light: 0x424E66, dark: 0xB4C0D4)
-    static let inkMuted = adaptive(light: 0x64728A, dark: 0x8390A8)
+    // Calibrated Mineral Charcoal / Luminous Mist Ink Hierarchy (WCAG 2.1 AA >= 5.23:1)
+    static let inkPrimary = adaptive(light: 0x10191B, dark: 0xEDF3F4)
+    static let inkSecondary = adaptive(light: 0x3B4A4E, dark: 0xAFC0C5)
+    static let inkMuted = adaptive(light: 0x59696E, dark: 0x84989E)
 
-    // Semantic Signals (Emerald active / Selective semantic amber ONLY for warnings, 8h lightning & completed duration / Crimson checkout)
+    // Semantic Signals (Botanical Emerald live / Ochre Amber duration & 8h & warnings / Terracotta Crimson checkout)
     static let success = adaptive(light: 0x0E7A4B, dark: 0x3FD17E)
-    static let successBg = adaptive(light: 0x0E7A4B, dark: 0x3FD17E, lightAlpha: 0.11, darkAlpha: 0.14)
+    static let successBg = adaptive(light: 0x0E7A4B, dark: 0x3FD17E, lightAlpha: 0.10, darkAlpha: 0.14)
 
-    static let warning = adaptive(light: 0xB45309, dark: 0xF59E0B)
-    static let warningBg = adaptive(light: 0xB45309, dark: 0xF59E0B, lightAlpha: 0.10, darkAlpha: 0.15)
-    /// Static warm amber accent reserved selectively for completed session H:MM durations (`7h–11h • 4:00`).
-    static let durationAccent = adaptive(light: 0xB45309, dark: 0xF59E0B)
+    static let warning = adaptive(light: 0xA6530A, dark: 0xF5A623)
+    static let warningBg = adaptive(light: 0xA6530A, dark: 0xF5A623, lightAlpha: 0.10, darkAlpha: 0.15)
+    /// Static ochre amber accent reserved for completed elapsed H:MM durations (`4:30`).
+    static let durationAccent = adaptive(light: 0xA6530A, dark: 0xF5A623)
 
-    static let destructive = adaptive(light: 0xC42830, dark: 0xF87171)
-    static let destructiveBg = adaptive(light: 0xC42830, dark: 0xF87171, lightAlpha: 0.10, darkAlpha: 0.15)
-    static let destructiveBorder = adaptive(light: 0xC42830, dark: 0xF87171, lightAlpha: 0.24, darkAlpha: 0.30)
+    static let destructive = adaptive(light: 0xC22D32, dark: 0xF87171)
+    static let destructiveSolid = adaptive(light: 0xC22D32, dark: 0xC83238)
+    static let destructiveBg = adaptive(light: 0xC22D32, dark: 0xF87171, lightAlpha: 0.10, darkAlpha: 0.15)
+    static let destructiveBorder = adaptive(light: 0xC22D32, dark: 0xF87171, lightAlpha: 0.25, darkAlpha: 0.34)
 
-    static let evening = adaptive(light: 0x1D55C4, dark: 0x73A9FF)
-    static let eveningBg = adaptive(light: 0x1D55C4, dark: 0x73A9FF, lightAlpha: 0.10, darkAlpha: 0.15)
+    static let evening = adaptive(light: 0x0B5566, dark: 0x54CFE3)
+    static let eveningBg = adaptive(light: 0x0E6275, dark: 0x2BB3C9, lightAlpha: 0.10, darkAlpha: 0.15)
 
-    static let neutralBg = adaptive(light: 0xEEF2F7, dark: 0x1F2737)
+    static let neutralBg = adaptive(light: 0xEAECE7, dark: 0x18252A)
 }
 
 enum DSStatusTone {

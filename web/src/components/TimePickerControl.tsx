@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Clock } from 'lucide-react';
-import { formatClockColon } from '../core/time';
+import { formatWallClockVietnamese } from '../core/time';
 
 const HOURS = Array.from({ length: 24 }, (_, i) => i);
 const MINUTES_FIVE = [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55];
@@ -100,7 +100,7 @@ export const TimePickerControl: React.FC<TimePickerControlProps> = ({
                     : 'text-[var(--color-ink-secondary)] hover:text-[var(--color-ink-primary)]'
                 }`}
               >
-                {suggestedLabel} {formatClockColon(quickSuggestedMinute)}
+                {suggestedLabel} {formatWallClockVietnamese(quickSuggestedMinute)}
               </button>
             )}
             {quickCurrentMinute != null && quickCurrentMinute !== quickSuggestedMinute && (
@@ -113,7 +113,7 @@ export const TimePickerControl: React.FC<TimePickerControlProps> = ({
                     : 'text-[var(--color-ink-secondary)] hover:text-[var(--color-ink-primary)]'
                 }`}
               >
-                Hiện tại {formatClockColon(quickCurrentMinute)}
+                Hiện tại {formatWallClockVietnamese(quickCurrentMinute)}
               </button>
             )}
           </div>

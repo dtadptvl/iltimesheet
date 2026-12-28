@@ -1,53 +1,57 @@
-# DESIGN.md — IL Timesheet v2.9.1 Authoritative Design System
+# DESIGN.md — IL Timesheet v2.10.0 Authoritative Design System
 
-> **Status**: Authoritative (approved for **IL Timesheet v2.9.1 — Build 41**, designed via **Hallmark v2.0.0** — superseding Console amber/yellow primary, Native iOS Craft, and earlier directions).
-> **Platforms**: Native iOS SwiftUI (`App/ILTimesheet/DesignSystem/DesignSystem.swift`) and Responsive Web (`web/src/tokens.css`, `web/src/base.css`, `web/src/index.css`).
-> **Visual Direction**: **Hallmark Cobalt (`cobalt`)** — dual colourway **Paper (Light)** + **Graphite (Dark)** operational ledger: cool near-white archival paper and deep blue-slate graphite surfaces, crisp `1px` blue-grey hairlines with zero drop shadows or glow, **refined Cobalt Blue primary actions & navigation tint** (replacing the rejected yellow/amber primary), emerald live attendance, crimson checkout/destructive actions, and selective semantic amber reserved strictly for warnings, incomplete sessions, 8-hour `⚡`, and static completed durations.
+> **Status**: Authoritative (approved for **IL Timesheet v2.10.0 — Build 43**, designed via **Gemini Frontend Design** (`google-gemini/demolab`, unrestricted application-wide authority) — superseding Hallmark Cobalt, Console amber, Native iOS Craft, and earlier directions).
+> **Platforms**: Native iOS SwiftUI (`App/ILTimesheet/DesignSystem/DesignSystem.swift`, `AccentColor.colorset`) and Responsive Web (`web/index.html`, `web/src/tokens.css`, `web/src/index.css`).
+> **Visual Direction**: **Gemini Mineral & Marine** — an outdoor-legible architectural limestone (Light) and deep marine obsidian (Dark) operational ledger paired with **Deep Marine Teal** primary actions, **Botanical Emerald** live work, **Ochre Amber** elapsed-duration & 8-hour `⚡` markers, and **Terracotta Crimson** checkout/destructive controls. Built around strict 2-font Vietnamese typography, zero decorative badge clutter, icon + format separation between wall-clock times and elapsed durations, and a unified dual-workflow Recovery Dock.
 
 ---
 
-## 1. Visual Principles
+## 1. Visual & Interaction Principles
 
-1. **Hairline-Separated Flat Panels (Zero Shadows, Zero Glow)**:
-   - **Paper (Light)**: Cool near-white canvas (`#F7F9FC`) with crisp white elevated panels (`#FFFFFF`), soft blue-grey segmented rails (`#EEF2F7`), blue-black ink (`#151D2E`), and `1px` rules (`#DCE3EE`).
-   - **Graphite (Dark)**: Deep blue-slate graphite canvas (`#0F141D`) with stepped graphite panels (`#171E2B`), recessed rails (`#0B0F17`), luminous cool-white ink (`#EEF2FA`), and `1px` rules (`#283244`).
-   - Zero decorative drop shadows, ambient glows, gradients behind floating actions, or nested cards-inside-cards.
-2. **Typography & Measured Figures**:
-   - **Web**: `Familjen Grotesk` (display/headings/controls) + `IBM Plex Sans` (body prose) + `JetBrains Mono` (`.il-measured` / `.il-font-rounded` with `tabular-nums slashed-zero`) for times, `H:MM` durations, equipment codes, and VND figures.
-   - **iOS**: Native San Francisco body/display paired with `.monospacedDigit()` for all measured values, times, durations, and currency totals.
-   - Sentence-case Vietnamese throughout; zero tracked uppercase eyebrows or internal technical jargon.
-3. **Refined Non-Yellow Primary Palette (WCAG 2.1 AA Verified)**:
-   - **Cobalt Primary (`#235FD6` Light / `#3474F0` Dark, always paired with `#FFFFFF` `DSColor.primaryInk` / `--color-primary-ink`)**: Primary CTAs (`+ Vào ca`, `Tiếp tục vào ca`, `Trả loạt`, `Thêm người`), selected navigation tab tint, focus rings, and hero draft-recovery accent.
-   - **Cobalt Text & Measured Readings (`#1D55C4` Light / `#73A9FF` Dark)**: Official and estimated wages (`~wage`), links, selected badges.
-   - **Emerald Live (`#0E7A4B` Light / `#3FD17E` Dark)**: Active worker `3.5pt` leading bar, `1,000/500 ms` colon-blinking `H:MM` live durations, paid progress bars.
-   - **Crimson Checkout / Destructive (`#C42830` Light / `#F87171` Dark)**: Compact Stop buttons, `Ra ca (N)` capsule, delete/void actions.
-   - **Selective Semantic Amber (`#B45309` Light / `#F59E0B` Dark)**: Reserved ONLY for genuine semantic warnings (`Chưa chốt giờ` incomplete sessions, unresolved reconciliation warnings, 8-hour `⚡` threshold indicator, and static completed `H:MM` durations) — NEVER used for primary buttons, navigation tabs, or brand accents.
-   - **High-Contrast Secondary Outline (`Xuất bảng ký nhận`, `Kiểm tra kết nối`)**: Crisp `1px` strong-border surface action for critical operator tools.
-4. **Prominent Operational Draft Recovery & Compact Cancel Sheet**:
-   - When an unfinished check-in draft exists, a Cobalt-accented **Draft Recovery Hero Card** sits **ABOVE** the daily summary card on `Chấm công` (immediately visible without scrolling), showing date, Site, selected workers, assigned equipment, nested registration status, unresolved submission status, a prominent **`Tiếp tục vào ca`** primary button, and a confirmation-gated **`Xóa nháp`** button (hidden whenever unresolved submissions exist). When a draft exists on an empty attendance day, competing duplicate `Vào ca` buttons inside the empty state are suppressed.
-   - Accidental-exit cancellation inside `Vào ca` presents a clean, compact native bottom sheet (`CheckInCancelConfirmSheet` on iOS; compact dialog on Web) with single-line title `"Chưa hoàn tất vào ca"`, concise context subtitle, clear 3-way hierarchy (`Tiếp tục nhập`, `Lưu nháp và thoát`, `Xóa bản nháp`), and zero confirmation when closing an untouched form.
-5. **Duration Presentation (`H:MM`) & Colon-Only Blinking**:
-   - Uniform `H:MM` durations (`4:00`, `4:15`, `0:35`, `8:05`, `182:35`) across all in-app UI (preserving stored integer minutes, payroll math, quick-text syntax/parser, and accepted PDF/XLSX cash payment sheets unchanged).
-   - Active durations blink **ONLY the colon `:`** at **`1,000 ms` ON / `500 ms` OFF (`1,500 ms` cycle)** in lockstep with zero layout shift; hours digits, minute digits, completed durations, and live estimated `~wage` stay continuously visible; Reduce Motion renders static.
-6. **Independent Floating Attendance Controls**:
-   - `+ Vào ca` (Cobalt) and `■ Ra ca (N)` (Crimson-soft opaque) render as two independent, equally sized buttons with completely transparent surroundings (zero scrim, gradient, or drop shadow).
+1. **Architectural Limestone (Light) & Deep Marine Obsidian (Dark)**:
+   - **Light**: Glare-free cool mineral limestone canvas (`#F4F5F2`) paired with pure gallery-white panels (`#FFFFFF`), recessed mineral rails (`#EAECE7`), deep slate-charcoal ink (`#10191B`), and `1px` structural hairlines (`#D9DDD5`).
+   - **Dark**: Deep marine obsidian canvas (`#0B1214`) paired with elevated marine-slate panels (`#121C20`), recessed wells (`#070D0F`), luminous cool-white ink (`#EDF3F4`), and crisp `1px` rules (`#24343B`).
+   - Zero decorative drop shadows, ambient neon glows, gradients behind floating actions, or nested cards-inside-cards.
+2. **Strict 2-Font Vietnamese Typography (Zero 3rd Monospace Font)**:
+   - **Web**: **`Plus Jakarta Sans`** (headings, brand wordmark, hero financial figures, buttons, navigation) paired with **`Be Vietnam Pro`** (Vietnamese-native body copy, worker identities, session rows, and tabular data via `font-variant-numeric: tabular-nums`). Dropped `JetBrains Mono` so financial amounts and timers feel crafted and human-readable rather than terminal output.
+   - **iOS**: Native San Francisco (`default` for Vietnamese body and controls; `.rounded` with `.monospacedDigit()` for hero financial totals and measured figures).
+   - Sentence-case Vietnamese throughout; zero tracked `ALL CAPS` kickers, decorative numbering, or technical jargon.
+3. **Four Distinct Semantic Color Channels (WCAG 2.1 AA 5.05:1–17.84:1 Verified)**:
+   - **Deep Marine Teal Primary (`#0E6275` + `#FFFFFF` Light / `#2BB3C9` + `#061518` Dark)**: Primary CTAs (`+ Vào ca`, `Tiếp tục`, `Trả loạt`, `Thêm người`), active navigation accents, focus rings, and `Vào ca` recovery identity. Measured financial readings & wages use `#0B5566` Light / `#54CFE3` Dark.
+   - **Botanical Emerald Live (`#0E7A4B` Light / `#3FD17E` Dark)**: Active worker leading rail, `Đang làm` live status, colon-blinking active `H:MM` elapsed durations, and paid progress bars.
+   - **Ochre Amber Duration & Warning (`#A6530A` Light / `#F5A623` Dark)**: Static completed `H:MM` elapsed durations, 8-hour `⚡` threshold indicator, `Chưa chốt giờ` incomplete sessions, and unresolved reconciliation warnings.
+   - **Terracotta Crimson Checkout & Destructive (`#C22D32` Light / `#F87171` Dark; solid `#C22D32` / `#C83238` with `#FFFFFF` ink)**: Compact Stop buttons, `Ra ca (N)` action, `Ra ca` recovery identity, `Xác nhận hủy`, and void/delete actions.
+4. **Wall-Clock Times vs. Elapsed Durations (Dual Visual Grammar)**:
+   - **Wall-clock times**: Always paired with a **Clock icon** (`clock` SF Symbol / `Clock` Lucide) and Vietnamese `h` notation with two-digit minutes (`7h30`, `11h45`, `13h00`, `7h30–12h00`, `13h00–17h00`).
+   - **Elapsed durations**: Always paired with a **Stopwatch/Timer icon** (`stopwatch` SF Symbol / `Timer` Lucide) and compact `H:MM` notation (`0:35`, `4:00`, `4:15`, `8:30`, `182:35`).
+   - **Active Casio Colon Blinking**: Only the `:` character in active & active-cumulative `H:MM` durations blinks at **exact `1,000 ms` ON / `500 ms` OFF (`1,500 ms` cycle)** in lockstep with zero layout shift; digits, completed durations, and live estimated `~wage` stay continuously visible; Reduce Motion renders static.
+   - Presentation-only: stored integer minutes, quick-text syntax/parser, payroll calculations, and accepted PDF/XLSX payment-sheet document formats remain completely unchanged.
+5. **Unified Operational Recovery Dock & `Xác nhận hủy` Confirmation**:
+   - Positioned prominently above the Daily Ledger Header whenever unfinished `Vào ca` and/or `Ra ca` drafts exist. Supports simultaneous coexistence of both workflows in one crisp hairline-separated container with unmistakable workflow color rails (Marine Teal for `Vào ca`, Terracotta Crimson for `Ra ca`, Ochre Amber when unresolved reconciliation is pending), date, Site, count, shared time, and independent `Tiếp tục` actions.
+   - Meaningful-change cancellation on both `Vào ca` and `Ra ca` uses consistent 3-way Vietnamese actions: **`Tiếp tục nhập`**, **`Lưu nháp và thoát`**, and **`Xác nhận hủy`** (replacing `Xóa bản nháp`), clearly stating that committed attendance and directory records remain untouched and hiding discard whenever unresolved submissions exist.
+6. **Compact Inline Web Worker Registration & Checkmark Collapse**:
+   - Inside Web `Vào ca`, `Thêm người` opens a compact inline panel with a clear **Checkmark (`✓`)** action that validates, durably creates & associates the worker, and collapses only after success into a compact summary row (without submitting the entire check-in workflow). Selected worker rows also support compact collapsed summaries with expand/confirm-checkmark editing for equipment and custom hours.
+7. **Independent Floating Attendance Controls**:
+   - `+ Vào ca` (Marine Teal) and `■ Ra ca (N)` (Terracotta Crimson soft) sit cleanly above the native tab bar with completely transparent surroundings (zero scrim, gradient, or drop shadow).
 
 ---
 
 ## 2. Authoritative Color Tokens (WCAG 2.1 AA Verified)
 
-| Token | Paper (Light) | Graphite (Dark) | Purpose |
-|---|---|---|---|
-| `canvas` / `--color-canvas` | `#F7F9FC` | `#0F141D` | Primary screen canvas |
-| `surface` / `--color-surface` | `#FFFFFF` | `#171E2B` | Panels, cards, grouped containers, inputs |
-| `surfaceMuted` / `--color-surface-muted` | `#EEF2F7` | `#0B0F17` | Segmented rails, recessed controls |
-| `border` / `hairline` | `#DCE3EE` / `#E6ECF4` | `#283244` / `#222B3B` | `1px` panel rules & inset dividers |
-| `inkPrimary` / `--color-ink-primary` | `#151D2E` | `#EEF2FA` | Headings, worker names, hero totals |
-| `inkSecondary` / `--color-ink-secondary` | `#424E66` | `#B4C0D4` | Supporting labels, session times, equipment |
-| `inkMuted` / `--color-ink-muted` | `#64728A` | `#8390A8` | Birth years, masked CCCDs, subtle hints |
-| `primary` / `primaryInk` | `#235FD6` / `#FFFFFF` | `#3474F0` / `#FFFFFF` | Primary CTAs, selected nav, draft recovery |
-| `primaryText` / `--color-primary-text` | `#1D55C4` | `#73A9FF` | Wages, instrument highlights, links |
-| `contrastFill` / `contrastInk` | `#151D2E` / `#FFFFFF` | `#EEF2FA` / `#0F141D` | `Xuất bảng ký nhận`, `Kiểm tra kết nối` |
-| `success` / `--color-active` | `#0E7A4B` | `#3FD17E` | Active emerald bar, live `H:MM`, paid progress |
-| `warning` / `durationAccent` | `#B45309` | `#F59E0B` | Selective warnings, incomplete, 8h `⚡`, completed `H:MM` |
-| `destructive` / `--color-destructive` | `#C42830` | `#F87171` | Circular Stop checkout, `Ra ca (N)`, void/delete |
+| Token | Mineral Light | Marine Obsidian Dark | Verified Contrast | Purpose |
+|---|---|---|---|---|
+| `canvas` / `--color-canvas` | `#F4F5F2` | `#0B1214` | — | Primary screen canvas |
+| `surface` / `--color-surface` | `#FFFFFF` | `#121C20` | — | Panels, cards, grouped surfaces, inputs |
+| `surfaceElevated` | `#FFFFFF` | `#18252A` | — | Active segmented pills, raised sheets |
+| `surfaceMuted` / `--color-surface-muted` | `#EAECE7` | `#070D0F` | — | Segmented rails, recessed wells |
+| `border` / `borderStrong` | `#D9DDD5` / `#BFC6BC` | `#24343B` / `#354A53` | — | `1px` panel rules & strong input borders |
+| `hairline` / `--color-hairline` | `#E3E6DF` | `#1C2A30` | — | Inset row dividers |
+| `inkPrimary` / `--color-ink-primary` | `#10191B` | `#EDF3F4` | `17.84:1` / `15.44:1` | Headings, worker names, hero figures |
+| `inkSecondary` / `--color-ink-secondary` | `#3B4A4E` | `#AFC0C5` | `9.23:1` / `9.21:1` | Supporting labels, wall-clock times, equipment |
+| `inkMuted` / `--color-ink-muted` | `#59696E` | `#84989E` | `5.72:1` / `5.74:1` | Birth years, masked CCCDs, subtle hints |
+| `primary` / `primaryInk` | `#0E6275` / `#FFFFFF` | `#2BB3C9` / `#061518` | `6.95:1` / `7.44:1` | Primary CTAs, selected nav, `Vào ca` accent |
+| `primaryText` / `--color-primary-text` | `#0B5566` | `#54CFE3` | `8.38:1` / `9.41:1` | Wages, financial figures, links |
+| `contrastFill` / `contrastInk` | `#10191B` / `#FFFFFF` | `#EDF3F4` / `#0B1214` | `17.84:1` / `16.86:1` | `Xuất bảng ký nhận`, `Kiểm tra kết nối` |
+| `success` / `--color-active` | `#0E7A4B` | `#3FD17E` | `5.38:1` / `8.77:1` | Active emerald rail, live `H:MM`, paid progress |
+| `warning` / `durationAccent` | `#A6530A` | `#F5A623` | `5.44:1` / `8.54:1` | Completed `H:MM`, 8h `⚡`, incomplete/warnings |
+| `destructive` / solid fill | `#C22D32` / `#C22D32` | `#F87171` / `#C83238` | `5.65:1` / `6.26:1` | Stop button, `Ra ca`, `Xác nhận hủy`, void/delete |

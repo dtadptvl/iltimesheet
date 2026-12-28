@@ -25,6 +25,8 @@ import {
   formatDurationHMMParts,
   formatDurationShortVietnamese,
   formatLiveElapsed,
+  formatWallClockRangeVietnamese,
+  formatWallClockVietnamese,
   liveElapsedMinutes,
   maxAuthorizedEndMinute,
   nowMinuteOfDayVN,
@@ -69,6 +71,20 @@ import {
   type DraftStorageAdapter,
   type WebCheckInDraft
 } from './checkInDraft.ts';
+import {
+  applyWebCheckOutDraftRevalidation,
+  checkOutDraftStorageKey,
+  clearWebCheckOutDraft,
+  discardOrdinaryWebCheckOutWork,
+  loadWebCheckOutDraft,
+  restoreAndReconcileVaultedCheckOutOps,
+  revalidateWebCheckOutDraft,
+  saveWebCheckOutDraft,
+  unresolvedCheckOutVaultStorageKey,
+  vaultUnresolvedWebCheckOutOperationsOnLogout,
+  webCheckOutDraftContentFingerprint,
+  type WebCheckOutDraft
+} from './checkoutDraft.ts';
 import {
   buildArchiveSiteOps,
   buildBulkPayGroups,
@@ -2277,4 +2293,158 @@ test('v2.9.4 Web Draft Migration Safety: Case A (coexisting v1+v2 reconciliation
     assert.ok(st.map.has(v1KeyS2), 'Unowned Build 40–41 draft STILL preserved untouched');
     assert.equal(countUnownedLegacyDrafts(st), 1);
   }
+});
+
+test('v2.10.0 Durable Checkout Recovery & Wall-Clock vs Elapsed Duration Formatting', async () => {
+  // 1. Wall-clock Vietnamese HhMM vs compact H:MM elapsed duration formatting
+  assert.equal(formatWallClockVietnamese(7 * 60 + 30), '7h30');
+  assert.equal(formatWallClockVietnamese(11 * 60 + 45), '11h45');
+  assert.equal(formatWallClockVietnamese(12 * 60), '12h00');
+  assert.equal(formatWallClockVietnamese(13 * 60), '13h00');
+  assert.equal(
+    formatWallClockRangeVietnamese({
+      id: 'S1', workerId: 'W1', workDate: '2026-12-28', startMinute: 450, endMinute: 720,
+      state: 'completed', equipmentId: 'E1', siteId: 'SITE1', notes: '', source: 'ios_app', createdAt: '', updatedAt: '', revision: 1
+    }),
+    '7h30–12h00'
+  );
+  assert.equal(formatDurationHMM(35), '0:35');
+  assert.equal(formatDurationHMM(240), '4:00');
+  assert.equal(formatDurationHMM(255), '4:15');
+  assert.equal(formatDurationHMM(510), '8:30');
+  assert.equal(formatDurationHMM(182 * 60 + 35), '182:35');
+
+  const scopeA = 'aaaaaaaaaaaaaaaaaaaaaaaa';
+  const keyA = Buffer.alloc(32, 0xa1).toString('base64');
+  const scopeB = 'bbbbbbbbbbbbbbbbbbbbbbbb';
+  const keyB = Buffer.alloc(32, 0xb2).toString('base64');
+
+  const map = new Map<string, string>();
+  let failSet: ((k: string) => boolean) | null = null;
+  const st: DraftStorageAdapter = {
+    getItem: (k) => map.get(k) ?? null,
+    setItem: (k, v) => {
+      if (failSet && failSet(k)) throw new Error('QuotaExceededError');
+      map.set(k, v);
+    },
+    removeItem: (k) => { map.delete(k); },
+    keys: () => Array.from(map.keys())
+  };
+
+  // 2. Coexistence of independent check-in and checkout drafts on same Site + zero-loop fingerprint
+  const inDraft: WebCheckInDraft = {
+    version: 1, draftId: 'IN-1', operatorScopeId: scopeA, siteId: 'S1', workDate: '2026-12-28',
+    startMinute: 480, endMinute: null, didManuallyEditStart: false, didManuallyEditEnd: false,
+    selectedMap: { W1: 'E1' }, customStartMap: {}, customEndMap: {}, recentlyCreatedIds: [], query: '',
+    nestedNewWorker: emptyNestedNewWorkerDraft(), nestedEquipment: emptyNestedEquipmentDraft(),
+    approvedFutureStartWorkerIds: [], unresolvedMap: {}, unresolvedDirectoryOps: [], validationMessage: null,
+    createdAt: '2026-12-28T01:00:00Z', updatedAt: '2026-12-28T01:00:00Z'
+  };
+  const outDraft: WebCheckOutDraft = {
+    version: 1, workflowType: 'checkout', draftId: 'OUT-1', operatorScopeId: scopeA, siteId: 'S1', workDate: '2026-12-28',
+    selectedSessionIds: ['SESS-1', 'SESS-2'],
+    sessionContextMap: {
+      'SESS-1': { sessionId: 'SESS-1', workerId: 'W1', label: 'Nguyễn Văn An', startMinute: 450, equipmentId: 'E1', equipmentCode: 'IL01', baseRevision: 1 },
+      'SESS-2': { sessionId: 'SESS-2', workerId: 'W2', label: 'Trần Thị Bình', startMinute: 480, equipmentId: 'E2', equipmentCode: 'IL02', baseRevision: 1 }
+    },
+    sharedEndMinute: 1005, // explicit 16:45
+    useCurrentTime: false,
+    didManuallyEditSharedEnd: true,
+    customEndMap: { 'SESS-1': 990 },
+    unresolvedMap: {
+      'SESS-1': {
+        sessionId: 'SESS-1', workerId: 'W1', label: 'Nguyễn Văn An', targetEnd: 990, baseRevision: 1,
+        startMinute: 450, equipmentCode: 'IL01',
+        operations: [{ operationId: 'OP-CO-1', entity: 'session', entityId: 'SESS-1', baseRevision: 1, payload: {} }]
+      }
+    },
+    failedMessagesBySessionId: {},
+    validationMessage: null,
+    createdAt: '2026-12-28T08:00:00Z', updatedAt: '2026-12-28T08:00:00Z'
+  };
+
+  assert.equal(saveWebCheckInDraft(inDraft, st).ok, true);
+  assert.equal(saveWebCheckOutDraft(outDraft, st).ok, true);
+  assert.equal(
+    webCheckOutDraftContentFingerprint(outDraft),
+    webCheckOutDraftContentFingerprint({ ...outDraft, updatedAt: '2026-12-28T09:59:59Z' }),
+    'Fingerprint ignores updatedAt -> zero idle writes'
+  );
+
+  // Clearing check-in draft MUST NOT touch checkout draft!
+  clearWebCheckInDraft('S1', st, scopeA);
+  assert.equal(loadWebCheckInDraft('S1', st, scopeA), null);
+  const loadedOut = loadWebCheckOutDraft('S1', st, scopeA);
+  assert.ok(loadedOut);
+  assert.equal(loadedOut!.sharedEndMinute, 1005);
+  assert.equal(loadedOut!.customEndMap['SESS-1'], 990);
+
+  // 3. Discarding ordinary work preserves unresolved submission OP-CO-1
+  const discarded = discardOrdinaryWebCheckOutWork(loadedOut!);
+  assert.ok(discarded);
+  assert.deepEqual(discarded!.selectedSessionIds, ['SESS-1']);
+  assert.equal(discarded!.unresolvedMap['SESS-1'].operations[0].operationId, 'OP-CO-1');
+
+  // 4. Session-specific identity protection: W2 completed SESS-2 externally & started NEW SESS-2-NEW -> MUST NOT select/close SESS-2-NEW!
+  const ds: AppDataset = {
+    latestSeq: 20,
+    sites: [{ id: 'S1', name: 'Trịnh Xá', normalizedName: 'trinh xa', isActive: true, createdAt: '', updatedAt: '', revision: 1 }],
+    workers: [
+      { id: 'W1', fullName: 'Nguyễn Văn An', birthYear: 1990, cccd: null, siteId: 'S1', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 },
+      { id: 'W2', fullName: 'Trần Thị Bình', birthYear: 1988, cccd: null, siteId: 'S1', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 }
+    ],
+    equipment: [
+      { id: 'E1', code: 'IL01', normalizedCode: 'IL01', siteId: 'S1', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 },
+      { id: 'E2', code: 'IL02', normalizedCode: 'IL02', siteId: 'S1', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 }
+    ],
+    equipmentAssignments: [],
+    sessions: [
+      { id: 'SESS-1', workerId: 'W1', workDate: '2026-12-28', startMinute: 450, endMinute: null, state: 'active', equipmentId: 'E1', siteId: 'S1', notes: '', source: 'ios_app', createdAt: '', updatedAt: '', revision: 1 },
+      { id: 'SESS-2', workerId: 'W2', workDate: '2026-12-28', startMinute: 480, endMinute: 720, state: 'completed', equipmentId: 'E2', siteId: 'S1', notes: '', source: 'ios_app', createdAt: '', updatedAt: '', revision: 2 },
+      { id: 'SESS-2-NEW', workerId: 'W2', workDate: '2026-12-28', startMinute: 780, endMinute: null, state: 'active', equipmentId: 'E2', siteId: 'S1', notes: '', source: 'ios_app', createdAt: '', updatedAt: '', revision: 1 }
+    ],
+    payments: [],
+    payrollRules: [V1_PAYROLL_RULE, V2_PAYROLL_RULE]
+  };
+  const reval = revalidateWebCheckOutDraft(loadedOut!, ds, new Date('2026-12-28T09:00:00Z'));
+  assert.deepEqual(reval.externallyCompletedSessionIds, ['SESS-2']);
+  assert.ok(reval.conflicts.some((c) => c.kind === 'worker_started_new_session'));
+  const applied = applyWebCheckOutDraftRevalidation(loadedOut!, reval);
+  assert.ok(applied.nextDraft);
+  assert.deepEqual(applied.nextDraft!.selectedSessionIds, ['SESS-1']);
+  assert.equal(applied.nextDraft!.selectedSessionIds.includes('SESS-2-NEW'), false);
+
+  // 5. Identity isolation + AES-256-GCM vaulting across logout & 401 expiry
+  failSet = (k) => k === unresolvedCheckOutVaultStorageKey(scopeA, 'S1');
+  const failExp = await vaultUnresolvedWebCheckOutOperationsOnLogout(scopeA, keyA, st, { mode: 'session_expired' });
+  assert.equal(failExp.ok, false);
+  assert.ok(map.has(checkOutDraftStorageKey('S1', scopeA)), 'Failed vault write keeps scoped plaintext intact');
+  assert.equal(loadWebCheckOutDraft('S1', st, scopeB), null, 'Identity B cannot read Identity A checkout draft');
+
+  failSet = null;
+  const vaultOk = await vaultUnresolvedWebCheckOutOperationsOnLogout(scopeA, keyA, st, { mode: 'explicit_logout' });
+  assert.equal(vaultOk.ok, true);
+  assert.ok(map.has(unresolvedCheckOutVaultStorageKey(scopeA, 'S1')));
+  assert.equal(map.has(checkOutDraftStorageKey('S1', scopeA)), false);
+
+  // Identity B login MUST NOT decrypt or delete Identity A checkout vault
+  const bRestore = await restoreAndReconcileVaultedCheckOutOps(scopeB, keyB, ds, st);
+  assert.equal(bRestore.restoredPendingCount, 0);
+  assert.ok(map.has(unresolvedCheckOutVaultStorageKey(scopeA, 'S1')));
+
+  // Identity A logs back in -> OP-CO-1 restored with exact original operationId!
+  const aRestore = await restoreAndReconcileVaultedCheckOutOps(scopeA, keyA, ds, st);
+  assert.equal(aRestore.restoredPendingCount, 1);
+  const restoredA = loadWebCheckOutDraft('S1', st, scopeA);
+  assert.equal(restoredA?.unresolvedMap['SESS-1'].operations[0].operationId, 'OP-CO-1');
+  assert.equal(map.has(unresolvedCheckOutVaultStorageKey(scopeA, 'S1')), false);
+
+  // Once server commits SESS-1 with targetEnd 990 & revision 2 -> next reconciliation confirms & clears!
+  const dsCommitted: AppDataset = {
+    ...ds,
+    sessions: ds.sessions.map((s) => (s.id === 'SESS-1' ? { ...s, endMinute: 990, state: 'completed' as const, revision: 2 } : s))
+  };
+  const aConfirm = await restoreAndReconcileVaultedCheckOutOps(scopeA, keyA, dsCommitted, st);
+  assert.equal(aConfirm.reconciledCount, 1);
+  assert.equal(loadWebCheckOutDraft('S1', st, scopeA), null);
 });

@@ -32,6 +32,11 @@ import {
   restoreAndReconcileVaultedUnresolvedOps,
   vaultUnresolvedWebOperationsOnLogout
 } from './core/checkInDraft';
+import {
+  countUnresolvedCheckOutDraftsAcrossSites,
+  restoreAndReconcileVaultedCheckOutOps,
+  vaultUnresolvedWebCheckOutOperationsOnLogout
+} from './core/checkoutDraft';
 import { compareSites } from './core/vietnamese';
 import { todayVN } from './core/time';
 import { LoginScreen } from './components/LoginScreen';
@@ -163,6 +168,9 @@ export const App: React.FC = () => {
     const vaultRes = scope
       ? await vaultUnresolvedWebOperationsOnLogout(scope, key, undefined, { mode: 'session_expired' })
       : null;
+    const checkoutVaultRes = scope
+      ? await vaultUnresolvedWebCheckOutOperationsOnLogout(scope, key, undefined, { mode: 'session_expired' })
+      : null;
     setAuthenticated(false);
     setCsrfToken('');
     setOperatorScopeId(null);
@@ -174,6 +182,8 @@ export const App: React.FC = () => {
     latestSeqRef.current = 0;
     if (vaultRes && !vaultRes.ok) {
       setLoginNotice(vaultRes.error);
+    } else if (checkoutVaultRes && !checkoutVaultRes.ok) {
+      setLoginNotice(checkoutVaultRes.error);
     } else {
       setLoginNotice('Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại để tiếp tục.');
     }
@@ -235,22 +245,31 @@ export const App: React.FC = () => {
       const key = recoveryKeyRef.current;
       if (!scope || !key) return;
       const res = await restoreAndReconcileVaultedUnresolvedOps(scope, key, freshDataset);
+      const coRes = await restoreAndReconcileVaultedCheckOutOps(scope, key, freshDataset);
       if (cancelled) return;
-      if (res.touchedSiteIds.length > 0 || res.reconciledCount > 0 || res.restoredPendingCount > 0) {
+      const totalReconciled = res.reconciledCount + coRes.reconciledCount;
+      const totalPending = res.restoredPendingCount + coRes.restoredPendingCount;
+      if (
+        res.touchedSiteIds.length > 0 ||
+        coRes.touchedSiteIds.length > 0 ||
+        totalReconciled > 0 ||
+        totalPending > 0
+      ) {
         setVaultReconcileRev((v) => v + 1);
       }
-      if (res.error) {
-        setBannerError(res.error);
+      const combinedErr = [res.error, coRes.error].filter(Boolean).join(' ');
+      if (combinedErr) {
+        setBannerError(combinedErr);
       }
-      if (res.reconciledCount > 0 || res.restoredPendingCount > 0) {
-        if (res.restoredPendingCount > 0 && res.reconciledCount > 0) {
+      if (totalReconciled > 0 || totalPending > 0) {
+        if (totalPending > 0 && totalReconciled > 0) {
           showToast(
-            `Đã tự đối chiếu ${res.reconciledCount} thao tác; còn ${res.restoredPendingCount} thao tác chưa rõ kết quả cần kiểm tra.`
+            `Đã tự đối chiếu ${totalReconciled} thao tác; còn ${totalPending} thao tác chưa rõ kết quả cần kiểm tra.`
           );
-        } else if (res.restoredPendingCount > 0) {
-          showToast(`Đã khôi phục ${res.restoredPendingCount} thao tác đã gửi chưa rõ kết quả để bạn đối chiếu/thử lại.`);
+        } else if (totalPending > 0) {
+          showToast(`Đã khôi phục ${totalPending} thao tác đã gửi chưa rõ kết quả để bạn đối chiếu/thử lại.`);
         } else {
-          showToast(`Đã tự đối chiếu an toàn ${res.reconciledCount} thao tác đã gửi trước khi đăng xuất.`);
+          showToast(`Đã tự đối chiếu an toàn ${totalReconciled} thao tác đã gửi trước khi đăng xuất.`);
         }
       }
     });
@@ -374,7 +393,9 @@ export const App: React.FC = () => {
 
   const handleLogout = async () => {
     const scope = operatorScopeIdRef.current;
-    const unresolvedCount = countUnresolvedDraftsAcrossSites(undefined, scope);
+    const unresolvedCount =
+      countUnresolvedDraftsAcrossSites(undefined, scope) +
+      countUnresolvedCheckOutDraftsAcrossSites(undefined, scope);
     if (unresolvedCount > 0) {
       const proceed = window.confirm(
         'Đang có thao tác đã gửi chưa rõ kết quả. Các thao tác này sẽ được lưu mã hóa để tự đối chiếu khi bạn đăng nhập lại (phần chọn nháp chưa gửi sẽ bị xóa). Tiếp tục đăng xuất?'
@@ -386,6 +407,13 @@ export const App: React.FC = () => {
     });
     if (!vaultRes.ok) {
       setBannerError(vaultRes.error);
+      return;
+    }
+    const checkoutVaultRes = await vaultUnresolvedWebCheckOutOperationsOnLogout(scope, recoveryKeyRef.current, undefined, {
+      mode: 'explicit_logout'
+    });
+    if (!checkoutVaultRes.ok) {
+      setBannerError(checkoutVaultRes.error);
       return;
     }
     try {
@@ -773,7 +801,7 @@ export const App: React.FC = () => {
           </div>
 
           <div className="pt-3 border-t border-[var(--color-border)] flex items-center justify-between">
-            <span className="text-[0.8125rem] text-[var(--color-ink-muted)]">IL Timesheet v2.9.4 Web</span>
+            <span className="text-[0.8125rem] text-[var(--color-ink-muted)]">IL Timesheet v2.10.0 Web</span>
             <button
               type="button"
               onClick={handleLogout}
