@@ -379,6 +379,15 @@
       "gitCommit": "8287c14cffaad79a0fb68989afbc5ebcdbac77d1",
       "ipaSha256": "74007d1c979cc8fad01961a42323d8d5b8d6618582747d12cc2d008c4bdd8db3",
       "notes": "v2.9.2 Build 42: Draft Recovery Reliability — post-commit equipment-transfer DB consistency in CheckInSubmissionCoordinator & AppStore, crash-safe native nested worker & equipment registration/restoration with exact UUID recovery, encrypted per-identity AES-256-GCM Web logout recovery vault, and owner-approved Hallmark Cobalt preservation."
+    },
+    {
+      "marketingVersion": "2.10.0",
+      "buildNumber": 43,
+      "releaseType": "minor",
+      "date": "2026-12-28",
+      "gitCommit": "bc91403a89f3fcd6495a8441adc3926ee03726d7",
+      "ipaSha256": "c3a44559ca96467527369be90a46deaa0d1e328226448201ef68483d8e761b4e",
+      "notes": "v2.10.0 Build 43 (Telegram #150): Durable Ra ca recovery & crash-safe submission, Xác nhận hủy wording, Unified Dual-Workflow Recovery Dock, compact Web inline Thêm người + Checkmark collapse, Clock vs Stopwatch formatting, and Gemini Mineral & Marine UI/UX overhaul"
     }
   ]
 }
