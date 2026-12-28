@@ -72,9 +72,12 @@ import {
   type WebCheckInDraft
 } from './checkInDraft.ts';
 import {
+  acknowledgeWebCheckOutMaterialChanges,
   applyWebCheckOutDraftRevalidation,
+  buildWebCheckOutSessionContext,
   checkOutDraftStorageKey,
   clearWebCheckOutDraft,
+  detectWebCheckOutSessionContextMismatch,
   discardOrdinaryWebCheckOutWork,
   loadWebCheckOutDraft,
   restoreAndReconcileVaultedCheckOutOps,
@@ -2560,4 +2563,116 @@ test('v2.10.1 P1 Checkout Integrity: exact intent/opId preservation, reconciled 
   assert.deepEqual(revalBoth.materiallyChangedActiveSessionIds, ['SESS-1']);
   assert.ok(revalBoth.conflicts.some((c) => c.sessionId === 'SESS-1' && c.kind === 'equipment_custody_changed'));
   assert.ok(revalBoth.conflicts.some((c) => c.sessionId === 'SESS-1' && c.kind === 'session_edited_remotely'));
+});
+
+test('v2.10.2 Case A (Web): exact reviewed-context acknowledgment blocks subsequent rev 3 / equipment / custody changes while unaffected sessions pass', () => {
+  const dsRev1: AppDataset = {
+    latestSeq: 40,
+    sites: [{ id: 'S1', name: 'Trịnh Xá', normalizedName: 'trinh xa', isActive: true, createdAt: '', updatedAt: '', revision: 1 }],
+    workers: [
+      { id: 'W1', fullName: 'Nguyễn Thị An', birthYear: 1990, cccd: null, siteId: 'S1', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 },
+      { id: 'W2', fullName: 'Trần Văn Bình', birthYear: 1988, cccd: null, siteId: 'S1', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 }
+    ],
+    equipment: [
+      { id: 'E1', code: 'IL04', normalizedCode: 'IL04', siteId: 'S1', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 },
+      { id: 'E2', code: 'IL09', normalizedCode: 'IL09', siteId: 'S1', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 },
+      { id: 'E3', code: 'IL13', normalizedCode: 'IL13', siteId: 'S1', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 }
+    ],
+    equipmentAssignments: [
+      { id: 'A1', equipmentId: 'E1', workerId: 'W1', sessionId: 'SESS-1', siteId: 'S1', workDate: '2026-12-28', assignedAt: '2026-12-28T01:00:00Z', returnedAt: null, notes: '', updatedAt: '', revision: 1 },
+      { id: 'A2', equipmentId: 'E2', workerId: 'W2', sessionId: 'SESS-2', siteId: 'S1', workDate: '2026-12-28', assignedAt: '2026-12-28T01:00:00Z', returnedAt: null, notes: '', updatedAt: '', revision: 1 }
+    ],
+    sessions: [
+      { id: 'SESS-1', workerId: 'W1', workDate: '2026-12-28', startMinute: 480, endMinute: null, state: 'active', equipmentId: 'E1', siteId: 'S1', notes: '', source: 'ios_app', createdAt: '', updatedAt: '', revision: 1 },
+      { id: 'SESS-2', workerId: 'W2', workDate: '2026-12-28', startMinute: 480, endMinute: null, state: 'active', equipmentId: 'E2', siteId: 'S1', notes: '', source: 'ios_app', createdAt: '', updatedAt: '', revision: 1 }
+    ],
+    payments: [],
+    payrollRules: [V1_PAYROLL_RULE, V2_PAYROLL_RULE]
+  };
+
+  // 1. Capture exact rev 1 baselines (including assignmentId & assignmentBaseRevision)
+  let contextMap = {
+    'SESS-1': buildWebCheckOutSessionContext(dsRev1, dsRev1.sessions[0], 'Nguyễn Thị An'),
+    'SESS-2': buildWebCheckOutSessionContext(dsRev1, dsRev1.sessions[1], 'Trần Văn Bình')
+  };
+  assert.equal(contextMap['SESS-1'].assignmentId, 'A1');
+  assert.equal(contextMap['SESS-1'].assignmentBaseRevision, 1);
+
+  // 2. Remote change #1 on SESS-1 -> rev 2 (08:30)
+  const dsRev2: AppDataset = {
+    ...dsRev1,
+    latestSeq: 41,
+    sessions: dsRev1.sessions.map((s) => (s.id === 'SESS-1' ? { ...s, startMinute: 510, revision: 2 } : s))
+  };
+  assert.ok(detectWebCheckOutSessionContextMismatch(contextMap['SESS-1'], dsRev2.sessions[0], dsRev2).length > 0);
+  assert.deepEqual(detectWebCheckOutSessionContextMismatch(contextMap['SESS-2'], dsRev2.sessions[1], dsRev2), []);
+
+  // Operator clicks "Đã kiểm tra — dùng dữ liệu mới" on rev 2 -> binds strictly to rev 2 (08:30, A1 rev 1)
+  contextMap = acknowledgeWebCheckOutMaterialChanges(contextMap, dsRev2, ['SESS-1']) as typeof contextMap;
+  assert.equal(contextMap['SESS-1'].baseRevision, 2);
+  assert.equal(contextMap['SESS-1'].startMinute, 510);
+  assert.deepEqual(detectWebCheckOutSessionContextMismatch(contextMap['SESS-1'], dsRev2.sessions[0], dsRev2), []);
+
+  // 3. Remote change #2 on SESS-1 -> rev 3 (09:00) BEFORE submit!
+  const dsRev3: AppDataset = {
+    ...dsRev2,
+    latestSeq: 42,
+    sessions: dsRev2.sessions.map((s) => (s.id === 'SESS-1' ? { ...s, startMinute: 540, revision: 3 } : s))
+  };
+  const rev3Reasons = detectWebCheckOutSessionContextMismatch(contextMap['SESS-1'], dsRev3.sessions[0], dsRev3);
+  assert.ok(rev3Reasons.some((r) => r.includes('9h00')), 'Second remote edit (09:00) MUST NOT be bypassed by earlier rev 2 ack');
+  assert.deepEqual(detectWebCheckOutSessionContextMismatch(contextMap['SESS-2'], dsRev3.sessions[1], dsRev3), []);
+
+  // 4. Acknowledge rev 3, then test equipment swap AND custody assignment revision bump!
+  contextMap = acknowledgeWebCheckOutMaterialChanges(contextMap, dsRev3, ['SESS-1']) as typeof contextMap;
+  assert.deepEqual(detectWebCheckOutSessionContextMismatch(contextMap['SESS-1'], dsRev3.sessions[0], dsRev3), []);
+
+  const dsEqSwap: AppDataset = {
+    ...dsRev3,
+    latestSeq: 43,
+    sessions: dsRev3.sessions.map((s) => (s.id === 'SESS-1' ? { ...s, equipmentId: 'E3', revision: 4 } : s)),
+    equipmentAssignments: [
+      { ...dsRev3.equipmentAssignments[0], returnedAt: '2026-12-28T03:00:00Z', revision: 2 },
+      dsRev3.equipmentAssignments[1],
+      { id: 'A3', equipmentId: 'E3', workerId: 'W1', sessionId: 'SESS-1', siteId: 'S1', workDate: '2026-12-28', assignedAt: '2026-12-28T03:00:00Z', returnedAt: null, notes: '', updatedAt: '', revision: 1 }
+    ]
+  };
+  const eqSwapReasons = detectWebCheckOutSessionContextMismatch(contextMap['SESS-1'], dsEqSwap.sessions[0], dsEqSwap);
+  assert.ok(eqSwapReasons.some((r) => r.includes('IL13')));
+
+  // Acknowledge rev 4 (E3, A3 rev 1), then bump ONLY A3.revision -> 2 (custody-only edit!)
+  contextMap = acknowledgeWebCheckOutMaterialChanges(contextMap, dsEqSwap, ['SESS-1']) as typeof contextMap;
+  assert.equal(contextMap['SESS-1'].assignmentId, 'A3');
+  assert.equal(contextMap['SESS-1'].assignmentBaseRevision, 1);
+
+  const dsAssignRevBump: AppDataset = {
+    ...dsEqSwap,
+    latestSeq: 44,
+    equipmentAssignments: dsEqSwap.equipmentAssignments.map((a) => (a.id === 'A3' ? { ...a, revision: 2 } : a))
+  };
+  const assignRevReasons = detectWebCheckOutSessionContextMismatch(contextMap['SESS-1'], dsAssignRevBump.sessions[0], dsAssignRevBump);
+  assert.ok(assignRevReasons.length > 0, 'Custody assignment revision change MUST trigger mismatch');
+
+  // Unresolved checkout group planner ALSO blocks custody assignment swap/revision change!
+  const fixedNow = new Date('2026-12-28T10:30:00Z');
+  const unresolvedWithAssign: UnresolvedCheckoutGroup = {
+    sessionId: 'SESS-1',
+    workerId: 'W1',
+    label: 'Nguyễn Thị An',
+    targetEnd: 990,
+    baseRevision: 4,
+    startMinute: 540,
+    equipmentId: 'E3',
+    equipmentCode: 'IL13',
+    assignmentId: 'A3',
+    assignmentBaseRevision: 1,
+    operations: buildCheckoutSessionOps(dsEqSwap, dsEqSwap.sessions[0], 990, fixedNow)
+  };
+  const custodyConflictPlan = planBulkCheckoutGroupRetry({
+    sessionId: 'SESS-1',
+    targetEnd: 1020,
+    unresolved: unresolvedWithAssign,
+    freshDataset: dsAssignRevBump
+  });
+  assert.equal(custodyConflictPlan.mode, 'reconcile_conflict');
 });

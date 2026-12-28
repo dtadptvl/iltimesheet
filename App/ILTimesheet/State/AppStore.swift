@@ -30,6 +30,7 @@ final class AppStore: ObservableObject {
     private let pathMonitor = NWPathMonitor()
     private let monitorQueue = DispatchQueue(label: "com.dtadptvl.iltimesheet.network")
     private var syncCoordinator: SyncCoordinator!
+    private var lastSyncMergePersistenceError: String?
     private var lastObservedVietnamDay: WorkDate = .today()
     private var dayRolloverTask: Task<Void, Never>?
 
@@ -122,13 +123,16 @@ final class AppStore: ObservableObject {
                 candidate.syncMetadata.deviceId = self.auth.deviceId
                 do {
                     try self.persistenceCoordinator.persist(candidate)
+                    self.lastSyncMergePersistenceError = nil
                     self.db = candidate
                     self.ensureValidSelectedSiteSelection(notifyIfChanged: true)
                     self.refreshActiveCheckInDraft()
                     self.refreshActiveCheckOutDraft()
                     self.syncCoordinator?.refreshDerivedState()
                 } catch {
-                    self.errorBanner = "Lỗi lưu dữ liệu đồng bộ vào thiết bị: \(error.localizedDescription)"
+                    let persistMsg = "Lỗi lưu dữ liệu đồng bộ vào thiết bị: \(error.localizedDescription)"
+                    self.lastSyncMergePersistenceError = persistMsg
+                    self.errorBanner = persistMsg
                     return SyncRunOutcome(
                         pushedApplied: 0, pushedDuplicates: 0, conflictsDetected: 0,
                         pulledChanges: 0, latestSeq: self.db.syncMetadata.lastSyncSeq,
@@ -388,32 +392,66 @@ final class AppStore: ObservableObject {
         syncCoordinator.scheduleSync(immediate: immediate)
     }
 
-    func syncNow(silentOnSuccess: Bool = false) async {
+    @discardableResult
+    func syncNow(silentOnSuccess: Bool = false) async -> CheckOutAuthoritativeSyncResult {
         guard isOnline else {
+            let offlineMsg = "Đang ngoại tuyến. Mọi thay đổi đã được lưu trên iPhone và sẽ tự đồng bộ khi có mạng."
             if !silentOnSuccess {
-                errorBanner = "Đang ngoại tuyến. Mọi thay đổi đã được lưu trên iPhone và sẽ tự đồng bộ khi có mạng."
+                errorBanner = offlineMsg
             }
             syncCoordinator.refreshDerivedState()
-            return
+            return .offline(message: offlineMsg)
         }
         guard auth.isPaired else {
             if !silentOnSuccess {
                 errorBanner = "Vui lòng ghép nối thiết bị với máy chủ trong Cài đặt để đồng bộ."
             }
-            return
+            return .localOnlyUnpaired
         }
 
         errorBanner = nil
+        lastSyncMergePersistenceError = nil
         do {
             _ = try await syncCoordinator.syncNow()
+            if let persistErr = lastSyncMergePersistenceError {
+                if !silentOnSuccess {
+                    errorBanner = persistErr
+                }
+                return .failed(message: persistErr)
+            }
             if !silentOnSuccess {
                 showToast(lastSyncMessage ?? "Đã đồng bộ thành công")
             }
+            return .verifiedWithServer
         } catch {
+            let msg = error.localizedDescription
             if !silentOnSuccess {
-                errorBanner = error.localizedDescription
+                errorBanner = msg
             }
+            return .failed(message: msg)
         }
+    }
+
+    /// Authoritatively reconciles unresolved checkout submissions before permitting a new checkout intent
+    /// to retire an older `UnresolvedCheckOutSubmission`. Returns the exact sync verification outcome so
+    /// offline/failed syncs NEVER authorize replacing an unresolved submission.
+    func reconcileCheckOutUnresolvedForIntentChange(
+        siteId: UUID?,
+        now: Date = Date()
+    ) async -> CheckOutIntentReconciliationOutcome {
+        let outcome = await CheckOutSubmissionCoordinator.reconcileUnresolvedForIntentChange(
+            siteId: siteId,
+            isPaired: auth.isPaired,
+            isOnline: isOnline,
+            draftStore: checkOutDraftStore,
+            readSnapshot: { self.db },
+            performAuthoritativeSync: { await self.syncNow(silentOnSuccess: true) },
+            now: now
+        )
+        if siteId == resolvedDefaultSiteId {
+            activeCheckOutDraft = outcome.updatedDraft
+        }
+        return outcome
     }
 
     func resolveConflict(_ conflict: SyncConflict, choice: ConflictResolutionChoice) {
@@ -823,7 +861,6 @@ final class AppStore: ObservableObject {
         allowEquipmentTimeOverlap: Bool = true,
         now: Date = Date(),
         reconciledIntentSessionIds: Set<UUID> = [],
-        acknowledgedContextSessionIds: Set<UUID> = [],
         faultHook: ((CheckOutSubmissionFaultPoint) throws -> Void)? = nil
     ) -> CheckOutDraftSubmissionOutcome {
         do {
@@ -836,7 +873,6 @@ final class AppStore: ObservableObject {
                 now: now,
                 source: .iosApp,
                 reconciledIntentSessionIds: reconciledIntentSessionIds,
-                acknowledgedContextSessionIds: acknowledgedContextSessionIds,
                 faultHook: faultHook
             )
             db = outcome.committedSnapshot

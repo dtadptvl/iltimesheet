@@ -1,7 +1,8 @@
 import Foundation
 
-/// Preserves display & validation context for a selected attendance session inside a `Ra ca` draft
-/// so restored or reconciled rows never lose worker/equipment context even if the session changed remotely.
+/// Preserves display & exact validation baseline for a selected attendance session inside a `Ra ca` draft
+/// so restored or reconciled rows never lose worker/equipment/custody context and every remote change
+/// (including subsequent edits after an earlier review) is checked against the exact reviewed snapshot.
 public struct CheckOutDraftSessionContext: Codable, Sendable, Equatable, Identifiable {
     public let sessionId: UUID
     public let workerId: UUID
@@ -10,8 +11,33 @@ public struct CheckOutDraftSessionContext: Codable, Sendable, Equatable, Identif
     public let equipmentId: UUID?
     public let equipmentCode: String?
     public let baseRevision: Int
+    /// Exact active `EquipmentAssignment.id` observed when the operator selected/reviewed this session.
+    /// Optional for backward compatibility with Build 43/44 persisted drafts.
+    public let assignmentId: UUID?
+    /// Exact active `EquipmentAssignment.revision` observed when the operator selected/reviewed this session.
+    /// Optional for backward compatibility with Build 43/44 persisted drafts.
+    public let assignmentBaseRevision: Int?
 
     public var id: UUID { sessionId }
+
+    private enum CodingKeys: String, CodingKey {
+        case sessionId, workerId, workerLabel, startMinute
+        case equipmentId, equipmentCode, baseRevision
+        case assignmentId, assignmentBaseRevision
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.sessionId = try c.decode(UUID.self, forKey: .sessionId)
+        self.workerId = try c.decode(UUID.self, forKey: .workerId)
+        self.workerLabel = try c.decode(String.self, forKey: .workerLabel)
+        self.startMinute = try c.decodeIfPresent(Int.self, forKey: .startMinute)
+        self.equipmentId = try c.decodeIfPresent(UUID.self, forKey: .equipmentId)
+        self.equipmentCode = try c.decodeIfPresent(String.self, forKey: .equipmentCode)
+        self.baseRevision = try c.decode(Int.self, forKey: .baseRevision)
+        self.assignmentId = try c.decodeIfPresent(UUID.self, forKey: .assignmentId)
+        self.assignmentBaseRevision = try c.decodeIfPresent(Int.self, forKey: .assignmentBaseRevision)
+    }
 
     public init(
         sessionId: UUID,
@@ -20,7 +46,9 @@ public struct CheckOutDraftSessionContext: Codable, Sendable, Equatable, Identif
         startMinute: Int?,
         equipmentId: UUID?,
         equipmentCode: String?,
-        baseRevision: Int
+        baseRevision: Int,
+        assignmentId: UUID? = nil,
+        assignmentBaseRevision: Int? = nil
     ) {
         self.sessionId = sessionId
         self.workerId = workerId
@@ -29,18 +57,22 @@ public struct CheckOutDraftSessionContext: Codable, Sendable, Equatable, Identif
         self.equipmentId = equipmentId
         self.equipmentCode = equipmentCode
         self.baseRevision = baseRevision
+        self.assignmentId = assignmentId
+        self.assignmentBaseRevision = assignmentBaseRevision
     }
 }
 
 /// Exact submitted checkout intent persisted BEFORE mutating `DatabaseSnapshot`.
-/// Once a submission attempt begins, `sessionOperationId`, `assignmentOperationId`, and `targetEndMinute`
+/// Once a submission attempt begins, `sessionOperationId`, `assignmentOperationId`, `targetEndMinute`,
+/// `baseRevision`, `startMinute`, `equipmentId`, `assignmentId`, and `assignmentBaseRevision`
 /// remain strictly frozen across crashes, restarts, and clock advances so retries NEVER regenerate IDs
-/// or shift submitted checkout times.
+/// for unchanged intent and NEVER reuse old IDs for modified checkout intent or changed session/custody state.
 public struct UnresolvedCheckOutSubmission: Codable, Sendable, Equatable, Identifiable {
     public let sessionId: UUID
     public let workerId: UUID
     public let workerLabel: String
     public let assignmentId: UUID?
+    public let assignmentBaseRevision: Int?
     public let sessionOperationId: UUID
     public let assignmentOperationId: UUID?
     public let workDate: WorkDate
@@ -54,11 +86,39 @@ public struct UnresolvedCheckOutSubmission: Codable, Sendable, Equatable, Identi
 
     public var id: UUID { sessionId }
 
+    private enum CodingKeys: String, CodingKey {
+        case sessionId, workerId, workerLabel
+        case assignmentId, assignmentBaseRevision
+        case sessionOperationId, assignmentOperationId
+        case workDate, siteId, startMinute, targetEndMinute
+        case baseRevision, equipmentId, equipmentCode, submittedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.sessionId = try c.decode(UUID.self, forKey: .sessionId)
+        self.workerId = try c.decode(UUID.self, forKey: .workerId)
+        self.workerLabel = try c.decode(String.self, forKey: .workerLabel)
+        self.assignmentId = try c.decodeIfPresent(UUID.self, forKey: .assignmentId)
+        self.assignmentBaseRevision = try c.decodeIfPresent(Int.self, forKey: .assignmentBaseRevision)
+        self.sessionOperationId = try c.decode(UUID.self, forKey: .sessionOperationId)
+        self.assignmentOperationId = try c.decodeIfPresent(UUID.self, forKey: .assignmentOperationId)
+        self.workDate = try c.decode(WorkDate.self, forKey: .workDate)
+        self.siteId = try c.decodeIfPresent(UUID.self, forKey: .siteId)
+        self.startMinute = try c.decodeIfPresent(Int.self, forKey: .startMinute)
+        self.targetEndMinute = try c.decode(Int.self, forKey: .targetEndMinute)
+        self.baseRevision = try c.decode(Int.self, forKey: .baseRevision)
+        self.equipmentId = try c.decodeIfPresent(UUID.self, forKey: .equipmentId)
+        self.equipmentCode = try c.decodeIfPresent(String.self, forKey: .equipmentCode)
+        self.submittedAt = try c.decodeIfPresent(Date.self, forKey: .submittedAt) ?? Date()
+    }
+
     public init(
         sessionId: UUID,
         workerId: UUID,
         workerLabel: String,
         assignmentId: UUID?,
+        assignmentBaseRevision: Int? = nil,
         sessionOperationId: UUID,
         assignmentOperationId: UUID?,
         workDate: WorkDate,
@@ -74,6 +134,7 @@ public struct UnresolvedCheckOutSubmission: Codable, Sendable, Equatable, Identi
         self.workerId = workerId
         self.workerLabel = workerLabel
         self.assignmentId = assignmentId
+        self.assignmentBaseRevision = assignmentBaseRevision
         self.sessionOperationId = sessionOperationId
         self.assignmentOperationId = assignmentOperationId
         self.workDate = workDate
@@ -209,7 +270,9 @@ public struct CheckOutDraft: Codable, Sendable, Equatable, Identifiable {
                     startMinute: sub.startMinute,
                     equipmentId: sub.equipmentId,
                     equipmentCode: sub.equipmentCode,
-                    baseRevision: sub.baseRevision
+                    baseRevision: sub.baseRevision,
+                    assignmentId: sub.assignmentId,
+                    assignmentBaseRevision: sub.assignmentBaseRevision
                 )
             }
             keptOverrides[sub.sessionId] = sub.targetEndMinute
@@ -479,13 +542,34 @@ public final class CheckOutDraftStore: @unchecked Sendable {
                 ))
 
             case .active:
-                // Still active — check equipment custody, start time, and revision changes remotely
-                let expectedEqId = sub?.equipmentId ?? ctx?.equipmentId
-                let activeCustodyEqId = db.equipmentAssignments
-                    .first(where: { $0.isActiveCustody && $0.sessionId == sid })?
-                    .equipmentId ?? session.equipmentId
+                // Still active — check equipment custody (including assignment identity & revision),
+                // start time, and session revision against the exact reviewed baseline (or frozen unresolved intent).
+                let expectedEqId = sub != nil ? sub?.equipmentId : ctx?.equipmentId
+                let expectedAssignId = sub != nil ? sub?.assignmentId : ctx?.assignmentId
+                let expectedAssignRev = sub != nil ? sub?.assignmentBaseRevision : ctx?.assignmentBaseRevision
+                let liveActiveAssign = db.equipmentAssignments
+                    .first(where: { $0.isActiveCustody && $0.sessionId == sid })
+                let activeCustodyEqId = liveActiveAssign?.equipmentId ?? session.equipmentId
                 var detectedMaterialEdit = false
-                if expectedEqId != session.equipmentId || expectedEqId != activeCustodyEqId {
+
+                let equipmentChanged =
+                    expectedEqId != session.equipmentId ||
+                    expectedEqId != activeCustodyEqId
+                let assignmentIdentityChanged: Bool = {
+                    if let expectedAssignId {
+                        return liveActiveAssign?.id != expectedAssignId
+                    }
+                    if sub != nil && sub?.assignmentId == nil && liveActiveAssign != nil {
+                        return true
+                    }
+                    return false
+                }()
+                let assignmentRevisionChanged: Bool = {
+                    guard let expectedAssignRev, let liveActiveAssign else { return false }
+                    return liveActiveAssign.revision != expectedAssignRev
+                }()
+
+                if equipmentChanged || assignmentIdentityChanged || assignmentRevisionChanged {
                     let latestEqCode = activeCustodyEqId.flatMap { eqById[$0]?.code }
                         ?? session.equipmentId.flatMap { eqById[$0]?.code }
                         ?? "chưa gán máy"
@@ -526,5 +610,63 @@ public final class CheckOutDraftStore: @unchecked Sendable {
             unavailableSessionIds: unavailable,
             conflicts: conflicts
         )
+    }
+
+    /// Captures the exact live session + active custody context for a session inside `db`.
+    /// Used when first selecting a session or when the operator explicitly reviews and acknowledges
+    /// a specific updated version (binding acknowledgment strictly to that exact reviewed state).
+    public static func captureSessionContext(
+        sessionId: UUID,
+        in db: DatabaseSnapshot
+    ) -> CheckOutDraftSessionContext? {
+        guard let session = db.sessions.first(where: { $0.id == sessionId && !$0.isDeleted }),
+              let worker = db.workers.first(where: { $0.id == session.workerId }) else {
+            return nil
+        }
+        let eqCode = session.equipmentId.flatMap { eqId in db.equipment.first(where: { $0.id == eqId })?.code }
+        let activeAssign = db.equipmentAssignments.first(where: { $0.isActiveCustody && $0.sessionId == sessionId })
+        return CheckOutDraftSessionContext(
+            sessionId: session.id,
+            workerId: worker.id,
+            workerLabel: worker.fullName,
+            startMinute: session.startMinute,
+            equipmentId: session.equipmentId,
+            equipmentCode: eqCode,
+            baseRevision: session.revision,
+            assignmentId: activeAssign?.id,
+            assignmentBaseRevision: activeAssign?.revision
+        )
+    }
+
+    /// Detects any unreviewed material difference between an exact reviewed baseline context and
+    /// the current live session + active custody assignment in `db`.
+    public static func materialChangeReasons(
+        baseline: CheckOutDraftSessionContext,
+        liveSession: AttendanceSession,
+        liveActiveAssignment: EquipmentAssignment?,
+        equipmentById: [UUID: Equipment]
+    ) -> [String] {
+        var reasons: [String] = []
+        if let expectedStart = baseline.startMinute, let liveStart = liveSession.startMinute, expectedStart != liveStart {
+            reasons.append("giờ vào đổi sang \(MinuteFormatter.formatWallClockVietnamese(liveStart))")
+        }
+        let liveCustodyEqId = liveActiveAssignment?.equipmentId ?? liveSession.equipmentId
+        let equipmentMismatch = baseline.equipmentId != liveSession.equipmentId || baseline.equipmentId != liveCustodyEqId
+        let assignIdMismatch = baseline.assignmentId != nil && liveActiveAssignment?.id != baseline.assignmentId
+        let assignRevMismatch = baseline.assignmentBaseRevision != nil && liveActiveAssignment?.revision != baseline.assignmentBaseRevision
+        if equipmentMismatch || assignIdMismatch || assignRevMismatch {
+            let latestCode = liveCustodyEqId.flatMap { equipmentById[$0]?.code }
+                ?? liveSession.equipmentId.flatMap { equipmentById[$0]?.code }
+                ?? "chưa gán máy"
+            if equipmentMismatch {
+                reasons.append("mã máy đổi sang \(latestCode)")
+            } else {
+                reasons.append("phiếu giao máy \(latestCode) đã thay đổi")
+            }
+        }
+        if baseline.baseRevision > 0 && liveSession.revision != baseline.baseRevision && reasons.isEmpty {
+            reasons.append("phiên đã được chỉnh sửa từ thiết bị khác")
+        }
+        return reasons
     }
 }

@@ -55,6 +55,41 @@ public struct CheckOutSessionFailure: Sendable, Equatable, Identifiable {
     }
 }
 
+/// Authoritative outcome of verifying remote state before authorizing a new checkout intent
+/// to replace a previously submitted `UnresolvedCheckOutSubmission`.
+public enum CheckOutAuthoritativeSyncResult: Sendable, Equatable {
+    /// Paired device completed an authoritative server sync (push + pull) without error.
+    case verifiedWithServer
+    /// Device is not paired with any remote server; local durable database is authoritative.
+    case localOnlyUnpaired
+    /// Paired device is offline; server outcome cannot be verified yet.
+    case offline(message: String)
+    /// Paired device attempted server sync and failed (network error, timeout, 401/426, 5xx, etc.).
+    case failed(message: String)
+}
+
+/// Result returned by `CheckOutSubmissionCoordinator.reconcileUnresolvedForIntentChange(...)`.
+public struct CheckOutIntentReconciliationOutcome: Sendable, Equatable {
+    public let syncResult: CheckOutAuthoritativeSyncResult
+    public let updatedDraft: CheckOutDraft?
+    public let authorizedNewIntentSessionIds: Set<UUID>
+    public let failureMessage: String?
+
+    public var didAuthorizeAnyNewIntent: Bool { !authorizedNewIntentSessionIds.isEmpty }
+
+    public init(
+        syncResult: CheckOutAuthoritativeSyncResult,
+        updatedDraft: CheckOutDraft?,
+        authorizedNewIntentSessionIds: Set<UUID>,
+        failureMessage: String?
+    ) {
+        self.syncResult = syncResult
+        self.updatedDraft = updatedDraft
+        self.authorizedNewIntentSessionIds = authorizedNewIntentSessionIds
+        self.failureMessage = failureMessage
+    }
+}
+
 public struct CheckOutDraftSubmissionOutcome: Sendable {
     public let committedSnapshot: DatabaseSnapshot
     public let succeededSessionIds: [UUID]
@@ -276,13 +311,144 @@ public enum CheckOutSubmissionCoordinator {
         )
     }
 
+    /// Authoritatively reconciles unresolved checkout submissions before permitting any new checkout
+    /// intent (different checkout time or updated session/custody context) to retire an older
+    /// `UnresolvedCheckOutSubmission` and mint brand-new operation IDs.
+    ///
+    /// Contract:
+    /// - Paired & offline: NEVER authorizes a new intent; preserves `unresolvedSubmissions` intact and
+    ///   returns an accurate Vietnamese error message.
+    /// - Paired & sync failed (network/connection/HTTP/server error): NEVER authorizes a new intent;
+    ///   preserves `unresolvedSubmissions` intact and surfaces the sync error.
+    /// - Paired & verifiedWithServer: reconciles against freshly synced DB; authorizes a session ONLY
+    ///   if it has no pending outbox mutation, no sync conflict, and remains `.active` on the server.
+    /// - Unpaired (legitimate local-only device): local durable DB is authoritative; authorizes still-active
+    ///   sessions with no pending outbox mutation so offline-only operation is never blocked.
+    public static func reconcileUnresolvedForIntentChange(
+        isolation: isolated (any Actor)? = #isolation,
+        siteId: UUID?,
+        isPaired: Bool,
+        isOnline: Bool,
+        draftStore: CheckOutDraftStore,
+        readSnapshot: () -> DatabaseSnapshot,
+        performAuthoritativeSync: () async -> CheckOutAuthoritativeSyncResult,
+        now: Date = Date()
+    ) async -> CheckOutIntentReconciliationOutcome {
+        let syncResult: CheckOutAuthoritativeSyncResult
+        if !isPaired {
+            syncResult = .localOnlyUnpaired
+        } else if !isOnline {
+            let msg = "Đang ngoại tuyến — không thể đối chiếu máy chủ. Giờ ra đã gửi trước đó vẫn được giữ nguyên; bạn có thể thử lại đúng giờ ra đó hoặc đối chiếu khi có mạng."
+            return CheckOutIntentReconciliationOutcome(
+                syncResult: .offline(message: msg),
+                updatedDraft: draftStore.load(forSiteId: siteId),
+                authorizedNewIntentSessionIds: [],
+                failureMessage: msg
+            )
+        } else {
+            syncResult = await performAuthoritativeSync()
+        }
+
+        switch syncResult {
+        case .offline(let reason):
+            let msg = reason.isEmpty
+                ? "Đang ngoại tuyến — không thể đối chiếu máy chủ. Thao tác ra ca trước vẫn được giữ nguyên."
+                : reason
+            return CheckOutIntentReconciliationOutcome(
+                syncResult: .offline(message: msg),
+                updatedDraft: draftStore.load(forSiteId: siteId),
+                authorizedNewIntentSessionIds: [],
+                failureMessage: msg
+            )
+
+        case .failed(let reason):
+            let msg = "Không thể đối chiếu với máy chủ (\(reason)). Thao tác ra ca trước vẫn được giữ nguyên."
+            return CheckOutIntentReconciliationOutcome(
+                syncResult: .failed(message: reason),
+                updatedDraft: draftStore.load(forSiteId: siteId),
+                authorizedNewIntentSessionIds: [],
+                failureMessage: msg
+            )
+
+        case .verifiedWithServer, .localOnlyUnpaired:
+            let freshDB = readSnapshot()
+            let reconciled = reconcilePersistedDraft(
+                siteId: siteId,
+                against: freshDB,
+                draftStore: draftStore,
+                now: now
+            )
+            guard let updatedDraft = reconciled.draft else {
+                return CheckOutIntentReconciliationOutcome(
+                    syncResult: syncResult,
+                    updatedDraft: nil,
+                    authorizedNewIntentSessionIds: [],
+                    failureMessage: nil
+                )
+            }
+            let pendingSessionIds = Set(freshDB.pendingMutations.filter { $0.entity == .session }.map(\.entityId))
+            let conflictSessionIds = Set(freshDB.conflicts.filter { $0.entity == .session }.map(\.entityId))
+            let sessionsById = Dictionary(uniqueKeysWithValues: freshDB.sessions.map { ($0.id, $0) })
+
+            var authorized = Set<UUID>()
+            for sub in updatedDraft.unresolvedSubmissions {
+                guard !pendingSessionIds.contains(sub.sessionId),
+                      !conflictSessionIds.contains(sub.sessionId),
+                      let live = sessionsById[sub.sessionId],
+                      !live.isDeleted,
+                      live.state == .active else {
+                    continue
+                }
+                authorized.insert(sub.sessionId)
+            }
+            return CheckOutIntentReconciliationOutcome(
+                syncResult: syncResult,
+                updatedDraft: updatedDraft,
+                authorizedNewIntentSessionIds: authorized,
+                failureMessage: nil
+            )
+        }
+    }
+
+    /// Strict identity check: returns `true` ONLY when `liveSession` and its live active custody assignment
+    /// match the EXACT original context captured when `existing` was first submitted.
+    /// If ANY field differs (revision, start time, equipment, assignment ID, or assignment revision),
+    /// `existing.sessionOperationId` and `existing.assignmentOperationId` MUST NEVER be reused!
+    public static func matchesOriginalUnresolvedContext(
+        _ existing: UnresolvedCheckOutSubmission,
+        liveSession: AttendanceSession?,
+        liveActiveAssignment: EquipmentAssignment?
+    ) -> Bool {
+        guard let liveSession, !liveSession.isDeleted, liveSession.state == .active else {
+            return false
+        }
+        guard liveSession.revision == existing.baseRevision,
+              liveSession.startMinute == existing.startMinute,
+              liveSession.equipmentId == existing.equipmentId else {
+            return false
+        }
+        if existing.assignmentId != liveActiveAssignment?.id {
+            return false
+        }
+        if let expectedAssignRev = existing.assignmentBaseRevision,
+           let liveAssign = liveActiveAssignment,
+           liveAssign.revision != expectedAssignRev {
+            return false
+        }
+        if let liveAssign = liveActiveAssignment, liveAssign.equipmentId != existing.equipmentId {
+            return false
+        }
+        return true
+    }
+
     /// Crash-safe checkout submission for a `CheckOutDraft`.
     /// Persists planned `UnresolvedCheckOutSubmission` entries BEFORE mutating `DatabaseSnapshot`,
     /// preserves immutable operation IDs & submitted intent on unresolved entries (NEVER reusing an
-    /// existing operation ID with a modified checkout time), verifies original session revision/context
-    /// before committing active checkouts, commits each unaffected `sessionId` durably through
-    /// `DurableSnapshotCoordinator`, and cleans up the draft inside `do / catch` so post-commit
-    /// draft errors never revert `committedSnapshot`.
+    /// existing operation ID when checkout time, session revision, start time, equipment, or custody
+    /// assignment differs), ALWAYS validates live session & custody state against the exact reviewed
+    /// `sessionContextBySessionId` baseline (zero permanent session-ID bypass), commits each unaffected
+    /// `sessionId` durably through `DurableSnapshotCoordinator`, and cleans up the draft inside `do / catch`
+    /// so post-commit draft errors never revert `committedSnapshot`.
     public static func submitDraft(
         _ draft: CheckOutDraft,
         allowEquipmentTimeOverlap: Bool = true,
@@ -292,7 +458,6 @@ public enum CheckOutSubmissionCoordinator {
         now: Date = Date(),
         source: RecordSource = .iosApp,
         reconciledIntentSessionIds: Set<UUID> = [],
-        acknowledgedContextSessionIds: Set<UUID> = [],
         faultHook: ((CheckOutSubmissionFaultPoint) throws -> Void)? = nil
     ) throws -> CheckOutDraftSubmissionOutcome {
         let today = WorkDate(date: now)
@@ -322,6 +487,7 @@ public enum CheckOutSubmissionCoordinator {
         var updatedUnresolved = existingUnresolvedBySessionId
         var preFlightFailures: [CheckOutSessionFailure] = []
         var preservedUnresolvedSessionIds = Set<UUID>()
+        var exactReplaySessionIds = Set<UUID>()
 
         for sid in draft.selectedSessionIds {
             if let existing = existingUnresolvedBySessionId[sid] {
@@ -336,35 +502,62 @@ public enum CheckOutSubmissionCoordinator {
                     requestedTarget = existing.targetEndMinute
                 }
 
-                if requestedTarget == existing.targetEndMinute {
-                    // Unchanged intent: ALWAYS replay exact original operation IDs, frozen targetEndMinute, and original context.
+                let liveSession = sessionsById[sid]
+                let activeAssign = activeAssignmentBySessionId[sid]
+                let hasPendingOutboxOp = pendingSessionMutations[sid] != nil
+                let isAlreadyOurCompleted =
+                    liveSession != nil &&
+                    !(liveSession?.isDeleted ?? true) &&
+                    liveSession?.state == .completed &&
+                    liveSession?.endMinute == existing.targetEndMinute &&
+                    (liveSession?.revision ?? 0) > existing.baseRevision
+                let originalContextIntact = matchesOriginalUnresolvedContext(
+                    existing,
+                    liveSession: liveSession,
+                    liveActiveAssignment: activeAssign
+                )
+
+                if requestedTarget == existing.targetEndMinute && (originalContextIntact || isAlreadyOurCompleted) {
+                    // Unchanged intent AND exact original session/custody baseline (or already confirmed completed):
+                    // ALWAYS replay exact original operation IDs & frozen targetEndMinute!
                     plannedBySessionId[sid] = existing
                     updatedUnresolved[sid] = existing
                     preCommitDraft.customEndOverridesBySessionId[sid] = existing.targetEndMinute
                     preservedUnresolvedSessionIds.insert(sid)
+                    exactReplaySessionIds.insert(sid)
                 } else {
-                    // Explicit checkout-time change while an earlier submission is unresolved!
-                    // NEVER reuse existing.sessionOperationId / existing.assignmentOperationId for a different targetEndMinute.
-                    let liveSession = sessionsById[sid]
-                    let hasPendingOutboxOp = pendingSessionMutations[sid] != nil
-                    let activeAssign = activeAssignmentBySessionId[sid]
+                    // Either targetEndMinute changed OR live session/custody changed since `existing` was submitted!
+                    // NEVER reuse existing.sessionOperationId / existing.assignmentOperationId for a different payload!
+                    let liveIsActive =
+                        liveSession != nil &&
+                        !(liveSession?.isDeleted ?? true) &&
+                        liveSession?.state == .active
+                    let baselineMatchesLive: Bool = {
+                        guard let liveSession, liveIsActive else { return false }
+                        if originalContextIntact { return true }
+                        guard let baseline = draft.sessionContextBySessionId[sid] else { return false }
+                        return CheckOutDraftStore.materialChangeReasons(
+                            baseline: baseline,
+                            liveSession: liveSession,
+                            liveActiveAssignment: activeAssign,
+                            equipmentById: eqById
+                        ).isEmpty
+                    }()
                     let canSafelyStartNewIntent =
                         reconciledIntentSessionIds.contains(sid) &&
                         !hasPendingOutboxOp &&
-                        liveSession != nil &&
-                        !(liveSession?.isDeleted ?? true) &&
-                        liveSession?.state == .active &&
-                        liveSession?.revision == existing.baseRevision &&
-                        liveSession?.startMinute == existing.startMinute &&
-                        liveSession?.equipmentId == existing.equipmentId
+                        liveIsActive &&
+                        baselineMatchesLive
 
                     if canSafelyStartNewIntent, let liveSession {
-                        // Authoritatively reconciled: prior op never committed; issue BRAND-NEW operation IDs for the new intent.
+                        // Authoritatively reconciled (prior op never committed) AND live context verified/reviewed:
+                        // retire `existing` and mint BRAND-NEW operation IDs bound to the exact current live state!
                         let freshPlanned = UnresolvedCheckOutSubmission(
                             sessionId: sid,
                             workerId: existing.workerId,
                             workerLabel: existing.workerLabel,
                             assignmentId: activeAssign?.id,
+                            assignmentBaseRevision: activeAssign?.revision,
                             sessionOperationId: UUID(),
                             assignmentOperationId: activeAssign != nil ? UUID() : nil,
                             workDate: liveSession.workDate,
@@ -380,21 +573,27 @@ public enum CheckOutSubmissionCoordinator {
                         updatedUnresolved[sid] = freshPlanned
                         preCommitDraft.customEndOverridesBySessionId[sid] = requestedTarget
                     } else {
-                        // Keep the original unresolved submission & operation IDs untouched and block replacing its intent!
+                        // Keep the original unresolved submission & operation IDs completely untouched!
                         updatedUnresolved[sid] = existing
                         preservedUnresolvedSessionIds.insert(sid)
                         let oldText = MinuteFormatter.formatWallClockVietnamese(existing.targetEndMinute)
                         let newText = MinuteFormatter.formatWallClockVietnamese(requestedTarget)
                         let reason: String
                         if hasPendingOutboxOp {
-                            reason = "Lần gửi ra ca lúc \(oldText) đã lưu cục bộ chờ đồng bộ. Không thể đổi sang \(newText) bằng cùng thao tác."
-                        } else if !reconciledIntentSessionIds.contains(sid) {
-                            reason = "Phiên đã gửi giờ ra \(oldText) đang chờ đối chiếu. Hãy đối chiếu lần gửi trước khi đổi sang \(newText)."
-                        } else if let liveSession, liveSession.state == .completed {
+                            reason = "Lần gửi ra ca lúc \(oldText) đã lưu cục bộ chờ đồng bộ. Không thể thay thế bằng thao tác mới."
+                        } else if let liveSession, !liveSession.isDeleted, liveSession.state == .completed {
                             let endText = liveSession.endMinute.map { MinuteFormatter.formatWallClockVietnamese($0) } ?? "?"
                             reason = "Phiên đã được chốt giờ ra lúc \(endText). Không thể tạo giờ ra mới \(newText)."
+                        } else if !reconciledIntentSessionIds.contains(sid) {
+                            if !originalContextIntact {
+                                reason = "Dữ liệu phiên hoặc mã máy đã thay đổi sau lần gửi lúc \(oldText). Không thể tái sử dụng mã thao tác cũ — hãy đối chiếu lần gửi trước và kiểm tra lại dữ liệu mới."
+                            } else {
+                                reason = "Phiên đã gửi giờ ra \(oldText) đang chờ đối chiếu. Hãy đối chiếu lần gửi trước khi đổi sang \(newText)."
+                            }
+                        } else if liveIsActive && !baselineMatchesLive {
+                            reason = "Dữ liệu phiên đã thay đổi sau lần gửi lúc \(oldText). Hãy bấm \"Đã kiểm tra — dùng dữ liệu mới\" trước khi ra ca."
                         } else {
-                            reason = "Trạng thái phiên đã thay đổi sau lần gửi lúc \(oldText). Hãy kiểm tra lại trước khi đổi sang \(newText)."
+                            reason = "Trạng thái phiên đã thay đổi sau lần gửi lúc \(oldText). Hãy kiểm tra lại trước khi ra ca."
                         }
                         preFlightFailures.append(CheckOutSessionFailure(
                             sessionId: sid,
@@ -425,6 +624,7 @@ public enum CheckOutSubmissionCoordinator {
                     workerId: workerId,
                     workerLabel: workerLabel,
                     assignmentId: activeAssign?.id,
+                    assignmentBaseRevision: activeAssign?.revision,
                     sessionOperationId: UUID(),
                     assignmentOperationId: activeAssign != nil ? UUID() : nil,
                     workDate: session?.workDate ?? draft.workDate,
@@ -449,7 +649,9 @@ public enum CheckOutSubmissionCoordinator {
                         startMinute: planned.startMinute,
                         equipmentId: eqId,
                         equipmentCode: eqCode,
-                        baseRevision: planned.baseRevision
+                        baseRevision: planned.baseRevision,
+                        assignmentId: activeAssign?.id,
+                        assignmentBaseRevision: activeAssign?.revision
                     )
                 }
             }
@@ -511,39 +713,49 @@ public enum CheckOutSubmissionCoordinator {
                     continue
                 }
 
-                // Verify authoritative live session revision & context against original baseline BEFORE committing!
-                // Never silently overwrite an unreviewed remote change (start time, equipment/custody, or revision).
-                if !acknowledgedContextSessionIds.contains(sid) {
-                    let baseline = draft.sessionContextBySessionId[sid]
-                    let expectedStart = baseline?.startMinute ?? sub.startMinute
-                    let expectedEqId = baseline != nil ? baseline?.equipmentId : sub.equipmentId
-                    let expectedRev = baseline?.baseRevision ?? sub.baseRevision
-                    let liveCustodyEqId = db.equipmentAssignments
-                        .first(where: { $0.isActiveCustody && $0.sessionId == sid })?
-                        .equipmentId ?? liveSession.equipmentId
+                let liveActiveAssign = db.equipmentAssignments
+                    .first(where: { $0.isActiveCustody && $0.sessionId == sid })
 
-                    var changeReasons: [String] = []
-                    if let expectedStart, let liveStart = liveSession.startMinute, expectedStart != liveStart {
-                        changeReasons.append("giờ vào đổi sang \(MinuteFormatter.formatWallClockVietnamese(liveStart))")
-                    }
-                    if expectedEqId != liveSession.equipmentId || expectedEqId != liveCustodyEqId {
-                        let latestCode = liveCustodyEqId.flatMap { eqById[$0]?.code }
-                            ?? liveSession.equipmentId.flatMap { eqById[$0]?.code }
-                            ?? "chưa gán máy"
-                        changeReasons.append("mã máy đổi sang \(latestCode)")
-                    }
-                    if expectedRev > 0 && liveSession.revision != expectedRev && changeReasons.isEmpty {
-                        changeReasons.append("phiên đã được chỉnh sửa từ thiết bị khác")
-                    }
-                    if !changeReasons.isEmpty {
-                        failures.append(CheckOutSessionFailure(
-                            sessionId: sid,
-                            workerId: sub.workerId,
-                            label: sub.workerLabel,
-                            message: "Dữ liệu phiên đã thay đổi (\(changeReasons.joined(separator: ", "))). Hãy kiểm tra và xác nhận lại trước khi ra ca."
-                        ))
-                        continue
-                    }
+                // STRICT GUARD 1: If replaying a prior unresolved submission with its original operation IDs,
+                // verify live session & custody STILL match the exact original submitted context at commit time!
+                if exactReplaySessionIds.contains(sid) &&
+                    !matchesOriginalUnresolvedContext(sub, liveSession: liveSession, liveActiveAssignment: liveActiveAssign) {
+                    failures.append(CheckOutSessionFailure(
+                        sessionId: sid,
+                        workerId: sub.workerId,
+                        label: sub.workerLabel,
+                        message: "Dữ liệu phiên đã thay đổi sau lần gửi trước. Không thể tái sử dụng mã thao tác cũ — hãy đối chiếu và kiểm tra lại."
+                    ))
+                    continue
+                }
+
+                // STRICT GUARD 2: ALWAYS verify live session & active custody against the exact reviewed baseline
+                // (`sessionContextBySessionId[sid]`). Zero permanent session-ID bypass!
+                let baseline = draft.sessionContextBySessionId[sid] ?? CheckOutDraftSessionContext(
+                    sessionId: sid,
+                    workerId: sub.workerId,
+                    workerLabel: sub.workerLabel,
+                    startMinute: sub.startMinute,
+                    equipmentId: sub.equipmentId,
+                    equipmentCode: sub.equipmentCode,
+                    baseRevision: sub.baseRevision,
+                    assignmentId: sub.assignmentId,
+                    assignmentBaseRevision: sub.assignmentBaseRevision
+                )
+                let changeReasons = CheckOutDraftStore.materialChangeReasons(
+                    baseline: baseline,
+                    liveSession: liveSession,
+                    liveActiveAssignment: liveActiveAssign,
+                    equipmentById: eqById
+                )
+                if !changeReasons.isEmpty {
+                    failures.append(CheckOutSessionFailure(
+                        sessionId: sid,
+                        workerId: sub.workerId,
+                        label: sub.workerLabel,
+                        message: "Dữ liệu phiên đã thay đổi (\(changeReasons.joined(separator: ", "))). Hãy kiểm tra và xác nhận lại trước khi ra ca."
+                    ))
+                    continue
                 }
 
                 let anchoredEndDate = liveSession.workDate

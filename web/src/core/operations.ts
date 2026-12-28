@@ -1712,6 +1712,8 @@ export interface UnresolvedCheckoutGroup {
   startMinute: number | null;
   equipmentId?: string | null;
   equipmentCode: string | null;
+  assignmentId?: string | null;
+  assignmentBaseRevision?: number | null;
   operations: SyncPushOperation[];
 }
 
@@ -1903,12 +1905,23 @@ export function planBulkCheckoutGroupRetry(input: {
       unresolved.equipmentId === undefined || freshSession.equipmentId === unresolved.equipmentId;
     const startMatches =
       unresolved.startMinute === null || freshSession.startMinute === unresolved.startMinute;
+    const freshActiveAssign = freshDataset.equipmentAssignments.find(
+      (a) => !a.deletedAt && a.returnedAt == null && a.sessionId === sessionId
+    );
+    const assignIdMatches =
+      unresolved.assignmentId === undefined || (freshActiveAssign?.id ?? null) === unresolved.assignmentId;
+    const assignRevMatches =
+      unresolved.assignmentBaseRevision === undefined ||
+      unresolved.assignmentBaseRevision === null ||
+      freshActiveAssign?.revision === unresolved.assignmentBaseRevision;
     if (
       freshWorker &&
       freshSession.state === 'active' &&
       freshSession.revision === unresolved.baseRevision &&
       startMatches &&
-      eqMatches
+      eqMatches &&
+      assignIdMatches &&
+      assignRevMatches
     ) {
       return {
         mode: 'build_fresh',

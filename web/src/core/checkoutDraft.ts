@@ -11,6 +11,10 @@ export interface WebCheckOutSessionContext {
   equipmentId: string | null;
   equipmentCode: string | null;
   baseRevision: number;
+  /** Exact active EquipmentAssignment ID observed when selected/reviewed (optional for Build 43/44 drafts). */
+  assignmentId?: string | null;
+  /** Exact active EquipmentAssignment revision observed when selected/reviewed (optional for Build 43/44 drafts). */
+  assignmentBaseRevision?: number | null;
 }
 
 export interface WebCheckOutDraft {
@@ -401,16 +405,30 @@ export function revalidateWebCheckOutDraft(
       continue;
     }
 
-    // Still active — check equipment custody, start-time, and revision remote changes
+    // Still active — check equipment custody (including assignment identity & revision),
+    // start-time, and revision remote changes against the exact reviewed baseline (or unresolved op).
     const expectedEqId = unres?.equipmentId !== undefined ? unres.equipmentId : ctx?.equipmentId;
-    const activeCustodyEqId =
-      dataset.equipmentAssignments.find((a) => !a.deletedAt && a.returnedAt == null && a.sessionId === sid)
-        ?.equipmentId ?? session.equipmentId;
+    const expectedAssignId = unres?.assignmentId !== undefined ? unres.assignmentId : ctx?.assignmentId;
+    const expectedAssignRev =
+      unres?.assignmentBaseRevision !== undefined ? unres.assignmentBaseRevision : ctx?.assignmentBaseRevision;
+    const liveActiveAssign = dataset.equipmentAssignments.find(
+      (a) => !a.deletedAt && a.returnedAt == null && a.sessionId === sid
+    );
+    const activeCustodyEqId = liveActiveAssign?.equipmentId ?? session.equipmentId;
     let detectedMaterialChange = false;
-    if (
+    const equipmentChanged =
       expectedEqId !== undefined &&
-      (expectedEqId !== session.equipmentId || expectedEqId !== activeCustodyEqId)
-    ) {
+      (expectedEqId !== session.equipmentId || expectedEqId !== activeCustodyEqId);
+    const assignIdChanged =
+      expectedAssignId !== undefined &&
+      expectedAssignId !== null &&
+      (liveActiveAssign?.id ?? null) !== expectedAssignId;
+    const assignRevChanged =
+      expectedAssignRev !== undefined &&
+      expectedAssignRev !== null &&
+      liveActiveAssign != null &&
+      liveActiveAssign.revision !== expectedAssignRev;
+    if (equipmentChanged || assignIdChanged || assignRevChanged) {
       const latestEqCode =
         (activeCustodyEqId && eqById.get(activeCustodyEqId)?.code) ||
         (session.equipmentId && eqById.get(session.equipmentId)?.code) ||
@@ -419,7 +437,9 @@ export function revalidateWebCheckOutDraft(
         id: `eq_changed_${sid}`,
         sessionId: sid,
         kind: 'equipment_custody_changed',
-        message: `Mã máy của ${workerName} đã thay đổi (hiện tại: ${latestEqCode}).`
+        message: equipmentChanged
+          ? `Mã máy của ${workerName} đã thay đổi (hiện tại: ${latestEqCode}).`
+          : `Phiếu giao máy ${latestEqCode} của ${workerName} đã thay đổi từ thiết bị khác.`
       });
       detectedMaterialChange = true;
     }
@@ -461,6 +481,96 @@ export function revalidateWebCheckOutDraft(
     materiallyChangedActiveSessionIds,
     conflicts
   };
+}
+
+/**
+ * Captures the exact live session + active custody assignment context for a checkout draft baseline.
+ */
+export function buildWebCheckOutSessionContext(
+  dataset: AppDataset,
+  session: AppDataset['sessions'][number],
+  label: string
+): WebCheckOutSessionContext {
+  const eq = session.equipmentId ? dataset.equipment.find((e) => e.id === session.equipmentId) : undefined;
+  const activeAssign = dataset.equipmentAssignments.find(
+    (a) => !a.deletedAt && a.returnedAt == null && a.sessionId === session.id
+  );
+  return {
+    sessionId: session.id,
+    workerId: session.workerId,
+    label,
+    startMinute: session.startMinute,
+    equipmentId: session.equipmentId,
+    equipmentCode: eq?.code || null,
+    baseRevision: session.revision,
+    assignmentId: activeAssign?.id ?? null,
+    assignmentBaseRevision: activeAssign?.revision ?? null
+  };
+}
+
+/**
+ * Validates the exact live session + active custody assignment against the last reviewed baseline.
+ * Never relies on a session-ID-only bypass set — any subsequent remote change immediately fails validation.
+ */
+export function detectWebCheckOutSessionContextMismatch(
+  baseline: WebCheckOutSessionContext | undefined,
+  liveSession: AppDataset['sessions'][number],
+  dataset: AppDataset
+): string[] {
+  if (!baseline) return [];
+  const liveActiveAssign = dataset.equipmentAssignments.find(
+    (a) => !a.deletedAt && a.returnedAt == null && a.sessionId === liveSession.id
+  );
+  const liveCustodyEqId = liveActiveAssign?.equipmentId ?? liveSession.equipmentId;
+  const reasons: string[] = [];
+  if (
+    baseline.startMinute != null &&
+    liveSession.startMinute != null &&
+    baseline.startMinute !== liveSession.startMinute
+  ) {
+    reasons.push(`giờ vào đổi sang ${formatWallClockVietnamese(liveSession.startMinute)}`);
+  }
+  const eqMismatch =
+    baseline.equipmentId !== liveSession.equipmentId || baseline.equipmentId !== liveCustodyEqId;
+  const assignIdMismatch =
+    baseline.assignmentId != null && (liveActiveAssign?.id ?? null) !== baseline.assignmentId;
+  const assignRevMismatch =
+    baseline.assignmentBaseRevision != null &&
+    liveActiveAssign != null &&
+    liveActiveAssign.revision !== baseline.assignmentBaseRevision;
+  if (eqMismatch || assignIdMismatch || assignRevMismatch) {
+    const latestCode =
+      (liveCustodyEqId && dataset.equipment.find((e) => e.id === liveCustodyEqId)?.code) ||
+      (liveSession.equipmentId && dataset.equipment.find((e) => e.id === liveSession.equipmentId)?.code) ||
+      'chưa gán máy';
+    reasons.push(eqMismatch ? `mã máy đổi sang ${latestCode}` : `phiếu giao máy ${latestCode} đã thay đổi`);
+  }
+  if (baseline.baseRevision > 0 && liveSession.revision !== baseline.baseRevision && reasons.length === 0) {
+    reasons.push('phiên đã được chỉnh sửa từ thiết bị khác');
+  }
+  return reasons;
+}
+
+/**
+ * Updates `sessionContextMap` for the specified session IDs to the EXACT currently reviewed live
+ * session & custody state in `dataset`, binding acknowledgment strictly to that exact version.
+ */
+export function acknowledgeWebCheckOutMaterialChanges(
+  sessionContextMap: Record<string, WebCheckOutSessionContext>,
+  dataset: AppDataset,
+  sessionIds: string[],
+  labelResolver?: (workerId: string, fallback: string) => string
+): Record<string, WebCheckOutSessionContext> {
+  const next = { ...sessionContextMap };
+  for (const sid of sessionIds) {
+    const live = dataset.sessions.find((s) => s.id === sid && !s.deletedAt && s.state === 'active');
+    if (!live) continue;
+    const worker = dataset.workers.find((w) => w.id === live.workerId);
+    const fallbackLabel = worker?.fullName || next[sid]?.label || 'Nhân công';
+    const label = labelResolver ? labelResolver(live.workerId, fallbackLabel) : fallbackLabel;
+    next[sid] = buildWebCheckOutSessionContext(dataset, live, label);
+  }
+  return next;
 }
 
 export function applyWebCheckOutDraftRevalidation(

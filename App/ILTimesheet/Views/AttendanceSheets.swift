@@ -1994,9 +1994,9 @@ struct BulkShiftCheckOutSheet: View {
     @State private var unresolvedSubmissions: [UnresolvedCheckOutSubmission] = []
     @State private var failedMessagesBySessionId: [UUID: String] = [:]
     @State private var revalidationConflicts: [CheckOutDraftConflict] = []
-    @State private var acknowledgedContextSessionIds: Set<UUID> = []
     @State private var reconciledIntentSessionIds: Set<UUID> = []
     @State private var isReconcilingRemote = false
+    @State private var reconciliationError: String? = nil
     @State private var draftStorageError: String? = nil
     @State private var expandedCustomSessionId: UUID? = nil
     @State private var showCancelConfirmSheet = false
@@ -2111,18 +2111,10 @@ struct BulkShiftCheckOutSheet: View {
         // Only capture initial context the first time a session is selected so remote edits
         // (start time, equipment/custody, revision) remain reliably detectable until reviewed.
         var contexts = sessionContextBySessionId
-        let activeById = Dictionary(uniqueKeysWithValues: activeItems.map { ($0.session.id, $0) })
         for sid in selectedSessionIds {
-            if contexts[sid] == nil, let item = activeById[sid] {
-                contexts[sid] = CheckOutDraftSessionContext(
-                    sessionId: sid,
-                    workerId: item.worker.id,
-                    workerLabel: item.worker.fullName,
-                    startMinute: item.session.startMinute,
-                    equipmentId: item.session.equipmentId,
-                    equipmentCode: store.equipment(by: item.session.equipmentId)?.code,
-                    baseRevision: item.session.revision
-                )
+            if contexts[sid] == nil,
+               let captured = CheckOutDraftStore.captureSessionContext(sessionId: sid, in: store.db) {
+                contexts[sid] = captured
             }
         }
         return CheckOutDraft(
@@ -2175,21 +2167,13 @@ struct BulkShiftCheckOutSheet: View {
     }
 
     private func acknowledgeMaterialChangesForActiveSessions() {
-        let activeById = Dictionary(uniqueKeysWithValues: activeItems.map { ($0.session.id, $0) })
         let materialKinds: Set<CheckOutDraftConflictKind> = [.equipmentCustodyChanged, .sessionEditedRemotely]
         let affectedIds = Set(revalidationConflicts.compactMap { materialKinds.contains($0.kind) ? $0.sessionId : nil })
         for sid in affectedIds {
-            if let item = activeById[sid] {
-                sessionContextBySessionId[sid] = CheckOutDraftSessionContext(
-                    sessionId: sid,
-                    workerId: item.worker.id,
-                    workerLabel: item.worker.fullName,
-                    startMinute: item.session.startMinute,
-                    equipmentId: item.session.equipmentId,
-                    equipmentCode: store.equipment(by: item.session.equipmentId)?.code,
-                    baseRevision: item.session.revision
-                )
-                acknowledgedContextSessionIds.insert(sid)
+            // Bind acknowledgment strictly to the EXACT currently reviewed live session & custody state.
+            // Never record a permanent session-ID bypass so any subsequent remote edit is immediately caught!
+            if let captured = CheckOutDraftStore.captureSessionContext(sessionId: sid, in: store.db) {
+                sessionContextBySessionId[sid] = captured
                 failedMessagesBySessionId.removeValue(forKey: sid)
             }
         }
@@ -2199,30 +2183,27 @@ struct BulkShiftCheckOutSheet: View {
 
     private func reconcileUnresolvedBeforeIntentChange() async {
         isReconcilingRemote = true
+        reconciliationError = nil
         defer { isReconcilingRemote = false }
-        if store.auth.isPaired {
-            await store.syncNow()
+
+        let outcome = await store.reconcileCheckOutUnresolvedForIntentChange(siteId: activeSiteId)
+        if let failureMsg = outcome.failureMessage {
+            // Offline or sync error: NEVER authorize replacing an unresolved checkout intent!
+            reconciliationError = failureMsg
+            if let preserved = outcome.updatedDraft {
+                unresolvedSubmissions = preserved.unresolvedSubmissions
+            }
+            return
         }
-        let reconciled = store.loadCheckOutDraft(forSiteId: activeSiteId)
-        if let reconciled {
+
+        if let reconciled = outcome.updatedDraft {
             selectedSessionIds = reconciled.selectedSessionIds
             sessionContextBySessionId = reconciled.sessionContextBySessionId
             unresolvedSubmissions = reconciled.unresolvedSubmissions
             failedMessagesBySessionId = reconciled.failedMessagesBySessionId
-            // Mark any still-active, untouched unresolved submissions without pending outbox ops as reconciled
-            let pendingSessionIds = Set(store.db.pendingMutations.filter { $0.entity == .session }.map(\.entityId))
-            let sessionsById = Dictionary(uniqueKeysWithValues: store.db.sessions.map { ($0.id, $0) })
-            for sub in reconciled.unresolvedSubmissions {
-                if !pendingSessionIds.contains(sub.sessionId),
-                   let live = sessionsById[sub.sessionId],
-                   !live.isDeleted,
-                   live.state == .active,
-                   live.revision == sub.baseRevision,
-                   live.startMinute == sub.startMinute,
-                   live.equipmentId == sub.equipmentId {
-                    reconciledIntentSessionIds.insert(sub.sessionId)
-                    failedMessagesBySessionId.removeValue(forKey: sub.sessionId)
-                }
+            for sid in outcome.authorizedNewIntentSessionIds {
+                reconciledIntentSessionIds.insert(sid)
+                failedMessagesBySessionId.removeValue(forKey: sid)
             }
             runLiveRevalidation()
         } else {
@@ -2250,6 +2231,14 @@ struct BulkShiftCheckOutSheet: View {
                             icon: "exclamationmark.triangle.fill",
                             title: draftStorageError,
                             tone: .warning
+                        )
+                    }
+
+                    if let reconciliationError {
+                        DSBanner(
+                            icon: "wifi.exclamationmark",
+                            title: reconciliationError,
+                            tone: .destructive
                         )
                     }
 
@@ -2377,15 +2366,9 @@ struct BulkShiftCheckOutSheet: View {
                                 } else {
                                     selectedSessionIds = displayRows.map(\.sessionId)
                                     for item in activeItems where sessionContextBySessionId[item.session.id] == nil {
-                                        sessionContextBySessionId[item.session.id] = CheckOutDraftSessionContext(
-                                            sessionId: item.session.id,
-                                            workerId: item.worker.id,
-                                            workerLabel: item.worker.fullName,
-                                            startMinute: item.session.startMinute,
-                                            equipmentId: item.session.equipmentId,
-                                            equipmentCode: store.equipment(by: item.session.equipmentId)?.code,
-                                            baseRevision: item.session.revision
-                                        )
+                                        if let captured = CheckOutDraftStore.captureSessionContext(sessionId: item.session.id, in: store.db) {
+                                            sessionContextBySessionId[item.session.id] = captured
+                                        }
                                     }
                                 }
                             }
@@ -2526,7 +2509,6 @@ struct BulkShiftCheckOutSheet: View {
                             guard !row.isUnresolved else { return }
                             selectedSessionIds.removeAll { $0 == sid }
                             sessionContextBySessionId.removeValue(forKey: sid)
-                            acknowledgedContextSessionIds.remove(sid)
                             customEndOverridesBySessionId.removeValue(forKey: sid)
                             failedMessagesBySessionId.removeValue(forKey: sid)
                             if expandedCustomSessionId == sid {
@@ -2535,16 +2517,8 @@ struct BulkShiftCheckOutSheet: View {
                         } else {
                             selectedSessionIds.append(sid)
                             if sessionContextBySessionId[sid] == nil,
-                               let item = activeItems.first(where: { $0.session.id == sid }) {
-                                sessionContextBySessionId[sid] = CheckOutDraftSessionContext(
-                                    sessionId: sid,
-                                    workerId: item.worker.id,
-                                    workerLabel: item.worker.fullName,
-                                    startMinute: item.session.startMinute,
-                                    equipmentId: item.session.equipmentId,
-                                    equipmentCode: store.equipment(by: item.session.equipmentId)?.code,
-                                    baseRevision: item.session.revision
-                                )
+                               let captured = CheckOutDraftStore.captureSessionContext(sessionId: sid, in: store.db) {
+                                sessionContextBySessionId[sid] = captured
                             }
                         }
                     } label: {
@@ -2694,8 +2668,7 @@ struct BulkShiftCheckOutSheet: View {
         let outcome = store.submitCheckOutDraft(
             draft,
             allowEquipmentTimeOverlap: true,
-            reconciledIntentSessionIds: reconciledIntentSessionIds,
-            acknowledgedContextSessionIds: acknowledgedContextSessionIds
+            reconciledIntentSessionIds: reconciledIntentSessionIds
         )
         if outcome.didClearDraft && outcome.failures.isEmpty {
             finishedOrDiscarded = true

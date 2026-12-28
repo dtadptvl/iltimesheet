@@ -45,8 +45,11 @@ import {
   type WebCheckInDraft
 } from '../core/checkInDraft';
 import {
+  acknowledgeWebCheckOutMaterialChanges,
   applyWebCheckOutDraftRevalidation,
+  buildWebCheckOutSessionContext,
   clearWebCheckOutDraft,
+  detectWebCheckOutSessionContextMismatch,
   discardOrdinaryWebCheckOutWork,
   hasMeaningfulWebCheckOutDraftChanges,
   hasUnresolvedWebCheckOutOperations,
@@ -3223,7 +3226,6 @@ export const BulkCheckoutModal: React.FC<{
   const [draftStorageError, setDraftStorageError] = useState<string | null>(null);
   const [revalidationConflicts, setRevalidationConflicts] = useState<WebCheckOutDraftConflict[]>([]);
   const [materiallyChangedIds, setMateriallyChangedIds] = useState<string[]>([]);
-  const [acknowledgedContextIds, setAcknowledgedContextIds] = useState<Set<string>>(() => new Set());
   const [failedMessagesBySessionId, setFailedMessagesBySessionId] = useState<Record<string, string>>(() =>
     initialHasDraft && initialSavedDraft ? { ...initialSavedDraft.failedMessagesBySessionId } : {}
   );
@@ -3273,16 +3275,11 @@ export const BulkCheckoutModal: React.FC<{
     if (retainedMetaRef.current[sid]) return;
     const item = activeItems.find((x) => x.session.id === sid);
     if (!item) return;
-    const eq = dataset.equipment.find((e) => e.id === item.session.equipmentId);
-    retainedMetaRef.current[sid] = {
-      sessionId: sid,
-      workerId: item.worker.id,
-      label: workerDisplayName(item.worker),
-      startMinute: item.session.startMinute,
-      equipmentId: item.session.equipmentId,
-      equipmentCode: eq?.code || null,
-      baseRevision: item.session.revision
-    };
+    retainedMetaRef.current[sid] = buildWebCheckOutSessionContext(
+      dataset,
+      item.session,
+      workerDisplayName(item.worker)
+    );
   };
 
   const buildSnapshotNow = (overrides?: Partial<WebCheckOutDraft>): WebCheckOutDraft => {
@@ -3295,16 +3292,11 @@ export const BulkCheckoutModal: React.FC<{
       if (contexts[sid]) continue;
       const item = activeById.get(sid);
       if (item) {
-        const eq = dataset.equipment.find((e) => e.id === item.session.equipmentId);
-        const initialCtx: WebCheckOutSessionContext = {
-          sessionId: sid,
-          workerId: item.worker.id,
-          label: workerDisplayName(item.worker),
-          startMinute: item.session.startMinute,
-          equipmentId: item.session.equipmentId,
-          equipmentCode: eq?.code || null,
-          baseRevision: item.session.revision
-        };
+        const initialCtx = buildWebCheckOutSessionContext(
+          dataset,
+          item.session,
+          workerDisplayName(item.worker)
+        );
         contexts[sid] = initialCtx;
         retainedMetaRef.current[sid] = initialCtx;
       }
@@ -3332,27 +3324,23 @@ export const BulkCheckoutModal: React.FC<{
   };
 
   const acknowledgeMaterialChanges = () => {
-    const activeById = new Map(activeItems.map((x) => [x.session.id, x]));
-    const nextAck = new Set(acknowledgedContextIds);
+    // Bind acknowledgment strictly to the EXACT currently reviewed live session & custody snapshot.
+    // Never maintain a permanent session-ID bypass set so any subsequent remote edit is immediately blocked!
+    const workerById = new Map(dataset.workers.map((w) => [w.id, w]));
+    const updatedContexts = acknowledgeWebCheckOutMaterialChanges(
+      retainedMetaRef.current,
+      dataset,
+      materiallyChangedIds,
+      (workerId, fallback) => {
+        const w = workerById.get(workerId);
+        return w ? workerDisplayName(w) : fallback;
+      }
+    );
+    retainedMetaRef.current = updatedContexts;
     const nextFailed = { ...failedMessagesBySessionId };
     for (const sid of materiallyChangedIds) {
-      const item = activeById.get(sid);
-      if (item) {
-        const eq = dataset.equipment.find((e) => e.id === item.session.equipmentId);
-        retainedMetaRef.current[sid] = {
-          sessionId: sid,
-          workerId: item.worker.id,
-          label: workerDisplayName(item.worker),
-          startMinute: item.session.startMinute,
-          equipmentId: item.session.equipmentId,
-          equipmentCode: eq?.code || null,
-          baseRevision: item.session.revision
-        };
-        nextAck.add(sid);
-        delete nextFailed[sid];
-      }
+      delete nextFailed[sid];
     }
-    setAcknowledgedContextIds(nextAck);
     setFailedMessagesBySessionId(nextFailed);
     const refreshedSnap = buildSnapshotNow({
       sessionContextMap: { ...retainedMetaRef.current },
@@ -3526,11 +3514,6 @@ export const BulkCheckoutModal: React.FC<{
         // Never allow silently wiping an unresolved submitted checkout by unchecking
         if (sid in unresolvedRef.current) return prev;
         delete retainedMetaRef.current[sid];
-        setAcknowledgedContextIds((ack) => {
-          const next = new Set(ack);
-          next.delete(sid);
-          return next;
-        });
         setCustomEndMap((p) => {
           const c = { ...p };
           delete c[sid];
@@ -3639,29 +3622,13 @@ export const BulkCheckoutModal: React.FC<{
           continue;
         }
 
-        // P1-2: Verify original baseline context BEFORE building fresh checkout ops for a live session!
-        // Never silently overwrite an unreviewed remote edit (revision, start time, or equipment custody),
-        // while allowing unaffected sessions in the same batch to proceed normally.
+        // ALWAYS validate exact reviewed baseline context BEFORE building fresh checkout ops!
+        // Zero permanent session-ID bypass: if another remote change occurred AFTER an earlier review,
+        // `detectWebCheckOutSessionContextMismatch` immediately blocks ONLY this session while unaffected
+        // sessions in the same batch proceed cleanly.
         const baseline = retainedMetaRef.current[sid];
-        if (baseline && !acknowledgedContextIds.has(sid) && !plan.clearUnresolved) {
-          const liveCustodyEqId =
-            activeDataset.equipmentAssignments.find(
-              (a) => !a.deletedAt && a.returnedAt == null && a.sessionId === sid
-            )?.equipmentId ?? plan.session.equipmentId;
-          const changeReasons: string[] = [];
-          if (baseline.startMinute != null && plan.session.startMinute != null && baseline.startMinute !== plan.session.startMinute) {
-            changeReasons.push(`giờ vào đổi sang ${formatWallClockVietnamese(plan.session.startMinute)}`);
-          }
-          if (baseline.equipmentId !== plan.session.equipmentId || baseline.equipmentId !== liveCustodyEqId) {
-            const latestCode =
-              (liveCustodyEqId && activeDataset.equipment.find((e) => e.id === liveCustodyEqId)?.code) ||
-              (plan.session.equipmentId && activeDataset.equipment.find((e) => e.id === plan.session.equipmentId)?.code) ||
-              'chưa gán máy';
-            changeReasons.push(`mã máy đổi sang ${latestCode}`);
-          }
-          if (baseline.baseRevision > 0 && plan.session.revision !== baseline.baseRevision && changeReasons.length === 0) {
-            changeReasons.push('phiên đã được chỉnh sửa từ thiết bị khác');
-          }
+        if (baseline && !plan.clearUnresolved) {
+          const changeReasons = detectWebCheckOutSessionContextMismatch(baseline, plan.session, activeDataset);
           if (changeReasons.length > 0) {
             localBlockedFailures.push({
               key: sid,
@@ -3677,6 +3644,9 @@ export const BulkCheckoutModal: React.FC<{
         }
         const ops = buildCheckoutSessionOps(activeDataset, plan.session, targetEnd);
         const eq = activeDataset.equipment.find((e) => e.id === plan.session.equipmentId);
+        const activeAssign = activeDataset.equipmentAssignments.find(
+          (a) => !a.deletedAt && a.returnedAt == null && a.sessionId === sid
+        );
         nextUnresolved[sid] = {
           sessionId: sid,
           workerId: plan.worker.id,
@@ -3686,19 +3656,17 @@ export const BulkCheckoutModal: React.FC<{
           startMinute: plan.session.startMinute,
           equipmentId: plan.session.equipmentId,
           equipmentCode: eq?.code || null,
+          assignmentId: activeAssign?.id ?? null,
+          assignmentBaseRevision: activeAssign?.revision ?? null,
           operations: ops
         };
         nextCustomFrozen[sid] = targetEnd;
         if (!retainedMetaRef.current[sid] || plan.clearUnresolved) {
-          retainedMetaRef.current[sid] = {
-            sessionId: sid,
-            workerId: plan.worker.id,
-            label: workerDisplayName(plan.worker),
-            startMinute: plan.session.startMinute,
-            equipmentId: plan.session.equipmentId,
-            equipmentCode: eq?.code || null,
-            baseRevision: plan.session.revision
-          };
+          retainedMetaRef.current[sid] = buildWebCheckOutSessionContext(
+            activeDataset,
+            plan.session,
+            workerDisplayName(plan.worker)
+          );
         }
         groups.push({
           workerId: plan.worker.id,
