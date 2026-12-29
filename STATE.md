@@ -3,44 +3,41 @@
 Last updated: 2026-12-29 (Asia/Ho_Chi_Minh)
 
 ## 1. Current Implementation Status
-- **Phase**: M52 — IL Timesheet **v2.10.3 — Build 46: Seamless Custom Hours & Universal Time Picker Cleanup** (`D059`) — **COMPLETED, VERIFIED ACROSS SWIFT CORE (`9/9` `CheckOutRecoveryTests` + `6/6` `TimingAndWorkflowV274Tests`) + WEB (`25/25` + CLEAN BUILD) + BACKEND (`26/26`) + LIVE CHROMIUM E2E (`V2103_ALL_CASES_A_TO_E_PASS`, `0` IDLE STORAGE WRITES, H.264 INTERACTION RECORDING `v2103_seamless_custom_hours.mp4`), DEPLOYED LIVE AT `https://il.esma.eu.org` WITH PRE/POST ENCRYPTED R2 BACKUPS, AND DELIVERED VIA TELEGRAM (`#154`, RECORDING `#155`)**.
-- **Completed & Verified in M52 (v2.10.3 — Build 46)**:
-  - **Web Seamless One-Click Custom Hours, Automatic Preservation & Auto-Collapse (`web/src/components/AttendanceModals.tsx`)**:
-    - Clicking `Giờ riêng` on a selected worker in Web `Vào ca` immediately expands ONLY that worker's editor (`expandedWorkerId: string | null`) with editable `Giờ vào riêng` & `Giờ ra riêng` controls initialized from current shared hours (or preserving existing overrides verbatim); removed the redundant `Đặt giờ riêng` step completely while retaining `Về giờ chung` as the explicit reset action.
-    - Individual time changes immediately update `customStartMap` / `customEndMap` and durably autosave via the existing fingerprint-based zero-loop draft persistence without waiting for `✓ Xong` (`✓ Xong` is now purely an optional explicit collapse button).
-    - Expanded worker editors automatically collapse (retaining selection, equipment, and custom hours intact without premature submission) on search query entry/change/clear, selecting/toggling another worker, opening another worker's custom hours or equipment picker, jumping to another unassigned worker, or opening `Thêm người`, while staying open during edits to the expanded worker's own time/equipment controls. Main `Xong` submits all selected workers' latest hours including any still-expanded editor.
-  - **Universal Removal of `Phút lẻ` (`App/ILTimesheet/DesignSystem/DesignSystem.swift`, `web/src/components/TimePickerControl.tsx`)**:
-    - Removed the `Phút lẻ` toggle/mode and manual 1-minute selection UI universally across shared native iOS (`DSTwoColumnTimePickerSheet`, `DSTimeMenuCatalog`) and Web (`TimePickerControl`) time pickers, standardizing manual selection on 5-minute increments (`00..55`).
-    - Strictly preserved existing historical/draft exact-minute timestamps (e.g. `08:03`, `11:17`) verbatim when opened/collapsed without silent rounding, preserved exact-time `Hiện tại` shortcuts, preserved quick-text parsing, and preserved all checkout suggestion windows (`:00`/`:30`) and payroll/sync rules unchanged.
+- **Phase**: M53 — IL Timesheet **v2.11.0 — Build 47: Scheduled Checkout** (`D060`) — **COMPLETED, VERIFIED ACROSS BACKEND (`27/27`), SWIFT CORE (`110/110`: `91/91` SWIFT TESTING + `19/19` XCTEST), WEB (`26/26` + CLEAN `tsc && vite build`), AND LIVE CHROMIUM E2E (`CASE G`), DEPLOYED LIVE AT `https://il.esma.eu.org` (`schemaVersion: 4`) WITH PRE/POST ENCRYPTED R2 BACKUPS, AND DELIVERED VIA TELEGRAM (`#156`)**.
+- **Completed & Verified in M53 (v2.11.0 — Build 47)**:
+  - **Unrestricted Same-Day Manual Checkout & Scheduled Checkout Semantics (iOS, Web & Backend)**:
+    - Removed current-time upper-limit restrictions on manual checkout selection up to `23h55` (`1435`) across individual checkout, bulk `Ra ca`, check-in, and session detail/edit flows, preserving 5-minute manual increments (zero `Phút lẻ`), `end > start`, premature-checkout guard before `startMinute`, no overnight work, no worker overlap, and existing `:00`/`:30` checkout suggestion windows.
+    - Selecting a checkout time `<= now` (or historical date) completes immediately and immediately returns equipment (`state = .completed`); selecting a future same-day checkout time (`> now`, up to `23h55`) durably saves a **Scheduled Checkout** (`scheduledEndMinute`, `scheduledCheckoutAt`), keeps the session `.active`, keeps equipment custody occupied (`Tự trả lúc HHhMM`), displays `Tự ra ca lúc HHhMM`, keeps live elapsed time & `~wage` ticking (clamped at `scheduledEndMinute`), and never credits future minutes to completed payroll before execution.
+  - **Autonomous Backend Execution, Schema `v4`, Midnight Ordering & Compatibility (`backend/server/src/{db,sync,app}.mjs`)**:
+    - Additive SQLite schema migration `v3 -> v4`: added `attendance_sessions.scheduled_end_minute`, partial index `idx_sessions_scheduled_due`, and `scheduled_checkout_audit` table.
+    - Added transactional, idempotent `executeDueScheduledCheckouts()` executing on startup, every 15s via autonomous background timer, and before sync/pull/push/export handlers — always using the **exact authorized `scheduledEndMinute`** (never processing time), releasing ONLY open `EquipmentAssignment` rows strictly bound to that `sessionId` with `releaseReason = "auto_scheduled_checkout"`, emitting `change_log` entries, recording `scheduled_checkout_audit` rows, and executing valid overdue scheduled checkouts **BEFORE** previous-day `.incomplete` rollover.
+    - Added modify/cancel/early checkout support, convergent local+server scheduled execution deduplication (`status: "duplicate"`), `scheduled_checkout` client capability negotiation, and legacy Build ≤46 protection blocking older clients from mutating scheduled active sessions.
+  - **Build 46 Native Time-Picker Exact-Minute Preservation Fix (`WorkDate.swift` + `DesignSystem.swift`)**:
+    - Eliminated the `.onAppear` hour-mutation snap bug in `DSTwoColumnTimePickerSheet` by computing initial `(selectedHour, selectedMinuteInHour)` synchronously in `init(...)` via pure `TimePickerWheelState` and guarding hour changes with `oldHour != newHour`, preserving untouched historical exact-minute timestamps (e.g. `08h03`, `11h17`) verbatim.
 
 ## 2. Repositories, Commits & Release Provenance
 - **Application & Backend Repo (`dtadptvl/iltimesheet`, `main`)**:
-  - Local implementation build commit (`v2.10.3 — Build 46`): `a3497e07c1be35660bda43c0d8ceec62f8ca0fdb` (see latest `git log` on `main` for published commit hashes sharing identical Git trees).
-  - Delivered unsigned ARM64 IPA (`Telegram #154`; live Chromium interaction recording `Telegram #155`):
-    - File: `ILTimesheet-unsigned.ipa` (`CFBundleShortVersionString = 2.10.3`, `CFBundleVersion = 46`, `CFBundleIdentifier = com.dtadptvl.iltimesheet`, `ILServerBaseURL = https://il.esma.eu.org`, `MinimumOSVersion = 17.0`).
-    - Size: `3,611,372` bytes (`3.4M`).
-    - SHA-256: `e8e0f166cc759f7aa3af350b2ca6e49303073db2cebb158c6c8911d60bed4c21`.
+  - Local implementation build commit (`v2.11.0 — Build 47`): `e6c3a6ee6ca5e314abd9f4bcf22892495660f920` (see latest `git log` on `main` for published commit hashes sharing identical Git trees).
+  - Delivered unsigned ARM64 IPA (`Telegram #156`):
+    - File: `ILTimesheet-unsigned.ipa` (`CFBundleShortVersionString = 2.11.0`, `CFBundleVersion = 47`, `CFBundleIdentifier = com.dtadptvl.iltimesheet`, `ILServerBaseURL = https://il.esma.eu.org`, `MinimumOSVersion = 17.0`).
+    - Size: `3,678,904` bytes (`3.5M`).
+    - SHA-256: `72b15541309c06001bffbd59fd4b05b9f057b2d3c399c6b2d5fb826aea532e75`.
     - Binary verification: non-fat `Mach-O 64-bit executable arm64`, `code object is not signed at all`.
 - **Production Audit, Deployment, Backups & Rollback (`minipc-il-timesheet`, `https://il.esma.eu.org`)**:
-  - Live URL verified: `GET https://il.esma.eu.org/health/ready` → `{"ok":true,"db":"ok","service":"il-timesheet","version":"2.10.3","schemaVersion":3}`.
-  - Live Web bundle verified: `assets/index-9wd_rXVF.css`, `assets/index-CXTAF5Sg.js`; unauthenticated `/api/web/auth/session` returns `{"authenticated":false}`.
-  - Pre-deploy & post-deploy DB audits 100% identical: `integrity_check = ok`, `schemaVersion = 3`, `1` active Site, `46` active workers, `35` active equipment, `284` non-deleted sessions (`25` live active sessions), `21` non-voided payments, `changeLogSeq = 1362`, `2` paired devices.
-  - Pre-deploy encrypted R2 backup completed cleanly via `il-timesheet-backup.service` before deployment.
-  - Post-deploy encrypted R2 backup: `hourly/il-timesheet-20261229T033945Z.tar.gz.enc` (`sha256=6dcdc7ef94087d9f0f6d30cb3338f3a770e9e23a7d27f2ce8a10ec78ef5ad814`, `305,120` bytes, `ok: true`).
-  - Rollback snapshot preserved on MiniPC at `/home/home/il-timesheet-rollback-v2.10.2/src`.
+  - Live URL verified: `GET https://il.esma.eu.org/health/ready` → `{"ok":true,"db":"ok","service":"il-timesheet","version":"2.11.0","schemaVersion":4}`.
+  - Live Web bundle verified: `assets/index-BvXvKxGz.css`, `assets/index-DpGf1hcI.js`; unauthenticated `/api/web/auth/session` returns `{"authenticated":false}`.
+  - Pre-deploy & post-deploy DB audits 100% identical: `integrity_check = ok`, `foreign_key_check = 0`, `schemaVersion = 4`, `scheduled_end_minute` column present, `scheduled_checkout_audit` table present (`0` rows), `1` active Site, `46` active workers, `35` active equipment, `284` non-deleted sessions (`4` live active sessions on `2026-12-29`), `4` open assignments, `22` payments, `changeLogSeq = 1404`, `2` paired devices — zero unintended automatic checkouts.
+  - Pre-deploy encrypted R2 backup: `hourly/il-timesheet-20261229T051435Z.tar.gz.enc` (`sha256=bda96e2f5d2081821093d51be3464c477870e3fe48f6788a33145153b6378681`, `312,240` bytes).
+  - Post-deploy encrypted R2 backup: `hourly/il-timesheet-20261229T051601Z.tar.gz.enc` (`sha256=bc0b34dd450c92a41b8f373c0223c8dbf0e96a8512a93604b3be87d0e1a2673e`, `312,624` bytes).
+  - Rollback snapshot preserved on MiniPC at `/home/home/il-timesheet-rollback-v2.10.3/src`.
 
 ## 3. Actual Verification Results
-- **Swift Core (`cd Packages/ILTimesheetCore && swift test --filter "CheckOutRecoveryTests|TimingAndWorkflowV274Tests"`)**: **15/15 PASS** (`9/9` `CheckOutRecoveryTests` + `6/6` `TimingAndWorkflowV274Tests`).
-- **Web Build & Unit Tests (`cd web && npm run build && npm test`)**: **25/25 PASS (`422.4ms`)** + clean `tsc --noEmit && vite build`.
-- **Backend (`cd backend/server && npm test`)**: **26/26 PASS (`3.75s`)**.
-- **Live Browser E2E (`agent-browser` Chromium against isolated Fastify + SQLite)**: **PASS (`V2103_ALL_CASES_A_TO_E_PASS`)**:
-  - **Case A**: 1-click `Giờ riêng` immediately opens `18:00–22:00` pickers with zero `Đặt giờ riêng` and zero `Phút lẻ`, strict 5-minute options `[0..55]`, optional `✓ Xong` collapse retaining `18h30–21h45`, reopen preserves override, `Về giờ chung` explicitly resets.
-  - **Case B**: Editing Worker A (`18h30–21h45`) without pressing `✓ Xong` and immediately searching `"Bình"` auto-collapses Worker A, durably persists `1110–1305` + `IL04` in `localStorage` with `0` premature DB writes, and restores cleanly when search clears.
-  - **Case C**: Consecutive 3-worker configuration (`18h30–21h45` `IL04`, `19h00–21h30` `IL09`, `17h30–21h00` `IL13`) without ever pressing `✓ Xong`, at most 1 expanded row, changing shared hours (`16:00–20:00`) leaves all overrides intact, main `Xong (3)` commits all 3 exact rows in SQLite while Worker C is still expanded; captured in `v2103_seamless_custom_hours.mp4` (`285,718` bytes, Telegram `#155`).
-  - **Case D**: `0` idle `localStorage` writes over `1.8s`; browser reload recovers draft (`8h15–11h45` + `IL04`) with `0` premature DB writes; `QuotaExceededError` during edit displays actionable storage error banner while keeping in-memory edit (`30`) intact.
-  - **Case E**: Zero `Phút lẻ` controls in `Vào ca`, `Ra ca`, and `Chi tiết chấm công` session editor; `Hiện tại` retained; historical exact-minute session (`08:03–11:17`) opens with `startH=8, startM=3, endH=11, endM=17` untouched.
+- **Backend (`cd backend/server && npm test`)**: **27/27 PASS (`3.82s`)** — including new `v2.11.0 Build 47: Scheduled Checkout (Cases A–F)` verifying future custody retention, autonomous background timer without clients, overdue restart recovery preserving exact `17:30`, modify/cancel/early checkout, midnight ordering (scheduled executes BEFORE `.incomplete` rollover), legacy Build ≤46 guard, convergent offline+server execution (`duplicate`), and `scheduled_checkout_audit` rows.
+- **Swift Core (`cd Packages/ILTimesheetCore && swift test`)**: **110/110 PASS (`91/91` Swift Testing across 9 suites + `19/19` XCTest)** — including new `ScheduledCheckoutTests` covering Cases A–F, offline durable persistence/restart, mixed immediate+scheduled bulk checkout, `scheduled_checkout` capability & wire JSON, live elapsed clamping, midnight ordering, and Build 46 exact-minute `TimePickerWheelState` preservation (`08:03`, `11:17`).
+- **Web Build & Unit Tests (`cd web && npm test && npm run build`)**: **26/26 PASS (`306ms`)** + clean `tsc --noEmit && vite build` (`assets/index-DpGf1hcI.js`).
+- **Live Browser E2E (`agent-browser` Chromium against isolated Fastify + SQLite)**: **PASS (`Case G`)** — verified single future checkout (`Đặt lịch tự ra ca lúc 23h50`), active `Tự ra ca lúc 23h50` badge, equipment `IL04` remaining occupied with `Tự trả lúc 23h50`, inline `Hủy lịch`, mixed bulk checkout (`Ra ca ngay 1 · Hẹn tự ra ca 1` completing worker 2 immediately while scheduling worker 1), autonomous backend completion transitioning worker 1 to `7h30–23h50`, and automatic release of `IL04` back to `Sẵn sàng giao máy`.
 - **Skipped Checks (per D023)**: Heavyweight XCUITest automation suites and GitHub Actions hosted macOS runner waits were intentionally skipped in favor of focused domain/E2E verification, local Xcode 26.3 release builds, and direct physical-iPhone acceptance.
 
 ## 4. Remaining Owner-Only Actions
-1. Sign and sideload `ILTimesheet-unsigned.ipa` (**`v2.10.3 — Build 46`**, delivered via Telegram `#154`) onto iPhone 16 Pro Max (iOS 27.0) and verify physical-device time pickers (5-minute wheel, zero `Phút lẻ`).
-2. Refresh `https://il.esma.eu.org` in browser to load Web `v2.10.3` (`assets/index-CXTAF5Sg.js`) and verify seamless consecutive worker custom-hour entry.
+1. Sign and sideload `ILTimesheet-unsigned.ipa` (**`v2.11.0 — Build 47`**, delivered via Telegram `#156`) onto iPhone 16 Pro Max (iOS 27.0) and verify Scheduled Checkout (`Tự ra ca lúc ...`, `Hủy lịch`, mixed `Ra ca`) plus exact-minute historical time-picker preservation (`08h03`/`11h17`).
+2. Refresh `https://il.esma.eu.org` in browser to load Web `v2.11.0` (`assets/index-DpGf1hcI.js`).

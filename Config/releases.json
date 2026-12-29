@@ -415,6 +415,15 @@
       "gitCommit": "a3497e07c1be35660bda43c0d8ceec62f8ca0fdb",
       "ipaSha256": "e8e0f166cc759f7aa3af350b2ca6e49303073db2cebb158c6c8911d60bed4c21",
       "notes": "v2.10.3 Build 46 (Telegram #154; browser recording #155): One-click auto-saved Web custom hours, auto-collapse on search/worker switch, and universal removal of Phút lẻ across iOS & Web while preserving existing exact-minute data."
+    },
+    {
+      "marketingVersion": "2.11.0",
+      "buildNumber": 47,
+      "releaseType": "minor",
+      "date": "2026-12-29",
+      "gitCommit": "e6c3a6ee6ca5e314abd9f4bcf22892495660f920",
+      "ipaSha256": "72b15541309c06001bffbd59fd4b05b9f057b2d3c399c6b2d5fb826aea532e75",
+      "notes": "v2.11.0 Build 47 (Telegram #156): Scheduled Checkout across iOS, Web & Backend (schema v4, autonomous execution, exact authorized end time, custody retention, midnight ordering, legacy guard) + Build 46 native time-picker exact-minute preservation fix"
     }
   ]
 }
