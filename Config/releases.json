@@ -424,6 +424,15 @@
       "gitCommit": "e6c3a6ee6ca5e314abd9f4bcf22892495660f920",
       "ipaSha256": "72b15541309c06001bffbd59fd4b05b9f057b2d3c399c6b2d5fb826aea532e75",
       "notes": "v2.11.0 Build 47 (Telegram #156): Scheduled Checkout across iOS, Web & Backend (schema v4, autonomous execution, exact authorized end time, custody retention, midnight ordering, legacy guard) + Build 46 native time-picker exact-minute preservation fix"
+    },
+    {
+      "marketingVersion": "2.11.1",
+      "buildNumber": 48,
+      "releaseType": "patch",
+      "date": "2026-12-29",
+      "gitCommit": "b83e84d9d09e244291e855bcd2c2a990c6096de3",
+      "ipaSha256": "7e3d0a94bc5922386a3911b405eb4422fc38c9e3a2665ca61129aad546206937",
+      "notes": "v2.11.1 Build 48: Scheduled checkout custody protection against legacy/stale equipment mutations (P1-1) and strict automatic-rollover-only offline scheduled checkout reconciliation with durable authorization proof (P1-2)."
     }
   ]
 }
