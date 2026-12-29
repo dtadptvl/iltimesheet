@@ -1025,6 +1025,29 @@ public enum SyncMutationEntity: String, Codable, Sendable, Equatable, CaseIterab
 /// Every local write generates a fresh `operationId` while preserving the original `baseRevision`
 /// from the last server-acknowledged state so retries are idempotent AND concurrent in-flight edits
 /// are never dropped when an older operation completes.
+/// Durable authorization proof for an offline-created Scheduled Checkout on a `.session` mutation.
+/// Preserved across outbox coalescing ONLY when local execution completes the exact authorized
+/// `(workDate, scheduledEndMinute, authorizedAt)` — cleared on cancel, manual edit, or manual checkout
+/// so an ordinary historical edit can never masquerade as a previously authorized offline schedule.
+public struct OfflineScheduledCheckoutAuthorization: Codable, Sendable, Equatable {
+    public let authorizationId: UUID
+    public let workDate: WorkDate
+    public let scheduledEndMinute: Int
+    public let authorizedAt: Date
+
+    public init(
+        authorizationId: UUID = UUID(),
+        workDate: WorkDate,
+        scheduledEndMinute: Int,
+        authorizedAt: Date
+    ) {
+        self.authorizationId = authorizationId
+        self.workDate = workDate
+        self.scheduledEndMinute = scheduledEndMinute
+        self.authorizedAt = authorizedAt
+    }
+}
+
 public struct PendingMutation: Identifiable, Codable, Sendable, Equatable {
     public let id: UUID
     public var operationId: UUID
@@ -1047,6 +1070,10 @@ public struct PendingMutation: Identifiable, Codable, Sendable, Equatable {
     /// Transient outbox flag sent strictly on intentional `.workSite` restoration so stale offline
     /// edits or conflict retries can never implicitly reactivate an archived Site on the server.
     public var explicitSiteRestore: Bool?
+    /// Durable authorization evidence for an offline Scheduled Checkout preserved across coalescing
+    /// so server reconciliation after automatic midnight rollover can distinguish authorized schedules
+    /// from ordinary historical attendance edits without trusting raw execution timestamps alone.
+    public var offlineScheduledAuthorization: OfflineScheduledCheckoutAuthorization?
 
     public init(
         id: UUID = UUID(),
@@ -1061,7 +1088,8 @@ public struct PendingMutation: Identifiable, Codable, Sendable, Equatable {
         allowFutureStartToday: Bool? = nil,
         approvedFutureStartWorkDate: WorkDate? = nil,
         approvedFutureStartMinute: Int? = nil,
-        explicitSiteRestore: Bool? = nil
+        explicitSiteRestore: Bool? = nil,
+        offlineScheduledAuthorization: OfflineScheduledCheckoutAuthorization? = nil
     ) {
         self.id = id
         self.operationId = operationId
@@ -1076,6 +1104,23 @@ public struct PendingMutation: Identifiable, Codable, Sendable, Equatable {
         self.approvedFutureStartWorkDate = approvedFutureStartWorkDate
         self.approvedFutureStartMinute = approvedFutureStartMinute
         self.explicitSiteRestore = explicitSiteRestore
+        self.offlineScheduledAuthorization = offlineScheduledAuthorization
+    }
+
+    /// Returns `true` ONLY when this mutation carries valid offline scheduled-checkout authorization
+    /// matching the live completed session's exact `(workDate, endMinute, scheduledCheckoutAt)`.
+    public func isOfflineScheduledAuthorizationValid(for session: AttendanceSession) -> Bool {
+        guard entity == .session,
+              let auth = offlineScheduledAuthorization,
+              !session.isDeleted,
+              session.state == .completed,
+              session.workDate == auth.workDate,
+              session.endMinute == auth.scheduledEndMinute,
+              session.scheduledCheckoutAt == auth.authorizedAt,
+              session.scheduledCheckoutExecutedAt != nil else {
+            return false
+        }
+        return true
     }
 
     /// Returns `true` only when this mutation holds valid future-start approval bound to the
@@ -1095,7 +1140,7 @@ public struct PendingMutation: Identifiable, Codable, Sendable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, operationId, entity, entityId, baseRevision, localUpdatedAt, workDate, workerId, expectedOutstandingVND, allowFutureStartToday, approvedFutureStartWorkDate, approvedFutureStartMinute, explicitSiteRestore
+        case id, operationId, entity, entityId, baseRevision, localUpdatedAt, workDate, workerId, expectedOutstandingVND, allowFutureStartToday, approvedFutureStartWorkDate, approvedFutureStartMinute, explicitSiteRestore, offlineScheduledAuthorization
     }
 
     public init(from decoder: Decoder) throws {
@@ -1114,6 +1159,7 @@ public struct PendingMutation: Identifiable, Codable, Sendable, Equatable {
         self.approvedFutureStartWorkDate = try c.decodeIfPresent(WorkDate.self, forKey: .approvedFutureStartWorkDate)
         self.approvedFutureStartMinute = try c.decodeIfPresent(Int.self, forKey: .approvedFutureStartMinute)
         self.explicitSiteRestore = try c.decodeIfPresent(Bool.self, forKey: .explicitSiteRestore)
+        self.offlineScheduledAuthorization = try c.decodeIfPresent(OfflineScheduledCheckoutAuthorization.self, forKey: .offlineScheduledAuthorization)
     }
 }
 

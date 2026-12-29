@@ -2590,7 +2590,7 @@ test('v2.6.3 Build 27: Authoritative same-day future-start override, strict bool
   });
   try {
     const health = (await app.inject({ method: 'GET', url: '/health/ready' })).json();
-    assert.equal(health.version, '2.11.0');
+    assert.equal(health.version, '2.11.1');
 
     const loginRes = await app.inject({ method: 'POST', url: '/api/web/auth/login', payload: { passcode: '272727' } });
     const cookiePair = String(loginRes.headers['set-cookie']).split(';')[0];
@@ -2895,7 +2895,7 @@ test('v2.7.0 Build 29: Authoritative Site management (create, rename, empty-only
     assert.equal(health.statusCode, 200);
     assert.equal(health.json().ok, true);
     assert.equal(health.json().db, 'ok');
-    assert.equal(health.json().version, '2.11.0');
+    assert.equal(health.json().version, '2.11.1');
 
     const badAuth = await app.inject({ method: 'GET', url: '/api/v1/auth/me', headers: { authorization: 'Bearer invalid-token' } });
     assert.equal(badAuth.statusCode, 401);
@@ -4082,7 +4082,7 @@ test('v2.9.2 Build 42: Web auth returns operatorScopeId & recoveryKey ONLY when 
   try {
     const ready = await app1.inject({ method: 'GET', url: '/health/ready' });
     assert.equal(ready.statusCode, 200);
-    assert.equal(ready.json().version, '2.11.0');
+    assert.equal(ready.json().version, '2.11.1');
 
     // Unauthenticated session MUST NOT leak operatorScopeId or recoveryKey
     const unauth = await app1.inject({ method: 'GET', url: '/api/web/auth/session' });
@@ -4179,7 +4179,7 @@ test('v2.11.0 Build 47: Scheduled Checkout (Cases A–F: future custody retentio
 
   try {
     const health = (await app.inject({ method: 'GET', url: '/health/ready' })).json();
-    assert.equal(health.version, '2.11.0');
+    assert.equal(health.version, '2.11.1');
     assert.equal(health.schemaVersion, 4);
 
     // Pair modern Build 47 iOS device AND legacy Build 46 iOS device
@@ -4478,6 +4478,253 @@ test('v2.11.0 Build 47: Scheduled Checkout (Cases A–F: future custody retentio
     assert.equal(JSON.parse(rowAB.payload_json).releaseReason, 'auto_day_rollover');
   } finally {
     await appAfterRestart.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('v2.11.1 Build 48 P1-1 & P1-2: Custody protection against legacy/stale clients (Cases A & B) + offline scheduled rollover reconciliation & Case F guards', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'il-v2111-hotfix-'));
+  const dbPath = path.join(dir, 'test.db');
+  const vn = (d, h, m) => new Date(`${d}T${h}:${m}:00+07:00`);
+  const day = '2026-12-29';
+  const nextDay = '2026-12-30';
+  let currentNow = vn(day, '11', '39');
+
+  const app = buildApp({
+    dbPath,
+    logger: false,
+    forceSecureCookie: false,
+    nowProvider: () => currentNow,
+    enableScheduledCheckoutTimer: false
+  });
+
+  try {
+    const codeMod = generatePairingCode(app.db, { label: 'B48', ttlMinutes: 10 }).pairingCode;
+    const codeLeg = generatePairingCode(app.db, { label: 'B46', ttlMinutes: 10 }).pairingCode;
+    const pairMod = (await app.inject({ method: 'POST', url: '/api/v1/auth/pair', payload: { pairingCode: codeMod, deviceName: 'iPhone B48' } })).json();
+    const pairLeg = (await app.inject({ method: 'POST', url: '/api/v1/auth/pair', payload: { pairingCode: codeLeg, deviceName: 'iPhone B46' } })).json();
+    const hMod = { authorization: `Bearer ${pairMod.token}`, 'x-il-capabilities': 'shift_schedules,independent_sites,flexible_payroll,scheduled_checkout' };
+    const hLeg = { authorization: `Bearer ${pairLeg.token}`, 'x-il-capabilities': 'shift_schedules,independent_sites,flexible_payroll' };
+
+    const t0 = vn(day, '08', '00').toISOString();
+    const siteId = crypto.randomUUID().toUpperCase();
+    const ids = Array.from({ length: 30 }, () => crypto.randomUUID().toUpperCase());
+    const [w1, w2, w3, w4, w5, w6, w7, w8, w9] = ids.slice(0, 9);
+    const [eq1, eq2, eq3, eq4, eq5, eq6, eq7, eq8, eq9] = ids.slice(9, 18);
+    const [s1, s2, s3, s4, s5, s6, s7, s8, s9] = ids.slice(18, 27);
+    const aIds = Array.from({ length: 9 }, () => crypto.randomUUID().toUpperCase());
+    const [a1, a2, a3, a4, a5, a6, a7, a8, a9] = aIds;
+
+    const workers = [w1, w2, w3, w4, w5, w6, w7, w8, w9];
+    const eqs = [eq1, eq2, eq3, eq4, eq5, eq6, eq7, eq8, eq9];
+    const sessIds = [s1, s2, s3, s4, s5, s6, s7, s8, s9];
+
+    const seedOps = [
+      { operationId: crypto.randomUUID().toUpperCase(), entity: 'workSite', entityId: siteId, baseRevision: 0, payload: { workSite: { id: siteId, name: 'Trịnh Xá', normalizedName: 'trinh xa', isActive: true, createdAt: t0, updatedAt: t0, revision: 1 } } },
+      ...workers.map((id, i) => ({
+        operationId: crypto.randomUUID().toUpperCase(), entity: 'worker', entityId: id, baseRevision: 0,
+        payload: { worker: { id, fullName: `Nhân Công ${i + 1}`, birthYear: 1990, cccd: null, siteId, notes: '', isActive: true, createdAt: t0, updatedAt: t0, revision: 1 } }
+      })),
+      ...eqs.map((id, i) => ({
+        operationId: crypto.randomUUID().toUpperCase(), entity: 'equipment', entityId: id, baseRevision: 0,
+        payload: { equipment: { id, code: `IL${10 + i}`, normalizedCode: `IL${10 + i}`, siteId, notes: '', isActive: true, createdAt: t0, updatedAt: t0, revision: 1 } }
+      })),
+      ...sessIds.flatMap((sid, i) => [
+        { operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: sid, baseRevision: 0, payload: { session: { id: sid, workerId: workers[i], workDate: day, startMinute: 480, endMinute: null, state: 'active', equipmentId: eqs[i], siteId, notes: '', source: 'ios_app', createdAt: t0, updatedAt: t0, revision: 1 } } },
+        { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: aIds[i], baseRevision: 0, payload: { equipmentAssignment: { id: aIds[i], equipmentId: eqs[i], workerId: workers[i], workDate: day, sessionId: sid, assignedAt: t0, returnedAt: null, siteId, notes: '', updatedAt: t0, revision: 1 } } }
+      ])
+    ];
+    const seedRes = await app.inject({ method: 'POST', url: '/api/v1/sync/push', headers: hMod, payload: { deviceId: pairMod.deviceId, operations: seedOps } });
+    assert.ok(seedRes.json().results.every((r) => r.status === 'applied'));
+
+    // Schedule s1 for 17:00 (Case A) and s2 for 17:00 -> 18:00 (Case B)
+    for (const [sid, wid, eid] of [[s1, w1, eq1], [s2, w2, eq2]]) {
+      const r = await app.inject({
+        method: 'POST', url: '/api/v1/sync/push', headers: hMod,
+        payload: { deviceId: pairMod.deviceId, operations: [{ operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: sid, baseRevision: 1, payload: { session: { id: sid, workerId: wid, workDate: day, startMinute: 480, endMinute: null, state: 'active', scheduledEndMinute: 1020, scheduledCheckoutAt: currentNow.toISOString(), equipmentId: eid, siteId, notes: '', source: 'ios_app', createdAt: t0, updatedAt: currentNow.toISOString(), revision: 2 } } }] }
+      });
+      assert.equal(r.json().results[0].status, 'applied');
+    }
+
+    // === CASE A: Legacy Build 46 batch [complete s1 at 15:00, return a1 at 15:00], standalone return, soft-delete & retry ===
+    currentNow = vn(day, '15', '00');
+    const legacyBatch = (await app.inject({
+      method: 'POST', url: '/api/v1/sync/push', headers: hLeg,
+      payload: {
+        deviceId: pairLeg.deviceId,
+        operations: [
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: s1, baseRevision: 2, payload: { session: { id: s1, workerId: w1, workDate: day, startMinute: 480, endMinute: 900, state: 'completed', equipmentId: eq1, siteId, notes: '', source: 'ios_app', createdAt: t0, updatedAt: currentNow.toISOString(), revision: 3 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: a1, baseRevision: 1, payload: { equipmentAssignment: { id: a1, equipmentId: eq1, workerId: w1, workDate: day, sessionId: s1, assignedAt: t0, returnedAt: currentNow.toISOString(), siteId, notes: '', updatedAt: currentNow.toISOString(), revision: 2 } } }
+        ]
+      }
+    })).json();
+    assert.equal(legacyBatch.results[0].status, 'conflict');
+    assert.equal(legacyBatch.results[1].status, 'conflict', 'P1-1: Legacy equipmentAssignment return MUST be rejected when parent session is scheduled active!');
+
+    // Standalone legacy return AND soft-delete on a1 MUST also be rejected!
+    const standaloneRet = (await app.inject({
+      method: 'POST', url: '/api/v1/sync/push', headers: hLeg,
+      payload: { deviceId: pairLeg.deviceId, operations: [{ operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: a1, baseRevision: 1, payload: { equipmentAssignment: { id: a1, equipmentId: eq1, workerId: w1, workDate: day, sessionId: s1, assignedAt: t0, returnedAt: currentNow.toISOString(), siteId, notes: '', updatedAt: currentNow.toISOString(), revision: 2 } } }] }
+    })).json();
+    assert.equal(standaloneRet.results[0].status, 'conflict');
+    const standaloneDel = (await app.inject({
+      method: 'POST', url: '/api/v1/sync/push', headers: hLeg,
+      payload: { deviceId: pairLeg.deviceId, operations: [{ operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: a1, baseRevision: 1, payload: { equipmentAssignment: { id: a1, equipmentId: eq1, workerId: w1, workDate: day, sessionId: s1, assignedAt: t0, returnedAt: currentNow.toISOString(), deletedAt: currentNow.toISOString(), siteId, notes: '', updatedAt: currentNow.toISOString(), revision: 2 } } }] }
+    })).json();
+    assert.equal(standaloneDel.results[0].status, 'conflict');
+    assert.equal(app.db.prepare('SELECT state, scheduled_end_minute FROM attendance_sessions WHERE id = ?').get(s1).scheduled_end_minute, 1020);
+    assert.equal(app.db.prepare('SELECT returned_at, deleted_at FROM equipment_assignments WHERE id = ?').get(a1).returned_at, null);
+
+    // === CASE B: Modern client with STALE session revision (baseRevision=1) pushes [complete s2, return a2 (valid baseRevision=1)] ===
+    const staleModern = (await app.inject({
+      method: 'POST', url: '/api/v1/sync/push', headers: hMod,
+      payload: {
+        deviceId: pairMod.deviceId,
+        operations: [
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: s2, baseRevision: 1, payload: { session: { id: s2, workerId: w2, workDate: day, startMinute: 480, endMinute: 900, state: 'completed', scheduledEndMinute: null, equipmentId: eq2, siteId, notes: '', source: 'ios_app', createdAt: t0, updatedAt: currentNow.toISOString(), revision: 2 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: a2, baseRevision: 1, payload: { equipmentAssignment: { id: a2, equipmentId: eq2, workerId: w2, workDate: day, sessionId: s2, assignedAt: t0, returnedAt: currentNow.toISOString(), siteId, notes: '', updatedAt: currentNow.toISOString(), revision: 2 } } }
+        ]
+      }
+    })).json();
+    assert.equal(staleModern.results[0].status, 'conflict');
+    assert.equal(staleModern.results[1].status, 'conflict', 'P1-1: Stale modern equipmentAssignment return MUST NOT bypass rejected parent session!');
+    assert.equal(app.db.prepare('SELECT returned_at FROM equipment_assignments WHERE id = ?').get(a2).returned_at, null);
+
+    // Explicitly reviewed & authorized early checkout on s2 (current baseRevision=2) MUST succeed!
+    const validEarly = (await app.inject({
+      method: 'POST', url: '/api/v1/sync/push', headers: hMod,
+      payload: {
+        deviceId: pairMod.deviceId,
+        operations: [
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: s2, baseRevision: 2, payload: { session: { id: s2, workerId: w2, workDate: day, startMinute: 480, endMinute: 900, state: 'completed', scheduledEndMinute: null, equipmentId: eq2, siteId, notes: '', source: 'ios_app', createdAt: t0, updatedAt: currentNow.toISOString(), revision: 3 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: a2, baseRevision: 1, payload: { equipmentAssignment: { id: a2, equipmentId: eq2, workerId: w2, workDate: day, sessionId: s2, assignedAt: t0, returnedAt: currentNow.toISOString(), siteId, notes: '', updatedAt: currentNow.toISOString(), revision: 2 } } }
+        ]
+      }
+    })).json();
+    assert.ok(validEarly.results.every((r) => r.status === 'applied'));
+    assert.ok(app.db.prepare('SELECT returned_at FROM equipment_assignments WHERE id = ?').get(a2).returned_at);
+
+    // === CASE F SETUP on Dec 29 BEFORE midnight rollover: ===
+    // s4: operator edits startMinute 08:00 -> 08:30
+    // s5: operator schedules 16:00 & cancels it
+    // s6: operator completes independently at 14:30
+    // s7: operator detaches equipment (transfer)
+    // s8: operator soft-deletes session
+    // s9: ordinary unscheduled rollover, client pushes WITHOUT authorization proof (historical edit) -> MUST conflict!
+    await app.inject({ method: 'POST', url: '/api/v1/sync/push', headers: hMod, payload: { deviceId: pairMod.deviceId, operations: [{ operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: s4, baseRevision: 1, payload: { session: { id: s4, workerId: w4, workDate: day, startMinute: 510, endMinute: null, state: 'active', equipmentId: eq4, siteId, notes: '', source: 'ios_app', createdAt: t0, updatedAt: currentNow.toISOString(), revision: 2 } } }] } });
+    await app.inject({ method: 'POST', url: '/api/v1/sync/push', headers: hMod, payload: { deviceId: pairMod.deviceId, operations: [{ operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: s5, baseRevision: 1, payload: { session: { id: s5, workerId: w5, workDate: day, startMinute: 480, endMinute: null, state: 'active', scheduledEndMinute: 960, scheduledCheckoutAt: currentNow.toISOString(), equipmentId: eq5, siteId, notes: '', source: 'ios_app', createdAt: t0, updatedAt: currentNow.toISOString(), revision: 2 } } }] } });
+    await app.inject({ method: 'POST', url: '/api/v1/sync/push', headers: hMod, payload: { deviceId: pairMod.deviceId, operations: [{ operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: s5, baseRevision: 2, payload: { session: { id: s5, workerId: w5, workDate: day, startMinute: 480, endMinute: null, state: 'active', scheduledEndMinute: null, scheduledCheckoutAt: null, equipmentId: eq5, siteId, notes: '', source: 'ios_app', createdAt: t0, updatedAt: currentNow.toISOString(), revision: 3 } } }] } });
+    await app.inject({ method: 'POST', url: '/api/v1/sync/push', headers: hMod, payload: { deviceId: pairMod.deviceId, operations: [
+      { operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: s6, baseRevision: 1, payload: { session: { id: s6, workerId: w6, workDate: day, startMinute: 480, endMinute: 870, state: 'completed', equipmentId: eq6, siteId, notes: '', source: 'ios_app', createdAt: t0, updatedAt: currentNow.toISOString(), revision: 2 } } },
+      { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: a6, baseRevision: 1, payload: { equipmentAssignment: { id: a6, equipmentId: eq6, workerId: w6, workDate: day, sessionId: s6, assignedAt: t0, returnedAt: currentNow.toISOString(), siteId, notes: '', updatedAt: currentNow.toISOString(), revision: 2 } } }
+    ] } });
+    await app.inject({ method: 'POST', url: '/api/v1/sync/push', headers: hMod, payload: { deviceId: pairMod.deviceId, operations: [
+      { operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: s7, baseRevision: 1, payload: { session: { id: s7, workerId: w7, workDate: day, startMinute: 480, endMinute: null, state: 'active', equipmentId: null, siteId, notes: 'transferred', source: 'ios_app', createdAt: t0, updatedAt: currentNow.toISOString(), revision: 2 } } },
+      { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: a7, baseRevision: 1, payload: { equipmentAssignment: { id: a7, equipmentId: eq7, workerId: w7, workDate: day, sessionId: s7, assignedAt: t0, returnedAt: currentNow.toISOString(), releaseReason: 'equipment_transfer', siteId, notes: '', updatedAt: currentNow.toISOString(), revision: 2 } } }
+    ] } });
+    await app.inject({ method: 'POST', url: '/api/v1/sync/push', headers: hMod, payload: { deviceId: pairMod.deviceId, operations: [
+      { operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: s8, baseRevision: 1, payload: { session: { id: s8, workerId: w8, workDate: day, startMinute: 480, endMinute: null, state: 'active', equipmentId: eq8, siteId, notes: '', source: 'ios_app', createdAt: t0, updatedAt: currentNow.toISOString(), deletedAt: currentNow.toISOString(), revision: 2 } } },
+      { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: a8, baseRevision: 1, payload: { equipmentAssignment: { id: a8, equipmentId: eq8, workerId: w8, workDate: day, sessionId: s8, assignedAt: t0, returnedAt: currentNow.toISOString(), deletedAt: currentNow.toISOString(), siteId, notes: '', updatedAt: currentNow.toISOString(), revision: 2 } } }
+    ] } });
+
+    // === Advance past midnight to 2026-12-30 08:00: s1 executes at exact 17:00; s3 & s9 roll over to incomplete! ===
+    currentNow = vn(nextDay, '08', '00');
+    await app.inject({ method: 'GET', url: '/api/v1/sync/pull?since=0', headers: hMod });
+
+    // Verify Case A completion at 17:00 executed exactly once!
+    const s1Final = app.db.prepare('SELECT state, payload_json FROM attendance_sessions WHERE id = ?').get(s1);
+    assert.equal(s1Final.state, 'completed');
+    assert.equal(JSON.parse(s1Final.payload_json).endMinute, 1020);
+    assert.equal(JSON.parse(app.db.prepare('SELECT payload_json FROM equipment_assignments WHERE id = ?').get(a1).payload_json).releaseReason, 'auto_scheduled_checkout');
+
+    // === CASE E: Offline authorized scheduled checkout for s3 reconciles cleanly after server midnight rollover! ===
+    const authAt = vn(day, '11', '39').toISOString();
+    const execAt = vn(day, '17', '00').toISOString();
+    const opS3 = crypto.randomUUID().toUpperCase();
+    const opA3 = crypto.randomUUID().toUpperCase();
+    const caseEPush = (await app.inject({
+      method: 'POST', url: '/api/v1/sync/push', headers: hMod,
+      payload: {
+        deviceId: pairMod.deviceId,
+        operations: [
+          {
+            operationId: opS3, entity: 'session', entityId: s3, baseRevision: 1,
+            payload: {
+              session: {
+                id: s3, workerId: w3, workDate: day, startMinute: 480, endMinute: 1020, state: 'completed',
+                scheduledEndMinute: null, scheduledCheckoutAt: authAt, scheduledCheckoutExecutedAt: execAt,
+                offlineScheduledCheckoutAuthorization: { authorizationId: crypto.randomUUID().toUpperCase(), workDate: day, scheduledEndMinute: 1020, authorizedAt: authAt },
+                equipmentId: eq3, siteId, notes: '', source: 'ios_app', createdAt: t0, updatedAt: execAt, revision: 3
+              }
+            }
+          },
+          {
+            operationId: opA3, entity: 'equipmentAssignment', entityId: a3, baseRevision: 1,
+            payload: { equipmentAssignment: { id: a3, equipmentId: eq3, workerId: w3, workDate: day, sessionId: s3, assignedAt: t0, returnedAt: execAt, releaseReason: 'auto_scheduled_checkout', siteId, notes: '', updatedAt: execAt, revision: 2 } }
+          }
+        ]
+      }
+    })).json();
+    assert.equal(caseEPush.results[0].status, 'applied', JSON.stringify(caseEPush.results));
+    assert.equal(caseEPush.results[0].serverRevision, 3);
+    assert.equal(caseEPush.results[1].status, 'duplicate', 'Companion assignment released by auto_day_rollover MUST converge as duplicate without double-release!');
+    const s3Final = JSON.parse(app.db.prepare('SELECT payload_json FROM attendance_sessions WHERE id = ?').get(s3).payload_json);
+    assert.equal(s3Final.state, 'completed');
+    assert.equal(s3Final.endMinute, 1020);
+    assert.equal(s3Final.offlineScheduledCheckoutAuthorization, undefined, 'Transient auth proof MUST be stripped before persisting');
+    assert.equal(JSON.parse(app.db.prepare('SELECT payload_json FROM equipment_assignments WHERE id = ?').get(a3).payload_json).releaseReason, 'auto_day_rollover');
+    assert.equal(app.db.prepare("SELECT COUNT(*) AS c FROM scheduled_checkout_audit WHERE session_id = ? AND action = 'reconciled_offline_after_rollover'").get(s3).c, 1);
+
+    // Lost-response retry with same operationIds MUST converge idempotently!
+    const caseERetry = (await app.inject({
+      method: 'POST', url: '/api/v1/sync/push', headers: hMod,
+      payload: {
+        deviceId: pairMod.deviceId,
+        operations: [
+          {
+            operationId: opS3, entity: 'session', entityId: s3, baseRevision: 1,
+            payload: { session: { id: s3, workerId: w3, workDate: day, startMinute: 480, endMinute: 1020, state: 'completed', scheduledEndMinute: null, scheduledCheckoutAt: authAt, scheduledCheckoutExecutedAt: execAt, offlineScheduledCheckoutAuthorization: { authorizationId: crypto.randomUUID().toUpperCase(), workDate: day, scheduledEndMinute: 1020, authorizedAt: authAt }, equipmentId: eq3, siteId, notes: '', source: 'ios_app', createdAt: t0, updatedAt: execAt, revision: 3 } }
+          },
+          {
+            operationId: opA3, entity: 'equipmentAssignment', entityId: a3, baseRevision: 1,
+            payload: { equipmentAssignment: { id: a3, equipmentId: eq3, workerId: w3, workDate: day, sessionId: s3, assignedAt: t0, returnedAt: execAt, releaseReason: 'auto_scheduled_checkout', siteId, notes: '', updatedAt: execAt, revision: 2 } }
+          }
+        ]
+      }
+    })).json();
+    assert.equal(caseERetry.results[0].status, 'duplicate');
+    assert.equal(caseERetry.results[1].status, 'duplicate');
+
+    // === CASE F: Every operator-modified session (s4..s8) AND forged/unproven s9 MUST be REJECTED (never silently overwritten!) ===
+    for (const [sid, wid, eid, includeAuth] of [
+      [s4, w4, eq4, true],
+      [s5, w5, eq5, true],
+      [s6, w6, eq6, true],
+      [s7, w7, eq7, true],
+      [s8, w8, eq8, true],
+      [s9, w9, eq9, false] // Missing offlineScheduledCheckoutAuthorization proof!
+    ]) {
+      const r = (await app.inject({
+        method: 'POST', url: '/api/v1/sync/push', headers: hMod,
+        payload: {
+          deviceId: pairMod.deviceId,
+          operations: [{
+            operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: sid, baseRevision: 1,
+            payload: {
+              session: {
+                id: sid, workerId: wid, workDate: day, startMinute: 480, endMinute: 1020, state: 'completed',
+                scheduledEndMinute: null, scheduledCheckoutAt: authAt, scheduledCheckoutExecutedAt: execAt,
+                ...(includeAuth ? { offlineScheduledCheckoutAuthorization: { authorizationId: crypto.randomUUID().toUpperCase(), workDate: day, scheduledEndMinute: 1020, authorizedAt: authAt } } : {}),
+                equipmentId: eid, siteId, notes: '', source: 'ios_app', createdAt: t0, updatedAt: execAt, revision: 3
+              }
+            }
+          }]
+        }
+      })).json();
+      assert.equal(r.results[0].status, 'conflict', `Case F session ${sid} MUST be rejected with conflict`);
+    }
+  } finally {
+    await app.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

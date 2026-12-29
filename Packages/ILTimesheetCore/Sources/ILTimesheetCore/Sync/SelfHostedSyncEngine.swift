@@ -416,8 +416,13 @@ private struct WireSessionPushRecord: Codable, Sendable, Equatable {
     let deletedAt: Date?
     let revision: Int
     let allowFutureStartToday: Bool?
+    let offlineScheduledCheckoutAuthorization: OfflineScheduledCheckoutAuthorization?
 
-    init(session: AttendanceSession, allowFutureStartToday: Bool?) {
+    init(
+        session: AttendanceSession,
+        allowFutureStartToday: Bool?,
+        offlineScheduledCheckoutAuthorization: OfflineScheduledCheckoutAuthorization? = nil
+    ) {
         self.id = session.id
         self.workerId = session.workerId
         self.workDate = session.workDate
@@ -442,6 +447,7 @@ private struct WireSessionPushRecord: Codable, Sendable, Equatable {
         self.deletedAt = session.deletedAt
         self.revision = session.revision
         self.allowFutureStartToday = allowFutureStartToday
+        self.offlineScheduledCheckoutAuthorization = offlineScheduledCheckoutAuthorization
     }
 
     var asSessionRecord: AttendanceSession {
@@ -528,6 +534,8 @@ public struct WireEntityPayload: Codable, Sendable, Equatable {
     public var session: AttendanceSession?
     /// Transient operator approval attached strictly during outbound sync push of approved same-day future-start active sessions.
     public var sessionAllowFutureStartToday: Bool?
+    /// Transient operator proof attached strictly during outbound sync push of locally executed offline scheduled checkouts.
+    public var sessionOfflineScheduledAuthorization: OfflineScheduledCheckoutAuthorization?
     public var payment: PaymentRecord?
     /// Transient confirmation guard attached strictly during outbound sync push of new payments.
     public var paymentExpectedOutstandingVND: Int?
@@ -542,6 +550,7 @@ public struct WireEntityPayload: Codable, Sendable, Equatable {
         workSiteExplicitRestore: Bool? = nil,
         session: AttendanceSession? = nil,
         sessionAllowFutureStartToday: Bool? = nil,
+        sessionOfflineScheduledAuthorization: OfflineScheduledCheckoutAuthorization? = nil,
         payment: PaymentRecord? = nil,
         paymentExpectedOutstandingVND: Int? = nil,
         payrollRule: PayrollRule? = nil,
@@ -554,6 +563,7 @@ public struct WireEntityPayload: Codable, Sendable, Equatable {
         self.workSiteExplicitRestore = workSiteExplicitRestore
         self.session = session
         self.sessionAllowFutureStartToday = sessionAllowFutureStartToday
+        self.sessionOfflineScheduledAuthorization = sessionOfflineScheduledAuthorization
         self.payment = payment
         self.paymentExpectedOutstandingVND = paymentExpectedOutstandingVND
         self.payrollRule = payrollRule
@@ -579,9 +589,11 @@ public struct WireEntityPayload: Codable, Sendable, Equatable {
         if let wireSession = try c.decodeIfPresent(WireSessionPushRecord.self, forKey: .session) {
             self.session = wireSession.asSessionRecord
             self.sessionAllowFutureStartToday = wireSession.allowFutureStartToday
+            self.sessionOfflineScheduledAuthorization = wireSession.offlineScheduledCheckoutAuthorization
         } else {
             self.session = nil
             self.sessionAllowFutureStartToday = nil
+            self.sessionOfflineScheduledAuthorization = nil
         }
         if let wirePayment = try c.decodeIfPresent(WirePaymentPushRecord.self, forKey: .payment) {
             self.payment = wirePayment.asPaymentRecord
@@ -607,8 +619,15 @@ public struct WireEntityPayload: Codable, Sendable, Equatable {
             }
         }
         if let session {
-            if sessionAllowFutureStartToday == true {
-                try c.encode(WireSessionPushRecord(session: session, allowFutureStartToday: true), forKey: .session)
+            if sessionAllowFutureStartToday == true || sessionOfflineScheduledAuthorization != nil {
+                try c.encode(
+                    WireSessionPushRecord(
+                        session: session,
+                        allowFutureStartToday: sessionAllowFutureStartToday == true ? true : nil,
+                        offlineScheduledCheckoutAuthorization: sessionOfflineScheduledAuthorization
+                    ),
+                    forKey: .session
+                )
             } else {
                 try c.encode(session, forKey: .session)
             }
@@ -1217,8 +1236,13 @@ public final class SelfHostedSyncEngine: Sendable {
             if m.entity == .payment && m.baseRevision == 0 {
                 payload.paymentExpectedOutstandingVND = m.expectedOutstandingVND
             }
-            if m.entity == .session, let session = payload.session, m.isFutureStartApproved(for: session) {
-                payload.sessionAllowFutureStartToday = true
+            if m.entity == .session, let session = payload.session {
+                if m.isFutureStartApproved(for: session) {
+                    payload.sessionAllowFutureStartToday = true
+                }
+                if m.isOfflineScheduledAuthorizationValid(for: session) {
+                    payload.sessionOfflineScheduledAuthorization = m.offlineScheduledAuthorization
+                }
             }
             if m.entity == .workSite, let site = payload.workSite, m.explicitSiteRestore == true, !site.isDeleted, site.isActive {
                 payload.workSiteExplicitRestore = true
@@ -1388,13 +1412,14 @@ public final class SelfHostedSyncEngine: Sendable {
                         }
                     }
 
-                    // If an equipmentAssignment creation was rejected solely because its parent session
-                    // is already conflicted (e.g. rejected earlier in the same push batch), keep the
-                    // assignment deferred behind the parent session conflict instead of surfacing a
-                    // duplicate child conflict card. Resolving the parent session cleans up or unblocks both.
+                    // If an equipmentAssignment operation was rejected solely because its parent session
+                    // is already conflicted (e.g. rejected earlier in the same push batch, including P1-1
+                    // parent-session custody coherence guards), keep the assignment deferred behind the
+                    // parent session conflict instead of surfacing a duplicate child conflict card.
                     if res.entity == .equipmentAssignment,
-                       resolvedKind == .rejectedLocalCreation,
                        let linkedSessionId = localPayload?.equipmentAssignment?.sessionId,
+                       (resolvedKind == .rejectedLocalCreation ||
+                        (resolvedKind == .businessRuleCrossRecord && resolvedConflictingId == linkedSessionId)),
                        liveDB.conflicts.contains(where: { $0.entity == .session && $0.entityId == linkedSessionId }) {
                         continue
                     }

@@ -945,9 +945,14 @@ export function applyPushOperations(
       };
     }
 
-    // 2. Optimistic concurrency check (same record) — with idempotent convergence for simultaneous
-    // local-offline + autonomous-server execution of the EXACT same scheduled checkout!
+    // 2. Optimistic concurrency check (same record) — with safe convergence for:
+    //    (a) simultaneous local-offline + autonomous-server execution of the EXACT same scheduled checkout, AND
+    //    (b) locally authorized offline scheduled checkout reconciling after automatic server midnight rollover
+    //        (ONLY when change_log proves `system-day-rollover` was the sole mutation since baseRevision AND
+    //        strict offline authorization evidence matches the exact session & workDate).
     const expectedBase = Number(baseRevision ?? 0);
+    let reconciledFromAutoRollover = false;
+    let verifiedOfflineRolloverAuth = null;
     if (existing && currentRev !== expectedBase) {
       const existingPayload = JSON.parse(existing.payload_json);
       if (
@@ -975,7 +980,72 @@ export function applyPushOperations(
           serverPayload: wrapPayload(entity, existingPayload)
         };
       }
+
+      // Check strict automatic-rollover-only reconciliation for a locally authorized offline scheduled checkout:
       if (
+        entity === 'session' &&
+        supportsScheduledCheckout &&
+        expectedBase > 0 &&
+        currentRev === expectedBase + 1 &&
+        !existingPayload.deletedAt &&
+        !record.deletedAt &&
+        existingPayload.state === 'incomplete' &&
+        existingPayload.endMinute === null &&
+        typeof existingPayload.workDate === 'string' &&
+        existingPayload.workDate < vnNow.todayISO &&
+        record.state === 'completed' &&
+        record.workerId === existingPayload.workerId &&
+        record.workDate === existingPayload.workDate &&
+        record.startMinute === existingPayload.startMinute &&
+        (record.equipmentId ?? null) === (existingPayload.equipmentId ?? null) &&
+        Number.isInteger(record.endMinute) &&
+        typeof existingPayload.startMinute === 'number' &&
+        record.endMinute > existingPayload.startMinute &&
+        record.endMinute <= 1435 &&
+        typeof record.scheduledCheckoutAt === 'string' &&
+        record.scheduledCheckoutAt.trim().length > 0 &&
+        typeof record.scheduledCheckoutExecutedAt === 'string' &&
+        record.scheduledCheckoutExecutedAt.trim().length > 0 &&
+        record.offlineScheduledCheckoutAuthorization &&
+        typeof record.offlineScheduledCheckoutAuthorization === 'object'
+      ) {
+        const auth = record.offlineScheduledCheckoutAuthorization;
+        const authId = typeof auth.authorizationId === 'string' ? auth.authorizationId.trim() : '';
+        const authDate = typeof auth.authorizedAt === 'string' ? new Date(auth.authorizedAt) : null;
+        const execDate = new Date(record.scheduledCheckoutExecutedAt);
+        const authTimeValid =
+          Boolean(authId) &&
+          auth.workDate === existingPayload.workDate &&
+          auth.scheduledEndMinute === record.endMinute &&
+          auth.authorizedAt === record.scheduledCheckoutAt &&
+          authDate instanceof Date &&
+          !Number.isNaN(authDate.getTime()) &&
+          !Number.isNaN(execDate.getTime()) &&
+          execDate.getTime() >= authDate.getTime();
+        if (authTimeValid) {
+          const authVN = getVietnamNowParts(authDate);
+          const temporalProofValid =
+            authVN.todayISO === existingPayload.workDate &&
+            authVN.minuteOfDay >= existingPayload.startMinute &&
+            authVN.minuteOfDay < record.endMinute;
+          if (temporalProofValid) {
+            const rolloverLog = db.prepare(`
+              SELECT device_id
+              FROM change_log
+              WHERE entity = 'session' AND entity_id = ? AND revision = ?
+              ORDER BY seq DESC
+              LIMIT 1
+            `).get(entityId, currentRev);
+            if (rolloverLog && rolloverLog.device_id === 'system-day-rollover') {
+              reconciledFromAutoRollover = true;
+              verifiedOfflineRolloverAuth = auth;
+            }
+          }
+        }
+      }
+
+      if (
+        !reconciledFromAutoRollover &&
         entity === 'equipmentAssignment' &&
         !existingPayload.deletedAt &&
         !record.deletedAt &&
@@ -998,19 +1068,76 @@ export function applyPushOperations(
           serverPayload: wrapPayload(entity, existingPayload)
         };
       }
-      return {
-        operationId,
-        entity,
-        entityId,
-        status: 'conflict',
-        conflictKind: 'same_record_revision',
-        conflictingEntityId: entityId,
-        serverRevision: currentRev,
-        conflictingServerRevision: currentRev,
-        seq: null,
-        reason: 'Bản ghi trên máy chủ đã thay đổi (lệch phiên bản)',
-        serverPayload: wrapPayload(entity, existingPayload)
-      };
+
+      // Companion equipmentAssignment convergence when server already released custody via `auto_day_rollover`
+      // and the linked session was reconciled from an authorized offline scheduled checkout:
+      // NEVER release twice or reopen custody — preserve server's administrative rollover release record!
+      if (
+        !reconciledFromAutoRollover &&
+        entity === 'equipmentAssignment' &&
+        supportsScheduledCheckout &&
+        expectedBase > 0 &&
+        currentRev === expectedBase + 1 &&
+        !existingPayload.deletedAt &&
+        !record.deletedAt &&
+        existingPayload.returnedAt != null &&
+        existingPayload.releaseReason === 'auto_day_rollover' &&
+        record.returnedAt != null &&
+        record.releaseReason === 'auto_scheduled_checkout' &&
+        existingPayload.sessionId === record.sessionId &&
+        existingPayload.equipmentId === record.equipmentId &&
+        existingPayload.workerId === record.workerId
+      ) {
+        const assignRolloverLog = db.prepare(`
+          SELECT device_id
+          FROM change_log
+          WHERE entity = 'equipmentAssignment' AND entity_id = ? AND revision = ?
+          ORDER BY seq DESC
+          LIMIT 1
+        `).get(entityId, currentRev);
+        const linkedParent = existingPayload.sessionId
+          ? db.prepare('SELECT state, deleted_at, payload_json FROM attendance_sessions WHERE id = ?').get(existingPayload.sessionId)
+          : null;
+        const linkedParentPayload = linkedParent ? JSON.parse(linkedParent.payload_json) : null;
+        if (
+          assignRolloverLog &&
+          assignRolloverLog.device_id === 'system-day-rollover' &&
+          linkedParent &&
+          linkedParent.deleted_at === null &&
+          linkedParent.state === 'completed' &&
+          linkedParentPayload?.scheduledCheckoutExecutedAt != null
+        ) {
+          return {
+            operationId,
+            entity,
+            entityId,
+            status: 'duplicate',
+            conflictKind: null,
+            conflictingEntityId: null,
+            serverRevision: currentRev,
+            conflictingServerRevision: null,
+            seq: getLatestSeq(db),
+            reason: null,
+            serverPayload: wrapPayload(entity, existingPayload)
+          };
+        }
+      }
+
+      if (!reconciledFromAutoRollover) {
+        return {
+          operationId,
+          entity,
+          entityId,
+          status: 'conflict',
+          conflictKind: 'same_record_revision',
+          conflictingEntityId: entityId,
+          serverRevision: currentRev,
+          conflictingServerRevision: currentRev,
+          seq: null,
+          reason: 'Bản ghi trên máy chủ đã thay đổi (lệch phiên bản)',
+          serverPayload: wrapPayload(entity, existingPayload)
+        };
+      }
     }
 
     // 3. Domain invariant checks before commit (cross-record conflicts & backward compatibility!)
@@ -1550,16 +1677,21 @@ export function applyPushOperations(
       const rawExistingSite = normalizeOptionalSiteId(existingPayload?.siteId);
       const existingSessionSiteId = rawExistingSite === '__INVALID__' ? null : rawExistingSite;
 
-      // Transient operator authorization for same-day future-start active sessions (v2.6.3):
-      // require strict boolean `true` and strip before persisting to SQLite & change_log.
+      // Transient operator authorizations (v2.6.3 future-start & v2.11.1 offline scheduled rollover):
+      // strip unconditionally before persisting to SQLite & change_log.
       const allowFutureStartToday = record.allowFutureStartToday === true;
-      const { allowFutureStartToday: _stripFutureStart, ...cleanSessionRecord } = record;
+      const {
+        allowFutureStartToday: _stripFutureStart,
+        offlineScheduledCheckoutAuthorization: _stripOfflineSchedAuth,
+        ...cleanSessionRecord
+      } = record;
 
       effectiveRecord = {
         ...cleanSessionRecord,
         workDate,
         startMinute: startMin,
         endMinute: endMin,
+        validationIssue: reconciledFromAutoRollover ? null : cleanSessionRecord.validationIssue,
         scheduledEndMinute: incomingScheduledEnd,
         scheduledCheckoutAt: incomingScheduledAt,
         scheduledCheckoutExecutedAt: incomingExecutedAt,
@@ -1965,6 +2097,77 @@ export function applyPushOperations(
       }
 
       const existingAssignPayload = existing ? JSON.parse(existing.payload_json) : null;
+      const parentSessionPayload = JSON.parse(parentSession.payload_json);
+
+      // Protect immutable session binding on existing equipment assignments:
+      if (existingAssignPayload && existingAssignPayload.sessionId && record.sessionId !== existingAssignPayload.sessionId) {
+        return {
+          operationId,
+          entity,
+          entityId,
+          status: 'conflict',
+          conflictKind: 'same_record_revision',
+          conflictingEntityId: entityId,
+          serverRevision: currentRev,
+          conflictingServerRevision: currentRev,
+          seq: null,
+          reason: 'Không thể thay đổi phiên chấm công liên kết của phiếu giao/trả máy',
+          serverPayload: wrapPayload('equipmentAssignment', existingAssignPayload)
+        };
+      }
+
+      // P1-1 (v2.11.1): Coherent parent-session custody protection across legacy clients,
+      // stale modern clients, partial batches, retries, returns, AND soft-deletions!
+      if (parentSession.deleted_at === null && parentSession.state === 'active') {
+        const parentHasScheduledCheckout = typeof parentSessionPayload?.scheduledEndMinute === 'number';
+        if (parentHasScheduledCheckout && !supportsScheduledCheckout) {
+          return {
+            operationId,
+            entity,
+            entityId,
+            status: 'conflict',
+            conflictKind: 'business_rule_cross_record',
+            conflictingEntityId: parentSession.id,
+            serverRevision: currentRev,
+            conflictingServerRevision: Number(parentSession.revision),
+            seq: null,
+            reason: `Phiên chấm công liên kết đang có lịch tự ra ca lúc ${formatClockColon(parentSessionPayload.scheduledEndMinute)}. Vui lòng cập nhật IL Timesheet lên bản mới nhất trước khi trả máy hoặc thay đổi phiếu giao máy.`,
+            serverPayload: existingAssignPayload ? wrapPayload('equipmentAssignment', existingAssignPayload) : null
+          };
+        }
+
+        const isClosingOrDeleting = Boolean(record.returnedAt) || Boolean(record.deletedAt);
+        const existingIsCurrentlyOpen = Boolean(
+          existingAssignPayload && !existingAssignPayload.deletedAt && existingAssignPayload.returnedAt == null
+        );
+        const affectsActiveCustody = !existingAssignPayload || existingIsCurrentlyOpen;
+        const custodyEqId = existingAssignPayload?.equipmentId ?? record.equipmentId;
+        if (isClosingOrDeleting && affectsActiveCustody && parentSession.equipment_id === custodyEqId) {
+          const otherOpenRow = db.prepare(`
+            SELECT COUNT(*) AS c
+            FROM equipment_assignments
+            WHERE session_id = ? AND equipment_id = ? AND returned_at IS NULL AND deleted_at IS NULL AND id != ?
+          `).get(parentSession.id, custodyEqId, entityId);
+          if (Number(otherOpenRow?.c || 0) === 0) {
+            const schedLabel = parentHasScheduledCheckout
+              ? ` và đang có lịch tự ra ca lúc ${formatClockColon(parentSessionPayload.scheduledEndMinute)}`
+              : '';
+            return {
+              operationId,
+              entity,
+              entityId,
+              status: 'conflict',
+              conflictKind: 'business_rule_cross_record',
+              conflictingEntityId: parentSession.id,
+              serverRevision: currentRev,
+              conflictingServerRevision: Number(parentSession.revision),
+              seq: null,
+              reason: `Không thể trả hoặc xóa phiếu giao máy vì phiên chấm công liên kết vẫn đang làm việc${schedLabel} trên máy chủ`,
+              serverPayload: existingAssignPayload ? wrapPayload('equipmentAssignment', existingAssignPayload) : null
+            };
+          }
+        }
+      }
       const rawExistingAssignSite = normalizeOptionalSiteId(existingAssignPayload?.siteId);
       const existingAssignSiteId = rawExistingAssignSite === '__INVALID__' ? null : rawExistingAssignSite;
       const rawAssignSite = normalizeOptionalSiteId(record.siteId);
@@ -2527,6 +2730,23 @@ export function applyPushOperations(
             actualProcessedAt: nowIso,
             deviceId,
             notes: `Ra ca sớm lúc ${formatClockColon(savedRecord.endMinute ?? 0)} (thay lịch ${formatClockColon(prevSched)})`
+          });
+        } else if (reconciledFromAutoRollover && savedRecord.state === 'completed') {
+          const authVN = verifiedOfflineRolloverAuth?.authorizedAt
+            ? getVietnamNowParts(new Date(verifiedOfflineRolloverAuth.authorizedAt))
+            : null;
+          recordScheduledCheckoutAudit(db, {
+            sessionId: savedRecord.id,
+            workerId: savedRecord.workerId,
+            siteId: savedRecord.siteId ?? null,
+            workDate: savedRecord.workDate,
+            action: 'reconciled_offline_after_rollover',
+            scheduledEndMinute: savedRecord.endMinute ?? null,
+            effectiveEndMinute: savedRecord.endMinute ?? null,
+            previousScheduledEndMinute: prevSched,
+            actualProcessedAt: nowIso,
+            deviceId,
+            notes: `Đối chiếu lịch tự ra ca ngoại tuyến lúc ${formatClockColon(savedRecord.endMinute ?? 0)} sau khi máy chủ đã tự chuyển qua ngày${authVN ? ` (ủy quyền ngoại tuyến lúc ${formatClockColon(authVN.minuteOfDay)})` : ''}`
           });
         } else if (savedRecord.state === 'completed' && savedRecord.scheduledCheckoutExecutedAt) {
           recordScheduledCheckoutAudit(db, {

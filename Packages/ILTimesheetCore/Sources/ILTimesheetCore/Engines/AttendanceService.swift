@@ -1298,7 +1298,8 @@ public enum AttendanceService {
                 baseRevision: before.revision,
                 now: now,
                 workDate: updated.workDate,
-                workerId: updated.workerId
+                workerId: updated.workerId,
+                preserveScheduledAuthorization: true
             )
 
             let adminNote = "Tự động giải phóng máy theo lịch ra ca lúc \(MinuteFormatter.formatClockColon(scheduledEnd)) (xử lý lúc \(MinuteFormatter.formatClockColon(nowMinute)))"
@@ -1414,6 +1415,12 @@ public enum AttendanceService {
         updated.revision += 1
         db.sessions[idx] = updated
 
+        let offlineAuth = OfflineScheduledCheckoutAuthorization(
+            authorizationId: UUID(),
+            workDate: before.workDate,
+            scheduledEndMinute: scheduledEndMinute,
+            authorizedAt: now
+        )
         recordMutation(
             in: &db,
             entity: .session,
@@ -1422,7 +1429,8 @@ public enum AttendanceService {
             now: now,
             workDate: updated.workDate,
             workerId: updated.workerId,
-            operationId: plannedSessionOperationId
+            operationId: plannedSessionOperationId,
+            scheduledAuthorization: offlineAuth
         )
         recordAudit(
             in: &db,
@@ -4647,7 +4655,9 @@ public enum AttendanceService {
         approvedFutureStartWorkDate: WorkDate? = nil,
         approvedFutureStartMinute: Int? = nil,
         explicitSiteRestore: Bool? = nil,
-        operationId: UUID? = nil
+        operationId: UUID? = nil,
+        scheduledAuthorization: OfflineScheduledCheckoutAuthorization? = nil,
+        preserveScheduledAuthorization: Bool = false
     ) {
         let resolvedSession = (entity == .session) ? db.sessions.first(where: { $0.id == entityId }) : nil
         let boundDate = approvedFutureStartWorkDate ?? resolvedSession?.workDate ?? workDate
@@ -4686,6 +4696,23 @@ public enum AttendanceService {
                         db.pendingMutations[existingIdx].approvedFutureStartMinute = nil
                     }
                 }
+
+                // Offline Scheduled Checkout authorization lifecycle across outbox coalescing:
+                // - Explicit `scheduleCheckout(...)` writes a fresh `OfflineScheduledCheckoutAuthorization`.
+                // - Local due execution (`preserveScheduledAuthorization == true`) preserves it ONLY when
+                //   the executed session matches the exact `(workDate, endMinute, scheduledCheckoutAt)`.
+                // - Every ordinary manual edit, cancel, early checkout, or delete clears it unconditionally.
+                if let scheduledAuthorization {
+                    db.pendingMutations[existingIdx].offlineScheduledAuthorization = scheduledAuthorization
+                } else if preserveScheduledAuthorization {
+                    if let s = resolvedSession, db.pendingMutations[existingIdx].isOfflineScheduledAuthorizationValid(for: s) {
+                        // Preserve exact authorization proof across local due execution coalescing
+                    } else {
+                        db.pendingMutations[existingIdx].offlineScheduledAuthorization = nil
+                    }
+                } else {
+                    db.pendingMutations[existingIdx].offlineScheduledAuthorization = nil
+                }
             }
             if entity == .workSite {
                 if explicitSiteRestore == true {
@@ -4708,7 +4735,8 @@ public enum AttendanceService {
                 allowFutureStartToday: grantFuture ? true : nil,
                 approvedFutureStartWorkDate: grantFuture ? boundDate : nil,
                 approvedFutureStartMinute: grantFuture ? boundMinute : nil,
-                explicitSiteRestore: (entity == .workSite && explicitSiteRestore == true) ? true : nil
+                explicitSiteRestore: (entity == .workSite && explicitSiteRestore == true) ? true : nil,
+                offlineScheduledAuthorization: entity == .session ? scheduledAuthorization : nil
             ))
         }
     }

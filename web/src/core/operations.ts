@@ -1219,6 +1219,21 @@ export function buildUpdateSessionOps(
 export function buildDeleteSessionOps(dataset: AppDataset, session: AttendanceSession): SyncPushOperation[] {
   const nowIso = new Date().toISOString();
   const ops: SyncPushOperation[] = [];
+  // ALWAYS soft-delete parent session BEFORE its linked equipmentAssignment so parent-session
+  // custody coherence validation on the server sees the deleted parent first.
+  const deletedSession: AttendanceSession = {
+    ...session,
+    deletedAt: nowIso,
+    updatedAt: nowIso,
+    revision: session.revision + 1
+  };
+  ops.push({
+    operationId: newUUID(),
+    entity: 'session',
+    entityId: session.id,
+    baseRevision: session.revision,
+    payload: { session: deletedSession }
+  });
   const linkedAssign = dataset.equipmentAssignments.find((a) => !a.deletedAt && a.sessionId === session.id);
   if (linkedAssign) {
     const deletedAssign: EquipmentAssignment = {
@@ -1236,19 +1251,6 @@ export function buildDeleteSessionOps(dataset: AppDataset, session: AttendanceSe
       payload: { equipmentAssignment: deletedAssign }
     });
   }
-  const deletedSession: AttendanceSession = {
-    ...session,
-    deletedAt: nowIso,
-    updatedAt: nowIso,
-    revision: session.revision + 1
-  };
-  ops.push({
-    operationId: newUUID(),
-    entity: 'session',
-    entityId: session.id,
-    baseRevision: session.revision,
-    payload: { session: deletedSession }
-  });
   return ops;
 }
 
