@@ -133,19 +133,23 @@ public enum PayrollEngine {
         activeStartMinute: Int?,
         workDate: WorkDate,
         rule: PayrollRule,
-        now: Date = Date()
+        now: Date = Date(),
+        scheduledEndMinute: Int? = nil
     ) -> LiveDailyEstimate {
         let safeCompleted = max(0, completedMinutes)
         let activeElapsed: Int
         if let st = activeStartMinute, st >= 0, st < 1440 {
             let rawElapsed = MinuteFormatter.liveElapsedMinutes(startMinute: st, workDate: workDate, now: now)
             let today = WorkDate(date: now)
-            if workDate < today {
-                // Historical unclosed active session: bound live calendar-day estimate at midnight of `workDate`.
-                activeElapsed = min(rawElapsed, max(0, 1440 - st))
-            } else {
-                activeElapsed = rawElapsed
+            var bounded = workDate < today
+                ? min(rawElapsed, max(0, 1440 - st))
+                : rawElapsed
+            // Never let displayed elapsed minutes tick beyond an authorized scheduled checkout time
+            // merely because execution or refresh is briefly delayed.
+            if let sched = scheduledEndMinute, sched > st {
+                bounded = min(bounded, sched - st)
             }
+            activeElapsed = bounded
         } else {
             activeElapsed = 0
         }

@@ -69,6 +69,14 @@ struct ShiftCheckOutSheet: View {
     private var nowMinute: Int { MinuteFormatter.minuteOfDay(from: Date()) }
     private var startMinute: Int { session.startMinute ?? 0 }
 
+    private var liveSession: AttendanceSession {
+        store.db.sessions.first(where: { $0.id == session.id && !$0.isDeleted }) ?? session
+    }
+
+    private var effectiveTargetEndMinute: Int {
+        (isToday && useCurrentTime) ? nowMinute : endMinute
+    }
+
     private var proposedEndDate: Date {
         if isToday && useCurrentTime {
             return Date()
@@ -78,7 +86,7 @@ struct ShiftCheckOutSheet: View {
 
     private var preview: CheckoutPreviewSummary {
         ShiftEngine.checkoutPreview(
-            session: session,
+            session: liveSession,
             proposedEndDate: proposedEndDate,
             allDaySessions: store.db.sessions,
             schedules: store.db.shiftSchedules,
@@ -116,10 +124,35 @@ struct ShiftCheckOutSheet: View {
                                     .foregroundStyle(DSColor.inkSecondary)
 
                                 if let code = equipmentCode {
-                                    DSStatusPill(text: "Trả máy \(code)", icon: "arrow.uturn.left", tone: .completed)
+                                    DSStatusPill(
+                                        text: preview.isScheduledFuture ? "Giữ máy \(code)" : "Trả máy \(code)",
+                                        icon: preview.isScheduledFuture ? "camera.fill" : "arrow.uturn.left",
+                                        tone: preview.isScheduledFuture ? .active : .completed
+                                    )
                                 } else {
                                     DSStatusPill(text: "Chưa gắn mã máy", icon: "exclamationmark.circle", tone: .warning)
                                 }
+                            }
+
+                            if let existingSched = liveSession.scheduledEndMinute {
+                                HStack(spacing: 8) {
+                                    Label(
+                                        "Đang hẹn tự ra ca lúc \(MinuteFormatter.formatWallClockVietnamese(existingSched))",
+                                        systemImage: "clock.badge.checkmark"
+                                    )
+                                    .font(.caption.weight(.semibold).monospacedDigit())
+                                    .foregroundStyle(DSColor.primaryText)
+                                    Spacer()
+                                    Button("Hủy lịch") {
+                                        cancelSchedule()
+                                    }
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(DSColor.destructive)
+                                    .buttonStyle(.plain)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                                .background(DSColor.primarySoft, in: RoundedRectangle(cornerRadius: DSRadius.xs, style: .continuous))
                             }
                         }
                     }
@@ -165,7 +198,20 @@ struct ShiftCheckOutSheet: View {
                                     )
                                 ])
 
-                                if let code = equipmentCode {
+                                if preview.isScheduledFuture {
+                                    HStack(alignment: .top, spacing: 8) {
+                                        Image(systemName: "clock.badge.checkmark")
+                                            .foregroundStyle(DSColor.primaryText)
+                                        Text(
+                                            equipmentCode.map {
+                                                "Phiên vẫn đang làm & giữ máy \($0) đến \(MinuteFormatter.formatWallClockVietnamese(effectiveTargetEndMinute)), sau đó hệ thống tự ra ca và trả máy."
+                                            } ?? "Phiên vẫn đang làm đến \(MinuteFormatter.formatWallClockVietnamese(effectiveTargetEndMinute)), sau đó hệ thống tự ra ca."
+                                        )
+                                        .font(.caption)
+                                        .foregroundStyle(DSColor.inkSecondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                } else if let code = equipmentCode {
                                     HStack(spacing: 8) {
                                         Image(systemName: "checkmark.shield.fill")
                                             .foregroundStyle(DSColor.success)
@@ -186,11 +232,15 @@ struct ShiftCheckOutSheet: View {
                         confirmCheckout()
                     } label: {
                         HStack(spacing: 8) {
-                            Image(systemName: "stop.circle.fill")
-                            Text(equipmentCode != nil ? "Trả máy \(equipmentCode!) & ra ca" : "Kết thúc phiên")
+                            Image(systemName: preview.isScheduledFuture ? "clock.badge.checkmark" : "stop.circle.fill")
+                            Text(
+                                preview.isScheduledFuture
+                                    ? "Đặt lịch tự ra ca lúc \(MinuteFormatter.formatWallClockVietnamese(effectiveTargetEndMinute))"
+                                    : (equipmentCode != nil ? "Trả máy \(equipmentCode!) & ra ca" : "Kết thúc phiên")
+                            )
                         }
                     }
-                    .buttonStyle(DSActionButtonStyle(variant: .destructive))
+                    .buttonStyle(DSActionButtonStyle(variant: preview.isScheduledFuture ? .primary : .destructive))
                     .disabled(!preview.isValid)
                 }
                 .padding(DSSpacing.lg)
@@ -202,7 +252,10 @@ struct ShiftCheckOutSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Hủy") { dismiss() } }
             }
             .onAppear {
-                if isToday {
+                if let existingSched = liveSession.scheduledEndMinute {
+                    useCurrentTime = false
+                    endMinute = existingSched
+                } else if isToday {
                     useCurrentTime = false
                     endMinute = MinuteFormatter.safeSuggestedCheckoutMinute(
                         fromMinute: nowMinute,
@@ -220,10 +273,21 @@ struct ShiftCheckOutSheet: View {
 
     private func confirmCheckout() {
         localErrorMessage = nil
-        let endTime: Date? = (isToday && useCurrentTime) ? nil : proposedEndDate
-        switch store.endSessionResult(sessionId: session.id, endTime: endTime, allowEquipmentTimeOverlap: true) {
+        let targetMin = effectiveTargetEndMinute
+        switch store.checkoutOrScheduleSessionResult(sessionId: session.id, targetEndMinute: targetMin, allowEquipmentTimeOverlap: true) {
         case .success:
             DSHaptics.success()
+            dismiss()
+        case .failure(let error):
+            localErrorMessage = error.localizedDescription
+        }
+    }
+
+    private func cancelSchedule() {
+        localErrorMessage = nil
+        switch store.cancelScheduledCheckoutResult(sessionId: session.id) {
+        case .success:
+            DSHaptics.selection()
             dismiss()
         case .failure(let error):
             localErrorMessage = error.localizedDescription
@@ -456,13 +520,13 @@ struct BulkShiftCheckInSheet: View {
         let effStart = (isToday && useCurrentTimeForStart) ? nowMinute : sharedStartMinute
         if let end = sharedEndMinute {
             if isToday && effStart > nowMinute {
-                return "Không thể tạo phiên hoàn tất với giờ vào chung lớn hơn giờ hiện tại (\(MinuteFormatter.formatClockColon(nowMinute)))."
+                return "Chưa đến giờ vào chung (\(MinuteFormatter.formatClockColon(effStart))). Không thể đặt giờ ra trước giờ vào."
             }
             if end <= effStart {
                 return "Giờ ra chung phải sau giờ vào chung."
             }
-            if isToday && end > maxAuthorizedEndMinute {
-                return "Giờ ra chung tối đa hiện tại là \(MinuteFormatter.formatClockColon(maxAuthorizedEndMinute))."
+            if end > 23 * 60 + 55 {
+                return "Giờ ra chung muộn nhất là 23h55 trong ngày."
             }
         }
         for wid in selectedIds {
@@ -470,13 +534,13 @@ struct BulkShiftCheckInSheet: View {
             let wEnd: Int? = customEndOverrides.keys.contains(wid) ? (customEndOverrides[wid] ?? nil) : sharedEndMinute
             if let we = wEnd {
                 if isToday && wStart > nowMinute {
-                    return "Có phiên hoàn tất có giờ vào riêng lớn hơn giờ hiện tại (\(MinuteFormatter.formatClockColon(nowMinute)))."
+                    return "Có phiên chưa đến giờ vào riêng (\(MinuteFormatter.formatClockColon(wStart))). Không thể đặt giờ ra trước giờ vào."
                 }
                 if we <= wStart {
                     return "Có giờ ra riêng không hợp lệ (phải sau giờ vào)."
                 }
-                if isToday && we > maxAuthorizedEndMinute {
-                    return "Có giờ ra riêng vượt quá mức tối đa hiện tại (\(MinuteFormatter.formatClockColon(maxAuthorizedEndMinute)))."
+                if we > 23 * 60 + 55 {
+                    return "Giờ ra riêng muộn nhất là 23h55 trong ngày."
                 }
             }
         }
@@ -2084,17 +2148,39 @@ struct BulkShiftCheckOutSheet: View {
         !unresolvedSubmissions.isEmpty
     }
 
-    private var hasAnyFutureCheckoutSelection: Bool {
-        guard isToday else { return false }
-        let selectedSet = Set(selectedSessionIds)
-        for sid in selectedSet {
-            if let customMin = customEndOverridesBySessionId[sid] {
-                if customMin > maxAuthorizedEndMinute { return true }
-            } else if !useCurrentTime && sharedEndMinute > maxAuthorizedEndMinute {
-                return true
-            }
+    private func effectiveTargetEndMinute(for sessionId: UUID) -> Int {
+        if let customMin = customEndOverridesBySessionId[sessionId] {
+            return customMin
         }
-        return false
+        return (isToday && useCurrentTime) ? nowMinute : sharedEndMinute
+    }
+
+    private func isScheduledSelection(for sessionId: UUID) -> Bool {
+        guard isToday else { return false }
+        return effectiveTargetEndMinute(for: sessionId) > nowMinute
+    }
+
+    private var scheduledSelectionCount: Int {
+        selectedSessionIds.filter { isScheduledSelection(for: $0) }.count
+    }
+
+    private var immediateSelectionCount: Int {
+        max(0, selectedSessionIds.count - scheduledSelectionCount)
+    }
+
+    private var bulkCheckoutPrimaryButtonTitle: String {
+        if hasUnresolvedSubmissions {
+            return "Thử lại / Đối chiếu (\(selectedSessionIds.count) phiên)"
+        }
+        let sched = scheduledSelectionCount
+        let imm = immediateSelectionCount
+        if sched > 0 && imm > 0 {
+            return "Ra ca ngay \(imm) · Hẹn tự ra ca \(sched)"
+        }
+        if sched > 0 {
+            return "Đặt lịch tự ra ca (\(sched) nhân công)"
+        }
+        return "Ra ca & trả máy (\(selectedSessionIds.count) nhân công)"
     }
 
     private var draftSignature: String {
@@ -2338,12 +2424,19 @@ struct BulkShiftCheckOutSheet: View {
                                 }
                             )
 
-                            if hasAnyFutureCheckoutSelection {
-                                DSBanner(
-                                    icon: "exclamationmark.triangle.fill",
-                                    title: "Giờ ra tối đa hiện tại là \(MinuteFormatter.formatWallClockVietnamese(maxAuthorizedEndMinute)).",
-                                    tone: .destructive
-                                )
+                            if isToday && !useCurrentTime && sharedEndMinute > nowMinute {
+                                HStack(alignment: .top, spacing: 7) {
+                                    Image(systemName: "clock.badge.checkmark")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(DSColor.primaryText)
+                                    Text("Giờ ra sau hiện tại (\(MinuteFormatter.formatWallClockVietnamese(sharedEndMinute))) sẽ đặt lịch tự ra ca — phiên vẫn đang làm và giữ máy cho đến đúng giờ hẹn.")
+                                        .font(.caption)
+                                        .foregroundStyle(DSColor.inkSecondary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 8)
+                                .background(DSColor.primarySoft, in: RoundedRectangle(cornerRadius: DSRadius.xs, style: .continuous))
                             }
                         }
                     }
@@ -2393,14 +2486,10 @@ struct BulkShiftCheckOutSheet: View {
                     Button {
                         submit()
                     } label: {
-                        Text(
-                            hasUnresolvedSubmissions
-                                ? "Thử lại / Đối chiếu (\(selectedSessionIds.count) phiên)"
-                                : "Ra ca & trả máy (\(selectedSessionIds.count) nhân công)"
-                        )
+                        Text(bulkCheckoutPrimaryButtonTitle)
                     }
-                    .buttonStyle(DSActionButtonStyle(variant: .destructive))
-                    .disabled(selectedSessionIds.isEmpty || hasAnyFutureCheckoutSelection || isPreviousDayRestoredDraft)
+                    .buttonStyle(DSActionButtonStyle(variant: (scheduledSelectionCount > 0 && !hasUnresolvedSubmissions) ? .primary : .destructive))
+                    .disabled(selectedSessionIds.isEmpty || isPreviousDayRestoredDraft)
                     .padding(.top, DSSpacing.sm)
                 }
                 .padding(DSSpacing.lg)
@@ -2567,6 +2656,23 @@ struct BulkShiftCheckOutSheet: View {
                                             .font(.caption2.weight(.semibold))
                                             .foregroundStyle(DSColor.warning)
                                     }
+                                }
+                                if isSelected && isScheduledSelection(for: sid) {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "clock.badge.checkmark")
+                                            .font(.system(size: 10, weight: .semibold))
+                                        Text("Tự ra ca lúc \(MinuteFormatter.formatWallClockVietnamese(effectiveTargetEndMinute(for: sid)))")
+                                            .font(.caption2.weight(.semibold).monospacedDigit())
+                                    }
+                                    .foregroundStyle(DSColor.primaryText)
+                                } else if let existingSched = row.session?.scheduledEndMinute {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "clock.badge.checkmark")
+                                            .font(.system(size: 10, weight: .semibold))
+                                        Text("Đã hẹn lúc \(MinuteFormatter.formatWallClockVietnamese(existingSched))")
+                                            .font(.caption2.weight(.semibold).monospacedDigit())
+                                    }
+                                    .foregroundStyle(DSColor.inkSecondary)
                                 }
                             }
                             Spacer(minLength: 4)
@@ -2864,13 +2970,13 @@ struct QuickAddWorkerSessionSheet: View {
         let effStart = effectiveStartMinute
         if let end = endMinute {
             if isToday && effStart > nowMinute {
-                return "Không thể tạo phiên hoàn tất với giờ vào lớn hơn giờ hiện tại (\(MinuteFormatter.formatClockColon(nowMinute)))."
+                return "Chưa đến giờ vào (\(MinuteFormatter.formatClockColon(effStart))). Không thể đặt giờ ra trước giờ vào."
             }
             if end <= effStart {
                 return "Giờ ra phải sau giờ vào."
             }
-            if isToday && end > maxAuthorizedEndMinute {
-                return "Giờ ra tối đa hiện tại là \(MinuteFormatter.formatClockColon(maxAuthorizedEndMinute))."
+            if end > 23 * 60 + 55 {
+                return "Giờ ra muộn nhất là 23h55 trong ngày."
             }
             for b in blockedIntervals where effStart < b.endMinute && end > b.startMinute {
                 return "Trùng giờ với phiên \(MinuteFormatter.formatClockColon(b.startMinute))–\(MinuteFormatter.formatClockColon(b.endMinute))."
@@ -3319,13 +3425,13 @@ struct EditDayAttendanceSheet: View {
         }
         if let end = structEndMinute {
             if isToday && structStartMinute > nowMinute {
-                return "Không thể tạo phiên hoàn tất với giờ vào lớn hơn giờ hiện tại (\(MinuteFormatter.formatClockColon(nowMinute)))."
+                return "Chưa đến giờ vào (\(MinuteFormatter.formatClockColon(structStartMinute))). Không thể đặt giờ ra trước giờ vào."
             }
             if end <= structStartMinute {
                 return "Giờ ra phải sau giờ vào."
             }
-            if isToday && end > maxAuthorizedEndMinute {
-                return "Giờ ra tối đa hiện tại là \(MinuteFormatter.formatClockColon(maxAuthorizedEndMinute))."
+            if end > 23 * 60 + 55 {
+                return "Giờ ra muộn nhất là 23h55 trong ngày."
             }
             for b in blockedIntervals where structStartMinute < b.endMinute && end > b.startMinute {
                 return "Khoảng giờ bị trùng với phiên \(MinuteFormatter.formatClockColon(b.startMinute))–\(MinuteFormatter.formatClockColon(b.endMinute))."
@@ -3543,6 +3649,15 @@ struct EditDayAttendanceSheet: View {
                                                         .foregroundStyle(DSColor.inkSecondary)
                                                         .lineLimit(1)
                                                 }
+                                            }
+                                            if session.state == .active, let schedEnd = session.scheduledEndMinute {
+                                                HStack(spacing: 4) {
+                                                    Image(systemName: "clock.badge.checkmark")
+                                                        .font(.system(size: 10.5, weight: .semibold))
+                                                    Text("Tự ra ca lúc \(MinuteFormatter.formatWallClockVietnamese(schedEnd))")
+                                                        .font(.caption2.weight(.semibold).monospacedDigit())
+                                                }
+                                                .foregroundStyle(DSColor.primaryText)
                                             }
                                         }
                                         Spacer()
@@ -4104,13 +4219,16 @@ struct EditSingleSessionSheet: View {
         }
         if let end = endMinute {
             if isToday && startMinute > nowMinute {
-                return "Không thể tạo phiên hoàn tất với giờ vào lớn hơn giờ hiện tại (\(MinuteFormatter.formatClockColon(nowMinute)))."
+                return "Chưa đến giờ vào (\(MinuteFormatter.formatClockColon(startMinute))). Không thể đặt giờ ra trước giờ vào."
             }
             if end <= startMinute {
                 return "Giờ ra phải sau giờ vào."
             }
-            if isToday && end > maxAuthorizedEndMinute {
-                return "Giờ ra tối đa hiện tại là \(MinuteFormatter.formatClockColon(maxAuthorizedEndMinute))."
+            if end > 23 * 60 + 55 {
+                return "Giờ ra muộn nhất là 23h55 trong ngày."
+            }
+            if isToday && end > nowMinute && session.state == .completed {
+                return "Không thể ghi nhận giờ ra tương lai trên phiên đã hoàn tất."
             }
             for b in effectiveBlockedIntervals where startMinute < b.endMinute && end > b.startMinute {
                 return "Khoảng giờ bị trùng với phiên \(MinuteFormatter.formatClockColon(b.startMinute))–\(MinuteFormatter.formatClockColon(b.endMinute))."
@@ -4193,6 +4311,33 @@ struct EditSingleSessionSheet: View {
                             localErrorMessage = nil
                         }
                     )
+
+                    if isToday, let end = endMinute, end > nowMinute, session.state == .active {
+                        HStack(spacing: 6) {
+                            Image(systemName: "clock.badge.checkmark")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(DSColor.primaryText)
+                            Text("Sẽ đặt lịch tự ra ca lúc \(MinuteFormatter.formatWallClockVietnamese(end)) (vẫn đang làm & giữ máy đến giờ hẹn).")
+                                .font(.caption)
+                                .foregroundStyle(DSColor.inkSecondary)
+                        }
+                    }
+
+                    if session.state == .active, let existingSched = session.scheduledEndMinute, onDraftCommit == nil {
+                        Button(role: .destructive) {
+                            switch store.cancelScheduledCheckoutResult(sessionId: session.id) {
+                            case .success:
+                                endMinute = nil
+                                onSaved()
+                                dismiss()
+                            case .failure(let error):
+                                localErrorMessage = error.localizedDescription
+                            }
+                        } label: {
+                            Label("Hủy lịch tự ra ca (\(MinuteFormatter.formatWallClockVietnamese(existingSched)))", systemImage: "calendar.badge.minus")
+                                .font(.subheadline.weight(.medium))
+                        }
+                    }
                 }
 
                 Section("Mã máy & Site của riêng phiên này") {
@@ -4250,7 +4395,7 @@ struct EditSingleSessionSheet: View {
                         endMinute = min(startMinute + 60, 23 * 60 + 55)
                     }
                 } else if session.state == .active {
-                    endMinute = nil
+                    endMinute = session.scheduledEndMinute
                 } else if let existingEnd = session.endMinute {
                     endMinute = existingEnd
                 } else {

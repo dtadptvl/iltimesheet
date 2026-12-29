@@ -132,7 +132,30 @@ public struct CheckoutPreviewSummary: Sendable, Equatable {
     public let netShiftAdjustmentMinutes: Int?
     public let shiftWindow: ShiftWindow?
     public let isValid: Bool
+    public let isScheduledFuture: Bool
     public let validationMessage: String?
+
+    public init(
+        startMinute: Int,
+        endMinute: Int,
+        sessionDurationMinutes: Int,
+        totalShiftCompletedMinutes: Int,
+        netShiftAdjustmentMinutes: Int?,
+        shiftWindow: ShiftWindow?,
+        isValid: Bool,
+        isScheduledFuture: Bool = false,
+        validationMessage: String?
+    ) {
+        self.startMinute = startMinute
+        self.endMinute = endMinute
+        self.sessionDurationMinutes = sessionDurationMinutes
+        self.totalShiftCompletedMinutes = totalShiftCompletedMinutes
+        self.netShiftAdjustmentMinutes = netShiftAdjustmentMinutes
+        self.shiftWindow = shiftWindow
+        self.isValid = isValid
+        self.isScheduledFuture = isScheduledFuture
+        self.validationMessage = validationMessage
+    }
 }
 
 public enum ShiftEngine {
@@ -501,8 +524,10 @@ public enum ShiftEngine {
             )
         }
 
-        if AttendanceService.isFuturePayableEnd(proposedEndDate, relativeTo: now) {
-            let maxMin = MinuteFormatter.suggestedRoundedEndMinute(from: now)
+        let today = WorkDate(date: now)
+        let nowMinute = MinuteFormatter.minuteOfDay(from: now)
+
+        if endDate > today {
             return CheckoutPreviewSummary(
                 startMinute: relStart,
                 endMinute: relEnd,
@@ -511,7 +536,44 @@ public enum ShiftEngine {
                 netShiftAdjustmentMinutes: nil,
                 shiftWindow: win,
                 isValid: false,
-                validationMessage: "Chưa đến giờ ra (\(MinuteFormatter.formatClockColonWithNextDay(relEnd))). Tối đa hiện tại là \(MinuteFormatter.formatClockColon(maxMin))."
+                isScheduledFuture: false,
+                validationMessage: "Không hỗ trợ ra ca sang ngày hôm sau. Giờ ra muộn nhất là 23h55 trong ngày."
+            )
+        }
+
+        let isScheduledFuture = (session.workDate == today && endDate == today && endMinOfDay > nowMinute)
+        if isScheduledFuture && endMinOfDay > 23 * 60 + 55 {
+            return CheckoutPreviewSummary(
+                startMinute: relStart,
+                endMinute: relEnd,
+                sessionDurationMinutes: 0,
+                totalShiftCompletedMinutes: 0,
+                netShiftAdjustmentMinutes: nil,
+                shiftWindow: win,
+                isValid: false,
+                isScheduledFuture: true,
+                validationMessage: "Giờ hẹn tự ra ca muộn nhất là 23h55 trong ngày."
+            )
+        }
+
+        // Reject overlap with worker's other sessions on the same date
+        let sameDay = allDaySessions.filter { !$0.isDeleted && $0.workerId == session.workerId && $0.workDate == session.workDate }
+        if let overlap = SessionTextParser.findOverlap(
+            startMinute: startMin,
+            endMinute: min(relEnd, 1440),
+            existingSessions: sameDay,
+            excludingSessionId: session.id
+        ) {
+            return CheckoutPreviewSummary(
+                startMinute: relStart,
+                endMinute: relEnd,
+                sessionDurationMinutes: 0,
+                totalShiftCompletedMinutes: 0,
+                netShiftAdjustmentMinutes: nil,
+                shiftWindow: win,
+                isValid: false,
+                isScheduledFuture: isScheduledFuture,
+                validationMessage: "Khoảng giờ bị trùng với phiên \(overlap.formattedRangeVietnamese)."
             )
         }
 
@@ -537,6 +599,7 @@ public enum ShiftEngine {
             netShiftAdjustmentMinutes: netAdj,
             shiftWindow: win,
             isValid: true,
+            isScheduledFuture: isScheduledFuture,
             validationMessage: nil
         )
     }

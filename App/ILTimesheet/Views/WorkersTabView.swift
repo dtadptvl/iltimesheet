@@ -576,6 +576,15 @@ struct WorkersTabView: View {
                                 .font(.system(size: 12.5, weight: .medium).monospacedDigit())
                                 .foregroundStyle(DSColor.inkSecondary)
                                 .lineLimit(1)
+                            if let schedEnd = item.session.scheduledEndMinute {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "clock.badge.checkmark")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                    Text("Tự trả lúc \(MinuteFormatter.formatWallClockVietnamese(schedEnd))")
+                                        .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                                }
+                                .foregroundStyle(DSColor.primaryText)
+                            }
                         }
                         Spacer(minLength: 4)
                         DSIconButton(

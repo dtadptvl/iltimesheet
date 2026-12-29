@@ -91,12 +91,14 @@ import {
 import {
   buildArchiveSiteOps,
   buildBulkPayGroups,
+  buildCancelScheduledCheckoutOps,
   buildCheckInIntentFingerprint,
   buildCheckoutSessionOps,
   buildCreateSiteOps,
   buildCreateWorkerOps,
   canonicalLegacyDefaultSiteId,
   findDefaultSiteId,
+  isScheduledCheckoutTarget,
   buildDeleteEmptySiteOps,
   buildFindOrCreateEquipmentOps,
   buildQuickTextSaveOps,
@@ -568,21 +570,28 @@ test('v2.6.4 Build 28: Premature checkout hotfix — exact 6 boundary cases acro
   // 2. 13:49 -> REJECT
   assert.throws(() => buildCheckoutSessionOps(ds, activeSession, end1400, vn('13', '49')), /Chưa đến giờ vào ca \(13:50\)/);
 
-  // 3. 13:50 -> ACCEPT & immediately releases equipment custody
+  // 3. 13:50 | 14:00 -> v2.11.0 Scheduled Checkout (`14:00 > 13:50`): stays active & keeps equipment occupied until 14:00!
   const ops1350 = buildCheckoutSessionOps(ds, activeSession, end1400, vn('13', '50'));
-  assert.equal(ops1350.length, 2);
-  assert.equal((ops1350[0].payload as { session: { state: string; endMinute: number } }).session.state, 'completed');
-  assert.ok((ops1350[1].payload as { equipmentAssignment: { returnedAt: string | null } }).equipmentAssignment.returnedAt);
+  assert.equal(ops1350.length, 1);
+  const sched1350 = (ops1350[0].payload as { session: { state: string; endMinute: number | null; scheduledEndMinute: number | null } }).session;
+  assert.equal(sched1350.state, 'active');
+  assert.equal(sched1350.endMinute, null);
+  assert.equal(sched1350.scheduledEndMinute, end1400);
 
-  // 4. 13:51 | 14:00 -> ACCEPT
-  const ops1351 = buildCheckoutSessionOps(ds, activeSession, end1400, vn('13', '51'));
-  assert.equal(ops1351.length, 2);
+  // 4. 13:51 | 13:51 -> Immediate checkout (`<= nowMin`), immediately releases equipment custody!
+  const ops1351Immediate = buildCheckoutSessionOps(ds, activeSession, 13 * 60 + 51, vn('13', '51'));
+  assert.equal(ops1351Immediate.length, 2);
+  assert.equal((ops1351Immediate[0].payload as { session: { state: string; endMinute: number } }).session.state, 'completed');
+  assert.ok((ops1351Immediate[1].payload as { equipmentAssignment: { returnedAt: string | null } }).equipmentAssignment.returnedAt);
 
   // 5. 13:51 | 13:50 -> REJECT (end <= start)
   assert.throws(() => buildCheckoutSessionOps(ds, activeSession, start1350, vn('13', '51')), DomainValidationError);
 
-  // 6. 13:51 | 14:15 -> REJECT (exceeds rounding ceiling 14:00)
-  assert.throws(() => buildCheckoutSessionOps(ds, activeSession, end1415, vn('13', '51')), DomainValidationError);
+  // 6. 13:51 | 14:15 -> v2.11.0 Scheduled Checkout (upper-limit restriction removed, stays active until 14:15!)
+  const ops1415 = buildCheckoutSessionOps(ds, activeSession, end1415, vn('13', '51'));
+  assert.equal(ops1415.length, 1);
+  assert.equal((ops1415[0].payload as { session: { state: string; scheduledEndMinute: number } }).session.state, 'active');
+  assert.equal((ops1415[0].payload as { session: { scheduledEndMinute: number } }).session.scheduledEndMinute, end1415);
 });
 
 test('v2.7.0 Build 29: Web Site management lifecycle (create, rename preserving UUID, empty delete, reject non-empty/active, archive, restore & operational guards)', () => {
@@ -2675,4 +2684,111 @@ test('v2.10.2 Case A (Web): exact reviewed-context acknowledgment blocks subsequ
     freshDataset: dsAssignRevBump
   });
   assert.equal(custodyConflictPlan.mode, 'reconcile_conflict');
+});
+
+test('v2.11.0 Build 47: Web Scheduled Checkout (future custody retention, modify, cancel, early checkout, 23h55 max, live elapsed clamp & draft confirmation)', () => {
+  const day = '2026-12-29';
+  const vn = (hh: string, mm: string) => new Date(`${day}T${hh}:${mm}:00+07:00`);
+  const s1 = {
+    id: 'SESS-SCH-1',
+    workerId: 'W1',
+    workDate: day,
+    startMinute: 7 * 60 + 30,
+    endMinute: null as number | null,
+    state: 'active' as const,
+    equipmentId: 'E1',
+    siteId: 'SITE-1',
+    notes: '',
+    source: 'server' as const,
+    createdAt: vn('07', '30').toISOString(),
+    updatedAt: vn('07', '30').toISOString(),
+    revision: 1
+  };
+  const ds: AppDataset = {
+    sites: [{ id: 'SITE-1', name: 'Trịnh Xá', normalizedName: 'trinh xa', isActive: true, createdAt: '', updatedAt: '', revision: 1 }],
+    workers: [{ id: 'W1', fullName: 'Nguyễn Văn An', birthYear: 1990, cccd: null, siteId: 'SITE-1', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 }],
+    equipment: [{ id: 'E1', code: 'IL04', normalizedCode: 'IL04', siteId: 'SITE-1', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 }],
+    equipmentAssignments: [{ id: 'A1', equipmentId: 'E1', workerId: 'W1', workDate: day, sessionId: s1.id, assignedAt: vn('07', '30').toISOString(), returnedAt: null, siteId: 'SITE-1', notes: '', updatedAt: vn('07', '30').toISOString(), revision: 1 }],
+    sessions: [s1],
+    payments: [],
+    payrollRules: [V1_PAYROLL_RULE, V2_PAYROLL_RULE],
+    latestSeq: 1
+  };
+
+  // 1. At 11:39, scheduling checkout for 17:00 (1020) keeps session active, omits equipment return, and sets scheduledEndMinute
+  assert.equal(isScheduledCheckoutTarget(day, 17 * 60, vn('11', '39')), true);
+  assert.equal(isScheduledCheckoutTarget(day, 11 * 60 + 30, vn('11', '39')), false);
+  const opsSched = buildCheckoutSessionOps(ds, s1, 17 * 60, vn('11', '39'));
+  assert.equal(opsSched.length, 1, 'Scheduled checkout MUST NOT emit an equipmentAssignment return op');
+  const scheduledSess = (opsSched[0].payload as { session: AppDataset['sessions'][number] }).session;
+  assert.equal(scheduledSess.state, 'active');
+  assert.equal(scheduledSess.endMinute, null);
+  assert.equal(scheduledSess.scheduledEndMinute, 17 * 60);
+  assert.ok(scheduledSess.scheduledCheckoutAt);
+
+  // 2. Maximum manual checkout time is 23:55 (1435); > 1435 rejected
+  const ops2355 = buildCheckoutSessionOps(ds, s1, 23 * 60 + 55, vn('11', '39'));
+  assert.equal(ops2355.length, 1);
+  assert.equal((ops2355[0].payload as { session: { scheduledEndMinute: number } }).session.scheduledEndMinute, 1435);
+  assert.throws(() => buildCheckoutSessionOps(ds, s1, 24 * 60, vn('11', '39')), DomainValidationError);
+
+  // 3. Cancel schedule keeps worker active & equipment occupied (single session op clearing scheduledEndMinute)
+  const opsCancel = buildCancelScheduledCheckoutOps(scheduledSess, vn('12', '00'));
+  assert.equal(opsCancel.length, 1);
+  const cancelledSess = (opsCancel[0].payload as { session: AppDataset['sessions'][number] }).session;
+  assert.equal(cancelledSess.state, 'active');
+  assert.equal(cancelledSess.scheduledEndMinute, null);
+  assert.equal(cancelledSess.scheduledCheckoutAt, null);
+
+  // 4. Early immediate checkout at 15:00 retires prior 17:00 schedule and immediately returns equipment!
+  const opsEarly = buildCheckoutSessionOps({ ...ds, sessions: [scheduledSess] }, scheduledSess, 15 * 60, vn('15', '00'));
+  assert.equal(opsEarly.length, 2);
+  const completedSess = (opsEarly[0].payload as { session: AppDataset['sessions'][number] }).session;
+  assert.equal(completedSess.state, 'completed');
+  assert.equal(completedSess.endMinute, 15 * 60);
+  assert.equal(completedSess.scheduledEndMinute, null);
+  assert.ok((opsEarly[1].payload as { equipmentAssignment: { returnedAt: string | null } }).equipmentAssignment.returnedAt);
+
+  // 5. Live elapsed & ~wage clamp at scheduledEndMinute (17:00) even if clock is 17:04 before server refresh!
+  const estAt1400 = computeLiveDailyEstimate(0, 7 * 60 + 30, day, V2_PAYROLL_RULE, vn('14', '00'), 17 * 60);
+  assert.equal(estAt1400.activeElapsedMinutes, 390);
+  const estAt1704 = computeLiveDailyEstimate(0, 7 * 60 + 30, day, V2_PAYROLL_RULE, vn('17', '04'), 17 * 60);
+  assert.equal(estAt1704.activeElapsedMinutes, 570, 'Must clamp at 17:00 - 07:30 = 570m, never exceeding scheduledEndMinute');
+  assert.equal(estAt1704.estimatedWageVND, dailyWageVND(570, V2_PAYROLL_RULE));
+
+  // 6. Unresolved checkout draft revalidation confirms a scheduled checkout once authoritative dataset reflects it!
+  const dsScheduled: AppDataset = { ...ds, sessions: [scheduledSess] };
+  const draftWithSched: WebCheckOutDraft = {
+    version: 1,
+    workflowType: 'checkout',
+    draftId: 'D-SCH',
+    siteId: 'SITE-1',
+    workDate: day,
+    selectedSessionIds: [s1.id],
+    sessionContextMap: { [s1.id]: buildWebCheckOutSessionContext(ds, s1, 'Nguyễn Văn An') },
+    sharedEndMinute: 17 * 60,
+    useCurrentTime: false,
+    didManuallyEditSharedEnd: true,
+    customEndMap: { [s1.id]: 17 * 60 },
+    unresolvedMap: {
+      [s1.id]: {
+        sessionId: s1.id,
+        workerId: 'W1',
+        label: 'Nguyễn Văn An',
+        targetEnd: 17 * 60,
+        baseRevision: 1,
+        startMinute: 450,
+        equipmentId: 'E1',
+        equipmentCode: 'IL04',
+        operations: opsSched
+      }
+    },
+    failedMessagesBySessionId: {},
+    validationMessage: null,
+    createdAt: vn('11', '39').toISOString(),
+    updatedAt: vn('11', '39').toISOString()
+  };
+  const reval = revalidateWebCheckOutDraft(draftWithSched, dsScheduled, vn('11', '40'));
+  assert.deepEqual(reval.confirmedCompletedSessionIds, [s1.id]);
+  assert.equal(reval.conflicts.length, 0);
 });

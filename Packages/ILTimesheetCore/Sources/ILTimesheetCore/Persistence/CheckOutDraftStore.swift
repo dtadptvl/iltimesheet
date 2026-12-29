@@ -17,13 +17,15 @@ public struct CheckOutDraftSessionContext: Codable, Sendable, Equatable, Identif
     /// Exact active `EquipmentAssignment.revision` observed when the operator selected/reviewed this session.
     /// Optional for backward compatibility with Build 43/44 persisted drafts.
     public let assignmentBaseRevision: Int?
+    /// Existing scheduled checkout minute observed when selected/reviewed (optional for Build ≤46 drafts).
+    public let scheduledEndMinute: Int?
 
     public var id: UUID { sessionId }
 
     private enum CodingKeys: String, CodingKey {
         case sessionId, workerId, workerLabel, startMinute
         case equipmentId, equipmentCode, baseRevision
-        case assignmentId, assignmentBaseRevision
+        case assignmentId, assignmentBaseRevision, scheduledEndMinute
     }
 
     public init(from decoder: Decoder) throws {
@@ -37,6 +39,7 @@ public struct CheckOutDraftSessionContext: Codable, Sendable, Equatable, Identif
         self.baseRevision = try c.decode(Int.self, forKey: .baseRevision)
         self.assignmentId = try c.decodeIfPresent(UUID.self, forKey: .assignmentId)
         self.assignmentBaseRevision = try c.decodeIfPresent(Int.self, forKey: .assignmentBaseRevision)
+        self.scheduledEndMinute = try c.decodeIfPresent(Int.self, forKey: .scheduledEndMinute)
     }
 
     public init(
@@ -48,7 +51,8 @@ public struct CheckOutDraftSessionContext: Codable, Sendable, Equatable, Identif
         equipmentCode: String?,
         baseRevision: Int,
         assignmentId: UUID? = nil,
-        assignmentBaseRevision: Int? = nil
+        assignmentBaseRevision: Int? = nil,
+        scheduledEndMinute: Int? = nil
     ) {
         self.sessionId = sessionId
         self.workerId = workerId
@@ -59,6 +63,7 @@ public struct CheckOutDraftSessionContext: Codable, Sendable, Equatable, Identif
         self.baseRevision = baseRevision
         self.assignmentId = assignmentId
         self.assignmentBaseRevision = assignmentBaseRevision
+        self.scheduledEndMinute = scheduledEndMinute
     }
 }
 
@@ -542,6 +547,17 @@ public final class CheckOutDraftStore: @unchecked Sendable {
                 ))
 
             case .active:
+                // If an unresolved submission targeted a future scheduled checkout and the authoritative
+                // session already holds that exact scheduledEndMinute at a newer revision (or carries our pending op),
+                // treat it as confirmed!
+                if let sub {
+                    let hasOurPendingMutation = pendingSessionMutations[sid]?.operationId == sub.sessionOperationId
+                    let matchesOurScheduledEnd = session.scheduledEndMinute == sub.targetEndMinute && session.revision > sub.baseRevision
+                    if hasOurPendingMutation || matchesOurScheduledEnd {
+                        confirmedCompleted.append(sid)
+                        continue
+                    }
+                }
                 // Still active — check equipment custody (including assignment identity & revision),
                 // start time, and session revision against the exact reviewed baseline (or frozen unresolved intent).
                 let expectedEqId = sub != nil ? sub?.equipmentId : ctx?.equipmentId
@@ -634,7 +650,8 @@ public final class CheckOutDraftStore: @unchecked Sendable {
             equipmentCode: eqCode,
             baseRevision: session.revision,
             assignmentId: activeAssign?.id,
-            assignmentBaseRevision: activeAssign?.revision
+            assignmentBaseRevision: activeAssign?.revision,
+            scheduledEndMinute: session.scheduledEndMinute
         )
     }
 

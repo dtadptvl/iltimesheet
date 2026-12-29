@@ -92,6 +92,7 @@ import { dailySummaryForWorker, dailyWageVND, ruleForDate } from '../core/payrol
 import {
   activeSessionForEquipment,
   activeSessionForWorker,
+  buildCancelScheduledCheckoutOps,
   buildCheckInIntentFingerprint,
   buildCheckoutSessionOps,
   buildCreateWorkerOps,
@@ -103,6 +104,7 @@ import {
   canonicalLegacyDefaultSiteId,
   DomainValidationError,
   findDefaultSiteId,
+  isScheduledCheckoutTarget,
   planBulkCheckInGroupRetry,
   planBulkCheckoutGroupRetry,
   reconcileBulkCheckInDraft,
@@ -391,19 +393,24 @@ export const CheckoutModal: React.FC<{
   const suggested = isToday
     ? safeSuggestedCheckoutMinute(nowMin, session.startMinute ?? null)
     : Math.min((session.startMinute ?? 450) + 240, 23 * 60 + 55);
-  const [endMinute, setEndMinute] = useState<number>(suggested);
+  const [endMinute, setEndMinute] = useState<number>(session.scheduledEndMinute ?? suggested);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  const eq = dataset.equipment.find((e) => e.id === session.equipmentId);
-  const durationPreview = session.startMinute != null && endMinute > session.startMinute ? endMinute - session.startMinute : 0;
+  const liveSession = dataset.sessions.find((s) => s.id === session.id && !s.deletedAt) || session;
+  const eq = dataset.equipment.find((e) => e.id === liveSession.equipmentId);
+  const durationPreview = liveSession.startMinute != null && endMinute > liveSession.startMinute ? endMinute - liveSession.startMinute : 0;
+  const isScheduledFuture = isScheduledCheckoutTarget(liveSession.workDate, endMinute);
 
   const handleConfirm = async () => {
     setError(null);
     try {
-      const ops = buildCheckoutSessionOps(dataset, session, endMinute);
+      const ops = buildCheckoutSessionOps(dataset, liveSession, endMinute);
       setSaving(true);
-      const ok = await onCommit(ops, `Đã trả máy & kết thúc phiên cho ${worker.fullName}`);
+      const toastMsg = isScheduledFuture
+        ? `Đã đặt lịch tự ra ca lúc ${formatWallClockVietnamese(endMinute)} cho ${worker.fullName}`
+        : `Đã trả máy & kết thúc phiên cho ${worker.fullName}`;
+      const ok = await onCommit(ops, toastMsg);
       if (ok) onClose();
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Không thể kết thúc phiên.');
@@ -412,10 +419,24 @@ export const CheckoutModal: React.FC<{
     }
   };
 
+  const handleCancelSchedule = async () => {
+    setError(null);
+    try {
+      const ops = buildCancelScheduledCheckoutOps(liveSession);
+      setSaving(true);
+      const ok = await onCommit(ops, `Đã hủy lịch tự ra ca cho ${worker.fullName}`);
+      if (ok) onClose();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Không thể hủy lịch tự ra ca.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
     <Modal
       open={open}
-      title="Trả máy & kết thúc phiên"
+      title={isScheduledFuture ? 'Đặt lịch tự ra ca' : 'Trả máy & kết thúc phiên'}
       subtitle={workerDisplayName(worker)}
       onClose={onClose}
       maxWidthClass="max-w-md"
@@ -430,12 +451,23 @@ export const CheckoutModal: React.FC<{
           </button>
           <button
             type="button"
+            data-testid="single-checkout-confirm-btn"
             disabled={saving || isBeforeStart}
             onClick={handleConfirm}
-            className="min-h-11 px-4 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+            className={`min-h-11 px-4 rounded-xl disabled:opacity-50 text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+              isScheduledFuture
+                ? 'il-btn-primary'
+                : 'bg-red-600 hover:bg-red-700 text-white'
+            }`}
           >
-            <Square className="w-3.5 h-3.5 fill-current" />
-            <span>{saving ? 'Đang lưu...' : 'Xác nhận ra'}</span>
+            {isScheduledFuture ? <Clock className="w-4 h-4" /> : <Square className="w-3.5 h-3.5 fill-current" />}
+            <span>
+              {saving
+                ? 'Đang lưu...'
+                : isScheduledFuture
+                  ? `Đặt lịch tự ra ca lúc ${formatWallClockVietnamese(endMinute)}`
+                  : 'Xác nhận ra'}
+            </span>
           </button>
         </div>
       }
@@ -443,19 +475,40 @@ export const CheckoutModal: React.FC<{
       <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-sm flex items-center justify-between gap-2">
         <div>
           <p className="text-xs text-slate-500">Giờ vào</p>
-          <p className="font-semibold tabular-nums">{session.startMinute != null ? formatClockColon(session.startMinute) : '?'}</p>
+          <p className="font-semibold tabular-nums">{liveSession.startMinute != null ? formatClockColon(liveSession.startMinute) : '?'}</p>
         </div>
         <div>
-          <p className="text-xs text-slate-500">Mã máy trả</p>
+          <p className="text-xs text-slate-500">{isScheduledFuture ? 'Mã máy giữ đến giờ hẹn' : 'Mã máy trả'}</p>
           <p className="font-semibold">{eq ? eq.code : 'Không gắn máy'}</p>
         </div>
         <div className="text-right">
-          <p className="text-xs text-slate-500">Thời lượng phiên</p>
+          <p className="text-xs text-slate-500">{isScheduledFuture ? 'Dự kiến phiên' : 'Thời lượng phiên'}</p>
           <p className="font-semibold text-blue-600 dark:text-blue-400 tabular-nums">
             {formatDurationHMM(durationPreview)}
           </p>
         </div>
       </div>
+
+      {liveSession.scheduledEndMinute != null && (
+        <div
+          data-testid="single-checkout-existing-schedule"
+          className="p-2.5 rounded-xl bg-[var(--color-primary-soft)] border border-[var(--color-primary-border)] text-xs flex items-center justify-between gap-2"
+        >
+          <span className="font-semibold text-[var(--color-primary-text)] tabular-nums inline-flex items-center gap-1.5">
+            <Clock className="w-3.5 h-3.5 shrink-0" />
+            <span>Đang hẹn tự ra ca lúc {formatWallClockVietnamese(liveSession.scheduledEndMinute)}</span>
+          </span>
+          <button
+            type="button"
+            data-testid="single-checkout-cancel-schedule-btn"
+            disabled={saving}
+            onClick={handleCancelSchedule}
+            className="px-2.5 py-1 rounded-lg bg-[var(--color-surface)] border border-[var(--color-destructive-border)] text-[var(--color-destructive)] font-semibold hover:bg-[var(--color-destructive-bg)] cursor-pointer shrink-0"
+          >
+            Hủy lịch
+          </button>
+        </div>
+      )}
 
       <TimePickerControl
         label="Giờ ra"
@@ -464,6 +517,17 @@ export const CheckoutModal: React.FC<{
         quickSuggestedMinute={isToday ? suggested : null}
         quickCurrentMinute={isToday ? nowMin : null}
       />
+
+      {isScheduledFuture && (
+        <div
+          data-testid="single-checkout-scheduled-hint"
+          className="p-2.5 rounded-xl bg-[var(--color-primary-soft)] text-xs text-[var(--color-ink-secondary)]"
+        >
+          Phiên vẫn <strong className="text-[var(--color-ink-primary)]">đang làm</strong>
+          {eq ? <> và giữ mã máy <strong className="text-[var(--color-ink-primary)]">{eq.code}</strong></> : null} cho đến{' '}
+          <strong className="text-[var(--color-primary-text)] tabular-nums">{formatWallClockVietnamese(endMinute)}</strong>, sau đó hệ thống tự động ra ca và trả máy.
+        </div>
+      )}
 
       {prematureMessage && (
         <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300 font-medium">
@@ -566,11 +630,31 @@ export const DayDetailModal: React.FC<{
   const startEditingSingle = (s: AttendanceSession) => {
     setEditingSessionId(s.id);
     setEditStart(s.startMinute ?? 7 * 60 + 30);
-    setEditEnd(s.state === 'active' ? null : (s.endMinute ?? Math.min((s.startMinute ?? 450) + 240, 23 * 60 + 55)));
+    setEditEnd(
+      s.state === 'active'
+        ? (s.scheduledEndMinute ?? null)
+        : (s.endMinute ?? Math.min((s.startMinute ?? 450) + 240, 23 * 60 + 55))
+    );
     setEditEqId(s.equipmentId || '');
     setEditSiteId(s.siteId || '');
     setEditNotes(s.notes || '');
     setGeneralError(null);
+  };
+
+  const handleCancelScheduledCheckout = async (s: AttendanceSession) => {
+    setGeneralError(null);
+    try {
+      const ops = buildCancelScheduledCheckoutOps(s);
+      setSaving(true);
+      const ok = await onCommit(ops, 'Đã hủy lịch tự ra ca');
+      if (ok && editingSessionId === s.id) {
+        setEditEnd(null);
+      }
+    } catch (e) {
+      setGeneralError(e instanceof Error ? e.message : 'Không thể hủy lịch tự ra ca.');
+    } finally {
+      setSaving(false);
+    }
   };
 
   const saveSingleEdit = async (s: AttendanceSession, allowFutureStartToday = false) => {
@@ -764,6 +848,21 @@ export const DayDetailModal: React.FC<{
                       </div>
                       <TimePickerControl label="Giờ vào" value={editStart} onChange={(m) => m !== null && setEditStart(m)} />
                       <TimePickerControl label="Giờ ra" value={editEnd} onChange={setEditEnd} allowActive={isToday || s.state === 'active'} />
+                      {s.state === 'active' && editEnd != null && isScheduledCheckoutTarget(workDate, editEnd) && (
+                        <p className="text-xs text-[var(--color-primary-text)] font-medium">
+                          Sẽ đặt lịch tự ra ca lúc {formatWallClockVietnamese(editEnd)} (vẫn đang làm & giữ máy đến giờ hẹn).
+                        </p>
+                      )}
+                      {s.state === 'active' && s.scheduledEndMinute != null && (
+                        <button
+                          type="button"
+                          disabled={saving}
+                          onClick={() => handleCancelScheduledCheckout(s)}
+                          className="text-xs font-semibold text-[var(--color-destructive)] hover:underline cursor-pointer"
+                        >
+                          Hủy lịch tự ra ca ({formatWallClockVietnamese(s.scheduledEndMinute)})
+                        </button>
+                      )}
                       {editIsFutureStartWarning && (
                         <FutureStartWarningCard
                           message={`Giờ vào: ${formatClockColon(editStart)} — Hiện tại: ${formatClockColon(nowMin)}.`}
@@ -838,6 +937,12 @@ export const DayDetailModal: React.FC<{
                           )}
                           {s.siteId && siteMap.get(s.siteId) && (
                             <span className="text-[var(--color-ink-muted)]">{siteMap.get(s.siteId)}</span>
+                          )}
+                          {s.state === 'active' && s.scheduledEndMinute != null && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--color-primary-soft)] text-[var(--color-primary-text)] font-semibold tabular-nums">
+                              <Clock className="w-3 h-3" />
+                              Tự ra ca lúc {formatWallClockVietnamese(s.scheduledEndMinute)}
+                            </span>
                           )}
                         </div>
                       </div>
@@ -3750,7 +3855,18 @@ export const BulkCheckoutModal: React.FC<{
 
       setSaving(true);
       let capturedOutcome: GroupedCommitOutcome | null = null;
-      const ok = await onCommit([], `Đã trả máy & ra ca cho ${groups.length} nhân công`, {
+      const scheduledGroupCount = submittedMeta.filter((m) => {
+        const target = nextCustomFrozen[m.sessionId] ?? endMinute;
+        return isScheduledCheckoutTarget(workDate, target);
+      }).length;
+      const immediateGroupCount = Math.max(0, groups.length - scheduledGroupCount);
+      const bulkToastMsg =
+        scheduledGroupCount > 0 && immediateGroupCount > 0
+          ? `Đã ra ca ngay ${immediateGroupCount} · Đặt lịch tự ra ca ${scheduledGroupCount}`
+          : scheduledGroupCount > 0
+            ? `Đã đặt lịch tự ra ca cho ${scheduledGroupCount} nhân công`
+            : `Đã trả máy & ra ca cho ${groups.length} nhân công`;
+      const ok = await onCommit([], bulkToastMsg, {
         groups,
         onGroupOutcome: (outcome) => {
           capturedOutcome = outcome;
@@ -3822,6 +3938,24 @@ export const BulkCheckoutModal: React.FC<{
     }
   };
 
+  const bulkScheduledCount = useMemo(() => {
+    if (!isToday) return 0;
+    return selectedIds.filter((sid) => {
+      const target = customEndMap[sid] ?? endMinute;
+      return target > nowMin;
+    }).length;
+  }, [isToday, selectedIds, customEndMap, endMinute, nowMin]);
+  const bulkImmediateCount = Math.max(0, selectedIds.length - bulkScheduledCount);
+  const bulkSubmitButtonLabel = saving
+    ? 'Đang lưu...'
+    : hasUnresolved
+      ? `Thử lại / Đối chiếu (${selectedIds.length})`
+      : bulkScheduledCount > 0 && bulkImmediateCount > 0
+        ? `Ra ca ngay ${bulkImmediateCount} · Hẹn tự ra ca ${bulkScheduledCount}`
+        : bulkScheduledCount > 0
+          ? `Đặt lịch tự ra ca (${bulkScheduledCount})`
+          : `Trả máy & ra (${selectedIds.length})`;
+
   return (
     <>
     <Modal
@@ -3845,13 +3979,13 @@ export const BulkCheckoutModal: React.FC<{
             data-testid="checkout-submit-btn"
             disabled={saving || selectedIds.length === 0 || isPreviousDayRestoredDraft}
             onClick={handleConfirm}
-            className="min-h-11 px-4 rounded-[9px] il-btn-destructive-solid disabled:opacity-40 text-sm font-semibold tabular-nums cursor-pointer"
+            className={`min-h-11 px-4 rounded-[9px] disabled:opacity-40 text-sm font-semibold tabular-nums cursor-pointer ${
+              bulkScheduledCount > 0 && !hasUnresolved
+                ? 'il-btn-primary'
+                : 'il-btn-destructive-solid'
+            }`}
           >
-            {saving
-              ? 'Đang lưu...'
-              : hasUnresolved
-                ? `Thử lại / Đối chiếu (${selectedIds.length})`
-                : `Trả máy & ra (${selectedIds.length})`}
+            {bulkSubmitButtonLabel}
           </button>
         </div>
       }
@@ -3913,6 +4047,15 @@ export const BulkCheckoutModal: React.FC<{
         quickSuggestedMinute={isToday ? suggested : null}
         quickCurrentMinute={isToday ? nowMin : null}
       />
+
+      {isToday && endMinute > nowMin && (
+        <div
+          data-testid="bulk-checkout-scheduled-hint"
+          className="p-2.5 rounded-[9px] bg-[var(--color-primary-soft)] text-xs text-[var(--color-ink-secondary)]"
+        >
+          Giờ ra sau hiện tại (<strong className="text-[var(--color-primary-text)] tabular-nums">{formatWallClockVietnamese(endMinute)}</strong>) sẽ đặt lịch tự ra ca — phiên vẫn đang làm và giữ máy đến đúng giờ hẹn.
+        </div>
+      )}
 
       {groupFeedback && (
         <div
@@ -4022,6 +4165,17 @@ export const BulkCheckoutModal: React.FC<{
                           </span>
                         )}
                       </p>
+                      {checked && isToday && (customMin ?? endMinute) > nowMin ? (
+                        <p className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--color-primary-text)] tabular-nums mt-0.5">
+                          <Clock className="w-3 h-3 shrink-0" />
+                          <span>Tự ra ca lúc {formatWallClockVietnamese(customMin ?? endMinute)}</span>
+                        </p>
+                      ) : item.activeItem?.session.scheduledEndMinute != null ? (
+                        <p className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--color-ink-secondary)] tabular-nums mt-0.5">
+                          <Clock className="w-3 h-3 shrink-0" />
+                          <span>Đã hẹn lúc {formatWallClockVietnamese(item.activeItem.session.scheduledEndMinute)}</span>
+                        </p>
+                      ) : null}
                     </div>
                   </label>
 

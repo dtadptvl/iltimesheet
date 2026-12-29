@@ -230,18 +230,28 @@ final class AppStore: ObservableObject {
         lastObservedVietnamDay = .today()
         dayRolloverTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(30))
+                try? await Task.sleep(for: .seconds(15))
                 guard let self, !Task.isCancelled else { break }
-                let today = WorkDate.today()
+                let now = Date()
+                let today = WorkDate(date: now)
+                let nowMinute = MinuteFormatter.minuteOfDay(from: now)
                 if today != self.lastObservedVietnamDay {
                     let previousDay = self.lastObservedVietnamDay
                     self.lastObservedVietnamDay = today
-                    _ = self.reconcileStaleSessionsIfNeeded(now: Date(), triggerSyncIfChanged: true)
+                    _ = self.reconcileStaleSessionsIfNeeded(now: now, triggerSyncIfChanged: true)
                     if self.selectedDate == previousDay {
                         self.selectedDate = today
                     }
                     if self.auth.isPaired && self.isOnline {
                         self.syncCoordinator?.scheduleSync(immediate: true)
+                    }
+                } else {
+                    let hasDueScheduled = self.db.sessions.contains { s in
+                        guard !s.isDeleted, s.state == .active, let sched = s.scheduledEndMinute else { return false }
+                        return s.workDate < today || (s.workDate == today && sched <= nowMinute)
+                    }
+                    if hasDueScheduled {
+                        _ = self.reconcileStaleSessionsIfNeeded(now: now, triggerSyncIfChanged: true)
                     }
                 }
             }
@@ -882,7 +892,15 @@ final class AppStore: ObservableObject {
             syncCoordinator?.refreshDerivedState()
             if !outcome.succeededSessionIds.isEmpty {
                 scheduleAutoSync()
-                showToast("Đã ra ca & trả máy cho \(outcome.succeededSessionIds.count) nhân công")
+                let completedCount = outcome.completedSessionIds.count
+                let scheduledCount = outcome.scheduledSessionIds.count
+                if completedCount > 0 && scheduledCount > 0 {
+                    showToast("Đã ra ca ngay \(completedCount) · Đặt lịch tự ra ca \(scheduledCount)")
+                } else if scheduledCount > 0 {
+                    showToast("Đã đặt lịch tự ra ca cho \(scheduledCount) nhân công")
+                } else {
+                    showToast("Đã ra ca & trả máy cho \(completedCount) nhân công")
+                }
             }
             if let storageErr = outcome.draftStorageError {
                 errorBanner = storageErr
@@ -1305,6 +1323,55 @@ final class AppStore: ObservableObject {
     /// Ends an active work session and ALWAYS returns its assigned equipment immediately.
     /// Returns typed `Result` so checkout sheets can surface explicit confirmation for genuinely new
     /// unapproved equipment-time conflicts while preserving previously approved check-in exceptions.
+    /// Completes an active session immediately when `targetEndMinute <= now` (or historical date),
+    /// or saves a durable Scheduled Checkout (`scheduledEndMinute = targetEndMinute`, keeping session `.active`
+    /// and equipment occupied until due) when `targetEndMinute > now` on today.
+    func checkoutOrScheduleSessionResult(
+        sessionId: UUID,
+        targetEndMinute: Int,
+        allowEquipmentTimeOverlap: Bool = true
+    ) -> Result<AttendanceService.CheckoutActionOutcome, Error> {
+        let eqCode = db.sessions.first(where: { $0.id == sessionId }).flatMap { equipment(by: $0.equipmentId)?.code }
+        do {
+            let outcome = try commitTransaction { candidate in
+                try AttendanceService.checkoutOrScheduleSession(
+                    in: &candidate,
+                    sessionId: sessionId,
+                    targetEndMinute: targetEndMinute,
+                    allowEquipmentTimeOverlap: allowEquipmentTimeOverlap
+                )
+            }
+            scheduleAutoSync()
+            switch outcome {
+            case .completedImmediately:
+                showToast(eqCode.map { "Đã ra ca & trả máy \($0)" } ?? "Đã kết thúc phiên làm việc")
+            case .scheduled(let session):
+                if let schedMin = session.scheduledEndMinute {
+                    showToast("Đã đặt lịch tự ra ca lúc \(MinuteFormatter.formatWallClockVietnamese(schedMin))")
+                } else {
+                    showToast("Đã đặt lịch tự ra ca")
+                }
+            }
+            return .success(outcome)
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    /// Cancels an active session's pending scheduled checkout while keeping the worker active and equipment occupied.
+    func cancelScheduledCheckoutResult(sessionId: UUID) -> Result<AttendanceSession, Error> {
+        do {
+            let updated = try commitTransaction { candidate in
+                try AttendanceService.cancelScheduledCheckout(in: &candidate, sessionId: sessionId)
+            }
+            scheduleAutoSync()
+            showToast("Đã hủy lịch tự ra ca")
+            return .success(updated)
+        } catch {
+            return .failure(error)
+        }
+    }
+
     func endSessionResult(
         sessionId: UUID,
         endTime: Date? = nil,
@@ -1542,7 +1609,11 @@ final class AppStore: ObservableObject {
                 )
             }
             scheduleAutoSync()
-            showToast("Đã lưu phiên làm việc")
+            if let scheduledMin = saved.first(where: { $0.hasScheduledCheckout })?.scheduledEndMinute {
+                showToast("Đã đặt lịch tự ra ca lúc \(MinuteFormatter.formatWallClockVietnamese(scheduledMin))")
+            } else {
+                showToast("Đã lưu phiên làm việc")
+            }
             return .success(saved)
         } catch {
             return .failure(error)

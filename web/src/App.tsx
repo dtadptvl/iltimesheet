@@ -38,7 +38,7 @@ import {
   vaultUnresolvedWebCheckOutOperationsOnLogout
 } from './core/checkoutDraft';
 import { compareSites } from './core/vietnamese';
-import { todayVN } from './core/time';
+import { nowMinuteOfDayVN, todayVN } from './core/time';
 import { LoginScreen } from './components/LoginScreen';
 import { AttendanceView } from './views/AttendanceView';
 import { WorkersView } from './views/WorkersView';
@@ -294,6 +294,36 @@ export const App: React.FC = () => {
       window.clearInterval(timer);
     };
   }, [authenticated, refreshData]);
+
+  // Targeted auto-refresh ONLY when at least one active session has a pending scheduled checkout:
+  // waits until the earliest scheduled minute arrives (+2s buffer) or 3s if already due/overdue,
+  // avoiding constant fast polling when no scheduled checkouts exist.
+  useEffect(() => {
+    if (!authenticated || !dataset) return;
+    const today = todayVN();
+    const nowMin = nowMinuteOfDayVN();
+    let earliestDelayMs: number | null = null;
+    for (const s of dataset.sessions) {
+      if (s.deletedAt || s.state !== 'active' || s.scheduledEndMinute == null) continue;
+      if (s.workDate < today || (s.workDate === today && s.scheduledEndMinute <= nowMin)) {
+        earliestDelayMs = 3_000;
+        break;
+      }
+      if (s.workDate === today) {
+        const diffMin = s.scheduledEndMinute - nowMin;
+        const delayMs = Math.max(3_000, diffMin * 60_000 + 2_000);
+        if (earliestDelayMs == null || delayMs < earliestDelayMs) {
+          earliestDelayMs = delayMs;
+        }
+      }
+    }
+    if (earliestDelayMs == null) return;
+    const boundedDelay = Math.min(earliestDelayMs, 60_000);
+    const id = window.setTimeout(() => {
+      refreshData(false);
+    }, boundedDelay);
+    return () => window.clearTimeout(id);
+  }, [authenticated, dataset, refreshData]);
 
   const handleCommit = useCallback(
     async (
@@ -801,7 +831,7 @@ export const App: React.FC = () => {
           </div>
 
           <div className="pt-3 border-t border-[var(--color-border)] flex items-center justify-between">
-            <span className="text-[0.8125rem] text-[var(--color-ink-muted)]">IL Timesheet v2.10.3 Web</span>
+            <span className="text-[0.8125rem] text-[var(--color-ink-muted)]">IL Timesheet v2.11.0 Web</span>
             <button
               type="button"
               onClick={handleLogout}

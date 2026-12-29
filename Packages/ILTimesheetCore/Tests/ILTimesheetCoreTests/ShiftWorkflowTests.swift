@@ -241,12 +241,13 @@ struct ShiftWorkflowTests {
         let s2 = try AttendanceService.startRealTimeSession(in: &db, workerId: w2.id, equipmentId: eq2.id, shift: .afternoon, startTime: t1300, now: t1300)
         let mutationsBeforeReject = db.pendingMutations.count
 
-        // 1. At 15:00, checkout preview for 17:00 MUST be invalid with plain-Vietnamese message
+        // 1. At 15:00, checkout preview for 17:00 is valid ONLY as a scheduled future checkout (`isScheduledFuture == true`)
         let futurePreview = ShiftEngine.checkoutPreview(session: s1, proposedEndDate: t1700, allDaySessions: db.sessions, schedules: db.shiftSchedules, now: t1500)
-        #expect(futurePreview.isValid == false)
-        #expect(futurePreview.validationMessage != nil)
+        #expect(futurePreview.isValid == true)
+        #expect(futurePreview.isScheduledFuture == true)
+        #expect(futurePreview.validationMessage == nil)
 
-        // 2. At 15:00, single checkout at 17:00 MUST be rejected — worker stays active, equipment stays occupied, 0 extra mutations!
+        // 2. At 15:00, immediate endRealTimeSession at 17:00 MUST still be rejected — worker stays active, equipment stays occupied, 0 extra mutations!
         #expect(throws: DomainError.self) {
             _ = try AttendanceService.endRealTimeSession(in: &db, sessionId: s1.id, endTime: t1700, now: t1500)
         }
@@ -254,18 +255,7 @@ struct ShiftWorkflowTests {
         #expect(!AttendanceService.isEquipmentAvailable(eq1.id, in: db, now: t1500))
         #expect(db.pendingMutations.count == mutationsBeforeReject)
 
-        // 3. Structured editor completing s1 into 17:00 at 15:00 MUST be rejected
-        #expect(throws: DomainError.self) {
-            _ = try AttendanceService.upsertStructuredSession(
-                in: &db, sessionId: s1.id, workerId: w1.id, workDate: day,
-                startMinute: 13 * 60, endMinute: 17 * 60,
-                shift: .afternoon, updateShift: true, equipmentId: eq1.id, now: t1500
-            )
-        }
-        #expect(db.sessions.first { $0.id == s1.id }?.state == .active)
-        #expect(!AttendanceService.isEquipmentAvailable(eq1.id, in: db, now: t1500))
-
-        // 4. Quick-text completing s1 into 13h-17h at 15:00 MUST be rejected
+        // 3. Quick-text completing s1 into 13h-17h at 15:00 MUST still reject immediate completion of future minutes
         #expect(throws: DomainError.self) {
             _ = try AttendanceService.saveDaySessionsFromText(
                 in: &db, workerId: w1.id, workDate: day, text: "13h-17h",
@@ -275,6 +265,19 @@ struct ShiftWorkflowTests {
         #expect(db.sessions.first { $0.id == s1.id }?.state == .active)
         #expect(!AttendanceService.isEquipmentAvailable(eq1.id, in: db, now: t1500))
         #expect(db.pendingMutations.count == mutationsBeforeReject)
+
+        // 4. Structured editor setting endMinute = 17:00 on active s1 at 15:00 saves a SCHEDULED checkout (NOT completed, custody STILL active, 0 completed wages!)
+        let schedSaved = try AttendanceService.upsertStructuredSession(
+            in: &db, sessionId: s1.id, workerId: w1.id, workDate: day,
+            startMinute: 13 * 60, endMinute: 17 * 60,
+            shift: .afternoon, updateShift: true, equipmentId: eq1.id, now: t1500
+        )
+        #expect(schedSaved.count == 1)
+        #expect(schedSaved[0].state == .active)
+        #expect(schedSaved[0].endMinute == nil)
+        #expect(schedSaved[0].scheduledEndMinute == 17 * 60)
+        #expect(!AttendanceService.isEquipmentAvailable(eq1.id, in: db, now: t1500))
+        #expect(PayrollEngine.dailySummary(workerId: w1.id, date: day, sessions: db.sessions).totalCompletedMinutes == 0)
 
         // 5. Bulk checkout at 15:00: w1 override 14:50 (VALID) + w2 override 17:00 (FUTURE -> REJECTED)
         //    Valid worker succeeds & returns eq1; invalid worker stays active, keeps eq2, zero erroneous mutations!

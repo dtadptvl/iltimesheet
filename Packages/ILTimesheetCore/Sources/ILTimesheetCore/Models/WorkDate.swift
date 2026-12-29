@@ -527,3 +527,104 @@ public enum CurrencyFormatter {
         return includeSymbol ? "\(body) đ" : body
     }
 }
+
+/// Pure, deterministic wheel-selection state for the native two-column time picker (v2.11.0 Build 47 fix).
+/// Computes initial `(selectedHour, selectedMinuteInHour)` synchronously before first render so opening an
+/// existing historical non-5-minute timestamp (e.g. `08:03`, `11:17`) NEVER triggers a spurious hour-change
+/// snap on `.onAppear`, preserving exact untouched timestamps verbatim while snapping to universal 5-minute
+/// increments (`00..55`) only when the operator actively moves the hour wheel.
+public struct TimePickerWheelState: Sendable, Equatable {
+    public var selectedHour: Int
+    public var selectedMinuteInHour: Int
+
+    public var totalMinute: Int { selectedHour * 60 + selectedMinuteInHour }
+
+    public static func minutesForHour(
+        _ hour: Int,
+        existingExactMinute: Int?,
+        fiveMinuteProvider: (Int) -> [Int]
+    ) -> [Int] {
+        var mins = fiveMinuteProvider(hour).map { $0 % 60 }
+        if let preserved = existingExactMinute, preserved % 5 != 0, preserved / 60 == hour {
+            let m = preserved % 60
+            if !mins.contains(m) {
+                mins.append(m)
+                mins.sort()
+            }
+        }
+        return mins
+    }
+
+    public static func availableHours(
+        existingExactMinute: Int?,
+        fiveMinuteProvider: (Int) -> [Int]
+    ) -> [Int] {
+        (0...23).filter { !minutesForHour($0, existingExactMinute: existingExactMinute, fiveMinuteProvider: fiveMinuteProvider).isEmpty }
+    }
+
+    public static func snapMinuteToNearestFiveMinute(
+        in hour: Int,
+        preferredMinute: Int,
+        existingExactMinute: Int?,
+        fiveMinuteProvider: (Int) -> [Int]
+    ) -> Int {
+        let validFive = fiveMinuteProvider(hour).map { $0 % 60 }
+        if validFive.contains(preferredMinute) { return preferredMinute }
+        if let nearest = validFive.min(by: { abs($0 - preferredMinute) < abs($1 - preferredMinute) }) {
+            return nearest
+        }
+        return minutesForHour(hour, existingExactMinute: existingExactMinute, fiveMinuteProvider: fiveMinuteProvider).first ?? 0
+    }
+
+    public init(
+        initialMinute: Int,
+        existingExactMinute: Int?,
+        fiveMinuteProvider: (Int) -> [Int]
+    ) {
+        let initH = min(max(initialMinute / 60, 0), 23)
+        let initM = min(max(initialMinute % 60, 0), 59)
+        let hours = Self.availableHours(existingExactMinute: existingExactMinute, fiveMinuteProvider: fiveMinuteProvider)
+        if hours.contains(initH) {
+            self.selectedHour = initH
+            let minsInHour = Self.minutesForHour(initH, existingExactMinute: existingExactMinute, fiveMinuteProvider: fiveMinuteProvider)
+            if minsInHour.contains(initM) {
+                self.selectedMinuteInHour = initM
+            } else {
+                self.selectedMinuteInHour = Self.snapMinuteToNearestFiveMinute(
+                    in: initH,
+                    preferredMinute: initM,
+                    existingExactMinute: existingExactMinute,
+                    fiveMinuteProvider: fiveMinuteProvider
+                )
+            }
+        } else if let nearestH = hours.min(by: { abs($0 - initH) < abs($1 - initH) }) {
+            self.selectedHour = nearestH
+            self.selectedMinuteInHour = Self.snapMinuteToNearestFiveMinute(
+                in: nearestH,
+                preferredMinute: initM,
+                existingExactMinute: existingExactMinute,
+                fiveMinuteProvider: fiveMinuteProvider
+            )
+        } else {
+            self.selectedHour = initH
+            self.selectedMinuteInHour = initM
+        }
+    }
+
+    /// Updates state when the operator actively moves the hour wheel to a different hour.
+    public mutating func applyHourChange(
+        from oldHour: Int,
+        to newHour: Int,
+        existingExactMinute: Int?,
+        fiveMinuteProvider: (Int) -> [Int]
+    ) {
+        guard oldHour != newHour else { return }
+        selectedHour = newHour
+        selectedMinuteInHour = Self.snapMinuteToNearestFiveMinute(
+            in: newHour,
+            preferredMinute: selectedMinuteInHour,
+            existingExactMinute: existingExactMinute,
+            fiveMinuteProvider: fiveMinuteProvider
+        )
+    }
+}

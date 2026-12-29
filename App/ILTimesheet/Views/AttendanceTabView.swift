@@ -752,7 +752,8 @@ struct AttendanceTabView: View {
                     activeStartMinute: activeSession.startMinute,
                     workDate: snapshot.workDate,
                     rule: dayRule,
-                    now: liveNow
+                    now: liveNow,
+                    scheduledEndMinute: activeSession.scheduledEndMinute
                 )
                 acc.0 += est.cumulativeMinutes
                 acc.1 += est.estimatedWageVND
@@ -1280,7 +1281,8 @@ private struct ActiveWorkerAttendanceCard: View {
             activeStartMinute: activeSession?.startMinute,
             workDate: summary.workDate,
             rule: dayRule,
-            now: liveNow
+            now: liveNow,
+            scheduledEndMinute: activeSession?.scheduledEndMinute
         )
     }
 
@@ -1315,7 +1317,8 @@ private struct ActiveWorkerAttendanceCard: View {
             activeStartMinute: session.startMinute,
             workDate: summary.workDate,
             rule: dayRule,
-            now: liveNow
+            now: liveNow,
+            scheduledEndMinute: session.scheduledEndMinute
         )
         return est.activeElapsedMinutes
     }
@@ -1466,6 +1469,19 @@ private struct ActiveWorkerAttendanceCard: View {
                                 }
                                 .foregroundStyle(DSColor.warning)
                             }
+                        }
+
+                        if session.state == .active, let schedEnd = session.scheduledEndMinute {
+                            HStack(spacing: 4) {
+                                Image(systemName: "clock.badge.checkmark")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                Text("Tự ra ca lúc \(MinuteFormatter.formatWallClockVietnamese(schedEnd))")
+                                    .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                            }
+                            .foregroundStyle(DSColor.primaryText)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2.5)
+                            .background(DSColor.primarySoft, in: Capsule())
                         }
                     }
                 }

@@ -305,7 +305,8 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           r.activeSession.startMinute,
           r.summary.workDate,
           dayRule,
-          liveNow
+          liveNow,
+          r.activeSession.scheduledEndMinute
         );
         liveEstimatedMinutes += est.cumulativeMinutes;
         liveEstimatedWage += est.estimatedWageVND;
@@ -790,7 +791,8 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                     activeSession?.startMinute,
                     summary.workDate,
                     dayRule,
-                    liveNow
+                    liveNow,
+                    activeSession?.scheduledEndMinute
                   );
                   const idText = compactWorkerIdentity(worker);
                   return (
@@ -851,52 +853,63 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                         {/* Clean Session Lines — Clock icon + Vietnamese wall-clock vs Timer icon + H:MM duration */}
                         <div className="space-y-1">
                           {summary.sessions.map((s) => (
-                            <div key={s.id} className="flex items-center justify-between gap-2 text-[0.8125rem] tabular-nums">
-                              {s.state === 'active' ? (
-                                <span className="inline-flex items-center gap-2 flex-wrap">
-                                  <span className="inline-flex items-center gap-1 font-medium text-[var(--color-ink-primary)]" aria-label={`Giờ vào ${formatWallClockVietnamese(s.startMinute ?? 0)}`}>
-                                    <Clock className="w-3.5 h-3.5 text-[var(--color-ink-muted)] shrink-0" aria-hidden="true" />
-                                    {formatWallClockVietnamese(s.startMinute ?? 0)}
+                            <div key={s.id} className="space-y-1">
+                              <div className="flex items-center justify-between gap-2 text-[0.8125rem] tabular-nums">
+                                {s.state === 'active' ? (
+                                  <span className="inline-flex items-center gap-2 flex-wrap">
+                                    <span className="inline-flex items-center gap-1 font-medium text-[var(--color-ink-primary)]" aria-label={`Giờ vào ${formatWallClockVietnamese(s.startMinute ?? 0)}`}>
+                                      <Clock className="w-3.5 h-3.5 text-[var(--color-ink-muted)] shrink-0" aria-hidden="true" />
+                                      {formatWallClockVietnamese(s.startMinute ?? 0)}
+                                    </span>
+                                    {summary.workDate === today && (s.startMinute ?? 0) > nowMinuteOfDayVN(liveNow) && (
+                                      <span className="text-[0.75rem] font-semibold text-[var(--color-warning)]">Sắp vào</span>
+                                    )}
+                                    <span className="inline-flex items-center gap-1 text-[var(--color-active)]">
+                                      <Timer className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                      <CasioColonDuration
+                                        minutes={computeLiveDailyEstimate(0, s.startMinute, summary.workDate, dayRule, liveNow, s.scheduledEndMinute).activeElapsedMinutes}
+                                        className="il-font-rounded font-bold"
+                                      />
+                                    </span>
                                   </span>
-                                  {summary.workDate === today && (s.startMinute ?? 0) > nowMinuteOfDayVN(liveNow) && (
-                                    <span className="text-[0.75rem] font-semibold text-[var(--color-warning)]">Sắp vào</span>
-                                  )}
-                                  <span className="inline-flex items-center gap-1 text-[var(--color-active)]">
-                                    <Timer className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                                    <CasioColonDuration
-                                      minutes={computeLiveDailyEstimate(0, s.startMinute, summary.workDate, dayRule, liveNow).activeElapsedMinutes}
-                                      className="il-font-rounded font-bold"
-                                    />
+                                ) : s.state === 'completed' ? (
+                                  <span className="inline-flex items-center gap-2 flex-wrap">
+                                    <span className="inline-flex items-center gap-1 font-medium text-[var(--color-ink-primary)]" aria-label={`Khung giờ ${formatWallClockRangeVietnamese(s)}`}>
+                                      <Clock className="w-3.5 h-3.5 text-[var(--color-ink-muted)] shrink-0" aria-hidden="true" />
+                                      {formatWallClockRangeVietnamese(s)}
+                                    </span>
+                                    <span className="inline-flex items-center gap-1 il-font-rounded font-semibold text-[var(--color-duration)]" aria-label={`Thời lượng ${formatDurationHMM(sessionCompletedMinutes(s))}`}>
+                                      <Timer className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                      {formatDurationHMM(sessionCompletedMinutes(s))}
+                                    </span>
                                   </span>
-                                </span>
-                              ) : s.state === 'completed' ? (
-                                <span className="inline-flex items-center gap-2 flex-wrap">
-                                  <span className="inline-flex items-center gap-1 font-medium text-[var(--color-ink-primary)]" aria-label={`Khung giờ ${formatWallClockRangeVietnamese(s)}`}>
-                                    <Clock className="w-3.5 h-3.5 text-[var(--color-ink-muted)] shrink-0" aria-hidden="true" />
-                                    {formatWallClockRangeVietnamese(s)}
+                                ) : (
+                                  <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--color-warning)]">
+                                    <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                    <span>{formatWallClockRangeVietnamese(s)}</span>
+                                    <span className="text-[0.75rem] font-semibold">· Thiếu giờ</span>
                                   </span>
-                                  <span className="inline-flex items-center gap-1 il-font-rounded font-semibold text-[var(--color-duration)]" aria-label={`Thời lượng ${formatDurationHMM(sessionCompletedMinutes(s))}`}>
-                                    <Timer className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                                    {formatDurationHMM(sessionCompletedMinutes(s))}
-                                  </span>
-                                </span>
-                              ) : (
-                                <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--color-warning)]">
-                                  <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                                  <span>{formatWallClockRangeVietnamese(s)}</span>
-                                  <span className="text-[0.75rem] font-semibold">· Thiếu giờ</span>
-                                </span>
-                              )}
+                                )}
 
-                              {s.equipmentId && eqById.get(s.equipmentId) ? (
-                                <span className="inline-flex items-center gap-1 text-[var(--color-ink-secondary)] il-font-rounded font-semibold shrink-0">
-                                  <Camera className="w-3 h-3 text-[var(--color-ink-muted)]" />
-                                  {eqById.get(s.equipmentId)}
-                                </span>
-                              ) : (
-                                <span className="text-[0.75rem] font-semibold text-[var(--color-warning)] shrink-0">
-                                  Thiếu máy
-                                </span>
+                                {s.equipmentId && eqById.get(s.equipmentId) ? (
+                                  <span className="inline-flex items-center gap-1 text-[var(--color-ink-secondary)] il-font-rounded font-semibold shrink-0">
+                                    <Camera className="w-3 h-3 text-[var(--color-ink-muted)]" />
+                                    {eqById.get(s.equipmentId)}
+                                  </span>
+                                ) : (
+                                  <span className="text-[0.75rem] font-semibold text-[var(--color-warning)] shrink-0">
+                                    Thiếu máy
+                                  </span>
+                                )}
+                              </div>
+                              {s.state === 'active' && s.scheduledEndMinute != null && (
+                                <div
+                                  data-testid={`scheduled-checkout-badge-${s.id}`}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[var(--color-primary-soft)] text-[var(--color-primary-text)] text-[0.71875rem] font-semibold tabular-nums"
+                                >
+                                  <Clock className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                  <span>Tự ra ca lúc {formatWallClockVietnamese(s.scheduledEndMinute)}</span>
+                                </div>
                               )}
                             </div>
                           ))}

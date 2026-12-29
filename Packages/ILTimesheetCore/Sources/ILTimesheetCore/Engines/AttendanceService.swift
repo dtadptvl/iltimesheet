@@ -1202,23 +1202,340 @@ public enum AttendanceService {
         public let transitionedSessionIds: [UUID]
         public let releasedAssignmentIds: [UUID]
         public let orphanedAssignmentIds: [UUID]
+        public let executedScheduledSessionIds: [UUID]
 
         public var didMutate: Bool {
-            !transitionedSessionIds.isEmpty || !releasedAssignmentIds.isEmpty
+            !transitionedSessionIds.isEmpty || !releasedAssignmentIds.isEmpty || !executedScheduledSessionIds.isEmpty
         }
 
         public init(
             transitionedSessionIds: [UUID] = [],
             releasedAssignmentIds: [UUID] = [],
-            orphanedAssignmentIds: [UUID] = []
+            orphanedAssignmentIds: [UUID] = [],
+            executedScheduledSessionIds: [UUID] = []
         ) {
             self.transitionedSessionIds = transitionedSessionIds
             self.releasedAssignmentIds = releasedAssignmentIds
             self.orphanedAssignmentIds = orphanedAssignmentIds
+            self.executedScheduledSessionIds = executedScheduledSessionIds
         }
     }
 
-    /// Authoritatively and idempotently reconciles ALL stale previous-day `.active` sessions
+    public struct ScheduledCheckoutExecutionResult: Sendable, Equatable {
+        public let executedSessionIds: [UUID]
+        public let releasedAssignmentIds: [UUID]
+        public var didMutate: Bool { !executedSessionIds.isEmpty || !releasedAssignmentIds.isEmpty }
+
+        public init(executedSessionIds: [UUID] = [], releasedAssignmentIds: [UUID] = []) {
+            self.executedSessionIds = executedSessionIds
+            self.releasedAssignmentIds = releasedAssignmentIds
+        }
+    }
+
+    public enum CheckoutActionOutcome: Sendable, Equatable {
+        case completedImmediately([AttendanceSession])
+        case scheduled(AttendanceSession)
+    }
+
+    /// Reconciles all locally due or overdue authorized scheduled checkouts (`scheduledEndMinute <= nowMinute`
+    /// on today OR `workDate < todayVN`), completing each session with its EXACT authorized `scheduledEndMinute`
+    /// and releasing ONLY open assignments strictly bound to that `sessionId` with `releaseReason = "auto_scheduled_checkout"`.
+    /// Must always execute BEFORE previous-day incomplete rollover so valid overdue schedules are never misclassified as `.incomplete`.
+    @discardableResult
+    public static func reconcileDueScheduledCheckouts(
+        in db: inout DatabaseSnapshot,
+        now: Date = Date(),
+        source: RecordSource = .iosApp
+    ) -> ScheduledCheckoutExecutionResult {
+        let today = WorkDate(date: now)
+        let nowMinute = MinuteFormatter.minuteOfDay(from: now)
+
+        let dueIds = db.sessions
+            .filter { s in
+                guard !s.isDeleted, s.state == .active, let sched = s.scheduledEndMinute else { return false }
+                return s.workDate < today || (s.workDate == today && sched <= nowMinute)
+            }
+            .sorted { lhs, rhs in
+                if lhs.workDate != rhs.workDate { return lhs.workDate < rhs.workDate }
+                return (lhs.scheduledEndMinute ?? 0) < (rhs.scheduledEndMinute ?? 0)
+            }
+            .map(\.id)
+
+        var executedIds: [UUID] = []
+        var releasedAssignIds: [UUID] = []
+
+        for sid in dueIds {
+            guard let idx = db.sessions.firstIndex(where: { $0.id == sid && !$0.isDeleted && $0.state == .active }) else { continue }
+            let before = db.sessions[idx]
+            guard let startMin = before.startMinute,
+                  let scheduledEnd = before.scheduledEndMinute,
+                  scheduledEnd > startMin,
+                  scheduledEnd <= 23 * 60 + 55 else {
+                var cleared = before
+                cleared.scheduledEndMinute = nil
+                cleared.scheduledCheckoutAt = nil
+                cleared.updatedAt = now
+                cleared.revision += 1
+                db.sessions[idx] = cleared
+                recordMutation(in: &db, entity: .session, entityId: cleared.id, baseRevision: before.revision, now: now, workDate: cleared.workDate, workerId: cleared.workerId)
+                continue
+            }
+
+            let isOverdue = before.workDate < today || (before.workDate == today && nowMinute > scheduledEnd)
+            var updated = before
+            updated.endMinute = scheduledEnd
+            updated.state = .completed
+            updated.scheduledEndMinute = nil
+            updated.scheduledCheckoutExecutedAt = now
+            updated.updatedAt = now
+            updated.revision += 1
+            db.sessions[idx] = updated
+
+            recordMutation(
+                in: &db,
+                entity: .session,
+                entityId: updated.id,
+                baseRevision: before.revision,
+                now: now,
+                workDate: updated.workDate,
+                workerId: updated.workerId
+            )
+
+            let adminNote = "Tự động giải phóng máy theo lịch ra ca lúc \(MinuteFormatter.formatClockColon(scheduledEnd)) (xử lý lúc \(MinuteFormatter.formatClockColon(nowMinute)))"
+            for aIdx in db.equipmentAssignments.indices {
+                let aBefore = db.equipmentAssignments[aIdx]
+                guard aBefore.isActiveCustody && aBefore.sessionId == sid else { continue }
+                var aAfter = aBefore
+                aAfter.returnedAt = now
+                aAfter.releaseReason = "auto_scheduled_checkout"
+                aAfter.notes = aBefore.notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? adminNote
+                    : "\(aBefore.notes) · \(adminNote)"
+                aAfter.updatedAt = now
+                aAfter.revision += 1
+                db.equipmentAssignments[aIdx] = aAfter
+                recordMutation(
+                    in: &db,
+                    entity: .equipmentAssignment,
+                    entityId: aAfter.id,
+                    baseRevision: aBefore.revision,
+                    now: now,
+                    workDate: aAfter.workDate,
+                    workerId: aAfter.workerId
+                )
+                recordAudit(
+                    in: &db,
+                    entityType: "equipment_assignment",
+                    entityId: aAfter.id.uuidString,
+                    action: "auto_scheduled_checkout_release",
+                    now: now,
+                    source: source,
+                    summary: adminNote,
+                    before: aBefore,
+                    after: aAfter
+                )
+                releasedAssignIds.append(aAfter.id)
+            }
+
+            recordAudit(
+                in: &db,
+                entityType: "session",
+                entityId: updated.id.uuidString,
+                action: isOverdue ? "auto_scheduled_checkout_overdue" : "auto_scheduled_checkout",
+                now: now,
+                source: source,
+                summary: isOverdue
+                    ? "Tự động ra ca quá hạn theo lịch \(MinuteFormatter.formatClockColon(scheduledEnd)) (xử lý lúc \(MinuteFormatter.formatClockColon(nowMinute)))"
+                    : "Tự động ra ca theo lịch \(MinuteFormatter.formatClockColon(scheduledEnd))",
+                before: before,
+                after: updated
+            )
+            executedIds.append(sid)
+        }
+
+        return ScheduledCheckoutExecutionResult(
+            executedSessionIds: executedIds,
+            releasedAssignmentIds: releasedAssignIds
+        )
+    }
+
+    /// Schedules (or modifies) an automatic future same-day checkout on an active session.
+    /// Keeps session `.active` and equipment custody occupied until `scheduledEndMinute` arrives.
+    @discardableResult
+    public static func scheduleCheckout(
+        in db: inout DatabaseSnapshot,
+        sessionId: UUID,
+        scheduledEndMinute: Int,
+        now: Date = Date(),
+        source: RecordSource = .iosApp,
+        plannedSessionOperationId: UUID? = nil
+    ) throws -> AttendanceSession {
+        guard let idx = db.sessions.firstIndex(where: { $0.id == sessionId && !$0.isDeleted && $0.state == .active }) else {
+            throw DomainError.noActiveSessionToClose
+        }
+        let before = db.sessions[idx]
+        let today = WorkDate(date: now)
+        let nowMinute = MinuteFormatter.minuteOfDay(from: now)
+
+        guard before.workDate == today else {
+            throw DomainError.invalidInput("Chỉ có thể đặt lịch tự ra ca trong cùng ngày hôm nay (không qua đêm).")
+        }
+        guard let startMinute = before.startMinute else {
+            throw DomainError.invalidInput("Phiên đang hoạt động thiếu giờ bắt đầu.")
+        }
+        if !hasSessionStartArrived(workDate: before.workDate, startMinute: startMinute, relativeTo: now) {
+            throw DomainError.invalidInput("Chưa đến giờ vào ca (\(MinuteFormatter.formatClockColon(startMinute))). Không thể đặt lịch ra ca trước giờ vào.")
+        }
+        guard scheduledEndMinute > startMinute else {
+            throw DomainError.invalidInput("Giờ hẹn tự ra ca phải lớn hơn giờ vào.")
+        }
+        guard scheduledEndMinute <= 23 * 60 + 55 else {
+            throw DomainError.invalidInput("Giờ hẹn tự ra ca muộn nhất là 23h55 trong ngày.")
+        }
+        guard scheduledEndMinute > nowMinute else {
+            throw DomainError.invalidInput("Giờ hẹn tự ra ca phải sau giờ hiện tại.")
+        }
+
+        let sameDay = db.sessions.filter { !$0.isDeleted && $0.workerId == before.workerId && $0.workDate == before.workDate }
+        if let overlap = SessionTextParser.findOverlap(
+            startMinute: startMinute,
+            endMinute: scheduledEndMinute,
+            existingSessions: sameDay,
+            excludingSessionId: before.id
+        ) {
+            throw DomainError.overlappingSession(existingRange: overlap.formattedRangeVietnamese)
+        }
+
+        let previousSched = before.scheduledEndMinute
+        var updated = before
+        updated.scheduledEndMinute = scheduledEndMinute
+        updated.scheduledCheckoutAt = now
+        updated.updatedAt = now
+        updated.revision += 1
+        db.sessions[idx] = updated
+
+        recordMutation(
+            in: &db,
+            entity: .session,
+            entityId: updated.id,
+            baseRevision: before.revision,
+            now: now,
+            workDate: updated.workDate,
+            workerId: updated.workerId,
+            operationId: plannedSessionOperationId
+        )
+        recordAudit(
+            in: &db,
+            entityType: "session",
+            entityId: updated.id.uuidString,
+            action: previousSched == nil ? "schedule_checkout" : "modify_scheduled_checkout",
+            now: now,
+            source: source,
+            summary: previousSched == nil
+                ? "Đặt lịch tự ra ca lúc \(MinuteFormatter.formatWallClockVietnamese(scheduledEndMinute))"
+                : "Đổi lịch tự ra ca từ \(MinuteFormatter.formatWallClockVietnamese(previousSched!)) sang \(MinuteFormatter.formatWallClockVietnamese(scheduledEndMinute))",
+            before: before,
+            after: updated
+        )
+        return updated
+    }
+
+    /// Cancels an active session's scheduled checkout while keeping the session `.active` and equipment occupied.
+    @discardableResult
+    public static func cancelScheduledCheckout(
+        in db: inout DatabaseSnapshot,
+        sessionId: UUID,
+        now: Date = Date(),
+        source: RecordSource = .iosApp,
+        plannedSessionOperationId: UUID? = nil
+    ) throws -> AttendanceSession {
+        guard let idx = db.sessions.firstIndex(where: { $0.id == sessionId && !$0.isDeleted && $0.state == .active }) else {
+            throw DomainError.noActiveSessionToClose
+        }
+        let before = db.sessions[idx]
+        guard let prevSched = before.scheduledEndMinute else { return before }
+        var updated = before
+        updated.scheduledEndMinute = nil
+        updated.scheduledCheckoutAt = nil
+        updated.updatedAt = now
+        updated.revision += 1
+        db.sessions[idx] = updated
+
+        recordMutation(
+            in: &db,
+            entity: .session,
+            entityId: updated.id,
+            baseRevision: before.revision,
+            now: now,
+            workDate: updated.workDate,
+            workerId: updated.workerId,
+            operationId: plannedSessionOperationId
+        )
+        recordAudit(
+            in: &db,
+            entityType: "session",
+            entityId: updated.id.uuidString,
+            action: "cancel_scheduled_checkout",
+            now: now,
+            source: source,
+            summary: "Hủy lịch tự ra ca lúc \(MinuteFormatter.formatWallClockVietnamese(prevSched))",
+            before: before,
+            after: updated
+        )
+        return updated
+    }
+
+    /// Unified checkout entry point (v2.11.0):
+    /// - If `targetEndMinute` is in the future on today (`workDate == today && targetEndMinute > nowMinute`),
+    ///   authorizes a durable Scheduled Checkout (keeping session active & equipment occupied).
+    /// - Otherwise completes checkout immediately and returns equipment right away (retiring any prior schedule).
+    @discardableResult
+    public static func checkoutOrScheduleSession(
+        in db: inout DatabaseSnapshot,
+        sessionId: UUID,
+        targetEndMinute: Int,
+        allowEquipmentTimeOverlap: Bool = true,
+        now: Date = Date(),
+        source: RecordSource = .iosApp,
+        plannedSessionOperationId: UUID? = nil,
+        plannedAssignmentOperationId: UUID? = nil
+    ) throws -> CheckoutActionOutcome {
+        guard let live = db.sessions.first(where: { $0.id == sessionId && !$0.isDeleted && $0.state == .active }) else {
+            throw DomainError.noActiveSessionToClose
+        }
+        let today = WorkDate(date: now)
+        let nowMinute = MinuteFormatter.minuteOfDay(from: now)
+
+        if live.workDate == today && targetEndMinute > nowMinute {
+            let scheduled = try scheduleCheckout(
+                in: &db,
+                sessionId: sessionId,
+                scheduledEndMinute: targetEndMinute,
+                now: now,
+                source: source,
+                plannedSessionOperationId: plannedSessionOperationId
+            )
+            return .scheduled(scheduled)
+        } else {
+            let anchoredEndDate = live.workDate
+                .toStartOfDayDate()
+                .addingTimeInterval(TimeInterval(targetEndMinute * 60))
+            let completed = try endRealTimeSession(
+                in: &db,
+                sessionId: sessionId,
+                endTime: anchoredEndDate,
+                allowEquipmentTimeOverlap: allowEquipmentTimeOverlap,
+                now: now,
+                source: source,
+                plannedSessionOperationId: plannedSessionOperationId,
+                plannedAssignmentOperationId: plannedAssignmentOperationId
+            )
+            return .completedImmediately(completed)
+        }
+    }
+
+    /// Authoritatively and idempotently reconciles ALL due/overdue scheduled checkouts FIRST,
+    /// then transitions remaining unscheduled previous-day `.active` sessions
     /// (`workDate < todayVN` in `Asia/Ho_Chi_Minh`) into `.incomplete` (`Chưa chốt giờ`) without
     /// fabricating end times or overnight wages, and releases their active equipment custody locks
     /// (plus any orphaned open custody assignments whose session is missing, deleted, or no longer active)
@@ -1229,13 +1546,16 @@ public enum AttendanceService {
         now: Date = Date(),
         source: RecordSource = .iosApp
     ) -> StaleReconciliationResult {
+        // STEP 0: Always execute due/overdue scheduled checkouts FIRST before rolling over unscheduled sessions!
+        let scheduledExec = reconcileDueScheduledCheckouts(in: &db, now: now, source: source)
+
         let today = WorkDate(date: now)
         let staleIds = db.sessions
             .filter { ShiftEngine.isStalePreviousDayActive($0, schedules: db.shiftSchedules, now: now) }
             .map(\.id)
 
         var transitioned: [UUID] = []
-        var released: [UUID] = []
+        var released: [UUID] = scheduledExec.releasedAssignmentIds
         var orphaned: [UUID] = []
 
         for sid in staleIds {
@@ -1309,7 +1629,8 @@ public enum AttendanceService {
         return StaleReconciliationResult(
             transitionedSessionIds: transitioned,
             releasedAssignmentIds: released,
-            orphanedAssignmentIds: orphaned
+            orphanedAssignmentIds: orphaned,
+            executedScheduledSessionIds: scheduledExec.executedSessionIds
         )
     }
 
@@ -1794,8 +2115,11 @@ public enum AttendanceService {
             }
 
             var updated = before
+            let priorScheduled = before.scheduledEndMinute
             updated.endMinute = endMinute
             updated.state = .completed
+            updated.scheduledEndMinute = nil
+            updated.scheduledCheckoutAt = nil
             if let eqId = before.equipmentId, !newlyApprovedOverlaps.isEmpty {
                 updated.approvedEquipmentOverlaps = mergeOverlapApprovals(
                     existing: before.approvedEquipmentOverlaps,
@@ -1827,14 +2151,15 @@ public enum AttendanceService {
 
             recordMutation(in: &db, entity: .session, entityId: updated.id, baseRevision: before.revision, now: now, workDate: updated.workDate, workerId: updated.workerId, operationId: plannedSessionOperationId)
             let eqLabel = updated.equipmentId.flatMap { id in db.equipment.first(where: { $0.id == id })?.code }.map { " · trả máy \($0)" } ?? ""
+            let earlyTag = priorScheduled.map { " (ra ca sớm, hủy lịch \(MinuteFormatter.formatWallClockVietnamese($0)))" } ?? ""
             recordAudit(
                 in: &db,
                 entityType: "session",
                 entityId: updated.id.uuidString,
-                action: "check_out",
+                action: priorScheduled != nil ? "early_checkout" : "check_out",
                 now: now,
                 source: source,
-                summary: "Kết thúc phiên \(updated.formattedRangeVietnamese)\(eqLabel)",
+                summary: "Kết thúc phiên \(updated.formattedRangeVietnamese)\(eqLabel)\(earlyTag)",
                 before: before,
                 after: updated
             )
@@ -3032,6 +3357,7 @@ public enum AttendanceService {
                 let unchanged = before.workDate == workDate &&
                     before.startMinute == startMinute &&
                     before.endMinute == nil &&
+                    before.scheduledEndMinute == nil &&
                     before.state == .active &&
                     before.shift == targetShift &&
                     before.equipmentId == equipmentId &&
@@ -3046,6 +3372,8 @@ public enum AttendanceService {
                 updated.workDate = workDate
                 updated.startMinute = startMinute
                 updated.endMinute = nil
+                updated.scheduledEndMinute = nil
+                updated.scheduledCheckoutAt = nil
                 updated.state = .active
                 updated.shift = targetShift
                 updated.equipmentId = equipmentId
@@ -3152,6 +3480,71 @@ public enum AttendanceService {
             }
             if !hasSessionStartArrived(workDate: workDate, startMinute: startMinute, relativeTo: now) {
                 throw DomainError.invalidInput("Chưa đến giờ vào ca (\(MinuteFormatter.formatClockColon(startMinute))). Không thể ra ca trước giờ vào.")
+            }
+            // Same-day future checkout end time (v2.11.0): NEVER mark future minutes as already completed!
+            // Keep/create the session `.active` with `scheduledEndMinute = resolvedEndMinute` and custody occupied.
+            if workDate == todayDate && !crossesMidnight && resolvedEndMinute > MinuteFormatter.minuteOfDay(from: now) {
+                guard resolvedEndMinute <= 23 * 60 + 55 else {
+                    throw DomainError.invalidInput("Giờ hẹn tự ra ca muộn nhất là 23h55 trong ngày.")
+                }
+                if let existingId = sessionId,
+                   let existing = db.sessions.first(where: { $0.id == existingId && !$0.isDeleted }),
+                   existing.state == .active {
+                    // First apply any startMinute / equipment / site / notes edits on the active session, then schedule checkout
+                    _ = try upsertStructuredSession(
+                        in: &db,
+                        sessionId: existingId,
+                        workerId: workerId,
+                        workDate: workDate,
+                        startMinute: startMinute,
+                        endMinute: nil,
+                        crossesMidnight: false,
+                        shift: shift,
+                        equipmentId: equipmentId,
+                        siteId: siteId,
+                        notes: notes,
+                        allowEquipmentTimeOverlap: allowEquipmentTimeOverlap,
+                        allowFutureStartToday: allowFutureStartToday,
+                        now: now,
+                        source: source
+                    )
+                    let scheduled = try scheduleCheckout(
+                        in: &db,
+                        sessionId: existingId,
+                        scheduledEndMinute: resolvedEndMinute,
+                        now: now,
+                        source: source
+                    )
+                    return [scheduled]
+                } else if sessionId == nil {
+                    guard let eqId = equipmentId else {
+                        throw DomainError.equipmentRequired
+                    }
+                    let anchoredStart = workDate.toStartOfDayDate().addingTimeInterval(TimeInterval(startMinute * 60))
+                    let activeCreated = try startRealTimeSession(
+                        in: &db,
+                        workerId: workerId,
+                        equipmentId: eqId,
+                        siteId: siteId,
+                        shift: shift,
+                        notes: notes,
+                        startTime: anchoredStart,
+                        allowEquipmentTimeOverlap: allowEquipmentTimeOverlap,
+                        allowFutureStartToday: allowFutureStartToday,
+                        now: now,
+                        source: source
+                    )
+                    let scheduled = try scheduleCheckout(
+                        in: &db,
+                        sessionId: activeCreated.id,
+                        scheduledEndMinute: resolvedEndMinute,
+                        now: now,
+                        source: source
+                    )
+                    return [scheduled]
+                } else {
+                    throw DomainError.invalidInput("Không thể ghi nhận giờ ra tương lai trên phiên đã hoàn tất.")
+                }
             }
             let endDay = crossesMidnight ? workDate.addingDays(1) : workDate
             let proposedEndDate = endDay.toStartOfDayDate().addingTimeInterval(TimeInterval(resolvedEndMinute * 60))

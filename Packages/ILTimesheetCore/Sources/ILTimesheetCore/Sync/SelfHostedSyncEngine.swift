@@ -406,6 +406,9 @@ private struct WireSessionPushRecord: Codable, Sendable, Equatable {
     let validationIssue: String?
     let splitGroupId: UUID?
     let approvedEquipmentOverlaps: [EquipmentOverlapApproval]?
+    let scheduledEndMinute: Int?
+    let scheduledCheckoutAt: Date?
+    let scheduledCheckoutExecutedAt: Date?
     let source: RecordSource
     let notes: String
     let createdAt: Date
@@ -429,6 +432,9 @@ private struct WireSessionPushRecord: Codable, Sendable, Equatable {
         self.validationIssue = session.validationIssue
         self.splitGroupId = session.splitGroupId
         self.approvedEquipmentOverlaps = session.approvedEquipmentOverlaps
+        self.scheduledEndMinute = session.scheduledEndMinute
+        self.scheduledCheckoutAt = session.scheduledCheckoutAt
+        self.scheduledCheckoutExecutedAt = session.scheduledCheckoutExecutedAt
         self.source = session.source
         self.notes = session.notes
         self.createdAt = session.createdAt
@@ -454,6 +460,9 @@ private struct WireSessionPushRecord: Codable, Sendable, Equatable {
             validationIssue: validationIssue,
             splitGroupId: splitGroupId,
             approvedEquipmentOverlaps: approvedEquipmentOverlaps,
+            scheduledEndMinute: scheduledEndMinute,
+            scheduledCheckoutAt: scheduledCheckoutAt,
+            scheduledCheckoutExecutedAt: scheduledCheckoutExecutedAt,
             source: source,
             notes: notes,
             createdAt: createdAt,
@@ -876,7 +885,7 @@ public struct SyncRunOutcome: Sendable, Equatable {
 // MARK: - Self-Hosted API Client
 
 public final class SelfHostedAPIClient: Sendable {
-    public static let supportedCapabilities = "shift_schedules,independent_sites,flexible_payroll"
+    public static let supportedCapabilities = "shift_schedules,independent_sites,flexible_payroll,scheduled_checkout"
 
     public let baseURL: URL
     private let transport: HTTPTransport

@@ -93,7 +93,8 @@ export function computeLiveDailyEstimate(
   activeStartMinute: number | null | undefined,
   workDateIso: string,
   rule: PayrollRule,
-  now: Date = new Date()
+  now: Date = new Date(),
+  scheduledEndMinute?: number | null
 ): LiveDailyEstimate {
   const safeCompleted = Math.max(0, Math.floor(completedMinutes || 0));
   let activeElapsed = 0;
@@ -106,6 +107,13 @@ export function computeLiveDailyEstimate(
     const raw = liveElapsedMinutes(activeStartMinute, workDateIso, now);
     const today = todayVN(now);
     activeElapsed = workDateIso < today ? Math.min(raw, Math.max(0, 1440 - activeStartMinute)) : raw;
+    if (
+      scheduledEndMinute != null &&
+      Number.isFinite(scheduledEndMinute) &&
+      scheduledEndMinute > activeStartMinute
+    ) {
+      activeElapsed = Math.min(activeElapsed, scheduledEndMinute - activeStartMinute);
+    }
   }
   const cumulativeMinutes = safeCompleted + activeElapsed;
   const estimatedWageVND = dailyWageVND(cumulativeMinutes, rule);

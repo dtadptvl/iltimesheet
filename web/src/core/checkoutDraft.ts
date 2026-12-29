@@ -15,6 +15,8 @@ export interface WebCheckOutSessionContext {
   assignmentId?: string | null;
   /** Exact active EquipmentAssignment revision observed when selected/reviewed (optional for Build 43/44 drafts). */
   assignmentBaseRevision?: number | null;
+  /** Scheduled auto-checkout minute observed when selected/reviewed (optional for Build ≤46 drafts). */
+  scheduledEndMinute?: number | null;
 }
 
 export interface WebCheckOutDraft {
@@ -405,6 +407,17 @@ export function revalidateWebCheckOutDraft(
       continue;
     }
 
+    // Still active — if an unresolved submission targeted a future scheduled checkout and the
+    // authoritative session already holds that exact scheduledEndMinute at a newer revision, confirm it!
+    if (
+      unres &&
+      session.scheduledEndMinute === unres.targetEnd &&
+      session.revision > unres.baseRevision
+    ) {
+      confirmedCompletedSessionIds.push(sid);
+      continue;
+    }
+
     // Still active — check equipment custody (including assignment identity & revision),
     // start-time, and revision remote changes against the exact reviewed baseline (or unresolved op).
     const expectedEqId = unres?.equipmentId !== undefined ? unres.equipmentId : ctx?.equipmentId;
@@ -504,7 +517,8 @@ export function buildWebCheckOutSessionContext(
     equipmentCode: eq?.code || null,
     baseRevision: session.revision,
     assignmentId: activeAssign?.id ?? null,
-    assignmentBaseRevision: activeAssign?.revision ?? null
+    assignmentBaseRevision: activeAssign?.revision ?? null,
+    scheduledEndMinute: session.scheduledEndMinute ?? null
   };
 }
 

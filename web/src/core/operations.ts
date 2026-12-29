@@ -747,16 +747,17 @@ export function buildRecordSessionOps(
 
   const isToday = input.workDate === today;
   const nowMin = nowMinuteOfDayVN(now);
-  const maxEnd = maxAuthorizedEndMinuteForToday(now);
 
   if (input.startMinute < 0 || input.startMinute > 1439) {
     throw new DomainValidationError('Giờ vào không hợp lệ.');
   }
 
-  const isActive = input.endMinute === null;
+  const isScheduledFuture =
+    isToday && input.endMinute !== null && input.endMinute > nowMin;
+  const isActive = input.endMinute === null || isScheduledFuture;
   const isSameDayFutureStart = isToday && input.startMinute > nowMin;
   if (isSameDayFutureStart) {
-    if (!isActive) {
+    if (input.endMinute !== null) {
       throw new DomainValidationError(
         `Chưa đến giờ vào ca (${formatClockColon(input.startMinute)}). Không thể ra ca trước giờ vào.`
       );
@@ -769,23 +770,24 @@ export function buildRecordSessionOps(
       );
     }
   }
-  if (isActive && !isToday) {
+  if (input.endMinute === null && !isToday) {
     throw new DomainValidationError('Phiên ngày quá khứ cần có giờ ra cụ thể.');
   }
-  if (!isActive) {
-    if (input.endMinute! <= input.startMinute) {
+  if (input.endMinute !== null) {
+    if (input.endMinute <= input.startMinute) {
       throw new DomainValidationError('Giờ ra phải lớn hơn giờ vào.');
     }
-    if (isToday && input.endMinute! > maxEnd) {
-      throw new DomainValidationError(`Giờ ra tối đa hiện tại là ${formatClockColon(maxEnd)}.`);
+    if (input.endMinute > 23 * 60 + 55) {
+      throw new DomainValidationError('Giờ ra muộn nhất là 23h55 trong ngày.');
     }
-  } else if (!input.equipmentId) {
+  }
+  if (isActive && !input.equipmentId) {
     throw new DomainValidationError('Vui lòng chọn mã máy trước khi bắt đầu phiên đang làm.');
   }
 
   validateNoWorkerTimeOverlap(dataset, input.workerId, input.workDate, input.startMinute, input.endMinute);
 
-  const nowIso = new Date().toISOString();
+  const nowIso = now.toISOString();
   const ops: SyncPushOperation[] = [];
 
   if (isActive) {
@@ -887,13 +889,16 @@ export function buildRecordSessionOps(
     workerId: input.workerId,
     workDate: input.workDate,
     startMinute: input.startMinute,
-    endMinute: input.endMinute,
+    endMinute: isActive ? null : input.endMinute,
     state: isActive ? 'active' : 'completed',
     equipmentId: input.equipmentId,
     siteId: input.siteId,
     notes: (input.notes || '').trim(),
     source: 'server',
-    ...(input.workDate === today && isActive && input.allowFutureStartToday ? { allowFutureStartToday: true } : {}),
+    ...(input.workDate === today && isActive && !isScheduledFuture && input.allowFutureStartToday ? { allowFutureStartToday: true } : {}),
+    ...(isScheduledFuture
+      ? { scheduledEndMinute: input.endMinute!, scheduledCheckoutAt: nowIso }
+      : {}),
     createdAt: nowIso,
     updatedAt: nowIso,
     deletedAt: null,
@@ -928,6 +933,45 @@ export function buildRecordSessionOps(
   return ops;
 }
 
+export function isScheduledCheckoutTarget(
+  workDate: string,
+  targetEndMinute: number,
+  now: Date = new Date()
+): boolean {
+  const today = todayVN(now);
+  const nowMin = nowMinuteOfDayVN(now);
+  return workDate === today && targetEndMinute > nowMin;
+}
+
+export function buildCancelScheduledCheckoutOps(
+  session: AttendanceSession,
+  now: Date = new Date()
+): SyncPushOperation[] {
+  if (session.state !== 'active') {
+    throw new DomainValidationError('Phiên này không ở trạng thái đang làm.');
+  }
+  if (session.scheduledEndMinute == null) {
+    return [];
+  }
+  const nowIso = now.toISOString();
+  const updatedSession: AttendanceSession = {
+    ...session,
+    scheduledEndMinute: null,
+    scheduledCheckoutAt: null,
+    updatedAt: nowIso,
+    revision: session.revision + 1
+  };
+  return [
+    {
+      operationId: newUUID(),
+      entity: 'session',
+      entityId: session.id,
+      baseRevision: session.revision,
+      payload: { session: updatedSession }
+    }
+  ];
+}
+
 export function buildCheckoutSessionOps(
   dataset: AppDataset,
   session: AttendanceSession,
@@ -947,19 +991,43 @@ export function buildCheckoutSessionOps(
   if (endMinute <= session.startMinute) {
     throw new DomainValidationError('Giờ ra phải lớn hơn giờ vào.');
   }
-  if (session.workDate === today) {
-    const maxEnd = maxAuthorizedEndMinuteForToday(now);
-    if (endMinute > maxEnd) {
-      throw new DomainValidationError(`Giờ ra tối đa hiện tại là ${formatClockColon(maxEnd)}.`);
-    }
+  if (endMinute > 23 * 60 + 55) {
+    throw new DomainValidationError('Giờ ra muộn nhất là 23h55 trong ngày.');
   }
   validateNoWorkerTimeOverlap(dataset, session.workerId, session.workDate, session.startMinute, endMinute, session.id);
 
   const nowIso = now.toISOString();
+  // Future same-day checkout (`endMinute > nowMin` on today): save durable Scheduled Checkout,
+  // keep session `.active` and equipment custody occupied until `endMinute` arrives!
+  if (session.workDate === today && endMinute > nowMin) {
+    const scheduledSession: AttendanceSession = {
+      ...session,
+      endMinute: null,
+      state: 'active',
+      scheduledEndMinute: endMinute,
+      scheduledCheckoutAt: nowIso,
+      validationIssue: null,
+      updatedAt: nowIso,
+      revision: session.revision + 1
+    };
+    return [
+      {
+        operationId: newUUID(),
+        entity: 'session',
+        entityId: session.id,
+        baseRevision: session.revision,
+        payload: { session: scheduledSession }
+      }
+    ];
+  }
+
+  // Immediate checkout (`endMinute <= nowMin` or historical date): complete & release equipment immediately!
   const updatedSession: AttendanceSession = {
     ...session,
     endMinute,
     state: 'completed',
+    scheduledEndMinute: null,
+    scheduledCheckoutAt: null,
     validationIssue: null,
     updatedAt: nowIso,
     revision: session.revision + 1
@@ -1002,22 +1070,24 @@ export function buildUpdateSessionOps(
     now?: Date;
   }
 ): SyncPushOperation[] {
-  if (input.endMinute === null) {
-    const worker = dataset.workers.find((w) => w.id === session.workerId);
-    assertOperationalSite(dataset, input.siteId ?? session.siteId ?? worker?.siteId ?? null);
-  }
-
   const now = input.now ?? new Date();
   const today = todayVN(now);
   const isToday = session.workDate === today;
   const nowMin = nowMinuteOfDayVN(now);
-  const maxEnd = maxAuthorizedEndMinuteForToday(now);
 
-  const isActive = input.endMinute === null;
+  const isScheduledFuture =
+    isToday && input.endMinute !== null && input.endMinute > nowMin;
+  const isActive = input.endMinute === null || isScheduledFuture;
+
+  if (isActive) {
+    const worker = dataset.workers.find((w) => w.id === session.workerId);
+    assertOperationalSite(dataset, input.siteId ?? session.siteId ?? worker?.siteId ?? null);
+  }
+
   const startUnchanged = session.startMinute === input.startMinute;
   const isSameDayFutureStart = isToday && input.startMinute > nowMin;
   if (isSameDayFutureStart) {
-    if (!isActive) {
+    if (input.endMinute !== null) {
       throw new DomainValidationError(
         `Chưa đến giờ vào ca (${formatClockColon(input.startMinute)}). Không thể ra ca trước giờ vào.`
       );
@@ -1030,15 +1100,18 @@ export function buildUpdateSessionOps(
       );
     }
   }
-  if (isActive && !isToday) {
+  if (input.endMinute === null && !isToday) {
     throw new DomainValidationError('Không thể đặt trạng thái Đang làm cho ngày trước hôm nay. Hãy nhập giờ ra để hoàn tất phiên ngày cũ.');
   }
-  if (!isActive) {
-    if (input.endMinute! <= input.startMinute) {
+  if (input.endMinute !== null) {
+    if (input.endMinute <= input.startMinute) {
       throw new DomainValidationError('Giờ ra phải lớn hơn giờ vào.');
     }
-    if (isToday && input.endMinute! > maxEnd) {
-      throw new DomainValidationError(`Giờ ra tối đa hiện tại là ${formatClockColon(maxEnd)}.`);
+    if (input.endMinute > 23 * 60 + 55) {
+      throw new DomainValidationError('Giờ ra muộn nhất là 23h55 trong ngày.');
+    }
+    if (isScheduledFuture && session.state === 'completed') {
+      throw new DomainValidationError('Không thể ghi nhận giờ ra tương lai trên phiên đã hoàn tất.');
     }
   }
   validateNoWorkerTimeOverlap(dataset, session.workerId, session.workDate, input.startMinute, input.endMinute, session.id);
@@ -1058,17 +1131,19 @@ export function buildUpdateSessionOps(
     }
   }
 
-  const nowIso = new Date().toISOString();
+  const nowIso = now.toISOString();
   const updatedSession: AttendanceSession = {
     ...session,
     startMinute: input.startMinute,
-    endMinute: input.endMinute,
+    endMinute: isActive ? null : input.endMinute,
     state: isActive ? 'active' : 'completed',
+    scheduledEndMinute: isScheduledFuture ? input.endMinute! : null,
+    scheduledCheckoutAt: isScheduledFuture ? nowIso : null,
     validationIssue: null,
     equipmentId: input.equipmentId,
     siteId: input.siteId,
     notes: input.notes.trim(),
-    ...(session.workDate === today && isActive && (input.allowFutureStartToday || (isSameDayFutureStart && startUnchanged))
+    ...(session.workDate === today && isActive && !isScheduledFuture && (input.allowFutureStartToday || (isSameDayFutureStart && startUnchanged))
       ? { allowFutureStartToday: true }
       : {}),
     updatedAt: nowIso,
@@ -1899,6 +1974,18 @@ export function planBulkCheckoutGroupRetry(input: {
         workerId: unresolved.workerId,
         label: unresolved.label,
         reason: 'Phiên đã chuyển sang Chưa chốt giờ. Hãy bổ sung trong Chi tiết chấm công.'
+      };
+    }
+    if (
+      freshSession.state === 'active' &&
+      freshSession.scheduledEndMinute === unresolved.targetEnd &&
+      freshSession.revision > unresolved.baseRevision
+    ) {
+      return {
+        mode: 'already_confirmed',
+        sessionId,
+        workerId: unresolved.workerId,
+        label: unresolved.label
       };
     }
     const eqMatches =

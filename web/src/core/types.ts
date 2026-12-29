@@ -71,6 +71,9 @@ export interface AttendanceSession {
   notes: string;
   source: string;
   allowFutureStartToday?: boolean; // Transient operator approval validated & stripped by server
+  scheduledEndMinute?: number | null;
+  scheduledCheckoutAt?: string | null;
+  scheduledCheckoutExecutedAt?: string | null;
   createdAt: string;
   updatedAt: string;
   deletedAt?: string | null;

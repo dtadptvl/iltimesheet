@@ -92,7 +92,12 @@ public struct CheckOutIntentReconciliationOutcome: Sendable, Equatable {
 
 public struct CheckOutDraftSubmissionOutcome: Sendable {
     public let committedSnapshot: DatabaseSnapshot
+    /// Combined succeeded session IDs (`completedSessionIds + scheduledSessionIds`) for backward compatibility.
     public let succeededSessionIds: [UUID]
+    /// Sessions that completed immediately with equipment returned.
+    public let completedSessionIds: [UUID]
+    /// Sessions that had a future same-day checkout scheduled (session & equipment remain active until due).
+    public let scheduledSessionIds: [UUID]
     public let failures: [CheckOutSessionFailure]
     public let remainingDraft: CheckOutDraft?
     public let didClearDraft: Bool
@@ -101,6 +106,8 @@ public struct CheckOutDraftSubmissionOutcome: Sendable {
     public init(
         committedSnapshot: DatabaseSnapshot,
         succeededSessionIds: [UUID],
+        completedSessionIds: [UUID]? = nil,
+        scheduledSessionIds: [UUID] = [],
         failures: [CheckOutSessionFailure],
         remainingDraft: CheckOutDraft?,
         didClearDraft: Bool,
@@ -108,6 +115,8 @@ public struct CheckOutDraftSubmissionOutcome: Sendable {
     ) {
         self.committedSnapshot = committedSnapshot
         self.succeededSessionIds = succeededSessionIds
+        self.completedSessionIds = completedSessionIds ?? succeededSessionIds
+        self.scheduledSessionIds = scheduledSessionIds
         self.failures = failures
         self.remainingDraft = remainingDraft
         self.didClearDraft = didClearDraft
@@ -217,16 +226,29 @@ public enum CheckOutSubmissionCoordinator {
                 didChangeDraft = true
 
             case .active:
-                // Interrupted before durable local commit — keep EXACT original operation IDs & frozen targetEndMinute!
-                uncommittedInterrupted.append(sub.sessionId)
-                survivingUnresolved.append(sub)
-                if !updated.selectedSessionIds.contains(sub.sessionId) {
-                    updated.selectedSessionIds.append(sub.sessionId)
+                // If already scheduled with our exact targetEndMinute & newer revision -> confirmed scheduled!
+                let hasPendingOurScheduleOp = pendingSessionMutations[sub.sessionId]?.operationId == sub.sessionOperationId
+                let matchesOurSchedule = session.scheduledEndMinute == sub.targetEndMinute && session.revision > sub.baseRevision
+                if hasPendingOurScheduleOp && session.scheduledEndMinute == sub.targetEndMinute {
+                    committedAwaitingSync.append(sub.sessionId)
+                    sessionsToPruneFromDraft.insert(sub.sessionId)
                     didChangeDraft = true
-                }
-                if updated.customEndOverridesBySessionId[sub.sessionId] == nil {
-                    updated.customEndOverridesBySessionId[sub.sessionId] = sub.targetEndMinute
+                } else if matchesOurSchedule {
+                    confirmedSynced.append(sub.sessionId)
+                    sessionsToPruneFromDraft.insert(sub.sessionId)
                     didChangeDraft = true
+                } else {
+                    // Interrupted before durable local commit — keep EXACT original operation IDs & frozen targetEndMinute!
+                    uncommittedInterrupted.append(sub.sessionId)
+                    survivingUnresolved.append(sub)
+                    if !updated.selectedSessionIds.contains(sub.sessionId) {
+                        updated.selectedSessionIds.append(sub.sessionId)
+                        didChangeDraft = true
+                    }
+                    if updated.customEndOverridesBySessionId[sub.sessionId] == nil {
+                        updated.customEndOverridesBySessionId[sub.sessionId] = sub.targetEndMinute
+                        didChangeDraft = true
+                    }
                 }
             }
         }
@@ -669,11 +691,12 @@ public enum CheckOutSubmissionCoordinator {
         // STEP 2: Durably commit each selected sessionId through DurableSnapshotCoordinator (partial-success safe!)
         let commitRes = try persistence.commitIfChanged(
             current: currentSnapshot,
-            shouldPersist: { (result: (succeeded: [UUID], failures: [CheckOutSessionFailure])) in
-                !result.succeeded.isEmpty
+            shouldPersist: { (result: (completed: [UUID], scheduled: [UUID], failures: [CheckOutSessionFailure])) in
+                !result.completed.isEmpty || !result.scheduled.isEmpty
             }
-        ) { db -> (succeeded: [UUID], failures: [CheckOutSessionFailure]) in
-            var succeeded: [UUID] = []
+        ) { db -> (completed: [UUID], scheduled: [UUID], failures: [CheckOutSessionFailure]) in
+            var completedIds: [UUID] = []
+            var scheduledIds: [UUID] = []
             var failures: [CheckOutSessionFailure] = preFlightFailures
             for sid in draft.selectedSessionIds {
                 guard let sub = plannedBySessionId[sid] else { continue }
@@ -690,7 +713,7 @@ public enum CheckOutSubmissionCoordinator {
                 // Idempotent check: already completed with our exact targetEndMinute & newer revision -> treat as succeeded!
                 if liveSession.state == .completed {
                     if liveSession.endMinute == sub.targetEndMinute && liveSession.revision > sub.baseRevision {
-                        succeeded.append(sid)
+                        completedIds.append(sid)
                     } else {
                         let endText = liveSession.endMinute.map { MinuteFormatter.formatWallClockVietnamese($0) } ?? "?"
                         failures.append(CheckOutSessionFailure(
@@ -710,6 +733,12 @@ public enum CheckOutSubmissionCoordinator {
                         label: sub.workerLabel,
                         message: "Phiên đã chuyển sang Chưa chốt giờ. Hãy chỉnh trong Chi tiết chấm công."
                     ))
+                    continue
+                }
+
+                // Idempotent check: already scheduled with our exact targetEndMinute & newer revision -> treat as scheduled!
+                if liveSession.scheduledEndMinute == sub.targetEndMinute && liveSession.revision > sub.baseRevision {
+                    scheduledIds.append(sid)
                     continue
                 }
 
@@ -758,16 +787,12 @@ public enum CheckOutSubmissionCoordinator {
                     continue
                 }
 
-                let anchoredEndDate = liveSession.workDate
-                    .toStartOfDayDate()
-                    .addingTimeInterval(TimeInterval(sub.targetEndMinute * 60))
-
                 var working = db
                 do {
-                    try AttendanceService.endRealTimeSession(
+                    let actionResult = try AttendanceService.checkoutOrScheduleSession(
                         in: &working,
                         sessionId: sid,
-                        endTime: anchoredEndDate,
+                        targetEndMinute: sub.targetEndMinute,
                         allowEquipmentTimeOverlap: allowEquipmentTimeOverlap,
                         now: now,
                         source: source,
@@ -775,7 +800,12 @@ public enum CheckOutSubmissionCoordinator {
                         plannedAssignmentOperationId: sub.assignmentOperationId
                     )
                     db = working
-                    succeeded.append(sid)
+                    switch actionResult {
+                    case .completedImmediately:
+                        completedIds.append(sid)
+                    case .scheduled:
+                        scheduledIds.append(sid)
+                    }
                 } catch {
                     failures.append(CheckOutSessionFailure(
                         sessionId: sid,
@@ -785,10 +815,12 @@ public enum CheckOutSubmissionCoordinator {
                     ))
                 }
             }
-            return (succeeded, failures)
+            return (completedIds, scheduledIds, failures)
         }
         let committedSnapshot = commitRes.snapshot
-        let succeededSessionIds = commitRes.value.succeeded
+        let completedSessionIds = commitRes.value.completed
+        let scheduledSessionIds = commitRes.value.scheduled
+        let succeededSessionIds = completedSessionIds + scheduledSessionIds
         let failures = commitRes.value.failures
 
         try faultHook?(.afterCheckoutCommitBeforeDraftCleanup)
@@ -845,6 +877,8 @@ public enum CheckOutSubmissionCoordinator {
         return CheckOutDraftSubmissionOutcome(
             committedSnapshot: committedSnapshot,
             succeededSessionIds: succeededSessionIds,
+            completedSessionIds: completedSessionIds,
+            scheduledSessionIds: scheduledSessionIds,
             failures: failures,
             remainingDraft: remainingDraft,
             didClearDraft: didClearDraft,

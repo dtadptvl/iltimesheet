@@ -806,36 +806,67 @@ private struct DSTwoColumnTimePickerSheet: View {
     let onSelectCurrentTime: ((Int) -> Void)?
     let onCommitMinute: (Int) -> Void
 
-    @State private var selectedHour: Int = 7
-    @State private var selectedMinuteInHour: Int = 0
+    @State private var wheelState: TimePickerWheelState
+
+    init(
+        title: String,
+        initialMinute: Int,
+        existingExactMinute: Int?,
+        allowActive: Bool,
+        isCurrentlyActive: Bool,
+        quickCurrentMinute: Int?,
+        quickSuggestedMinute: Int?,
+        fiveMinuteProvider: @escaping (Int) -> [Int],
+        onSelectActive: (() -> Void)?,
+        onSelectCurrentTime: ((Int) -> Void)?,
+        onCommitMinute: @escaping (Int) -> Void
+    ) {
+        self.title = title
+        self.initialMinute = initialMinute
+        self.existingExactMinute = existingExactMinute
+        self.allowActive = allowActive
+        self.isCurrentlyActive = isCurrentlyActive
+        self.quickCurrentMinute = quickCurrentMinute
+        self.quickSuggestedMinute = quickSuggestedMinute
+        self.fiveMinuteProvider = fiveMinuteProvider
+        self.onSelectActive = onSelectActive
+        self.onSelectCurrentTime = onSelectCurrentTime
+        self.onCommitMinute = onCommitMinute
+        // Synchronously compute initial wheel hour & minute BEFORE first render so opening an existing
+        // non-5-minute timestamp (e.g. `08:03`, `11:17`) never fires a spurious `.onChange` snap!
+        _wheelState = State(initialValue: TimePickerWheelState(
+            initialMinute: initialMinute,
+            existingExactMinute: existingExactMinute,
+            fiveMinuteProvider: fiveMinuteProvider
+        ))
+    }
 
     private func minutesForHour(_ hour: Int) -> [Int] {
-        var mins = fiveMinuteProvider(hour).map { $0 % 60 }
-        if let preserved = existingExactMinute, preserved % 5 != 0, preserved / 60 == hour {
-            let m = preserved % 60
-            if !mins.contains(m) {
-                mins.append(m)
-                mins.sort()
-            }
-        }
-        return mins
+        TimePickerWheelState.minutesForHour(
+            hour,
+            existingExactMinute: existingExactMinute,
+            fiveMinuteProvider: fiveMinuteProvider
+        )
     }
 
     private var availableHours: [Int] {
-        (0...23).filter { !minutesForHour($0).isEmpty }
+        TimePickerWheelState.availableHours(
+            existingExactMinute: existingExactMinute,
+            fiveMinuteProvider: fiveMinuteProvider
+        )
     }
 
     private var availableMinutesInSelectedHour: [Int] {
-        minutesForHour(selectedHour)
+        minutesForHour(wheelState.selectedHour)
     }
 
     private func snapMinuteToNearestFiveMinute(in hour: Int, preferredMinute: Int) -> Int {
-        let validFive = fiveMinuteProvider(hour).map { $0 % 60 }
-        if validFive.contains(preferredMinute) { return preferredMinute }
-        if let nearest = validFive.min(by: { abs($0 - preferredMinute) < abs($1 - preferredMinute) }) {
-            return nearest
-        }
-        return minutesForHour(hour).first ?? 0
+        TimePickerWheelState.snapMinuteToNearestFiveMinute(
+            in: hour,
+            preferredMinute: preferredMinute,
+            existingExactMinute: existingExactMinute,
+            fiveMinuteProvider: fiveMinuteProvider
+        )
     }
 
     var body: some View {
@@ -867,8 +898,8 @@ private struct DSTwoColumnTimePickerSheet: View {
                                     let h = sug / 60
                                     let m = sug % 60
                                     if availableHours.contains(h) {
-                                        selectedHour = h
-                                        selectedMinuteInHour = snapMinuteToNearestFiveMinute(in: h, preferredMinute: m)
+                                        wheelState.selectedHour = h
+                                        wheelState.selectedMinuteInHour = snapMinuteToNearestFiveMinute(in: h, preferredMinute: m)
                                     }
                                 } label: {
                                     Text("Gợi ý \(MinuteFormatter.formatClockColon(sug))")
@@ -927,7 +958,7 @@ private struct DSTwoColumnTimePickerSheet: View {
                     .padding()
                 } else {
                     HStack(spacing: 0) {
-                        Picker("Giờ", selection: $selectedHour) {
+                        Picker("Giờ", selection: $wheelState.selectedHour) {
                             ForEach(availableHours, id: \.self) { h in
                                 Text(String(format: "%02d giờ", h))
                                     .monospacedDigit()
@@ -935,11 +966,16 @@ private struct DSTwoColumnTimePickerSheet: View {
                             }
                         }
                         .pickerStyle(.wheel)
-                        .onChange(of: selectedHour) { _, newHour in
-                            selectedMinuteInHour = snapMinuteToNearestFiveMinute(in: newHour, preferredMinute: selectedMinuteInHour)
+                        .onChange(of: wheelState.selectedHour) { oldHour, newHour in
+                            wheelState.applyHourChange(
+                                from: oldHour,
+                                to: newHour,
+                                existingExactMinute: existingExactMinute,
+                                fiveMinuteProvider: fiveMinuteProvider
+                            )
                         }
 
-                        Picker("Phút", selection: $selectedMinuteInHour) {
+                        Picker("Phút", selection: $wheelState.selectedMinuteInHour) {
                             ForEach(availableMinutesInSelectedHour, id: \.self) { m in
                                 Text(String(format: "%02d phút", m))
                                     .monospacedDigit()
@@ -967,33 +1003,14 @@ private struct DSTwoColumnTimePickerSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button {
                         DSHaptics.selection()
-                        onCommitMinute(selectedHour * 60 + selectedMinuteInHour)
+                        onCommitMinute(wheelState.totalMinute)
                         dismiss()
                     } label: {
                         Image(systemName: "checkmark")
                             .font(.subheadline.weight(.bold))
                     }
-                    .disabled(availableHours.isEmpty || !availableMinutesInSelectedHour.contains(selectedMinuteInHour))
+                    .disabled(availableHours.isEmpty || !availableMinutesInSelectedHour.contains(wheelState.selectedMinuteInHour))
                     .accessibilityLabel("Chọn giờ")
-                }
-            }
-            .onAppear {
-                // Universal 5-minute increments (`00, 05, ..., 55`); preserve an existing exact minute verbatim
-                // when opened so untouched historical or `Hiện tại` timestamps are never silently rounded.
-                let initH = min(max(initialMinute / 60, 0), 23)
-                let initM = min(max(initialMinute % 60, 0), 59)
-                let hours = availableHours
-                if hours.contains(initH) {
-                    selectedHour = initH
-                    let minsInHour = minutesForHour(initH)
-                    if minsInHour.contains(initM) {
-                        selectedMinuteInHour = initM
-                    } else {
-                        selectedMinuteInHour = snapMinuteToNearestFiveMinute(in: initH, preferredMinute: initM)
-                    }
-                } else if let nearestH = hours.min(by: { abs($0 - initH) < abs($1 - initH) }) {
-                    selectedHour = nearestH
-                    selectedMinuteInHour = snapMinuteToNearestFiveMinute(in: nearestH, preferredMinute: initM)
                 }
             }
         }
@@ -1075,7 +1092,7 @@ struct DSTimeMinuteDropdown: View {
             DSTwoColumnTimePickerSheet(
                 title: title,
                 initialMinute: minute,
-                existingExactMinute: (minute % 5 != 0 && !isCurrentTimeLive) ? minute : nil,
+                existingExactMinute: (minute % 5 != 0) ? minute : nil,
                 allowActive: false,
                 isCurrentlyActive: false,
                 quickCurrentMinute: validQuickCurrent,

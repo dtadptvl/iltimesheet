@@ -64,6 +64,7 @@ import {
   formatClockColon,
   formatDurationHMM,
   formatVND,
+  formatWallClockVietnamese,
   todayVN,
   weekdayVietnamese
 } from '../core/time';
@@ -892,6 +893,15 @@ export const WorkersView: React.FC<WorkersViewProps> = ({
                         <p className="text-xs text-[var(--color-ink-secondary)] truncate tabular-nums">
                           {workerDisplayName(holder)} · Từ {formatClockColon(holderSession.startMinute ?? 0)}
                         </p>
+                        {holderSession.scheduledEndMinute != null && (
+                          <p
+                            data-testid={`equipment-scheduled-return-${eq.id}`}
+                            className="inline-flex items-center gap-1 text-[0.71875rem] font-semibold text-[var(--color-primary-text)] tabular-nums"
+                          >
+                            <Clock className="w-3 h-3 shrink-0" aria-hidden="true" />
+                            <span>Tự trả lúc {formatWallClockVietnamese(holderSession.scheduledEndMinute)}</span>
+                          </p>
+                        )}
                       </div>
                       <button
                         type="button"

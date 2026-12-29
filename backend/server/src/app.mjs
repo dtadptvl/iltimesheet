@@ -104,6 +104,8 @@ export function buildApp({
   webSessionMaxAgeMs = 12 * 60 * 60 * 1000,
   forceSecureCookie = undefined,
   nowProvider = () => new Date(),
+  enableScheduledCheckoutTimer = true,
+  scheduledCheckoutIntervalMs = 15_000,
   staticDir = process.env.WEB_DIST_DIR || path.resolve(import.meta.dirname, '../public')
 } = {}) {
   const db = openDatabase(dbPath);
@@ -122,6 +124,31 @@ export function buildApp({
   });
 
   app.decorate('db', db);
+
+  // Autonomous backend scheduled-checkout & midnight rollover monitor:
+  // executes due scheduled checkouts independently of any connected iOS/Web client.
+  let scheduledTimer = null;
+  if (enableScheduledCheckoutTimer && scheduledCheckoutIntervalMs > 0) {
+    scheduledTimer = setInterval(() => {
+      try {
+        reconcileStalePreviousDayActiveSessions(db, {
+          now: nowProvider(),
+          deviceId: 'system-scheduled-checkout'
+        });
+      } catch {
+        // non-fatal background tick
+      }
+    }, scheduledCheckoutIntervalMs);
+    if (typeof scheduledTimer.unref === 'function') {
+      scheduledTimer.unref();
+    }
+  }
+  app.addHook('onClose', async () => {
+    if (scheduledTimer) {
+      clearInterval(scheduledTimer);
+      scheduledTimer = null;
+    }
+  });
 
   app.addHook('onSend', async (request, reply, payload) => {
     reply.header('X-Content-Type-Options', 'nosniff');
@@ -229,7 +256,7 @@ export function buildApp({
   app.get('/health/live', async () => ({
     ok: true,
     service: 'il-timesheet',
-    version: '2.10.3'
+    version: '2.11.0'
   }));
 
   app.get('/health/ready', async (_request, reply) => {
@@ -242,7 +269,7 @@ export function buildApp({
         ok: true,
         db: 'ok',
         service: 'il-timesheet',
-        version: '2.10.3',
+        version: '2.11.0',
         schemaVersion: SCHEMA_VERSION
       };
     } catch {
@@ -304,7 +331,8 @@ export function buildApp({
   app.post('/api/v1/sync/push', async (request, reply) => {
     const device = requireDeviceAuth(request, reply);
     if (!device) return;
-    if (!requireIndependentSitesCapability(request, reply)) return;
+    const capSet = requireIndependentSitesCapability(request, reply);
+    if (!capSet) return;
 
     const body = request.body || {};
     const operations = Array.isArray(body.operations) ? body.operations : null;
@@ -321,7 +349,11 @@ export function buildApp({
       });
     }
 
-    return applyPushOperations(db, device.deviceId, operations, { atomic: false, now: nowProvider() });
+    return applyPushOperations(db, device.deviceId, operations, {
+      atomic: false,
+      now: nowProvider(),
+      supportsScheduledCheckout: capSet.has('scheduled_checkout')
+    });
   });
 
   app.get('/api/v1/sync/pull', async (request, reply) => {
@@ -473,7 +505,10 @@ export function buildApp({
           message: 'Mỗi lần lưu tối đa 500 thao tác.'
         });
       }
-      return applyPushOperationGroups(db, 'web-operator', body.groups, { now });
+      return applyPushOperationGroups(db, 'web-operator', body.groups, {
+        now,
+        supportsScheduledCheckout: true
+      });
     }
 
     const operations = Array.isArray(body.operations) ? body.operations : null;
@@ -493,7 +528,8 @@ export function buildApp({
     return applyPushOperations(db, 'web-operator', operations, {
       atomic: true,
       workerDayBaseline: body.workerDayBaseline || null,
-      now
+      now,
+      supportsScheduledCheckout: true
     });
   });
 
@@ -513,6 +549,7 @@ export function buildApp({
   app.get('/api/web/export/csv', async (request, reply) => {
     const session = requireWebAuth(request, reply);
     if (!session) return;
+    reconcileStalePreviousDayActiveSessions(db, { now: nowProvider() });
     const params = parseExportQuery(request.query || {});
     const buf = generateCSV(db, params);
     const filename = params.mode === 'weekly'
@@ -527,6 +564,7 @@ export function buildApp({
   app.get('/api/web/export/xlsx', async (request, reply) => {
     const session = requireWebAuth(request, reply);
     if (!session) return;
+    reconcileStalePreviousDayActiveSessions(db, { now: nowProvider() });
     const params = parseExportQuery(request.query || {});
     const buf = generateXLSX(db, params);
     const filename = params.mode === 'weekly'
@@ -551,6 +589,7 @@ export function buildApp({
   app.get('/api/web/export/payment-sheet/pdf', async (request, reply) => {
     const session = requireWebAuth(request, reply);
     if (!session) return;
+    reconcileStalePreviousDayActiveSessions(db, { now: nowProvider() });
     const params = parsePaymentSheetQuery(request.query || {});
     const buf = await generateCashPaymentSheetPDF(db, params);
     const filename = `Bang_Ky_Nhan_${params.cycleStart}.pdf`;
@@ -563,6 +602,7 @@ export function buildApp({
   app.get('/api/web/export/payment-sheet/xlsx', async (request, reply) => {
     const session = requireWebAuth(request, reply);
     if (!session) return;
+    reconcileStalePreviousDayActiveSessions(db, { now: nowProvider() });
     const params = parsePaymentSheetQuery(request.query || {});
     const buf = generateCashPaymentSheetXLSX(db, params);
     const filename = `Bang_Ky_Nhan_${params.cycleStart}.xlsx`;

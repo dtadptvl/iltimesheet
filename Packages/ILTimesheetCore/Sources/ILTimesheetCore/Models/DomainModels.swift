@@ -611,12 +611,82 @@ public struct AttendanceSession: Identifiable, Codable, Sendable, Equatable {
     /// Operator-approved equipment-time overlap exceptions scoped to specific conflicting session IDs.
     /// Optional for 100% backward compatibility with existing local and SQLite `payload_json` records.
     public var approvedEquipmentOverlaps: [EquipmentOverlapApproval]?
+    /// Authorized future same-day checkout minute (`1...1435`, strictly `> startMinute`) on an `.active` session.
+    /// While present, the session and its equipment custody remain active until this time arrives.
+    public var scheduledEndMinute: Int?
+    /// Timestamp when the operator authorized or last modified `scheduledEndMinute`.
+    public var scheduledCheckoutAt: Date?
+    /// Actual wall-clock timestamp when automatic scheduled checkout was processed (distinct from authorized `endMinute`).
+    public var scheduledCheckoutExecutedAt: Date?
     public var source: RecordSource
     public var notes: String
     public var createdAt: Date
     public var updatedAt: Date
     public var deletedAt: Date?
     public var revision: Int
+
+    private enum CodingKeys: String, CodingKey {
+        case id, workerId, workDate, startMinute, endMinute, state
+        case shift, shiftDate, equipmentId, siteId, rawInputText, validationIssue
+        case splitGroupId, approvedEquipmentOverlaps
+        case scheduledEndMinute, scheduledCheckoutAt, scheduledCheckoutExecutedAt
+        case source, notes, createdAt, updatedAt, deletedAt, revision
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(UUID.self, forKey: .id)
+        self.workerId = try c.decode(UUID.self, forKey: .workerId)
+        self.workDate = try c.decode(WorkDate.self, forKey: .workDate)
+        self.startMinute = try c.decodeIfPresent(Int.self, forKey: .startMinute)
+        self.endMinute = try c.decodeIfPresent(Int.self, forKey: .endMinute)
+        self.state = try c.decode(SessionState.self, forKey: .state)
+        self.shift = try c.decodeIfPresent(WorkShift.self, forKey: .shift)
+        self.shiftDate = try c.decodeIfPresent(WorkDate.self, forKey: .shiftDate)
+        self.equipmentId = try c.decodeIfPresent(UUID.self, forKey: .equipmentId)
+        self.siteId = try c.decodeIfPresent(UUID.self, forKey: .siteId)
+        self.rawInputText = try c.decodeIfPresent(String.self, forKey: .rawInputText)
+        self.validationIssue = try c.decodeIfPresent(String.self, forKey: .validationIssue)
+        self.splitGroupId = try c.decodeIfPresent(UUID.self, forKey: .splitGroupId)
+        self.approvedEquipmentOverlaps = try c.decodeIfPresent([EquipmentOverlapApproval].self, forKey: .approvedEquipmentOverlaps)
+        self.scheduledEndMinute = try c.decodeIfPresent(Int.self, forKey: .scheduledEndMinute)
+        self.scheduledCheckoutAt = try c.decodeIfPresent(Date.self, forKey: .scheduledCheckoutAt)
+        self.scheduledCheckoutExecutedAt = try c.decodeIfPresent(Date.self, forKey: .scheduledCheckoutExecutedAt)
+        self.source = try c.decodeIfPresent(RecordSource.self, forKey: .source) ?? .iosApp
+        self.notes = try c.decodeIfPresent(String.self, forKey: .notes) ?? ""
+        self.createdAt = try c.decode(Date.self, forKey: .createdAt)
+        self.updatedAt = try c.decode(Date.self, forKey: .updatedAt)
+        self.deletedAt = try c.decodeIfPresent(Date.self, forKey: .deletedAt)
+        self.revision = try c.decodeIfPresent(Int.self, forKey: .revision) ?? 1
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(workerId, forKey: .workerId)
+        try c.encode(workDate, forKey: .workDate)
+        try c.encode(startMinute, forKey: .startMinute)
+        try c.encode(endMinute, forKey: .endMinute)
+        try c.encode(state, forKey: .state)
+        try c.encodeIfPresent(shift, forKey: .shift)
+        try c.encodeIfPresent(shiftDate, forKey: .shiftDate)
+        try c.encode(equipmentId, forKey: .equipmentId)
+        try c.encode(siteId, forKey: .siteId)
+        try c.encodeIfPresent(rawInputText, forKey: .rawInputText)
+        try c.encodeIfPresent(validationIssue, forKey: .validationIssue)
+        try c.encodeIfPresent(splitGroupId, forKey: .splitGroupId)
+        try c.encodeIfPresent(approvedEquipmentOverlaps, forKey: .approvedEquipmentOverlaps)
+        // Explicitly encode `scheduledEndMinute` (including `nil` -> JSON null) so cancellations are unambiguous on the wire.
+        try c.encode(scheduledEndMinute, forKey: .scheduledEndMinute)
+        try c.encodeIfPresent(scheduledCheckoutAt, forKey: .scheduledCheckoutAt)
+        try c.encodeIfPresent(scheduledCheckoutExecutedAt, forKey: .scheduledCheckoutExecutedAt)
+        try c.encode(source, forKey: .source)
+        try c.encode(notes, forKey: .notes)
+        try c.encode(createdAt, forKey: .createdAt)
+        try c.encode(updatedAt, forKey: .updatedAt)
+        try c.encodeIfPresent(deletedAt, forKey: .deletedAt)
+        try c.encode(revision, forKey: .revision)
+    }
 
     public init(
         id: UUID = UUID(),
@@ -633,6 +703,9 @@ public struct AttendanceSession: Identifiable, Codable, Sendable, Equatable {
         validationIssue: String? = nil,
         splitGroupId: UUID? = nil,
         approvedEquipmentOverlaps: [EquipmentOverlapApproval]? = nil,
+        scheduledEndMinute: Int? = nil,
+        scheduledCheckoutAt: Date? = nil,
+        scheduledCheckoutExecutedAt: Date? = nil,
         source: RecordSource = .iosApp,
         notes: String = "",
         createdAt: Date = Date(),
@@ -654,6 +727,9 @@ public struct AttendanceSession: Identifiable, Codable, Sendable, Equatable {
         self.validationIssue = validationIssue
         self.splitGroupId = splitGroupId
         self.approvedEquipmentOverlaps = approvedEquipmentOverlaps
+        self.scheduledEndMinute = scheduledEndMinute
+        self.scheduledCheckoutAt = scheduledCheckoutAt
+        self.scheduledCheckoutExecutedAt = scheduledCheckoutExecutedAt
         self.source = source
         self.notes = notes
         self.createdAt = createdAt
@@ -663,6 +739,7 @@ public struct AttendanceSession: Identifiable, Codable, Sendable, Equatable {
     }
 
     public var isDeleted: Bool { deletedAt != nil }
+    public var hasScheduledCheckout: Bool { !isDeleted && state == .active && scheduledEndMinute != nil }
 
     /// Operational shift date (falls back to calendar `workDate` for legacy or non-overnight sessions).
     public var effectiveShiftDate: WorkDate { shiftDate ?? workDate }

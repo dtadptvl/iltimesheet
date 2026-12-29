@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { getLatestSeq, normalizeEquipmentCode, normalizeWorkerCCCD, isValidWorkerCCCD } from './db.mjs';
 import { addDaysISO, computeOldestDayFirstAllocations, UNIVERSAL_ROUNDING_STEP_VND, V1_PAYROLL_RULE, V2_PAYROLL_RULE } from './payroll.mjs';
 
@@ -410,16 +411,24 @@ function upsertEntityRow(db, entity, record, serverRevision) {
 
     case 'session': {
       const canonicalSession = { ...updated, source: normalizeSessionSource(updated.source) };
+      const scheduledEndCol =
+        canonicalSession.state === 'active' &&
+        !canonicalSession.deletedAt &&
+        typeof canonicalSession.scheduledEndMinute === 'number' &&
+        Number.isInteger(canonicalSession.scheduledEndMinute)
+          ? canonicalSession.scheduledEndMinute
+          : null;
       const sessionJson = JSON.stringify(canonicalSession);
       db.prepare(`
-        INSERT INTO attendance_sessions (id, worker_id, work_date, state, equipment_id, site_id, revision, deleted_at, updated_at, payload_json)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO attendance_sessions (id, worker_id, work_date, state, equipment_id, site_id, scheduled_end_minute, revision, deleted_at, updated_at, payload_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           worker_id = excluded.worker_id,
           work_date = excluded.work_date,
           state = excluded.state,
           equipment_id = excluded.equipment_id,
           site_id = excluded.site_id,
+          scheduled_end_minute = excluded.scheduled_end_minute,
           revision = excluded.revision,
           deleted_at = excluded.deleted_at,
           updated_at = excluded.updated_at,
@@ -431,6 +440,7 @@ function upsertEntityRow(db, entity, record, serverRevision) {
         canonicalSession.state,
         canonicalSession.equipmentId ?? null,
         canonicalSession.siteId ?? null,
+        scheduledEndCol,
         serverRevision,
         canonicalSession.deletedAt ?? null,
         canonicalSession.updatedAt ?? nowIso,
@@ -495,10 +505,219 @@ function upsertEntityRow(db, entity, record, serverRevision) {
   return updated;
 }
 
+function recordScheduledCheckoutAudit(
+  db,
+  {
+    sessionId,
+    workerId,
+    siteId = null,
+    workDate,
+    action,
+    scheduledEndMinute = null,
+    effectiveEndMinute = null,
+    previousScheduledEndMinute = null,
+    actualProcessedAt,
+    deviceId = null,
+    notes = ''
+  }
+) {
+  db.prepare(`
+    INSERT INTO scheduled_checkout_audit (
+      id, session_id, worker_id, site_id, work_date, action,
+      scheduled_end_minute, effective_end_minute, previous_scheduled_end_minute,
+      actual_processed_at, device_id, notes
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    crypto.randomUUID(),
+    sessionId,
+    workerId,
+    siteId ?? null,
+    workDate,
+    action,
+    scheduledEndMinute ?? null,
+    effectiveEndMinute ?? null,
+    previousScheduledEndMinute ?? null,
+    actualProcessedAt,
+    deviceId ?? null,
+    notes || ''
+  );
+}
+
+/**
+ * Autonomously executes all due or overdue authorized scheduled checkouts transactionally & idempotently.
+ * - Executes valid overdue prior-day schedules using their EXACT original `scheduledEndMinute`
+ *   (NEVER substituting actual processing time and NEVER misclassifying them as incomplete).
+ * - Releases ONLY open equipment assignments linked strictly to `session_id = session.id` with
+ *   explicit administrative provenance (`releaseReason = 'auto_scheduled_checkout'`).
+ * - Appends authoritative `session` and `equipmentAssignment` entries to `change_log` and records
+ *   an audit row in `scheduled_checkout_audit` distinguishing authorized endMinute from processing time.
+ */
+export function executeDueScheduledCheckouts(
+  db,
+  { now = new Date(), deviceId = 'system-scheduled-checkout' } = {}
+) {
+  const vnNow = getVietnamNowParts(now);
+  const todayISO = vnNow.todayISO;
+  const nowMinute = vnNow.minuteOfDay;
+  const nowIso = now.toISOString();
+
+  const tx = db.transaction(() => {
+    const executedSessions = [];
+    const releasedAssignments = [];
+
+    const dueRows = db.prepare(`
+      SELECT id, worker_id, work_date, equipment_id, site_id, scheduled_end_minute, revision, payload_json
+      FROM attendance_sessions
+      WHERE deleted_at IS NULL
+        AND state = 'active'
+        AND scheduled_end_minute IS NOT NULL
+        AND (
+          work_date < ?
+          OR (work_date = ? AND scheduled_end_minute <= ?)
+        )
+      ORDER BY work_date ASC, scheduled_end_minute ASC, id ASC
+    `).all(todayISO, todayISO, nowMinute);
+
+    for (const row of dueRows) {
+      const prev = JSON.parse(row.payload_json);
+      const scheduledEnd = Number(row.scheduled_end_minute);
+      const startMin = typeof prev.startMinute === 'number' && Number.isInteger(prev.startMinute) ? prev.startMinute : null;
+
+      // Safety guard: never fabricate completion for malformed start/end
+      if (startMin === null || !Number.isInteger(scheduledEnd) || scheduledEnd <= startMin || scheduledEnd > 1435) {
+        const nextRev = Number(row.revision) + 1;
+        const cleared = {
+          ...prev,
+          scheduledEndMinute: null,
+          scheduledCheckoutAt: null,
+          updatedAt: nowIso,
+          revision: nextRev
+        };
+        const saved = upsertEntityRow(db, 'session', cleared, nextRev);
+        db.prepare(`
+          INSERT INTO change_log (entity, entity_id, revision, payload_json, device_id, created_at)
+          VALUES (?, ?, ?, ?, ?, ?)
+        `).run('session', saved.id, nextRev, JSON.stringify(wrapPayload('session', saved)), deviceId, nowIso);
+        continue;
+      }
+
+      const isOverdue = String(row.work_date) < todayISO || (String(row.work_date) === todayISO && nowMinute > scheduledEnd);
+      const nextRev = Number(row.revision) + 1;
+      const updatedSession = {
+        ...prev,
+        id: prev.id ?? row.id,
+        workerId: prev.workerId ?? row.worker_id,
+        workDate: prev.workDate ?? row.work_date,
+        equipmentId: prev.equipmentId !== undefined ? prev.equipmentId : (row.equipment_id ?? null),
+        siteId: prev.siteId !== undefined ? prev.siteId : (row.site_id ?? null),
+        startMinute: startMin,
+        endMinute: scheduledEnd,
+        state: 'completed',
+        scheduledEndMinute: null,
+        scheduledCheckoutAt: prev.scheduledCheckoutAt ?? null,
+        scheduledCheckoutExecutedAt: nowIso,
+        updatedAt: nowIso,
+        revision: nextRev
+      };
+      const saved = upsertEntityRow(db, 'session', updatedSession, nextRev);
+      db.prepare(`
+        INSERT INTO change_log (entity, entity_id, revision, payload_json, device_id, created_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `).run('session', saved.id, nextRev, JSON.stringify(wrapPayload('session', saved)), deviceId, nowIso);
+
+      recordScheduledCheckoutAudit(db, {
+        sessionId: saved.id,
+        workerId: saved.workerId,
+        siteId: saved.siteId ?? null,
+        workDate: saved.workDate,
+        action: isOverdue ? 'executed_overdue' : 'executed',
+        scheduledEndMinute: scheduledEnd,
+        effectiveEndMinute: scheduledEnd,
+        previousScheduledEndMinute: scheduledEnd,
+        actualProcessedAt: nowIso,
+        deviceId,
+        notes: isOverdue
+          ? `Tự động chốt giờ ra quá hạn theo lịch ${formatClockColon(scheduledEnd)} (xử lý lúc ${formatClockColon(nowMinute)} ngày ${todayISO})`
+          : `Tự động chốt giờ ra theo lịch ${formatClockColon(scheduledEnd)}`
+      });
+
+      executedSessions.push({
+        id: saved.id,
+        workerId: saved.workerId,
+        workDate: saved.workDate,
+        startMinute: startMin,
+        endMinute: scheduledEnd,
+        equipmentId: saved.equipmentId ?? null,
+        siteId: saved.siteId ?? null,
+        previousRevision: Number(row.revision),
+        newRevision: nextRev,
+        isOverdue
+      });
+
+      // Release ONLY open equipment custody strictly belonging to this exact sessionId
+      const openLinked = db.prepare(`
+        SELECT id, equipment_id, worker_id, session_id, work_date, revision, payload_json
+        FROM equipment_assignments
+        WHERE deleted_at IS NULL AND returned_at IS NULL AND session_id = ?
+      `).all(saved.id);
+
+      for (const aRow of openLinked) {
+        const aPrev = JSON.parse(aRow.payload_json);
+        const aNextRev = Number(aRow.revision) + 1;
+        const adminNote = `Tự động giải phóng máy theo lịch ra ca lúc ${formatClockColon(scheduledEnd)} (xử lý lúc ${formatClockColon(nowMinute)})`;
+        const updatedAssign = {
+          ...aPrev,
+          id: aPrev.id ?? aRow.id,
+          equipmentId: aPrev.equipmentId ?? aRow.equipment_id,
+          workerId: aPrev.workerId ?? aRow.worker_id,
+          sessionId: aPrev.sessionId !== undefined ? aPrev.sessionId : (aRow.session_id ?? null),
+          workDate: aPrev.workDate ?? aRow.work_date,
+          returnedAt: nowIso,
+          releaseReason: 'auto_scheduled_checkout',
+          notes: aPrev.notes && String(aPrev.notes).trim() ? `${aPrev.notes} · ${adminNote}` : adminNote,
+          updatedAt: nowIso,
+          revision: aNextRev
+        };
+        const savedAssign = upsertEntityRow(db, 'equipmentAssignment', updatedAssign, aNextRev);
+        db.prepare(`
+          INSERT INTO change_log (entity, entity_id, revision, payload_json, device_id, created_at)
+          VALUES (?, ?, ?, ?, ?, ?)
+        `).run('equipmentAssignment', savedAssign.id, aNextRev, JSON.stringify(wrapPayload('equipmentAssignment', savedAssign)), deviceId, nowIso);
+
+        releasedAssignments.push({
+          id: savedAssign.id,
+          equipmentId: savedAssign.equipmentId,
+          sessionId: savedAssign.sessionId ?? null,
+          workDate: savedAssign.workDate,
+          releaseReason: 'auto_scheduled_checkout'
+        });
+      }
+    }
+
+    return {
+      todayISO,
+      nowMinute,
+      executedSessions,
+      releasedAssignments,
+      didMutate: executedSessions.length > 0 || releasedAssignments.length > 0,
+      latestSeq: getLatestSeq(db)
+    };
+  });
+
+  return tx();
+}
+
 export function reconcileStalePreviousDayActiveSessions(
   db,
   { now = new Date(), deviceId = 'system-day-rollover' } = {}
 ) {
+  // STEP 0 (MANDATORY DAY-ROLLOVER ORDERING): Execute valid due/overdue scheduled checkouts FIRST
+  // using their exact authorized scheduledEndMinute BEFORE rolling over unscheduled prior-day sessions!
+  const scheduledResult = executeDueScheduledCheckouts(db, {
+    now,
+    deviceId: 'system-scheduled-checkout'
+  });
+
   const vnNow = getVietnamNowParts(now);
   const todayISO = vnNow.todayISO;
   const nowIso = now.toISOString();
@@ -508,7 +727,7 @@ export function reconcileStalePreviousDayActiveSessions(
     const releasedAssignments = [];
     const orphanedAssignments = [];
 
-    // 1. Find all non-deleted .active sessions from any calendar date strictly before todayVN
+    // 1. Find all remaining non-deleted unscheduled .active sessions from any calendar date strictly before todayVN
     const staleSessions = db.prepare(`
       SELECT id, worker_id, work_date, equipment_id, site_id, revision, payload_json
       FROM attendance_sessions
@@ -644,10 +863,11 @@ export function reconcileStalePreviousDayActiveSessions(
 
     return {
       todayISO,
+      executedScheduledSessions: scheduledResult.executedSessions,
       transitionedSessions,
-      releasedAssignments,
+      releasedAssignments: [...scheduledResult.releasedAssignments, ...releasedAssignments],
       orphanedAssignments,
-      didMutate: transitionedSessions.length > 0 || releasedAssignments.length > 0,
+      didMutate: scheduledResult.didMutate || transitionedSessions.length > 0 || releasedAssignments.length > 0,
       latestSeq: getLatestSeq(db)
     };
   });
@@ -668,9 +888,9 @@ export function applyPushOperations(
   db,
   deviceId,
   operations,
-  { atomic = false, workerDayBaseline = null, now = new Date() } = {}
+  { atomic = false, workerDayBaseline = null, now = new Date(), supportsScheduledCheckout = false } = {}
 ) {
-  // Always reconcile stale previous-day active sessions & equipment locks BEFORE validating incoming check-ins
+  // Always execute due scheduled checkouts + reconcile stale previous-day active sessions BEFORE validating incoming ops
   reconcileStalePreviousDayActiveSessions(db, { now });
 
   const vnNow = getVietnamNowParts(now);
@@ -725,9 +945,59 @@ export function applyPushOperations(
       };
     }
 
-    // 2. Optimistic concurrency check (same record)
+    // 2. Optimistic concurrency check (same record) — with idempotent convergence for simultaneous
+    // local-offline + autonomous-server execution of the EXACT same scheduled checkout!
     const expectedBase = Number(baseRevision ?? 0);
     if (existing && currentRev !== expectedBase) {
+      const existingPayload = JSON.parse(existing.payload_json);
+      if (
+        entity === 'session' &&
+        !existingPayload.deletedAt &&
+        !record.deletedAt &&
+        existingPayload.state === 'completed' &&
+        existingPayload.scheduledCheckoutExecutedAt != null &&
+        record.state === 'completed' &&
+        record.scheduledCheckoutExecutedAt != null &&
+        existingPayload.endMinute === record.endMinute &&
+        existingPayload.startMinute === record.startMinute
+      ) {
+        return {
+          operationId,
+          entity,
+          entityId,
+          status: 'duplicate',
+          conflictKind: null,
+          conflictingEntityId: null,
+          serverRevision: currentRev,
+          conflictingServerRevision: null,
+          seq: getLatestSeq(db),
+          reason: null,
+          serverPayload: wrapPayload(entity, existingPayload)
+        };
+      }
+      if (
+        entity === 'equipmentAssignment' &&
+        !existingPayload.deletedAt &&
+        !record.deletedAt &&
+        existingPayload.returnedAt != null &&
+        existingPayload.releaseReason === 'auto_scheduled_checkout' &&
+        record.returnedAt != null &&
+        record.releaseReason === 'auto_scheduled_checkout'
+      ) {
+        return {
+          operationId,
+          entity,
+          entityId,
+          status: 'duplicate',
+          conflictKind: null,
+          conflictingEntityId: null,
+          serverRevision: currentRev,
+          conflictingServerRevision: null,
+          seq: getLatestSeq(db),
+          reason: null,
+          serverPayload: wrapPayload(entity, existingPayload)
+        };
+      }
       return {
         operationId,
         entity,
@@ -739,7 +1009,7 @@ export function applyPushOperations(
         conflictingServerRevision: currentRev,
         seq: null,
         reason: 'Bản ghi trên máy chủ đã thay đổi (lệch phiên bản)',
-        serverPayload: wrapPayload(entity, JSON.parse(existing.payload_json))
+        serverPayload: wrapPayload(entity, existingPayload)
       };
     }
 
@@ -1230,6 +1500,21 @@ export function applyPushOperations(
         return rejectSession('Ngày chấm công không hợp lệ');
       }
 
+      // Older client compatibility protection (v2.11.0):
+      // Legacy clients lacking `scheduled_checkout` capability MUST NOT silently erase scheduling metadata,
+      // prematurely complete, or undo an active session that currently has an authorized scheduled checkout.
+      if (
+        existingPayload &&
+        !existingPayload.deletedAt &&
+        existingPayload.state === 'active' &&
+        typeof existingPayload.scheduledEndMinute === 'number' &&
+        !supportsScheduledCheckout
+      ) {
+        return rejectSession(
+          `Phiên này đang có lịch tự ra ca lúc ${formatClockColon(existingPayload.scheduledEndMinute)}. Vui lòng cập nhật IL Timesheet lên bản mới nhất để chỉnh sửa, hủy lịch hoặc ra ca.`
+        );
+      }
+
       const startParsed = parseStrictOptionalInteger(record.startMinute, 0, 1439);
       if (!startParsed.ok) {
         return rejectSession('Giờ vào không hợp lệ');
@@ -1238,9 +1523,25 @@ export function applyPushOperations(
       if (!endParsed.ok) {
         return rejectSession('Giờ ra không hợp lệ');
       }
+      const scheduledEndParsed = parseStrictOptionalInteger(record.scheduledEndMinute, 1, 1435);
+      if (!scheduledEndParsed.ok) {
+        return rejectSession('Giờ hẹn tự ra ca không hợp lệ (tối đa 23:55 trong ngày)');
+      }
 
       const startMin = startParsed.value;
       const endMin = endParsed.value;
+      const incomingScheduledEnd =
+        !record.deletedAt && record.state === 'active' ? scheduledEndParsed.value : null;
+      const incomingScheduledAt =
+        incomingScheduledEnd !== null
+          ? (typeof record.scheduledCheckoutAt === 'string' && record.scheduledCheckoutAt.trim()
+              ? record.scheduledCheckoutAt
+              : now.toISOString())
+          : (record.state === 'completed' ? (existingPayload?.scheduledCheckoutAt ?? record.scheduledCheckoutAt ?? null) : null);
+      const incomingExecutedAt =
+        !record.deletedAt && record.state === 'completed' && typeof record.scheduledCheckoutExecutedAt === 'string' && record.scheduledCheckoutExecutedAt.trim()
+          ? record.scheduledCheckoutExecutedAt
+          : (record.state === 'completed' ? (existingPayload?.scheduledCheckoutExecutedAt ?? null) : null);
 
       const rawExplicitSite = normalizeOptionalSiteId(record.siteId);
       if (rawExplicitSite === '__INVALID__') {
@@ -1259,6 +1560,9 @@ export function applyPushOperations(
         workDate,
         startMinute: startMin,
         endMinute: endMin,
+        scheduledEndMinute: incomingScheduledEnd,
+        scheduledCheckoutAt: incomingScheduledAt,
+        scheduledCheckoutExecutedAt: incomingExecutedAt,
         // Preserve existing immutable Site ownership even on soft-delete if update omitted/nulled siteId
         siteId: existingPayload && existingSessionSiteId !== null ? existingSessionSiteId : rawExplicitSite,
         source: normalizeSessionSource(record.source)
@@ -1396,9 +1700,28 @@ export function applyPushOperations(
           return rejectSession('Trạng thái phiên chấm công không hợp lệ');
         }
 
+        // Validate scheduled checkout on active sessions (v2.11.0):
+        // - Must be on todayVN (no overnight, no future/past date scheduling)
+        // - Recorded start time must have already arrived (premature checkout protection)
+        // - Scheduled end must be strictly after startMinute and <= 23:55 (1435)
+        if (record.state === 'active' && incomingScheduledEnd !== null) {
+          if (workDate !== vnNow.todayISO) {
+            return rejectSession('Chỉ có thể đặt lịch tự ra ca trong cùng ngày hôm nay (không qua đêm)');
+          }
+          if (startMin === null || startMin > vnNow.minuteOfDay) {
+            return rejectSession(`Chưa đến giờ vào ca (${startMin != null ? formatClockColon(startMin) : '?'}). Không thể đặt lịch ra ca trước giờ vào.`);
+          }
+          if (incomingScheduledEnd <= startMin) {
+            return rejectSession('Giờ hẹn tự ra ca phải lớn hơn giờ vào');
+          }
+          if (incomingScheduledEnd > 1435) {
+            return rejectSession('Giờ hẹn tự ra ca muộn nhất là 23:55 trong ngày');
+          }
+        }
+
         // Enforce no arbitrary future attendance while preserving worker-friendly rounding,
         // explicit operator-approved same-day future-start active sessions (v2.6.3),
-        // and never retroactively rejecting unchanged historical fields.
+        // scheduled future checkouts (v2.11.0), and never retroactively rejecting unchanged historical fields.
         const timingChanged =
           !existingPayload ||
           existingPayload.workDate !== workDate ||
@@ -1428,8 +1751,13 @@ export function applyPushOperations(
               existingPayload.workDate !== workDate ||
               existingPayload.endMinute !== endMin ||
               existingPayload.state !== 'completed';
-            if (record.state === 'completed' && endChanged && endMin !== null && endMin > maxAuthorizedEndToday) {
-              return rejectSession(`Giờ ra vượt quá mức làm tròn cho phép hiện tại (${formatClockColon(maxAuthorizedEndToday)})`);
+            const completedEndCeiling = supportsScheduledCheckout ? vnNow.minuteOfDay : maxAuthorizedEndToday;
+            if (record.state === 'completed' && endChanged && endMin !== null && endMin > completedEndCeiling) {
+              return rejectSession(
+                supportsScheduledCheckout
+                  ? `Không thể ghi nhận hoàn tất cho giờ tương lai (${formatClockColon(endMin)}). Hãy đặt lịch tự ra ca.`
+                  : `Giờ ra vượt quá mức làm tròn cho phép hiện tại (${formatClockColon(maxAuthorizedEndToday)})`
+              );
             }
           }
         }
@@ -2139,11 +2467,84 @@ export function applyPushOperations(
       };
     }
 
-    // 4. Atomic commit: upsert entity + append change_log + record applied_operations
+    // 4. Atomic commit: upsert entity + append change_log + record applied_operations + schedule audit
+    const prevPayloadForAudit = entity === 'session' && existing ? JSON.parse(existing.payload_json) : null;
     const nextRevision = currentRev + 1;
-    const nowIso = new Date().toISOString();
+    const nowIso = now.toISOString();
     const savedRecord = upsertEntityRow(db, entity, effectiveRecord, nextRevision);
     const wrapped = wrapPayload(entity, savedRecord);
+
+    if (entity === 'session') {
+      const prevSched = typeof prevPayloadForAudit?.scheduledEndMinute === 'number' ? prevPayloadForAudit.scheduledEndMinute : null;
+      const nextSched = typeof savedRecord.scheduledEndMinute === 'number' ? savedRecord.scheduledEndMinute : null;
+      if (!savedRecord.deletedAt) {
+        if (prevSched === null && nextSched !== null) {
+          recordScheduledCheckoutAudit(db, {
+            sessionId: savedRecord.id,
+            workerId: savedRecord.workerId,
+            siteId: savedRecord.siteId ?? null,
+            workDate: savedRecord.workDate,
+            action: 'scheduled',
+            scheduledEndMinute: nextSched,
+            actualProcessedAt: nowIso,
+            deviceId,
+            notes: `Đặt lịch tự ra ca lúc ${formatClockColon(nextSched)}`
+          });
+        } else if (prevSched !== null && nextSched !== null && prevSched !== nextSched) {
+          recordScheduledCheckoutAudit(db, {
+            sessionId: savedRecord.id,
+            workerId: savedRecord.workerId,
+            siteId: savedRecord.siteId ?? null,
+            workDate: savedRecord.workDate,
+            action: 'modified',
+            scheduledEndMinute: nextSched,
+            previousScheduledEndMinute: prevSched,
+            actualProcessedAt: nowIso,
+            deviceId,
+            notes: `Đổi lịch tự ra ca từ ${formatClockColon(prevSched)} sang ${formatClockColon(nextSched)}`
+          });
+        } else if (prevSched !== null && nextSched === null && savedRecord.state === 'active') {
+          recordScheduledCheckoutAudit(db, {
+            sessionId: savedRecord.id,
+            workerId: savedRecord.workerId,
+            siteId: savedRecord.siteId ?? null,
+            workDate: savedRecord.workDate,
+            action: 'cancelled',
+            previousScheduledEndMinute: prevSched,
+            actualProcessedAt: nowIso,
+            deviceId,
+            notes: `Hủy lịch tự ra ca lúc ${formatClockColon(prevSched)}`
+          });
+        } else if (prevSched !== null && savedRecord.state === 'completed' && !savedRecord.scheduledCheckoutExecutedAt) {
+          recordScheduledCheckoutAudit(db, {
+            sessionId: savedRecord.id,
+            workerId: savedRecord.workerId,
+            siteId: savedRecord.siteId ?? null,
+            workDate: savedRecord.workDate,
+            action: 'early_checkout',
+            effectiveEndMinute: savedRecord.endMinute ?? null,
+            previousScheduledEndMinute: prevSched,
+            actualProcessedAt: nowIso,
+            deviceId,
+            notes: `Ra ca sớm lúc ${formatClockColon(savedRecord.endMinute ?? 0)} (thay lịch ${formatClockColon(prevSched)})`
+          });
+        } else if (savedRecord.state === 'completed' && savedRecord.scheduledCheckoutExecutedAt) {
+          recordScheduledCheckoutAudit(db, {
+            sessionId: savedRecord.id,
+            workerId: savedRecord.workerId,
+            siteId: savedRecord.siteId ?? null,
+            workDate: savedRecord.workDate,
+            action: 'executed',
+            scheduledEndMinute: savedRecord.endMinute ?? null,
+            effectiveEndMinute: savedRecord.endMinute ?? null,
+            previousScheduledEndMinute: prevSched,
+            actualProcessedAt: nowIso,
+            deviceId,
+            notes: `Đồng bộ kết quả tự ra ca lúc ${formatClockColon(savedRecord.endMinute ?? 0)}`
+          });
+        }
+      }
+    }
 
     const logInfo = db.prepare(`
       INSERT INTO change_log (entity, entity_id, revision, payload_json, device_id, created_at)
@@ -2253,11 +2654,13 @@ export function applyPushOperations(
 
     try {
       const committedResults = applyBatchAtomicTx();
+      // If a pushed schedule already reached its boundary minute during transit, execute it immediately!
+      executeDueScheduledCheckouts(db, { now });
       return {
         results: committedResults,
         rolledBack: false,
         latestSeq: getLatestSeq(db),
-        serverTime: new Date().toISOString()
+        serverTime: now.toISOString()
       };
     } catch (err) {
       if (err instanceof AtomicRollbackError) {
@@ -2265,7 +2668,7 @@ export function applyPushOperations(
           results: err.results,
           rolledBack: true,
           latestSeq: getLatestSeq(db),
-          serverTime: new Date().toISOString()
+          serverTime: now.toISOString()
         };
       }
       throw err;
@@ -2301,11 +2704,13 @@ export function applyPushOperations(
     }
   }
 
+  executeDueScheduledCheckouts(db, { now });
+
   return {
     results,
     rolledBack: false,
     latestSeq: getLatestSeq(db),
-    serverTime: new Date().toISOString()
+    serverTime: now.toISOString()
   };
 }
 
@@ -2313,7 +2718,12 @@ export function applyPushOperations(
  * Executes multiple independent logical groups (e.g. per-worker bulk actions),
  * where each group commits or rolls back atomically in its own SQLite transaction.
  */
-export function applyPushOperationGroups(db, deviceId, groups, { now = new Date() } = {}) {
+export function applyPushOperationGroups(
+  db,
+  deviceId,
+  groups,
+  { now = new Date(), supportsScheduledCheckout = false } = {}
+) {
   reconcileStalePreviousDayActiveSessions(db, { now });
   const allResults = [];
   const groupResults = [];
@@ -2323,7 +2733,8 @@ export function applyPushOperationGroups(db, deviceId, groups, { now = new Date(
     const res = applyPushOperations(db, deviceId, ops, {
       atomic: true,
       workerDayBaseline: grp?.workerDayBaseline || null,
-      now
+      now,
+      supportsScheduledCheckout
     });
     const conflicts = res.results.filter((r) => r.status === 'conflict');
     allResults.push(...res.results);
@@ -2341,7 +2752,7 @@ export function applyPushOperationGroups(db, deviceId, groups, { now = new Date(
     results: allResults,
     groupResults,
     latestSeq: getLatestSeq(db),
-    serverTime: new Date().toISOString()
+    serverTime: now.toISOString()
   };
 }
 

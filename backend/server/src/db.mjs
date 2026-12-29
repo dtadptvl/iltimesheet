@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { UNIVERSAL_ROUNDING_STEP_VND, V1_PAYROLL_RULE, V2_PAYROLL_RULE } from './payroll.mjs';
 
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 export function normalizeEquipmentCode(raw) {
   return String(raw ?? '')
@@ -98,6 +98,7 @@ function migrate(db) {
       state TEXT NOT NULL,
       equipment_id TEXT,
       site_id TEXT,
+      scheduled_end_minute INTEGER,
       revision INTEGER NOT NULL,
       deleted_at TEXT,
       updated_at TEXT NOT NULL,
@@ -105,6 +106,21 @@ function migrate(db) {
       FOREIGN KEY (worker_id) REFERENCES workers(id),
       FOREIGN KEY (equipment_id) REFERENCES equipment(id),
       FOREIGN KEY (site_id) REFERENCES work_sites(id)
+    );
+
+    CREATE TABLE IF NOT EXISTS scheduled_checkout_audit (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      worker_id TEXT NOT NULL,
+      site_id TEXT,
+      work_date TEXT NOT NULL,
+      action TEXT NOT NULL,
+      scheduled_end_minute INTEGER,
+      effective_end_minute INTEGER,
+      previous_scheduled_end_minute INTEGER,
+      actual_processed_at TEXT NOT NULL,
+      device_id TEXT,
+      notes TEXT NOT NULL DEFAULT ''
     );
 
     CREATE TABLE IF NOT EXISTS equipment_assignments (
@@ -237,6 +253,24 @@ function migrate(db) {
     }
   }
 
+  const sessionCols = db.prepare('PRAGMA table_info(attendance_sessions)').all();
+  if (!sessionCols.some((c) => c.name === 'scheduled_end_minute')) {
+    db.exec('ALTER TABLE attendance_sessions ADD COLUMN scheduled_end_minute INTEGER;');
+    const existingSessions = db.prepare('SELECT id, state, deleted_at, payload_json FROM attendance_sessions').all();
+    const updateSched = db.prepare('UPDATE attendance_sessions SET scheduled_end_minute = ? WHERE id = ?');
+    for (const row of existingSessions) {
+      if (row.deleted_at !== null || row.state !== 'active') continue;
+      try {
+        const parsed = JSON.parse(row.payload_json);
+        if (typeof parsed?.scheduledEndMinute === 'number' && Number.isInteger(parsed.scheduledEndMinute)) {
+          updateSched.run(parsed.scheduledEndMinute, row.id);
+        }
+      } catch {
+        // ignore malformed legacy json
+      }
+    }
+  }
+
   // Schema v1 -> v2 upgrade: enforce FOREIGN KEY (session_id) REFERENCES attendance_sessions(id)
   // on pre-existing databases while preserving valid historical records and quarantining any orphans.
   const fkList = db.prepare('PRAGMA foreign_key_list(equipment_assignments)').all();
@@ -334,6 +368,13 @@ function migrate(db) {
 
     CREATE INDEX IF NOT EXISTS idx_sessions_worker_date
       ON attendance_sessions(worker_id, work_date);
+
+    CREATE INDEX IF NOT EXISTS idx_sessions_scheduled_due
+      ON attendance_sessions(work_date, scheduled_end_minute)
+      WHERE deleted_at IS NULL AND state = 'active' AND scheduled_end_minute IS NOT NULL;
+
+    CREATE INDEX IF NOT EXISTS idx_scheduled_checkout_audit_session
+      ON scheduled_checkout_audit(session_id, actual_processed_at);
 
     CREATE INDEX IF NOT EXISTS idx_assignments_equipment
       ON equipment_assignments(equipment_id, returned_at);
