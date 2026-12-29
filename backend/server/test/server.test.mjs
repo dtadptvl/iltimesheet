@@ -2590,7 +2590,7 @@ test('v2.6.3 Build 27: Authoritative same-day future-start override, strict bool
   });
   try {
     const health = (await app.inject({ method: 'GET', url: '/health/ready' })).json();
-    assert.equal(health.version, '2.11.1');
+    assert.equal(health.version, '2.11.2');
 
     const loginRes = await app.inject({ method: 'POST', url: '/api/web/auth/login', payload: { passcode: '272727' } });
     const cookiePair = String(loginRes.headers['set-cookie']).split(';')[0];
@@ -2895,7 +2895,7 @@ test('v2.7.0 Build 29: Authoritative Site management (create, rename, empty-only
     assert.equal(health.statusCode, 200);
     assert.equal(health.json().ok, true);
     assert.equal(health.json().db, 'ok');
-    assert.equal(health.json().version, '2.11.1');
+    assert.equal(health.json().version, '2.11.2');
 
     const badAuth = await app.inject({ method: 'GET', url: '/api/v1/auth/me', headers: { authorization: 'Bearer invalid-token' } });
     assert.equal(badAuth.statusCode, 401);
@@ -4082,7 +4082,7 @@ test('v2.9.2 Build 42: Web auth returns operatorScopeId & recoveryKey ONLY when 
   try {
     const ready = await app1.inject({ method: 'GET', url: '/health/ready' });
     assert.equal(ready.statusCode, 200);
-    assert.equal(ready.json().version, '2.11.1');
+    assert.equal(ready.json().version, '2.11.2');
 
     // Unauthenticated session MUST NOT leak operatorScopeId or recoveryKey
     const unauth = await app1.inject({ method: 'GET', url: '/api/web/auth/session' });
@@ -4179,7 +4179,7 @@ test('v2.11.0 Build 47: Scheduled Checkout (Cases A–F: future custody retentio
 
   try {
     const health = (await app.inject({ method: 'GET', url: '/health/ready' })).json();
-    assert.equal(health.version, '2.11.1');
+    assert.equal(health.version, '2.11.2');
     assert.equal(health.schemaVersion, 4);
 
     // Pair modern Build 47 iOS device AND legacy Build 46 iOS device
@@ -4726,5 +4726,367 @@ test('v2.11.1 Build 48 P1-1 & P1-2: Custody protection against legacy/stale clie
   } finally {
     await app.close();
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('v2.11.2 Backend Rollover Hotfix: Actual autonomous timer (Case A), actual startup (Case B), historical provenance & strict non-rollover system guards (Case D)', async () => {
+  const CAPS = 'shift_schedules,independent_sites,flexible_payroll,scheduled_checkout';
+  const day = '2026-12-29';
+  const nextDay = '2026-12-30';
+  const t0 = '2026-12-29T01:00:00.000Z';     // 08:00 VN
+  const authAt = '2026-12-29T04:39:00.000Z'; // 11:39 VN
+  const execAt = '2026-12-29T10:00:00.000Z'; // 17:00 VN
+
+  async function seedActivePair(app, headers, deviceId, { siteId, workerId, eqId, sessId, assignId, eqCode, name, createSite = false }) {
+    const ops = [];
+    if (createSite) {
+      ops.push({
+        operationId: crypto.randomUUID().toUpperCase(), entity: 'workSite', entityId: siteId, baseRevision: 0,
+        payload: { workSite: { id: siteId, name: 'Trịnh Xá', address: '', isActive: true, createdAt: t0, updatedAt: t0, revision: 0 } }
+      });
+    }
+    ops.push(
+      {
+        operationId: crypto.randomUUID().toUpperCase(), entity: 'worker', entityId: workerId, baseRevision: 0,
+        payload: { worker: { id: workerId, fullName: name, birthYear: 1990, siteId, createdAt: t0, updatedAt: t0, revision: 0 } }
+      },
+      {
+        operationId: crypto.randomUUID().toUpperCase(), entity: 'equipment', entityId: eqId, baseRevision: 0,
+        payload: { equipment: { id: eqId, code: eqCode, siteId, createdAt: t0, updatedAt: t0, revision: 0 } }
+      },
+      {
+        operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: sessId, baseRevision: 0,
+        payload: { session: { id: sessId, workerId, workDate: day, startMinute: 480, endMinute: null, state: 'active', equipmentId: eqId, siteId, notes: '', source: 'ios_app', createdAt: t0, updatedAt: t0, revision: 0 } }
+      },
+      {
+        operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: assignId, baseRevision: 0,
+        payload: { equipmentAssignment: { id: assignId, equipmentId: eqId, workerId, sessionId: sessId, workDate: day, assignedAt: t0, returnedAt: null, notes: '', createdAt: t0, updatedAt: t0, revision: 0 } }
+      }
+    );
+    const res = (await app.inject({
+      method: 'POST', url: '/api/v1/sync/push', headers,
+      payload: { deviceId, operations: ops }
+    })).json();
+    assert.ok(res.results.every((r) => r.status === 'applied'), `seed failed: ${JSON.stringify(res.results)}`);
+  }
+
+  function makeOfflineCompletedBatch({ sessId, assignId, workerId, eqId, siteId, endMinute = 1020, opS = crypto.randomUUID().toUpperCase(), opA = crypto.randomUUID().toUpperCase() }) {
+    return [
+      {
+        operationId: opS, entity: 'session', entityId: sessId, baseRevision: 1,
+        payload: {
+          session: {
+            id: sessId, workerId, workDate: day, startMinute: 480, endMinute, state: 'completed',
+            scheduledEndMinute: null, scheduledCheckoutAt: authAt, scheduledCheckoutExecutedAt: execAt,
+            offlineScheduledCheckoutAuthorization: {
+              authorizationId: crypto.randomUUID().toUpperCase(),
+              workDate: day,
+              scheduledEndMinute: endMinute,
+              authorizedAt: authAt
+            },
+            equipmentId: eqId, siteId, notes: '', source: 'ios_app', createdAt: t0, updatedAt: execAt, revision: 2
+          }
+        }
+      },
+      {
+        operationId: opA, entity: 'equipmentAssignment', entityId: assignId, baseRevision: 1,
+        payload: {
+          equipmentAssignment: {
+            id: assignId, equipmentId: eqId, workerId, sessionId: sessId, workDate: day,
+            assignedAt: t0, returnedAt: execAt, releaseReason: 'auto_scheduled_checkout', notes: '',
+            createdAt: t0, updatedAt: execAt, revision: 2
+          }
+        }
+      }
+    ];
+  }
+
+  // === CASE A: Actual autonomous 15-second timer triggers rollover WITHOUT any client request ===
+  {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'il-v2112-caseA-timer-'));
+    let now = new Date('2026-12-29T08:00:00+07:00');
+    const app = buildApp({
+      dbPath: path.join(dir, 'timer.db'),
+      logger: false,
+      forceSecureCookie: false,
+      nowProvider: () => now,
+      enableScheduledCheckoutTimer: true,
+      scheduledCheckoutIntervalMs: 30
+    });
+    try {
+      const { pairingCode } = generatePairingCode(app.db, { label: 'CaseA', ttlMinutes: 30 });
+      const paired = (await app.inject({ method: 'POST', url: '/api/v1/auth/pair', payload: { pairingCode, deviceName: 'iPhone B48' } })).json();
+      const hdr = { authorization: `Bearer ${paired.token}`, 'x-il-capabilities': CAPS };
+
+      const siteId = crypto.randomUUID().toUpperCase();
+      const wA = crypto.randomUUID().toUpperCase();
+      const wNext = crypto.randomUUID().toUpperCase();
+      const eqA = crypto.randomUUID().toUpperCase();
+      const sA = crypto.randomUUID().toUpperCase();
+      const aA = crypto.randomUUID().toUpperCase();
+      await seedActivePair(app, hdr, paired.deviceId, { siteId, workerId: wA, eqId: eqA, sessId: sA, assignId: aA, eqCode: 'IL71', name: 'Nguyễn Timer A', createSite: true });
+
+      // Advance clock beyond midnight and let the REAL autonomous timer perform rollover (no client request!)
+      now = new Date('2026-12-30T00:05:00+07:00');
+      const deadline = Date.now() + 2000;
+      while (Date.now() < deadline) {
+        const sRow = app.db.prepare('SELECT state, revision FROM attendance_sessions WHERE id = ?').get(sA);
+        if (sRow?.state === 'incomplete' && Number(sRow.revision) === 2) break;
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      const sRolled = app.db.prepare('SELECT state, revision, payload_json FROM attendance_sessions WHERE id = ?').get(sA);
+      const aRolled = app.db.prepare('SELECT returned_at, revision, payload_json FROM equipment_assignments WHERE id = ?').get(aA);
+      assert.equal(sRolled.state, 'incomplete');
+      assert.equal(Number(sRolled.revision), 2);
+      assert.ok(aRolled.returned_at);
+      assert.equal(JSON.parse(aRolled.payload_json).releaseReason, 'auto_day_rollover');
+      const clRolled = app.db.prepare('SELECT entity, device_id FROM change_log WHERE entity_id IN (?, ?) AND revision = 2 ORDER BY entity').all(sA, aA);
+      assert.deepEqual(clRolled, [
+        { entity: 'equipmentAssignment', device_id: 'system-scheduled-checkout' },
+        { entity: 'session', device_id: 'system-scheduled-checkout' }
+      ]);
+
+      // Start a NEW next-day session on the same equipment IL71 (must remain completely untouched!)
+      const sNext = crypto.randomUUID().toUpperCase();
+      const aNext = crypto.randomUUID().toUpperCase();
+      const tNext = '2026-12-30T01:00:00.000Z';
+      now = new Date('2026-12-30T08:00:00+07:00');
+      const nextSeed = (await app.inject({
+        method: 'POST', url: '/api/v1/sync/push', headers: hdr,
+        payload: {
+          deviceId: paired.deviceId,
+          operations: [
+            { operationId: crypto.randomUUID().toUpperCase(), entity: 'worker', entityId: wNext, baseRevision: 0, payload: { worker: { id: wNext, fullName: 'Trần Next Day', birthYear: 1991, siteId, createdAt: tNext, updatedAt: tNext, revision: 0 } } },
+            { operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: sNext, baseRevision: 0, payload: { session: { id: sNext, workerId: wNext, workDate: nextDay, startMinute: 480, endMinute: null, state: 'active', equipmentId: eqA, siteId, notes: '', source: 'ios_app', createdAt: tNext, updatedAt: tNext, revision: 0 } } },
+            { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: aNext, baseRevision: 0, payload: { equipmentAssignment: { id: aNext, equipmentId: eqA, workerId: wNext, sessionId: sNext, workDate: nextDay, assignedAt: tNext, returnedAt: null, notes: '', createdAt: tNext, updatedAt: tNext, revision: 0 } } }
+          ]
+        }
+      })).json();
+      assert.ok(nextSeed.results.every((r) => r.status === 'applied'));
+
+      // Now offline device reconnects and submits its valid locally executed scheduled checkout
+      const opS = crypto.randomUUID().toUpperCase();
+      const opA = crypto.randomUUID().toUpperCase();
+      const batch = makeOfflineCompletedBatch({ sessId: sA, assignId: aA, workerId: wA, eqId: eqA, siteId, opS, opA });
+      const resA = (await app.inject({
+        method: 'POST', url: '/api/v1/sync/push', headers: hdr,
+        payload: { deviceId: paired.deviceId, operations: batch }
+      })).json();
+      assert.equal(resA.results[0].status, 'applied');
+      assert.equal(resA.results[1].status, 'duplicate');
+
+      const sFinal = app.db.prepare('SELECT state, revision, payload_json FROM attendance_sessions WHERE id = ?').get(sA);
+      const sFinalPayload = JSON.parse(sFinal.payload_json);
+      assert.equal(sFinal.state, 'completed');
+      assert.equal(Number(sFinal.revision), 3);
+      assert.equal(sFinalPayload.endMinute, 1020);
+      assert.equal(sFinalPayload.validationIssue, null);
+      assert.equal(sFinalPayload.offlineScheduledCheckoutAuthorization, undefined);
+
+      // Equipment assignment aA preserved at rev 2 (auto_day_rollover, not double-released), and next-day aNext still active!
+      const aFinal = app.db.prepare('SELECT returned_at, revision, payload_json FROM equipment_assignments WHERE id = ?').get(aA);
+      assert.equal(Number(aFinal.revision), 2);
+      assert.equal(JSON.parse(aFinal.payload_json).releaseReason, 'auto_day_rollover');
+      const aNextRow = app.db.prepare('SELECT returned_at, revision FROM equipment_assignments WHERE id = ?').get(aNext);
+      assert.equal(aNextRow.returned_at, null);
+      assert.equal(Number(aNextRow.revision), 1);
+
+      // Audit distinguishes automatic rollover source from offline schedule reconciliation
+      const auditA = app.db.prepare('SELECT action, scheduled_end_minute, effective_end_minute, notes FROM scheduled_checkout_audit WHERE session_id = ?').all(sA);
+      assert.equal(auditA.length, 1);
+      assert.equal(auditA[0].action, 'reconciled_offline_after_rollover');
+      assert.equal(auditA[0].effective_end_minute, 1020);
+      assert.match(auditA[0].notes, /system-scheduled-checkout/);
+
+      // Lost-response retry with identical opIds -> both duplicate
+      const retryA = (await app.inject({
+        method: 'POST', url: '/api/v1/sync/push', headers: hdr,
+        payload: { deviceId: paired.deviceId, operations: batch }
+      })).json();
+      assert.equal(retryA.results[0].status, 'duplicate');
+      assert.equal(retryA.results[1].status, 'duplicate');
+    } finally {
+      await app.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // === CASE B: Actual backend stop + restart triggers startup rollover BEFORE reconnect ===
+  {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'il-v2112-caseB-startup-'));
+    const dbPath = path.join(dir, 'startup.db');
+    let now = new Date('2026-12-29T08:00:00+07:00');
+    let app = buildApp({
+      dbPath,
+      logger: false,
+      forceSecureCookie: false,
+      nowProvider: () => now,
+      enableScheduledCheckoutTimer: false
+    });
+    try {
+      const { pairingCode } = generatePairingCode(app.db, { label: 'CaseB', ttlMinutes: 30 });
+      const paired = (await app.inject({ method: 'POST', url: '/api/v1/auth/pair', payload: { pairingCode, deviceName: 'iPhone B48' } })).json();
+      const hdr = { authorization: `Bearer ${paired.token}`, 'x-il-capabilities': CAPS };
+
+      const siteId = crypto.randomUUID().toUpperCase();
+      const wB = crypto.randomUUID().toUpperCase();
+      const eqB = crypto.randomUUID().toUpperCase();
+      const sB = crypto.randomUUID().toUpperCase();
+      const aB = crypto.randomUUID().toUpperCase();
+      await seedActivePair(app, hdr, paired.deviceId, { siteId, workerId: wB, eqId: eqB, sessId: sB, assignId: aB, eqCode: 'IL72', name: 'Lê Startup B', createSite: true });
+
+      // Stop backend completely before midnight, advance clock past midnight, and restart backend!
+      await app.close();
+      now = new Date('2026-12-30T08:00:00+07:00');
+      app = buildApp({
+        dbPath,
+        logger: false,
+        forceSecureCookie: false,
+        nowProvider: () => now,
+        enableScheduledCheckoutTimer: false
+      });
+
+      const sRolled = app.db.prepare('SELECT state, revision FROM attendance_sessions WHERE id = ?').get(sB);
+      const aRolled = app.db.prepare('SELECT returned_at, revision, payload_json FROM equipment_assignments WHERE id = ?').get(aB);
+      assert.equal(sRolled.state, 'incomplete');
+      assert.equal(Number(sRolled.revision), 2);
+      assert.ok(aRolled.returned_at);
+      assert.equal(JSON.parse(aRolled.payload_json).releaseReason, 'auto_day_rollover');
+      const clRolled = app.db.prepare('SELECT entity, device_id FROM change_log WHERE entity_id IN (?, ?) AND revision = 2 ORDER BY entity').all(sB, aB);
+      assert.deepEqual(clRolled, [
+        { entity: 'equipmentAssignment', device_id: 'system-startup-reconcile' },
+        { entity: 'session', device_id: 'system-startup-reconcile' }
+      ]);
+
+      const batch = makeOfflineCompletedBatch({ sessId: sB, assignId: aB, workerId: wB, eqId: eqB, siteId });
+      const resB = (await app.inject({
+        method: 'POST', url: '/api/v1/sync/push', headers: hdr,
+        payload: { deviceId: paired.deviceId, operations: batch }
+      })).json();
+      assert.equal(resB.results[0].status, 'applied');
+      assert.equal(resB.results[1].status, 'duplicate');
+      assert.equal(JSON.parse(app.db.prepare('SELECT payload_json FROM attendance_sessions WHERE id = ?').get(sB).payload_json).endMinute, 1020);
+      assert.equal(Number(app.db.prepare('SELECT revision FROM equipment_assignments WHERE id = ?').get(aB).revision), 2);
+      const auditB = app.db.prepare('SELECT action, effective_end_minute, notes FROM scheduled_checkout_audit WHERE session_id = ?').all(sB);
+      assert.equal(auditB.length, 1);
+      assert.equal(auditB[0].action, 'reconciled_offline_after_rollover');
+      assert.equal(auditB[0].effective_end_minute, 1020);
+      assert.match(auditB[0].notes, /system-startup-reconcile/);
+    } finally {
+      await app.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // === CASE D: Negative guards for unrelated system-actor mutations (actor ID alone NEVER authorizes overwrite!) ===
+  {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'il-v2112-caseD-guards-'));
+    let now = new Date('2026-12-29T08:00:00+07:00');
+    const app = buildApp({
+      dbPath: path.join(dir, 'guards.db'),
+      logger: false,
+      forceSecureCookie: false,
+      nowProvider: () => now,
+      enableScheduledCheckoutTimer: false
+    });
+    try {
+      const { pairingCode } = generatePairingCode(app.db, { label: 'CaseD', ttlMinutes: 30 });
+      const paired = (await app.inject({ method: 'POST', url: '/api/v1/auth/pair', payload: { pairingCode, deviceName: 'iPhone B48' } })).json();
+      const hdr = { authorization: `Bearer ${paired.token}`, 'x-il-capabilities': CAPS };
+
+      const siteId = crypto.randomUUID().toUpperCase();
+      // D1: Session mutated to `incomplete` by `system-startup-reconcile` WITHOUT automatic rollover validationIssue
+      const w1 = crypto.randomUUID().toUpperCase();
+      const eq1 = crypto.randomUUID().toUpperCase();
+      const s1 = crypto.randomUUID().toUpperCase();
+      const a1 = crypto.randomUUID().toUpperCase();
+      await seedActivePair(app, hdr, paired.deviceId, { siteId, workerId: w1, eqId: eq1, sessId: s1, assignId: a1, eqCode: 'IL81', name: 'System Non-Rollover 1', createSite: true });
+
+      // D2: Assignment released via `auto_orphan_release` by `system-startup-reconcile` (NOT `auto_day_rollover`!)
+      const w2 = crypto.randomUUID().toUpperCase();
+      const eq2 = crypto.randomUUID().toUpperCase();
+      const s2 = crypto.randomUUID().toUpperCase();
+      const a2 = crypto.randomUUID().toUpperCase();
+      await seedActivePair(app, hdr, paired.deviceId, { siteId, workerId: w2, eqId: eq2, sessId: s2, assignId: a2, eqCode: 'IL82', name: 'System Orphan 2' });
+
+      // D3: Session autonomously completed by `system-scheduled-checkout` at 16:00 (960) — MUST NOT be overwritten by 17:00 (1020) offline payload!
+      const w3 = crypto.randomUUID().toUpperCase();
+      const eq3 = crypto.randomUUID().toUpperCase();
+      const s3 = crypto.randomUUID().toUpperCase();
+      const a3 = crypto.randomUUID().toUpperCase();
+      await seedActivePair(app, hdr, paired.deviceId, { siteId, workerId: w3, eqId: eq3, sessId: s3, assignId: a3, eqCode: 'IL83', name: 'System Sched 3' });
+
+      // Schedule s3 for 16:00 at 10:00, then advance clock to 2026-12-30 so `system-scheduled-checkout` completes s3 at 16:00
+      now = new Date('2026-12-29T10:00:00+07:00');
+      const sched3 = (await app.inject({
+        method: 'POST', url: '/api/v1/sync/push', headers: hdr,
+        payload: {
+          deviceId: paired.deviceId,
+          operations: [{
+            operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: s3, baseRevision: 1,
+            payload: { session: { id: s3, workerId: w3, workDate: day, startMinute: 480, endMinute: null, state: 'active', scheduledEndMinute: 960, scheduledCheckoutAt: now.toISOString(), equipmentId: eq3, siteId, notes: '', source: 'ios_app', createdAt: t0, updatedAt: now.toISOString(), revision: 2 } }
+          }]
+        }
+      })).json();
+      assert.equal(sched3.results[0].status, 'applied');
+
+      now = new Date('2026-12-30T08:00:00+07:00');
+      const nextIso = now.toISOString();
+
+      // Inject D1: unrelated system-startup-reconcile incomplete mutation (different validationIssue)
+      const s1Prev = JSON.parse(app.db.prepare('SELECT payload_json FROM attendance_sessions WHERE id = ?').get(s1).payload_json);
+      const s1NonRollover = { ...s1Prev, state: 'incomplete', endMinute: null, validationIssue: 'Kiểm tra hệ thống khác', updatedAt: nextIso, revision: 2 };
+      app.db.prepare('UPDATE attendance_sessions SET state = ?, revision = 2, payload_json = ?, updated_at = ? WHERE id = ?')
+        .run('incomplete', JSON.stringify(s1NonRollover), nextIso, s1);
+      app.db.prepare('INSERT INTO change_log (entity, entity_id, revision, payload_json, device_id, created_at) VALUES (?, ?, 2, ?, ?, ?)')
+        .run('session', s1, JSON.stringify({ session: s1NonRollover }), 'system-startup-reconcile', nextIso);
+
+      // Inject D2: s2 genuinely rolled over by system-startup-reconcile, BUT a2 was released via `auto_orphan_release` (NOT `auto_day_rollover`)
+      const s2Prev = JSON.parse(app.db.prepare('SELECT payload_json FROM attendance_sessions WHERE id = ?').get(s2).payload_json);
+      const s2Rolled = { ...s2Prev, state: 'incomplete', endMinute: null, validationIssue: 'Chưa chốt giờ ra (tự động chuyển khi qua ngày)', updatedAt: nextIso, revision: 2 };
+      app.db.prepare('UPDATE attendance_sessions SET state = ?, revision = 2, payload_json = ?, updated_at = ? WHERE id = ?')
+        .run('incomplete', JSON.stringify(s2Rolled), nextIso, s2);
+      app.db.prepare('INSERT INTO change_log (entity, entity_id, revision, payload_json, device_id, created_at) VALUES (?, ?, 2, ?, ?, ?)')
+        .run('session', s2, JSON.stringify({ session: s2Rolled }), 'system-startup-reconcile', nextIso);
+
+      const a2Prev = JSON.parse(app.db.prepare('SELECT payload_json FROM equipment_assignments WHERE id = ?').get(a2).payload_json);
+      const a2Orphan = { ...a2Prev, returnedAt: nextIso, releaseReason: 'auto_orphan_release', updatedAt: nextIso, revision: 2 };
+      app.db.prepare('UPDATE equipment_assignments SET returned_at = ?, revision = 2, payload_json = ?, updated_at = ? WHERE id = ?')
+        .run(nextIso, JSON.stringify(a2Orphan), nextIso, a2);
+      app.db.prepare('INSERT INTO change_log (entity, entity_id, revision, payload_json, device_id, created_at) VALUES (?, ?, 2, ?, ?, ?)')
+        .run('equipmentAssignment', a2, JSON.stringify({ equipmentAssignment: a2Orphan }), 'system-startup-reconcile', nextIso);
+
+      // Trigger pull so s3 executes autonomously at 16:00 via `system-scheduled-checkout`
+      await app.inject({ method: 'GET', url: '/api/v1/sync/pull?since=0', headers: hdr });
+      assert.equal(JSON.parse(app.db.prepare('SELECT payload_json FROM attendance_sessions WHERE id = ?').get(s3).payload_json).endMinute, 960);
+
+      // D1 push -> MUST return conflict (actor ID `system-startup-reconcile` alone cannot authorize overwrite!)
+      const resD1 = (await app.inject({
+        method: 'POST', url: '/api/v1/sync/push', headers: hdr,
+        payload: { deviceId: paired.deviceId, operations: makeOfflineCompletedBatch({ sessId: s1, assignId: a1, workerId: w1, eqId: eq1, siteId }) }
+      })).json();
+      assert.equal(resD1.results[0].status, 'conflict');
+
+      // D2 push -> s2 reconciles, BUT a2 (`auto_orphan_release`) MUST return conflict (NOT falsely converge as duplicate!)
+      const resD2 = (await app.inject({
+        method: 'POST', url: '/api/v1/sync/push', headers: hdr,
+        payload: { deviceId: paired.deviceId, operations: makeOfflineCompletedBatch({ sessId: s2, assignId: a2, workerId: w2, eqId: eq2, siteId }) }
+      })).json();
+      assert.equal(resD2.results[0].status, 'applied');
+      assert.equal(resD2.results[1].status, 'conflict');
+
+      // D3 push (baseRevision 2 -> currentRev 3 executed by `system-scheduled-checkout` at 16:00, trying to push 17:00) -> MUST return conflict!
+      const batchD3 = makeOfflineCompletedBatch({ sessId: s3, assignId: a3, workerId: w3, eqId: eq3, siteId, endMinute: 1020 });
+      batchD3[0].baseRevision = 2;
+      const resD3 = (await app.inject({
+        method: 'POST', url: '/api/v1/sync/push', headers: hdr,
+        payload: { deviceId: paired.deviceId, operations: [batchD3[0]] }
+      })).json();
+      assert.equal(resD3.results[0].status, 'conflict');
+      assert.equal(JSON.parse(app.db.prepare('SELECT payload_json FROM attendance_sessions WHERE id = ?').get(s3).payload_json).endMinute, 960);
+    } finally {
+      await app.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   }
 });

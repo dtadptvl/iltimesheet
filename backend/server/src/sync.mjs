@@ -707,6 +707,115 @@ export function executeDueScheduledCheckouts(
   return tx();
 }
 
+const AUTO_DAY_ROLLOVER_VALIDATION_ISSUE = 'Chưa chốt giờ ra (tự động chuyển khi qua ngày)';
+const AUTO_DAY_ROLLOVER_ACTOR_IDS = new Set([
+  'system-day-rollover',
+  'system-scheduled-checkout',
+  'system-startup-reconcile'
+]);
+
+function parseChangeLogEntityPayload(payloadJson, entityKey) {
+  if (typeof payloadJson !== 'string' || !payloadJson) return null;
+  try {
+    const parsed = JSON.parse(payloadJson);
+    return parsed && typeof parsed === 'object' ? (parsed[entityKey] ?? null) : null;
+  } catch {
+    return null;
+  }
+}
+
+function isAutomaticDayRolloverSessionProvenance(db, entityId, expectedBase, currentRev) {
+  if (!(expectedBase > 0 && currentRev === expectedBase + 1)) {
+    return { ok: false, rolloverDeviceId: null };
+  }
+  const postBaseRows = db.prepare(`
+    SELECT seq, revision, device_id, payload_json
+    FROM change_log
+    WHERE entity = 'session' AND entity_id = ? AND revision > ?
+    ORDER BY seq ASC
+  `).all(entityId, expectedBase);
+  if (postBaseRows.length !== 1) {
+    return { ok: false, rolloverDeviceId: null };
+  }
+  const row = postBaseRows[0];
+  if (Number(row.revision) !== currentRev || !AUTO_DAY_ROLLOVER_ACTOR_IDS.has(row.device_id)) {
+    return { ok: false, rolloverDeviceId: null };
+  }
+  const logSession = parseChangeLogEntityPayload(row.payload_json, 'session');
+  if (
+    !logSession ||
+    logSession.deletedAt != null ||
+    logSession.state !== 'incomplete' ||
+    logSession.endMinute !== null ||
+    logSession.validationIssue !== AUTO_DAY_ROLLOVER_VALIDATION_ISSUE ||
+    logSession.scheduledEndMinute != null ||
+    logSession.scheduledCheckoutExecutedAt != null
+  ) {
+    return { ok: false, rolloverDeviceId: null };
+  }
+  const baseRow = db.prepare(`
+    SELECT payload_json
+    FROM change_log
+    WHERE entity = 'session' AND entity_id = ? AND revision = ?
+    ORDER BY seq DESC
+    LIMIT 1
+  `).get(entityId, expectedBase);
+  if (baseRow) {
+    const baseSession = parseChangeLogEntityPayload(baseRow.payload_json, 'session');
+    if (
+      !baseSession ||
+      baseSession.deletedAt != null ||
+      baseSession.state !== 'active' ||
+      baseSession.endMinute !== null
+    ) {
+      return { ok: false, rolloverDeviceId: null };
+    }
+  }
+  return { ok: true, rolloverDeviceId: row.device_id };
+}
+
+function isAutomaticDayRolloverAssignmentProvenance(db, entityId, expectedBase, currentRev) {
+  if (!(expectedBase > 0 && currentRev === expectedBase + 1)) {
+    return { ok: false, rolloverDeviceId: null };
+  }
+  const postBaseRows = db.prepare(`
+    SELECT seq, revision, device_id, payload_json
+    FROM change_log
+    WHERE entity = 'equipmentAssignment' AND entity_id = ? AND revision > ?
+    ORDER BY seq ASC
+  `).all(entityId, expectedBase);
+  if (postBaseRows.length !== 1) {
+    return { ok: false, rolloverDeviceId: null };
+  }
+  const row = postBaseRows[0];
+  if (Number(row.revision) !== currentRev || !AUTO_DAY_ROLLOVER_ACTOR_IDS.has(row.device_id)) {
+    return { ok: false, rolloverDeviceId: null };
+  }
+  const logAssign = parseChangeLogEntityPayload(row.payload_json, 'equipmentAssignment');
+  if (
+    !logAssign ||
+    logAssign.deletedAt != null ||
+    logAssign.returnedAt == null ||
+    logAssign.releaseReason !== 'auto_day_rollover'
+  ) {
+    return { ok: false, rolloverDeviceId: null };
+  }
+  const baseRow = db.prepare(`
+    SELECT payload_json
+    FROM change_log
+    WHERE entity = 'equipmentAssignment' AND entity_id = ? AND revision = ?
+    ORDER BY seq DESC
+    LIMIT 1
+  `).get(entityId, expectedBase);
+  if (baseRow) {
+    const baseAssign = parseChangeLogEntityPayload(baseRow.payload_json, 'equipmentAssignment');
+    if (!baseAssign || baseAssign.deletedAt != null || baseAssign.returnedAt != null) {
+      return { ok: false, rolloverDeviceId: null };
+    }
+  }
+  return { ok: true, rolloverDeviceId: row.device_id };
+}
+
 export function reconcileStalePreviousDayActiveSessions(
   db,
   { now = new Date(), deviceId = 'system-day-rollover' } = {}
@@ -747,7 +856,7 @@ export function reconcileStalePreviousDayActiveSessions(
         siteId: prev.siteId !== undefined ? prev.siteId : (row.site_id ?? null),
         state: 'incomplete',
         endMinute: null,
-        validationIssue: 'Chưa chốt giờ ra (tự động chuyển khi qua ngày)',
+        validationIssue: AUTO_DAY_ROLLOVER_VALIDATION_ISSUE,
         updatedAt: nowIso,
         revision: nextRev
       };
@@ -948,11 +1057,13 @@ export function applyPushOperations(
     // 2. Optimistic concurrency check (same record) — with safe convergence for:
     //    (a) simultaneous local-offline + autonomous-server execution of the EXACT same scheduled checkout, AND
     //    (b) locally authorized offline scheduled checkout reconciling after automatic server midnight rollover
-    //        (ONLY when change_log proves `system-day-rollover` was the sole mutation since baseRevision AND
-    //        strict offline authorization evidence matches the exact session & workDate).
+    //        (ONLY when change_log proves an eligible automatic day rollover — via request, autonomous timer,
+    //        or startup reconciliation — was the sole mutation since baseRevision AND strict offline
+    //        authorization evidence matches the exact session & workDate).
     const expectedBase = Number(baseRevision ?? 0);
     let reconciledFromAutoRollover = false;
     let verifiedOfflineRolloverAuth = null;
+    let verifiedRolloverDeviceId = null;
     if (existing && currentRev !== expectedBase) {
       const existingPayload = JSON.parse(existing.payload_json);
       if (
@@ -991,6 +1102,7 @@ export function applyPushOperations(
         !record.deletedAt &&
         existingPayload.state === 'incomplete' &&
         existingPayload.endMinute === null &&
+        existingPayload.validationIssue === AUTO_DAY_ROLLOVER_VALIDATION_ISSUE &&
         typeof existingPayload.workDate === 'string' &&
         existingPayload.workDate < vnNow.todayISO &&
         record.state === 'completed' &&
@@ -1029,16 +1141,11 @@ export function applyPushOperations(
             authVN.minuteOfDay >= existingPayload.startMinute &&
             authVN.minuteOfDay < record.endMinute;
           if (temporalProofValid) {
-            const rolloverLog = db.prepare(`
-              SELECT device_id
-              FROM change_log
-              WHERE entity = 'session' AND entity_id = ? AND revision = ?
-              ORDER BY seq DESC
-              LIMIT 1
-            `).get(entityId, currentRev);
-            if (rolloverLog && rolloverLog.device_id === 'system-day-rollover') {
+            const rolloverCheck = isAutomaticDayRolloverSessionProvenance(db, entityId, expectedBase, currentRev);
+            if (rolloverCheck.ok) {
               reconciledFromAutoRollover = true;
               verifiedOfflineRolloverAuth = auth;
+              verifiedRolloverDeviceId = rolloverCheck.rolloverDeviceId;
             }
           }
         }
@@ -1088,24 +1195,18 @@ export function applyPushOperations(
         existingPayload.equipmentId === record.equipmentId &&
         existingPayload.workerId === record.workerId
       ) {
-        const assignRolloverLog = db.prepare(`
-          SELECT device_id
-          FROM change_log
-          WHERE entity = 'equipmentAssignment' AND entity_id = ? AND revision = ?
-          ORDER BY seq DESC
-          LIMIT 1
-        `).get(entityId, currentRev);
+        const assignRolloverCheck = isAutomaticDayRolloverAssignmentProvenance(db, entityId, expectedBase, currentRev);
         const linkedParent = existingPayload.sessionId
           ? db.prepare('SELECT state, deleted_at, payload_json FROM attendance_sessions WHERE id = ?').get(existingPayload.sessionId)
           : null;
         const linkedParentPayload = linkedParent ? JSON.parse(linkedParent.payload_json) : null;
         if (
-          assignRolloverLog &&
-          assignRolloverLog.device_id === 'system-day-rollover' &&
+          assignRolloverCheck.ok &&
           linkedParent &&
           linkedParent.deleted_at === null &&
           linkedParent.state === 'completed' &&
-          linkedParentPayload?.scheduledCheckoutExecutedAt != null
+          linkedParentPayload?.scheduledCheckoutExecutedAt != null &&
+          (linkedParentPayload?.equipmentId ?? null) === existingPayload.equipmentId
         ) {
           return {
             operationId,
@@ -2735,6 +2836,7 @@ export function applyPushOperations(
           const authVN = verifiedOfflineRolloverAuth?.authorizedAt
             ? getVietnamNowParts(new Date(verifiedOfflineRolloverAuth.authorizedAt))
             : null;
+          const rolloverTag = verifiedRolloverDeviceId ? ` [${verifiedRolloverDeviceId}]` : '';
           recordScheduledCheckoutAudit(db, {
             sessionId: savedRecord.id,
             workerId: savedRecord.workerId,
@@ -2746,7 +2848,7 @@ export function applyPushOperations(
             previousScheduledEndMinute: prevSched,
             actualProcessedAt: nowIso,
             deviceId,
-            notes: `Đối chiếu lịch tự ra ca ngoại tuyến lúc ${formatClockColon(savedRecord.endMinute ?? 0)} sau khi máy chủ đã tự chuyển qua ngày${authVN ? ` (ủy quyền ngoại tuyến lúc ${formatClockColon(authVN.minuteOfDay)})` : ''}`
+            notes: `Đối chiếu lịch tự ra ca ngoại tuyến lúc ${formatClockColon(savedRecord.endMinute ?? 0)} sau khi máy chủ đã tự chuyển qua ngày${rolloverTag}${authVN ? ` (ủy quyền ngoại tuyến lúc ${formatClockColon(authVN.minuteOfDay)})` : ''}`
           });
         } else if (savedRecord.state === 'completed' && savedRecord.scheduledCheckoutExecutedAt) {
           recordScheduledCheckoutAudit(db, {
