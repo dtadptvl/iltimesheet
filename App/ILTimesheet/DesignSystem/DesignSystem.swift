@@ -786,29 +786,11 @@ enum DSTimeMenuCatalog {
     static func validEndHours(startMinute: Int, maxMinute: Int, blocked: [DSBlockedTimeInterval]) -> [Int] {
         (0...23).filter { !validEndMinutes(forHour: $0, startMinute: startMinute, maxMinute: maxMinute, blocked: blocked).isEmpty }
     }
-
-    static func validExactStartMinutes(forHour hour: Int, minMinute: Int, maxMinute: Int, blocked: [DSBlockedTimeInterval]) -> [Int] {
-        (0...59).compactMap { m in
-            let total = hour * 60 + m
-            guard total >= minMinute && total <= maxMinute && total <= 23 * 60 + 59 else { return nil }
-            guard isStartAvailable(total, blocked: blocked) else { return nil }
-            return total
-        }
-    }
-
-    static func validExactEndMinutes(forHour hour: Int, startMinute: Int, maxMinute: Int, blocked: [DSBlockedTimeInterval]) -> [Int] {
-        let upper = min(maxMinute, maxEndBeforeNextSession(after: startMinute, blocked: blocked))
-        return (0...59).compactMap { m in
-            let total = hour * 60 + m
-            guard total > startMinute && total <= upper && total <= 23 * 60 + 59 else { return nil }
-            return total
-        }
-    }
 }
 
-/// Compact two-column native wheel time picker sheet (Hours 00–23 + Minutes 00..55 or explicit exact 00..59).
-/// Defaults strictly to 5-minute increments (`00, 05, ..., 55`) for all new selections; `Phút lẻ` is ALWAYS
-/// an explicit operator choice (never auto-enabled merely because the clock or current value is non-5-minute).
+/// Compact two-column native wheel time picker sheet (Hours 00–23 + universal 5-minute increments 00..55).
+/// Preserves any existing historical exact-minute timestamp verbatim when opened without moving wheels,
+/// and supports 1-tap `Đang làm`, `Gợi ý`, and exact-time `Hiện tại` shortcuts without a `Phút lẻ` mode.
 private struct DSTwoColumnTimePickerSheet: View {
     @Environment(\.dismiss) private var dismiss
 
@@ -820,177 +802,127 @@ private struct DSTwoColumnTimePickerSheet: View {
     let quickCurrentMinute: Int?
     let quickSuggestedMinute: Int?
     let fiveMinuteProvider: (Int) -> [Int]
-    let exactMinuteProvider: (Int) -> [Int]
     let onSelectActive: (() -> Void)?
     let onSelectCurrentTime: ((Int) -> Void)?
     let onCommitMinute: (Int) -> Void
 
     @State private var selectedHour: Int = 7
     @State private var selectedMinuteInHour: Int = 0
-    @State private var useExactMinutes: Bool = false
 
-    private var activeProvider: (Int) -> [Int] {
-        useExactMinutes ? exactMinuteProvider : fiveMinuteProvider
+    private func minutesForHour(_ hour: Int) -> [Int] {
+        var mins = fiveMinuteProvider(hour).map { $0 % 60 }
+        if let preserved = existingExactMinute, preserved % 5 != 0, preserved / 60 == hour {
+            let m = preserved % 60
+            if !mins.contains(m) {
+                mins.append(m)
+                mins.sort()
+            }
+        }
+        return mins
     }
 
     private var availableHours: [Int] {
-        (0...23).filter { !activeProvider($0).isEmpty }
-    }
-
-    private var hasExactOnlyFallback: Bool {
-        !useExactMinutes && availableHours.isEmpty && (0...23).contains { !exactMinuteProvider($0).isEmpty }
+        (0...23).filter { !minutesForHour($0).isEmpty }
     }
 
     private var availableMinutesInSelectedHour: [Int] {
-        activeProvider(selectedHour).map { $0 % 60 }
+        minutesForHour(selectedHour)
     }
 
-    private func snapMinuteToNearestValid(in hour: Int, preferredMinute: Int) -> Int {
-        let valid = activeProvider(hour).map { $0 % 60 }
-        if valid.contains(preferredMinute) { return preferredMinute }
-        return valid.min(by: { abs($0 - preferredMinute) < abs($1 - preferredMinute) }) ?? (valid.first ?? 0)
-    }
-
-    private func enableExactModeExplicitly(focusMinute: Int? = nil) {
-        useExactMinutes = true
-        let exactHours = (0...23).filter { !exactMinuteProvider($0).isEmpty }
-        let target = focusMinute ?? (selectedHour * 60 + selectedMinuteInHour)
-        let targetH = min(max(target / 60, 0), 23)
-        let targetM = min(max(target % 60, 0), 59)
-        if exactHours.contains(targetH) {
-            selectedHour = targetH
-            selectedMinuteInHour = snapMinuteToNearestValid(in: targetH, preferredMinute: targetM)
-        } else if let nearestH = exactHours.min(by: { abs($0 - targetH) < abs($1 - targetH) }) {
-            selectedHour = nearestH
-            selectedMinuteInHour = snapMinuteToNearestValid(in: nearestH, preferredMinute: targetM)
+    private func snapMinuteToNearestFiveMinute(in hour: Int, preferredMinute: Int) -> Int {
+        let validFive = fiveMinuteProvider(hour).map { $0 % 60 }
+        if validFive.contains(preferredMinute) { return preferredMinute }
+        if let nearest = validFive.min(by: { abs($0 - preferredMinute) < abs($1 - preferredMinute) }) {
+            return nearest
         }
+        return minutesForHour(hour).first ?? 0
     }
 
     var body: some View {
         NavigationStack {
             VStack(spacing: DSSpacing.sm) {
-                // Connected shortcut rail (Đang làm / Gợi ý / Hiện tại) + explicit Phút lẻ toggle
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        if allowActive || quickSuggestedMinute != nil || quickCurrentMinute != nil {
-                            HStack(spacing: 2) {
-                                if allowActive, let onSelectActive {
-                                    Button {
-                                        DSHaptics.selection()
-                                        onSelectActive()
-                                        dismiss()
-                                    } label: {
-                                        Text("Đang làm")
-                                            .font(.footnote.weight(.semibold))
-                                            .foregroundStyle(isCurrentlyActive ? Color.white : DSColor.success)
-                                            .padding(.horizontal, 11)
-                                            .frame(minHeight: 34)
-                                            .background(isCurrentlyActive ? DSColor.success : Color.clear, in: RoundedRectangle(cornerRadius: 8))
-                                    }
-                                    .buttonStyle(.plain)
+                // Connected shortcut rail (Đang làm / Gợi ý / Hiện tại)
+                if allowActive || quickSuggestedMinute != nil || quickCurrentMinute != nil {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 2) {
+                            if allowActive, let onSelectActive {
+                                Button {
+                                    DSHaptics.selection()
+                                    onSelectActive()
+                                    dismiss()
+                                } label: {
+                                    Text("Đang làm")
+                                        .font(.footnote.weight(.semibold))
+                                        .foregroundStyle(isCurrentlyActive ? Color.white : DSColor.success)
+                                        .padding(.horizontal, 11)
+                                        .frame(minHeight: 34)
+                                        .background(isCurrentlyActive ? DSColor.success : Color.clear, in: RoundedRectangle(cornerRadius: 8))
                                 }
-
-                                if let sug = quickSuggestedMinute {
-                                    Button {
-                                        DSHaptics.selection()
-                                        let h = sug / 60
-                                        let m = sug % 60
-                                        if availableHours.contains(h) {
-                                            selectedHour = h
-                                            selectedMinuteInHour = snapMinuteToNearestValid(in: h, preferredMinute: m)
-                                        }
-                                    } label: {
-                                        Text("Gợi ý \(MinuteFormatter.formatClockColon(sug))")
-                                            .font(.footnote.weight(.semibold).monospacedDigit())
-                                            .foregroundStyle(DSColor.inkPrimary)
-                                            .padding(.horizontal, 11)
-                                            .frame(minHeight: 34)
-                                            .background(DSColor.surface, in: RoundedRectangle(cornerRadius: 8))
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-
-                                if let cur = quickCurrentMinute, cur != quickSuggestedMinute {
-                                    Button {
-                                        DSHaptics.selection()
-                                        if let onSelectCurrentTime {
-                                            onSelectCurrentTime(cur)
-                                        } else {
-                                            onCommitMinute(cur)
-                                        }
-                                        dismiss()
-                                    } label: {
-                                        Text("Hiện tại \(MinuteFormatter.formatClockColon(cur))")
-                                            .font(.footnote.weight(.semibold).monospacedDigit())
-                                            .foregroundStyle(DSColor.primaryText)
-                                            .padding(.horizontal, 11)
-                                            .frame(minHeight: 34)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
+                                .buttonStyle(.plain)
                             }
-                            .padding(3)
-                            .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 10))
-                        }
 
-                        Button {
-                            DSHaptics.selection()
-                            if useExactMinutes {
-                                useExactMinutes = false
-                                let hours = availableHours
-                                if !hours.contains(selectedHour), let nearest = hours.min(by: { abs($0 - selectedHour) < abs($1 - selectedHour) }) {
-                                    selectedHour = nearest
+                            if let sug = quickSuggestedMinute {
+                                Button {
+                                    DSHaptics.selection()
+                                    let h = sug / 60
+                                    let m = sug % 60
+                                    if availableHours.contains(h) {
+                                        selectedHour = h
+                                        selectedMinuteInHour = snapMinuteToNearestFiveMinute(in: h, preferredMinute: m)
+                                    }
+                                } label: {
+                                    Text("Gợi ý \(MinuteFormatter.formatClockColon(sug))")
+                                        .font(.footnote.weight(.semibold).monospacedDigit())
+                                        .foregroundStyle(DSColor.inkPrimary)
+                                        .padding(.horizontal, 11)
+                                        .frame(minHeight: 34)
+                                        .background(DSColor.surface, in: RoundedRectangle(cornerRadius: 8))
                                 }
-                                selectedMinuteInHour = snapMinuteToNearestValid(in: selectedHour, preferredMinute: selectedMinuteInHour)
-                            } else {
-                                enableExactModeExplicitly(focusMinute: existingExactMinute)
+                                .buttonStyle(.plain)
                             }
-                        } label: {
-                            Label("Phút lẻ", systemImage: useExactMinutes ? "checkmark.circle.fill" : "dial.low")
-                                .font(.footnote.weight(.semibold))
-                                .foregroundStyle(useExactMinutes ? Color.white : DSColor.inkSecondary)
-                                .padding(.horizontal, 12)
-                                .frame(minHeight: 36)
-                                .background(useExactMinutes ? DSColor.primary : DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 10))
+
+                            if let cur = quickCurrentMinute, cur != quickSuggestedMinute {
+                                Button {
+                                    DSHaptics.selection()
+                                    if let onSelectCurrentTime {
+                                        onSelectCurrentTime(cur)
+                                    } else {
+                                        onCommitMinute(cur)
+                                    }
+                                    dismiss()
+                                } label: {
+                                    Text("Hiện tại \(MinuteFormatter.formatClockColon(cur))")
+                                        .font(.footnote.weight(.semibold).monospacedDigit())
+                                        .foregroundStyle(DSColor.primaryText)
+                                        .padding(.horizontal, 11)
+                                        .frame(minHeight: 34)
+                                }
+                                .buttonStyle(.plain)
+                            }
                         }
-                        .buttonStyle(.plain)
+                        .padding(3)
+                        .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 10))
+                        .padding(.horizontal, DSSpacing.lg)
+                        .padding(.top, 4)
                     }
-                    .padding(.horizontal, DSSpacing.lg)
-                    .padding(.top, 4)
                 }
 
-                if let preserved = existingExactMinute, preserved % 5 != 0, !useExactMinutes {
+                if let preserved = existingExactMinute, preserved % 5 != 0 {
                     HStack(spacing: 8) {
-                        Text("Đang giữ mốc phút lẻ \(MinuteFormatter.formatClockColon(preserved))")
+                        Text("Đang giữ mốc hiện có \(MinuteFormatter.formatClockColon(preserved))")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(DSColor.inkSecondary)
                         Spacer()
-                        Button("Chỉnh phút lẻ") {
-                            DSHaptics.selection()
-                            enableExactModeExplicitly(focusMinute: preserved)
-                        }
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(DSColor.primaryText)
-                        .buttonStyle(.plain)
                     }
                     .padding(.horizontal, DSSpacing.lg)
                 }
 
                 if availableHours.isEmpty {
                     VStack(spacing: DSSpacing.sm) {
-                        Text(hasExactOnlyFallback
-                             ? "Không còn mốc chia hết cho 5 phù hợp trong khung giờ này."
-                             : "Không còn khung giờ trống phù hợp trong ngày.")
+                        Text("Không còn khung giờ trống phù hợp trong ngày.")
                             .font(.subheadline)
                             .foregroundStyle(DSColor.inkSecondary)
                             .multilineTextAlignment(.center)
-                        if hasExactOnlyFallback {
-                            Button("Bật Phút lẻ để chọn chính xác") {
-                                DSHaptics.selection()
-                                enableExactModeExplicitly(focusMinute: initialMinute)
-                            }
-                            .buttonStyle(DSActionButtonStyle(variant: .compactSecondary))
-                        }
                     }
                     .padding()
                 } else {
@@ -1004,7 +936,7 @@ private struct DSTwoColumnTimePickerSheet: View {
                         }
                         .pickerStyle(.wheel)
                         .onChange(of: selectedHour) { _, newHour in
-                            selectedMinuteInHour = snapMinuteToNearestValid(in: newHour, preferredMinute: selectedMinuteInHour)
+                            selectedMinuteInHour = snapMinuteToNearestFiveMinute(in: newHour, preferredMinute: selectedMinuteInHour)
                         }
 
                         Picker("Phút", selection: $selectedMinuteInHour) {
@@ -1046,18 +978,22 @@ private struct DSTwoColumnTimePickerSheet: View {
                 }
             }
             .onAppear {
-                // ALWAYS default to 5-minute increments (`00, 05, ..., 55`).
-                // Never auto-enable `Phút lẻ` from clock time or non-5-minute initial value.
-                useExactMinutes = false
+                // Universal 5-minute increments (`00, 05, ..., 55`); preserve an existing exact minute verbatim
+                // when opened so untouched historical or `Hiện tại` timestamps are never silently rounded.
                 let initH = min(max(initialMinute / 60, 0), 23)
                 let initM = min(max(initialMinute % 60, 0), 59)
                 let hours = availableHours
                 if hours.contains(initH) {
                     selectedHour = initH
-                    selectedMinuteInHour = snapMinuteToNearestValid(in: initH, preferredMinute: initM)
+                    let minsInHour = minutesForHour(initH)
+                    if minsInHour.contains(initM) {
+                        selectedMinuteInHour = initM
+                    } else {
+                        selectedMinuteInHour = snapMinuteToNearestFiveMinute(in: initH, preferredMinute: initM)
+                    }
                 } else if let nearestH = hours.min(by: { abs($0 - initH) < abs($1 - initH) }) {
                     selectedHour = nearestH
-                    selectedMinuteInHour = snapMinuteToNearestValid(in: nearestH, preferredMinute: initM)
+                    selectedMinuteInHour = snapMinuteToNearestFiveMinute(in: nearestH, preferredMinute: initM)
                 }
             }
         }
@@ -1066,7 +1002,7 @@ private struct DSTwoColumnTimePickerSheet: View {
 }
 
 /// Pure native SwiftUI tappable time selector opening a compact two-column wheel picker (Hours 00–23 + Minutes 00..55).
-/// Preserves exact untouched timestamps (`08:03`, `10:08`) verbatim and supports 1-tap `Giờ hiện tại` & `Phút lẻ`.
+/// Preserves exact untouched timestamps (`08:03`, `10:08`) verbatim and supports 1-tap `Giờ hiện tại` & `Gợi ý`.
 struct DSTimeMinuteDropdown: View {
     let title: String
     @Binding var minute: Int
@@ -1152,14 +1088,6 @@ struct DSTimeMinuteDropdown: View {
                         blocked: blockedIntervals
                     )
                 },
-                exactMinuteProvider: { hour in
-                    DSTimeMenuCatalog.validExactStartMinutes(
-                        forHour: hour,
-                        minMinute: minMinute,
-                        maxMinute: exactClampedMax,
-                        blocked: blockedIntervals
-                    )
-                },
                 onSelectActive: nil,
                 onSelectCurrentTime: { cur in
                     let changed = (cur != minute) || !isCurrentTimeLive
@@ -1184,7 +1112,7 @@ struct DSTimeMinuteDropdown: View {
 }
 
 /// Pure native SwiftUI unified `Giờ ra` selector opening a compact two-column wheel picker
-/// with 1-tap `Đang làm` (when valid), `Giờ hiện tại`, and `Phút lẻ` support.
+/// with 1-tap `Đang làm` (when valid), `Gợi ý`, and `Giờ hiện tại` support (universal 5-minute manual increments).
 struct DSEndTimeDropdown: View {
     let title: String
     @Binding var endMinute: Int?
@@ -1291,14 +1219,6 @@ struct DSEndTimeDropdown: View {
                         forHour: hour,
                         startMinute: startMinute,
                         maxMinute: maxMinute,
-                        blocked: blockedIntervals
-                    )
-                },
-                exactMinuteProvider: { hour in
-                    DSTimeMenuCatalog.validExactEndMinutes(
-                        forHour: hour,
-                        startMinute: startMinute,
-                        maxMinute: min(maxMinute, 23 * 60 + 59),
                         blocked: blockedIntervals
                     )
                 },

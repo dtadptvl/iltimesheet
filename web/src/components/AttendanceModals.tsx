@@ -1136,7 +1136,7 @@ export const BulkCheckInModal: React.FC<{
   const initialHasDraft = Boolean(initialSavedDraft && hasMeaningfulWebDraftChanges(initialSavedDraft));
 
   const [draftId] = useState<string>(() => (initialHasDraft && initialSavedDraft ? initialSavedDraft.draftId : newUUID()));
-  const [expandedWorkerIds, setExpandedWorkerIds] = useState<Record<string, boolean>>({});
+  const [expandedWorkerId, setExpandedWorkerId] = useState<string | null>(null);
   const [draftCreatedAt] = useState<string>(() =>
     initialHasDraft && initialSavedDraft ? initialSavedDraft.createdAt : new Date().toISOString()
   );
@@ -1680,6 +1680,7 @@ export const BulkCheckInModal: React.FC<{
   };
 
   const openIntegratedAddWorker = (prefillFromSearch = true) => {
+    setExpandedWorkerId(null);
     setAddWorkerError(null);
     setDupWorkerConfirm(null);
     setCreatedWorkersInNestedSession(0);
@@ -1990,6 +1991,9 @@ export const BulkCheckInModal: React.FC<{
   };
 
   const toggleWorker = (id: string) => {
+    // Auto-collapse any previously expanded individual-hours editor when moving to another worker
+    // (or when deselecting the currently expanded worker), preserving all other workers' custom hours intact.
+    setExpandedWorkerId((curr) => (curr && curr !== id ? null : curr === id && id in selectedMap ? null : curr));
     setSelectedMap((prev) => {
       const next = { ...prev };
       if (id in next) {
@@ -2013,23 +2017,32 @@ export const BulkCheckInModal: React.FC<{
     });
   };
 
-  const toggleCustomTime = (id: string) => {
-    if (id in customStartMap) {
-      setCustomStartMap((p) => {
-        const c = { ...p };
-        delete c[id];
-        return c;
-      });
-      setCustomEndMap((p) => {
-        const c = { ...p };
-        delete c[id];
-        return c;
-      });
-    } else {
-      setCustomStartMap((p) => ({ ...p, [id]: startMinute }));
-      setCustomEndMap((p) => ({ ...p, [id]: endMinute }));
-      setExpandedWorkerIds((p) => ({ ...p, [id]: true }));
-    }
+  /**
+   * One-click custom-hours entry: immediately expands ONLY this worker's editor and enables
+   * editable individual start/end pickers (initialized from shared hours when no override exists,
+   * or restoring any existing overrides verbatim). Any previously expanded worker collapses cleanly
+   * while retaining all of its already-saved individual hours.
+   */
+  const openCustomHoursForWorker = (id: string) => {
+    setShowAddWorker(false);
+    setCustomStartMap((prev) => (id in prev ? prev : { ...prev, [id]: startMinute }));
+    setCustomEndMap((prev) => (id in prev ? prev : { ...prev, [id]: endMinute }));
+    setExpandedWorkerId(id);
+  };
+
+  /** Explicit `Về giờ chung` reset: removes individual overrides and collapses the editor. */
+  const resetCustomHoursForWorker = (id: string) => {
+    setCustomStartMap((p) => {
+      const c = { ...p };
+      delete c[id];
+      return c;
+    });
+    setCustomEndMap((p) => {
+      const c = { ...p };
+      delete c[id];
+      return c;
+    });
+    setExpandedWorkerId((curr) => (curr === id ? null : curr));
   };
 
   const handleSubmit = async (allowFutureStartToday = false) => {
@@ -2290,6 +2303,9 @@ export const BulkCheckInModal: React.FC<{
       setMissingJumpHint(null);
     }
 
+    if (expandedWorkerId && expandedWorkerId !== targetId) {
+      setExpandedWorkerId(null);
+    }
     setLastJumpedMissingId(targetId);
     setHighlightedMissingId(targetId);
     if (highlightTimerRef.current !== null) {
@@ -2323,7 +2339,7 @@ export const BulkCheckInModal: React.FC<{
       selectedEq && isToday && rowEnd === null
         ? occupiedTodayByEqId.get(selectedEq.id)
         : null;
-    const isDetailExpanded = Boolean(expandedWorkerIds[w.id]);
+    const isDetailExpanded = expandedWorkerId === w.id;
     const isJumpHighlighted = highlightedMissingId === w.id;
     const hoursSummary = `${formatWallClockVietnamese(rowStart)}–${rowEnd != null ? formatWallClockVietnamese(rowEnd) : 'Đang làm'}`;
 
@@ -2377,6 +2393,9 @@ export const BulkCheckInModal: React.FC<{
                 type="button"
                 data-testid={`open-equip-picker-${w.id}`}
                 onClick={() => {
+                  if (expandedWorkerId && expandedWorkerId !== w.id) {
+                    setExpandedWorkerId(null);
+                  }
                   onRefresh?.();
                   setPickerTargetWorker(w);
                 }}
@@ -2397,7 +2416,7 @@ export const BulkCheckInModal: React.FC<{
               <button
                 type="button"
                 data-testid={`expand-worker-details-${w.id}`}
-                onClick={() => setExpandedWorkerIds((p) => ({ ...p, [w.id]: true }))}
+                onClick={() => openCustomHoursForWorker(w.id)}
                 aria-label={`Chỉnh giờ riêng cho ${w.fullName}`}
                 className={`h-8 px-2 rounded-[7px] text-[0.75rem] font-semibold tabular-nums inline-flex items-center gap-1 whitespace-nowrap il-transition cursor-pointer ${
                   hasOverride
@@ -2415,9 +2434,9 @@ export const BulkCheckInModal: React.FC<{
             <button
               type="button"
               data-testid={`worker-row-confirm-collapse-${w.id}`}
-              onClick={() => setExpandedWorkerIds((p) => ({ ...p, [w.id]: false }))}
-              aria-label={`Xác nhận và thu gọn chỉnh sửa của ${w.fullName}`}
-              title="Xác nhận & thu gọn"
+              onClick={() => setExpandedWorkerId(null)}
+              aria-label={`Thu gọn chỉnh sửa giờ riêng của ${w.fullName}`}
+              title="Thu gọn (giờ riêng đã được tự động lưu)"
               className="h-8 px-2.5 rounded-[7px] il-btn-primary text-[0.75rem] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
             >
               <Check className="w-3.5 h-3.5 stroke-[2.5]" />
@@ -2461,37 +2480,31 @@ export const BulkCheckInModal: React.FC<{
 
               <button
                 type="button"
-                onClick={() => toggleCustomTime(w.id)}
+                data-testid={`reset-custom-hours-${w.id}`}
+                onClick={() => resetCustomHoursForWorker(w.id)}
                 className="h-8 px-2.5 rounded-[7px] bg-[var(--color-surface-muted)] text-[0.75rem] font-semibold text-[var(--color-ink-secondary)] hover:text-[var(--color-ink-primary)] cursor-pointer"
               >
-                {hasOverride ? 'Về giờ chung' : 'Đặt giờ riêng'}
+                Về giờ chung
               </button>
             </div>
 
-            {hasOverride ? (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <TimePickerControl
-                  label="Giờ vào riêng"
-                  value={rowStart}
-                  onChange={(m) => m !== null && setCustomStartMap((p) => ({ ...p, [w.id]: m }))}
-                  quickSuggestedMinute={isToday ? suggestedRoundedStartMinute(nowMin) : null}
-                  quickCurrentMinute={isToday ? nowMin : null}
-                />
-                <TimePickerControl
-                  label="Giờ ra riêng"
-                  value={rowEnd}
-                  onChange={(m) => setCustomEndMap((p) => ({ ...p, [w.id]: m }))}
-                  allowActive={isToday}
-                  quickSuggestedMinute={isToday ? safeSuggestedCheckoutMinute(nowMin, rowStart) : null}
-                  quickCurrentMinute={isToday ? nowMin : null}
-                />
-              </div>
-            ) : (
-              <p className="text-[0.75rem] text-[var(--color-ink-secondary)] tabular-nums inline-flex items-center gap-1.5">
-                <Clock className="w-3 h-3 text-[var(--color-ink-muted)]" />
-                <span>Đang dùng giờ chung: <strong>{hoursSummary}</strong></span>
-              </p>
-            )}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <TimePickerControl
+                label="Giờ vào riêng"
+                value={rowStart}
+                onChange={(m) => m !== null && setCustomStartMap((p) => ({ ...p, [w.id]: m }))}
+                quickSuggestedMinute={isToday ? suggestedRoundedStartMinute(nowMin) : null}
+                quickCurrentMinute={isToday ? nowMin : null}
+              />
+              <TimePickerControl
+                label="Giờ ra riêng"
+                value={rowEnd}
+                onChange={(m) => setCustomEndMap((p) => ({ ...p, [w.id]: m }))}
+                allowActive={isToday}
+                quickSuggestedMinute={isToday ? safeSuggestedCheckoutMinute(nowMin, rowStart) : null}
+                quickCurrentMinute={isToday ? nowMin : null}
+              />
+            </div>
           </div>
         )}
       </div>
@@ -2782,7 +2795,10 @@ export const BulkCheckInModal: React.FC<{
             data-testid="checkin-worker-search"
             placeholder="Tìm tên, năm sinh hoặc CCCD..."
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setExpandedWorkerId(null);
+            }}
             className="flex-1 min-h-10 px-3 rounded-[10px] border border-[var(--color-border-strong)] bg-[var(--color-surface-subtle)] text-[0.875rem] text-[var(--color-ink-primary)]"
           />
           <button
@@ -3509,6 +3525,7 @@ export const BulkCheckoutModal: React.FC<{
   };
 
   const toggle = (sid: string) => {
+    setExpandedCustomId((curr) => (curr && curr !== sid ? null : curr));
     setSelectedIds((prev) => {
       if (prev.includes(sid)) {
         // Never allow silently wiping an unresolved submitted checkout by unchecking
@@ -4012,11 +4029,15 @@ export const BulkCheckoutModal: React.FC<{
                     type="button"
                     data-testid={`checkout-custom-time-${sid}`}
                     onClick={() => {
-                      if (!checked) setSelectedIds((p) => [...p, sid]);
+                      if (!checked) {
+                        captureBaselineContextIfMissing(sid);
+                        setSelectedIds((p) => [...p, sid]);
+                      }
                       if (customMin === undefined) {
+                        const minAfterStart = Math.min(23 * 60 + 55, Math.ceil(((item.startMinute ?? 0) + 1) / 5) * 5);
                         setCustomEndMap((p) => ({
                           ...p,
-                          [sid]: Math.max(endMinute, (item.startMinute ?? 0) + 1)
+                          [sid]: endMinute > (item.startMinute ?? 0) ? endMinute : minAfterStart
                         }));
                         setExpandedCustomId(sid);
                       } else {
