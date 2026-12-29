@@ -406,6 +406,15 @@
       "gitCommit": "6f8094a431affb3245e272661fe0122bf2b2f231",
       "ipaSha256": "1bca9deb1cf733e83d11825b008a7dd0d328f85094382b4a5deab7f0cb64ed67",
       "notes": "v2.10.2 Build 45 (Telegram #153): Checkout Integrity Hotfix — exact reviewed-context remote-change acknowledgment (iOS & Web), immutable native checkout intent/operationId/custody protection, and authoritative native sync reconciliation contract."
+    },
+    {
+      "marketingVersion": "2.10.3",
+      "buildNumber": 46,
+      "releaseType": "patch",
+      "date": "2026-12-29",
+      "gitCommit": "a3497e07c1be35660bda43c0d8ceec62f8ca0fdb",
+      "ipaSha256": "e8e0f166cc759f7aa3af350b2ca6e49303073db2cebb158c6c8911d60bed4c21",
+      "notes": "v2.10.3 Build 46 (Telegram #154; browser recording #155): One-click auto-saved Web custom hours, auto-collapse on search/worker switch, and universal removal of Phút lẻ across iOS & Web while preserving existing exact-minute data."
     }
   ]
 }
