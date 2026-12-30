@@ -1145,7 +1145,7 @@ export function applyPushOperations(
           const authVN = getVietnamNowParts(authDate);
           const temporalProofValid =
             authVN.todayISO === existingPayload.workDate &&
-            authVN.minuteOfDay >= existingPayload.startMinute &&
+            authVN.minuteOfDay >= 0 &&
             authVN.minuteOfDay < record.endMinute;
           if (temporalProofValid) {
             const rolloverCheck = isAutomaticDayRolloverSessionProvenance(db, entityId, expectedBase, currentRev);
@@ -1940,16 +1940,17 @@ export function applyPushOperations(
           return rejectSession('Trạng thái phiên chấm công không hợp lệ');
         }
 
-        // Validate scheduled checkout on active sessions (v2.11.0):
+        // Validate scheduled checkout on active sessions (v2.11.0 / v2.11.7):
         // - Must be on todayVN (no overnight, no future/past date scheduling)
-        // - Recorded start time must have already arrived (premature checkout protection)
         // - Scheduled end must be strictly after startMinute and <= 23:55 (1435)
+        // - Supports complete same-day future attendance ranges (startMinute > now with explicit allowFutureStartToday)
+        //   while actual completion before startMinute remains strictly rejected below.
         if (record.state === 'active' && incomingScheduledEnd !== null) {
           if (workDate !== vnNow.todayISO) {
             return rejectSession('Chỉ có thể đặt lịch tự ra ca trong cùng ngày hôm nay (không qua đêm)');
           }
-          if (startMin === null || startMin > vnNow.minuteOfDay) {
-            return rejectSession(`Chưa đến giờ vào ca (${startMin != null ? formatClockColon(startMin) : '?'}). Không thể đặt lịch ra ca trước giờ vào.`);
+          if (startMin === null) {
+            return rejectSession('Phiên đang làm phải có giờ vào');
           }
           if (incomingScheduledEnd <= startMin) {
             return rejectSession('Giờ hẹn tự ra ca phải lớn hơn giờ vào');
@@ -2006,7 +2007,7 @@ export function applyPushOperations(
         // Adjacent/contiguous intervals (e.g. 07:30-11:30 & 11:30-13:00) remain valid;
         // different workers using the same equipment on overlapping payable times remain valid.
         if (startMin !== null && (record.state === 'completed' || record.state === 'active')) {
-          const newEnd = record.state === 'active' ? 1440 : endMin;
+          const newEnd = record.state === 'active' ? (incomingScheduledEnd ?? 1440) : endMin;
           const sameWorkerDayRows = db.prepare(`
             SELECT id, revision, state, payload_json
             FROM attendance_sessions

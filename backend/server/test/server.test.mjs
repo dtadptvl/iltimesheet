@@ -2590,7 +2590,7 @@ test('v2.6.3 Build 27: Authoritative same-day future-start override, strict bool
   });
   try {
     const health = (await app.inject({ method: 'GET', url: '/health/ready' })).json();
-    assert.equal(health.version, '2.11.6');
+    assert.equal(health.version, '2.11.7');
 
     const loginRes = await app.inject({ method: 'POST', url: '/api/web/auth/login', payload: { passcode: '272727' } });
     const cookiePair = String(loginRes.headers['set-cookie']).split(';')[0];
@@ -2895,7 +2895,7 @@ test('v2.7.0 Build 29: Authoritative Site management (create, rename, empty-only
     assert.equal(health.statusCode, 200);
     assert.equal(health.json().ok, true);
     assert.equal(health.json().db, 'ok');
-    assert.equal(health.json().version, '2.11.6');
+    assert.equal(health.json().version, '2.11.7');
 
     const badAuth = await app.inject({ method: 'GET', url: '/api/v1/auth/me', headers: { authorization: 'Bearer invalid-token' } });
     assert.equal(badAuth.statusCode, 401);
@@ -4094,7 +4094,7 @@ test('v2.9.2 Build 42: Web auth returns operatorScopeId & recoveryKey ONLY when 
   try {
     const ready = await app1.inject({ method: 'GET', url: '/health/ready' });
     assert.equal(ready.statusCode, 200);
-    assert.equal(ready.json().version, '2.11.6');
+    assert.equal(ready.json().version, '2.11.7');
 
     // Unauthenticated session MUST NOT leak operatorScopeId or recoveryKey
     const unauth = await app1.inject({ method: 'GET', url: '/api/web/auth/session' });
@@ -4191,7 +4191,7 @@ test('v2.11.0 Build 47: Scheduled Checkout (Cases A–F: future custody retentio
 
   try {
     const health = (await app.inject({ method: 'GET', url: '/health/ready' })).json();
-    assert.equal(health.version, '2.11.6');
+    assert.equal(health.version, '2.11.7');
     assert.equal(health.schemaVersion, 4);
 
     // Pair modern Build 47 iOS device AND legacy Build 46 iOS device
@@ -5100,5 +5100,205 @@ test('v2.11.2 Backend Rollover Hotfix: Actual autonomous timer (Case A), actual 
       await app.close();
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  }
+});
+
+test('v2.11.7 Build 53: Complete same-day future attendance ranges (00:06 -> 07:30-11:30), immediate custody, premature completion guard, autonomous execution & offline rollover convergence', async () => {
+  const dir = makeTempDir();
+  const dbPath = path.join(dir, 'v2117.db');
+  const webPasscodeHash = hashWebPasscode('535353');
+  const vn = (isoDay, hh, mm) => new Date(`${isoDay}T${hh}:${mm}:00+07:00`);
+  const day = '2026-12-31';
+  const nextDay = '2027-01-01';
+  let currentNow = vn(day, '00', '06');
+
+  const siteId = crypto.randomUUID().toUpperCase();
+  const wA = crypto.randomUUID().toUpperCase();
+  const wB = crypto.randomUUID().toUpperCase();
+  const wC = crypto.randomUUID().toUpperCase();
+  const eq04 = crypto.randomUUID().toUpperCase();
+  const eq05 = crypto.randomUUID().toUpperCase();
+  const sA = crypto.randomUUID().toUpperCase();
+  const aA = crypto.randomUUID().toUpperCase();
+  const sC = crypto.randomUUID().toUpperCase();
+  const aC = crypto.randomUUID().toUpperCase();
+
+  const app = buildApp({
+    dbPath,
+    logger: false,
+    webPasscodeHash,
+    forceSecureCookie: false,
+    nowProvider: () => currentNow
+  });
+
+  try {
+    const health = (await app.inject({ method: 'GET', url: '/health/ready' })).json();
+    assert.equal(health.version, '2.11.7');
+    assert.equal(health.schemaVersion, 4);
+
+    const { pairingCode } = generatePairingCode(app.db, { label: 'iPhone B53', ttlMinutes: 10 });
+    const pair = (await app.inject({ method: 'POST', url: '/api/v1/auth/pair', payload: { pairingCode, deviceName: 'iPhone B53' } })).json();
+    const hdr = {
+      authorization: `Bearer ${pair.token}`,
+      'x-il-capabilities': 'shift_schedules,independent_sites,flexible_payroll,scheduled_checkout'
+    };
+
+    const seedOps = [
+      { operationId: crypto.randomUUID().toUpperCase(), entity: 'workSite', entityId: siteId, type: 'upsert', baseRevision: 0, payload: { workSite: { id: siteId, name: 'Trịnh Xá', normalizedName: 'trinh xa', isActive: true, createdAt: currentNow.toISOString(), updatedAt: currentNow.toISOString(), revision: 0 } } },
+      { operationId: crypto.randomUUID().toUpperCase(), entity: 'worker', entityId: wA, type: 'upsert', baseRevision: 0, payload: { worker: { id: wA, fullName: 'Lê Thị Anh', birthYear: 1984, siteId, notes: '', isActive: true, createdAt: currentNow.toISOString(), updatedAt: currentNow.toISOString(), revision: 0 } } },
+      { operationId: crypto.randomUUID().toUpperCase(), entity: 'worker', entityId: wB, type: 'upsert', baseRevision: 0, payload: { worker: { id: wB, fullName: 'Trần Văn Bình', birthYear: 1990, siteId, notes: '', isActive: true, createdAt: currentNow.toISOString(), updatedAt: currentNow.toISOString(), revision: 0 } } },
+      { operationId: crypto.randomUUID().toUpperCase(), entity: 'worker', entityId: wC, type: 'upsert', baseRevision: 0, payload: { worker: { id: wC, fullName: 'Nguyễn Thị Cúc', birthYear: 1988, siteId, notes: '', isActive: true, createdAt: currentNow.toISOString(), updatedAt: currentNow.toISOString(), revision: 0 } } },
+      { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipment', entityId: eq04, type: 'upsert', baseRevision: 0, payload: { equipment: { id: eq04, code: 'IL04', normalizedCode: 'IL04', siteId, notes: '', isActive: true, createdAt: currentNow.toISOString(), updatedAt: currentNow.toISOString(), revision: 0 } } },
+      { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipment', entityId: eq05, type: 'upsert', baseRevision: 0, payload: { equipment: { id: eq05, code: 'IL05', normalizedCode: 'IL05', siteId, notes: '', isActive: true, createdAt: currentNow.toISOString(), updatedAt: currentNow.toISOString(), revision: 0 } } }
+    ];
+    const seedRes = (await app.inject({ method: 'POST', url: '/api/v1/sync/push', headers: hdr, payload: { deviceId: pair.deviceId, operations: seedOps } })).json();
+    assert.ok(seedRes.results.every((r) => r.status === 'applied'));
+
+    // 1. Unapproved future range (missing allowFutureStartToday) MUST be rejected!
+    const unapprovedRes = (await app.inject({
+      method: 'POST', url: '/api/v1/sync/push', headers: hdr,
+      payload: {
+        deviceId: pair.deviceId,
+        operations: [{
+          operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: sA, type: 'upsert', baseRevision: 0,
+          payload: { session: { id: sA, workerId: wA, workDate: day, startMinute: 450, endMinute: null, scheduledEndMinute: 690, scheduledCheckoutAt: currentNow.toISOString(), state: 'active', equipmentId: eq04, siteId, notes: '', source: 'ios_app', createdAt: currentNow.toISOString(), updatedAt: currentNow.toISOString(), revision: 0 } }
+        }]
+      }
+    })).json();
+    assert.equal(unapprovedRes.results[0].status, 'conflict');
+
+    // 2. Premature COMPLETED future range (state: 'completed' at 00:06!) MUST STILL be rejected even with allowFutureStartToday: true!
+    const prematureCompletedRes = (await app.inject({
+      method: 'POST', url: '/api/v1/sync/push', headers: hdr,
+      payload: {
+        deviceId: pair.deviceId,
+        operations: [{
+          operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: sA, type: 'upsert', baseRevision: 0,
+          payload: { session: { id: sA, workerId: wA, workDate: day, startMinute: 450, endMinute: 690, state: 'completed', equipmentId: eq04, siteId, notes: '', source: 'ios_app', allowFutureStartToday: true, createdAt: currentNow.toISOString(), updatedAt: currentNow.toISOString(), revision: 0 } }
+        }]
+      }
+    })).json();
+    assert.equal(prematureCompletedRes.results[0].status, 'conflict');
+
+    // 3. Approved complete future range (07:30-11:30 at 00:06 -> active + scheduledEndMinute=690 + open IL04 assignment) SUCCEEDS!
+    const okRes = (await app.inject({
+      method: 'POST', url: '/api/v1/sync/push', headers: hdr,
+      payload: {
+        deviceId: pair.deviceId,
+        operations: [
+          {
+            operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: sA, type: 'upsert', baseRevision: 0,
+            payload: { session: { id: sA, workerId: wA, workDate: day, startMinute: 450, endMinute: null, scheduledEndMinute: 690, scheduledCheckoutAt: currentNow.toISOString(), state: 'active', equipmentId: eq04, siteId, notes: '', source: 'ios_app', allowFutureStartToday: true, createdAt: currentNow.toISOString(), updatedAt: currentNow.toISOString(), revision: 0 } }
+          },
+          {
+            operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: aA, type: 'upsert', baseRevision: 0,
+            payload: { equipmentAssignment: { id: aA, equipmentId: eq04, workerId: wA, workDate: day, sessionId: sA, assignedAt: currentNow.toISOString(), returnedAt: null, siteId, notes: '', updatedAt: currentNow.toISOString(), revision: 0 } }
+          }
+        ]
+      }
+    })).json();
+    assert.equal(okRes.results[0].status, 'applied');
+    assert.equal(okRes.results[1].status, 'applied');
+    // Stripped wire flag verified!
+    const savedA = JSON.parse(app.db.prepare('SELECT payload_json FROM attendance_sessions WHERE id = ?').get(sA).payload_json);
+    assert.equal(savedA.state, 'active');
+    assert.equal(savedA.endMinute, null);
+    assert.equal(savedA.scheduledEndMinute, 690);
+    assert.equal(savedA.allowFutureStartToday, undefined);
+
+    // 4. Conflicting worker trying to claim IL04 at 00:06 MUST be blocked!
+    const conflictEqRes = (await app.inject({
+      method: 'POST', url: '/api/v1/sync/push', headers: hdr,
+      payload: {
+        deviceId: pair.deviceId,
+        operations: [{
+          operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: crypto.randomUUID().toUpperCase(), type: 'upsert', baseRevision: 0,
+          payload: { session: { id: crypto.randomUUID().toUpperCase(), workerId: wB, workDate: day, startMinute: 450, endMinute: null, scheduledEndMinute: 690, scheduledCheckoutAt: currentNow.toISOString(), state: 'active', equipmentId: eq04, siteId, notes: '', source: 'ios_app', allowFutureStartToday: true, createdAt: currentNow.toISOString(), updatedAt: currentNow.toISOString(), revision: 0 } }
+        }]
+      }
+    })).json();
+    assert.equal(conflictEqRes.results[0].status, 'conflict');
+
+    // 5. Seed wC (07:30 active without schedule at 00:06) to verify offline rollover reconciliation when authorizedAt = 00:06 (< startMinute 07:30)!
+    const seedC = (await app.inject({
+      method: 'POST', url: '/api/v1/sync/push', headers: hdr,
+      payload: {
+        deviceId: pair.deviceId,
+        operations: [
+          {
+            operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: sC, type: 'upsert', baseRevision: 0,
+            payload: { session: { id: sC, workerId: wC, workDate: day, startMinute: 450, endMinute: null, state: 'active', equipmentId: eq05, siteId, notes: '', source: 'ios_app', allowFutureStartToday: true, createdAt: currentNow.toISOString(), updatedAt: currentNow.toISOString(), revision: 0 } }
+          },
+          {
+            operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: aC, type: 'upsert', baseRevision: 0,
+            payload: { equipmentAssignment: { id: aC, equipmentId: eq05, workerId: wC, workDate: day, sessionId: sC, assignedAt: currentNow.toISOString(), returnedAt: null, siteId, notes: '', updatedAt: currentNow.toISOString(), revision: 0 } }
+          }
+        ]
+      }
+    })).json();
+    assert.ok(seedC.results.every((r) => r.status === 'applied'));
+
+    // 6. Advance clock to 11:30 -> pull triggers autonomous scheduled checkout for sA (240m, 100,000 VND, releases IL04)!
+    currentNow = vn(day, '11', '30');
+    const pull1130 = (await app.inject({ method: 'GET', url: '/api/v1/sync/pull?since=0', headers: hdr })).json();
+    const afterA = pull1130.snapshot.sessions.find((s) => s.id === sA);
+    const assignAfterA = pull1130.snapshot.equipmentAssignments.find((a) => a.id === aA);
+    assert.equal(afterA.state, 'completed');
+    assert.equal(afterA.startMinute, 450);
+    assert.equal(afterA.endMinute, 690);
+    assert.equal(afterA.scheduledEndMinute, null);
+    assert.ok(assignAfterA.returnedAt);
+    assert.equal(assignAfterA.releaseReason, 'auto_scheduled_checkout');
+
+    // 7. Advance past midnight to 2027-01-01 08:00 -> sC rolls over to incomplete (`auto_day_rollover`),
+    // then offline device pushes completed sC (07:30-11:30) with authorization proof from 00:06 (< 07:30 start!) -> MUST reconcile cleanly!
+    currentNow = vn(nextDay, '08', '00');
+    await app.inject({ method: 'GET', url: '/api/v1/sync/pull?since=0', headers: hdr });
+    assert.equal(JSON.parse(app.db.prepare('SELECT payload_json FROM attendance_sessions WHERE id = ?').get(sC).payload_json).state, 'incomplete');
+
+    const offlineRolloverRes = (await app.inject({
+      method: 'POST', url: '/api/v1/sync/push', headers: hdr,
+      payload: {
+        deviceId: pair.deviceId,
+        operations: [
+          {
+            operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: sC, type: 'upsert', baseRevision: 1,
+            payload: {
+              session: {
+                id: sC, workerId: wC, workDate: day, startMinute: 450, endMinute: 690, state: 'completed',
+                equipmentId: eq05, siteId, notes: '', source: 'ios_app',
+                scheduledCheckoutAt: vn(day, '00', '06').toISOString(),
+                scheduledCheckoutExecutedAt: vn(day, '11', '30').toISOString(),
+                createdAt: vn(day, '00', '06').toISOString(), updatedAt: vn(day, '11', '30').toISOString(), revision: 2,
+                offlineScheduledCheckoutAuthorization: {
+                  authorizationId: crypto.randomUUID().toUpperCase(),
+                  workDate: day,
+                  scheduledEndMinute: 690,
+                  authorizedAt: vn(day, '00', '06').toISOString()
+                }
+              }
+            }
+          },
+          {
+            operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: aC, type: 'upsert', baseRevision: 1,
+            payload: {
+              equipmentAssignment: {
+                id: aC, equipmentId: eq05, workerId: wC, workDate: day, sessionId: sC,
+                assignedAt: vn(day, '00', '06').toISOString(), returnedAt: vn(day, '11', '30').toISOString(),
+                releaseReason: 'auto_scheduled_checkout', siteId, notes: '', updatedAt: vn(day, '11', '30').toISOString(), revision: 2
+              }
+            }
+          }
+        ]
+      }
+    })).json();
+    assert.equal(offlineRolloverRes.results[0].status, 'applied');
+    assert.equal(offlineRolloverRes.results[1].status, 'duplicate');
+    const finalC = JSON.parse(app.db.prepare('SELECT payload_json FROM attendance_sessions WHERE id = ?').get(sC).payload_json);
+    assert.equal(finalC.state, 'completed');
+    assert.equal(finalC.endMinute, 690);
+  } finally {
+    await app.close();
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

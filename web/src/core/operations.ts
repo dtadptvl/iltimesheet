@@ -756,8 +756,19 @@ export function buildRecordSessionOps(
     isToday && input.endMinute !== null && input.endMinute > nowMin;
   const isActive = input.endMinute === null || isScheduledFuture;
   const isSameDayFutureStart = isToday && input.startMinute > nowMin;
+  if (input.endMinute === null && !isToday) {
+    throw new DomainValidationError('Phiên ngày quá khứ cần có giờ ra cụ thể.');
+  }
+  if (input.endMinute !== null) {
+    if (input.endMinute <= input.startMinute) {
+      throw new DomainValidationError('Giờ ra phải lớn hơn giờ vào.');
+    }
+    if (input.endMinute > 23 * 60 + 55) {
+      throw new DomainValidationError('Giờ ra muộn nhất là 23h55 trong ngày.');
+    }
+  }
   if (isSameDayFutureStart) {
-    if (input.endMinute !== null) {
+    if (input.endMinute !== null && !isScheduledFuture) {
       throw new DomainValidationError(
         `Chưa đến giờ vào ca (${formatClockColon(input.startMinute)}). Không thể ra ca trước giờ vào.`
       );
@@ -768,17 +779,6 @@ export function buildRecordSessionOps(
         'future_start_today',
         { startMinute: input.startMinute, nowMinute: nowMin }
       );
-    }
-  }
-  if (input.endMinute === null && !isToday) {
-    throw new DomainValidationError('Phiên ngày quá khứ cần có giờ ra cụ thể.');
-  }
-  if (input.endMinute !== null) {
-    if (input.endMinute <= input.startMinute) {
-      throw new DomainValidationError('Giờ ra phải lớn hơn giờ vào.');
-    }
-    if (input.endMinute > 23 * 60 + 55) {
-      throw new DomainValidationError('Giờ ra muộn nhất là 23h55 trong ngày.');
     }
   }
   if (isActive && !input.equipmentId) {
@@ -895,7 +895,7 @@ export function buildRecordSessionOps(
     siteId: input.siteId,
     notes: (input.notes || '').trim(),
     source: 'server',
-    ...(input.workDate === today && isActive && !isScheduledFuture && input.allowFutureStartToday ? { allowFutureStartToday: true } : {}),
+    ...(input.workDate === today && isActive && input.allowFutureStartToday ? { allowFutureStartToday: true } : {}),
     ...(isScheduledFuture
       ? { scheduledEndMinute: input.endMinute!, scheduledCheckoutAt: nowIso }
       : {}),
@@ -983,7 +983,7 @@ export function buildCheckoutSessionOps(
   }
   const today = todayVN(now);
   const nowMin = nowMinuteOfDayVN(now);
-  if (session.workDate > today || (session.workDate === today && nowMin < session.startMinute)) {
+  if (session.workDate > today) {
     throw new DomainValidationError(
       `Chưa đến giờ vào ca (${formatClockColon(session.startMinute)}). Không thể ra ca trước giờ vào.`
     );
@@ -999,6 +999,7 @@ export function buildCheckoutSessionOps(
   const nowIso = now.toISOString();
   // Future same-day checkout (`endMinute > nowMin` on today): save durable Scheduled Checkout,
   // keep session `.active` and equipment custody occupied until `endMinute` arrives!
+  // Permitted even when `nowMin < session.startMinute` (scheduling future end on an authorized future shift).
   if (session.workDate === today && endMinute > nowMin) {
     const scheduledSession: AttendanceSession = {
       ...session,
@@ -1019,6 +1020,13 @@ export function buildCheckoutSessionOps(
         payload: { session: scheduledSession }
       }
     ];
+  }
+
+  // Immediate completion BEFORE recorded start time remains strictly prohibited!
+  if (session.workDate === today && nowMin < session.startMinute) {
+    throw new DomainValidationError(
+      `Chưa đến giờ vào ca (${formatClockColon(session.startMinute)}). Không thể ra ca trước giờ vào.`
+    );
   }
 
   // Immediate checkout (`endMinute <= nowMin` or historical date): complete & release equipment immediately!
@@ -1086,20 +1094,6 @@ export function buildUpdateSessionOps(
 
   const startUnchanged = session.startMinute === input.startMinute;
   const isSameDayFutureStart = isToday && input.startMinute > nowMin;
-  if (isSameDayFutureStart) {
-    if (input.endMinute !== null) {
-      throw new DomainValidationError(
-        `Chưa đến giờ vào ca (${formatClockColon(input.startMinute)}). Không thể ra ca trước giờ vào.`
-      );
-    }
-    if (!startUnchanged && !input.allowFutureStartToday) {
-      throw new DomainValidationError(
-        `Giờ vào không được lớn hơn giờ hiện tại (${formatClockColon(nowMin)}).`,
-        'future_start_today',
-        { startMinute: input.startMinute, nowMinute: nowMin }
-      );
-    }
-  }
   if (input.endMinute === null && !isToday) {
     throw new DomainValidationError('Không thể đặt trạng thái Đang làm cho ngày trước hôm nay. Hãy nhập giờ ra để hoàn tất phiên ngày cũ.');
   }
@@ -1112,6 +1106,20 @@ export function buildUpdateSessionOps(
     }
     if (isScheduledFuture && session.state === 'completed') {
       throw new DomainValidationError('Không thể ghi nhận giờ ra tương lai trên phiên đã hoàn tất.');
+    }
+  }
+  if (isSameDayFutureStart) {
+    if (input.endMinute !== null && !isScheduledFuture) {
+      throw new DomainValidationError(
+        `Chưa đến giờ vào ca (${formatClockColon(input.startMinute)}). Không thể ra ca trước giờ vào.`
+      );
+    }
+    if (!startUnchanged && !input.allowFutureStartToday) {
+      throw new DomainValidationError(
+        `Giờ vào không được lớn hơn giờ hiện tại (${formatClockColon(nowMin)}).`,
+        'future_start_today',
+        { startMinute: input.startMinute, nowMinute: nowMin }
+      );
     }
   }
   validateNoWorkerTimeOverlap(dataset, session.workerId, session.workDate, input.startMinute, input.endMinute, session.id);
@@ -1143,7 +1151,7 @@ export function buildUpdateSessionOps(
     equipmentId: input.equipmentId,
     siteId: input.siteId,
     notes: input.notes.trim(),
-    ...(session.workDate === today && isActive && !isScheduledFuture && (input.allowFutureStartToday || (isSameDayFutureStart && startUnchanged))
+    ...(session.workDate === today && isActive && (input.allowFutureStartToday || (isSameDayFutureStart && startUnchanged))
       ? { allowFutureStartToday: true }
       : {}),
     updatedAt: nowIso,
@@ -1313,8 +1321,12 @@ export function buildQuickTextSaveOps(
   const nowMin = nowMinuteOfDayVN(now);
   const maxEnd = maxAuthorizedEndMinuteForToday(now);
 
+  const isScheduledFutureTok = (tok: (typeof parsed.tokens)[number]): boolean =>
+    isToday && tok.startMinute != null && tok.endMinute != null && tok.endMinute > tok.startMinute && tok.endMinute > nowMin && tok.endMinute <= 23 * 60 + 55;
+
   for (const tok of parsed.tokens) {
-    const isCompletedTok = tok.startMinute != null && tok.endMinute != null;
+    const scheduledFuture = isScheduledFutureTok(tok);
+    const isCompletedTok = tok.startMinute != null && tok.endMinute != null && !scheduledFuture;
     if (isToday && tok.startMinute != null && tok.startMinute > nowMin) {
       if (isCompletedTok) {
         throw new DomainValidationError(
@@ -1332,7 +1344,10 @@ export function buildQuickTextSaveOps(
         );
       }
     }
-    if (isToday && tok.endMinute != null && tok.endMinute > maxEnd) {
+    if (isToday && tok.endMinute != null && tok.endMinute > 23 * 60 + 55) {
+      throw new DomainValidationError(`Giờ ra ${formatClockColon(tok.endMinute)} muộn nhất là 23h55 trong ngày.`);
+    }
+    if (isToday && isCompletedTok && tok.endMinute != null && tok.endMinute > maxEnd) {
       throw new DomainValidationError(`Giờ ra ${formatClockColon(tok.endMinute)} vượt quá giờ cho phép (${formatClockColon(maxEnd)}).`);
     }
   }
@@ -1341,6 +1356,7 @@ export function buildQuickTextSaveOps(
   const matchedByTokIdx = new Map<number, AttendanceSession>();
   const usedPrevIds = new Set<string>();
   const tokenState = (t: (typeof parsed.tokens)[number], matchedPrev?: AttendanceSession): 'active' | 'completed' | 'incomplete' => {
+    if (isScheduledFutureTok(t)) return 'active';
     if (t.startMinute != null && t.endMinute != null) return 'completed';
     if (t.isExplicitIncomplete || t.startMinute == null) return 'incomplete';
     if (t.isExplicitActive || isToday || matchedPrev?.state === 'active') return 'active';
@@ -1386,15 +1402,26 @@ export function buildQuickTextSaveOps(
     const matched = matchedByTokIdx.get(i);
     const nextState = tokenState(tok, matched);
 
+    const scheduledFuture = isScheduledFutureTok(tok);
+    const targetEndMin = scheduledFuture ? null : tok.endMinute;
+    const targetSchedEnd = scheduledFuture ? tok.endMinute! : null;
+
     if (matched) {
-      if (matched.startMinute === tok.startMinute && matched.endMinute === tok.endMinute && matched.state === nextState) {
+      if (
+        matched.startMinute === tok.startMinute &&
+        matched.endMinute === targetEndMin &&
+        (matched.scheduledEndMinute ?? null) === targetSchedEnd &&
+        matched.state === nextState
+      ) {
         continue; // Unchanged (e.g. reordered lines or equivalent notation) -> no-op!
       }
       const isFutureActive = isToday && nextState === 'active' && tok.startMinute != null && tok.startMinute > nowMin;
       const updated: AttendanceSession = {
         ...matched,
         startMinute: tok.startMinute,
-        endMinute: tok.endMinute,
+        endMinute: targetEndMin,
+        scheduledEndMinute: targetSchedEnd,
+        scheduledCheckoutAt: scheduledFuture ? nowIso : null,
         state: nextState,
         validationIssue: nextState === 'incomplete' ? 'Chưa chốt giờ' : null,
         ...(isFutureActive && input.allowFutureStartToday ? { allowFutureStartToday: true } : {}),
@@ -1420,7 +1447,9 @@ export function buildQuickTextSaveOps(
         workerId: input.workerId,
         workDate: input.workDate,
         startMinute: tok.startMinute,
-        endMinute: tok.endMinute,
+        endMinute: targetEndMin,
+        scheduledEndMinute: targetSchedEnd,
+        scheduledCheckoutAt: scheduledFuture ? nowIso : null,
         state: nextState,
         equipmentId: eqId,
         siteId,

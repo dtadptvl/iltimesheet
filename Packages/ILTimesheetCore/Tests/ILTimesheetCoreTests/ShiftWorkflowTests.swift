@@ -255,16 +255,18 @@ struct ShiftWorkflowTests {
         #expect(!AttendanceService.isEquipmentAvailable(eq1.id, in: db, now: t1500))
         #expect(db.pendingMutations.count == mutationsBeforeReject)
 
-        // 3. Quick-text completing s1 into 13h-17h at 15:00 MUST still reject immediate completion of future minutes
-        #expect(throws: DomainError.self) {
-            _ = try AttendanceService.saveDaySessionsFromText(
-                in: &db, workerId: w1.id, workDate: day, text: "13h-17h",
-                equipmentId: eq1.id, siteId: nil, allowIncomplete: false, now: t1500
-            )
-        }
+        // 3. Quick-text setting 13h-17h at 15:00 (v2.11.7) saves a SCHEDULED checkout (NOT completed, custody STILL active, 0 completed wages!)
+        let quickSched = try AttendanceService.saveDaySessionsFromText(
+            in: &db, workerId: w1.id, workDate: day, text: "13h-17h",
+            equipmentId: eq1.id, siteId: nil, allowIncomplete: false, now: t1500
+        )
+        #expect(quickSched.count == 1)
+        #expect(quickSched[0].state == .active)
+        #expect(quickSched[0].endMinute == nil)
+        #expect(quickSched[0].scheduledEndMinute == 17 * 60)
         #expect(db.sessions.first { $0.id == s1.id }?.state == .active)
         #expect(!AttendanceService.isEquipmentAvailable(eq1.id, in: db, now: t1500))
-        #expect(db.pendingMutations.count == mutationsBeforeReject)
+        #expect(PayrollEngine.dailySummary(workerId: w1.id, date: day, sessions: db.sessions).totalCompletedMinutes == 0)
 
         // 4. Structured editor setting endMinute = 17:00 on active s1 at 15:00 saves a SCHEDULED checkout (NOT completed, custody STILL active, 0 completed wages!)
         let schedSaved = try AttendanceService.upsertStructuredSession(

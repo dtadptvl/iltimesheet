@@ -393,4 +393,272 @@ struct ScheduledCheckoutTests {
         #expect(finalSE.endMinute == 17 * 60)
         #expect(PayrollEngine.dailySummary(workerId: wE.id, date: WorkDate(year: 2026, month: 12, day: 29), sessions: reloadedE.sessions).dailyWageVND == 270_000)
     }
+
+    @Test("v2.11.7 Cases A & B: Complete same-day future shift range (00:06 -> 07:30-11:30), immediate custody, progression, execution & guards")
+    func testV2117_CaseA_and_CaseB_CompleteFutureShiftRange() throws {
+        let day = WorkDate(year: 2026, month: 12, day: 31)
+        let tomorrow = WorkDate(year: 2027, month: 1, day: 1)
+        let t0006 = vnDate(2026, 12, 31, 0, 6)
+        let t0729 = vnDate(2026, 12, 31, 7, 29)
+        let t0730 = vnDate(2026, 12, 31, 7, 30)
+        let t0930 = vnDate(2026, 12, 31, 9, 30)
+        let t1130 = vnDate(2026, 12, 31, 11, 30)
+
+        var db = DatabaseSnapshot()
+        let site = AttendanceService.ensureDefaultSite(in: &db, now: t0006)
+        let wA = try AttendanceService.createWorker(in: &db, fullName: "Lê Thị Anh", birthYear: 1984, siteId: site.id, now: t0006).worker
+        let wB = try AttendanceService.createWorker(in: &db, fullName: "Trần Văn Bình", birthYear: 1990, siteId: site.id, now: t0006).worker
+        let wC = try AttendanceService.createWorker(in: &db, fullName: "Nguyễn Thị Cúc", birthYear: 1988, siteId: site.id, now: t0006).worker
+        let eq04 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL04", siteId: site.id, now: t0006)
+        let eq05 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL05", siteId: site.id, now: t0006)
+        let eq06 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL06", siteId: site.id, now: t0006)
+
+        // 1. Unapproved future range (allowFutureStartToday: false) MUST be rejected
+        let unapprovedBulk = AttendanceService.bulkRecordAttendance(
+            in: &db,
+            workerIds: [wA.id],
+            workDate: day,
+            equipmentByWorker: [wA.id: eq04.id],
+            siteId: site.id,
+            startMinute: 450,
+            endMinute: 690,
+            startMinuteByWorker: [wA.id: 450],
+            endMinuteByWorker: [wA.id: 690],
+            allowFutureStartToday: false,
+            now: t0006
+        )
+        #expect(unapprovedBulk.succeededWorkerIds.isEmpty)
+        #expect(unapprovedBulk.failures.count == 1)
+        // Invalid range (11:30 -> 07:30) MUST fail
+        #expect(throws: DomainError.self) {
+            _ = try AttendanceService.upsertStructuredSession(
+                in: &db, workerId: wA.id, workDate: day,
+                startMinute: 690, endMinute: 450, equipmentId: eq04.id, siteId: site.id,
+                allowFutureStartToday: true, now: t0006
+            )
+        }
+        // Future calendar date MUST fail even with allowFutureStartToday: true
+        #expect(throws: DomainError.self) {
+            _ = try AttendanceService.upsertStructuredSession(
+                in: &db, workerId: wA.id, workDate: tomorrow,
+                startMinute: 450, endMinute: 690, equipmentId: eq04.id, siteId: site.id,
+                allowFutureStartToday: true, now: t0006
+            )
+        }
+        // Missing equipment MUST fail for complete same-day future shift
+        #expect(throws: DomainError.self) {
+            _ = try AttendanceService.upsertStructuredSession(
+                in: &db, workerId: wA.id, workDate: day,
+                startMinute: 450, endMinute: 690, equipmentId: nil, siteId: site.id,
+                allowFutureStartToday: true, now: t0006
+            )
+        }
+
+        // 2. Approved 07:30–11:30 at 00:06 via bulkRecordAttendance (shared + individual override) SUCCEEDS!
+        let bulkRes = AttendanceService.bulkRecordAttendance(
+            in: &db,
+            workerIds: [wA.id, wB.id],
+            workDate: day,
+            equipmentByWorker: [wA.id: eq04.id, wB.id: eq05.id],
+            siteId: site.id,
+            startMinute: 450,
+            endMinute: 690,
+            startMinuteByWorker: [wB.id: 480],
+            endMinuteByWorker: [wB.id: 720],
+            allowFutureStartToday: true,
+            now: t0006
+        )
+        #expect(bulkRes.failures.isEmpty)
+        #expect(bulkRes.succeededWorkerIds.count == 2)
+        let sA = try #require(db.sessions.first(where: { $0.workerId == wA.id && $0.deletedAt == nil }))
+        let sB = try #require(db.sessions.first(where: { $0.workerId == wB.id && $0.deletedAt == nil }))
+        #expect(sA.state == .active && sA.startMinute == 450 && sA.endMinute == nil && sA.scheduledEndMinute == 690)
+        #expect(sB.state == .active && sB.startMinute == 480 && sB.endMinute == nil && sB.scheduledEndMinute == 720)
+
+        // Immediate equipment reservation: IL04 is occupied and blocks conflicting active/scheduled worker!
+        let assignA = try #require(db.equipmentAssignments.first(where: { $0.sessionId == sA.id && $0.deletedAt == nil }))
+        #expect(assignA.returnedAt == nil)
+        #expect(!AttendanceService.isEquipmentAvailable(eq04.id, in: db, now: t0006))
+        #expect(throws: DomainError.self) {
+            _ = try AttendanceService.upsertStructuredSession(
+                in: &db, workerId: wC.id, workDate: day,
+                startMinute: 450, endMinute: 690, equipmentId: eq04.id, siteId: site.id,
+                allowFutureStartToday: true, now: t0006
+            )
+        }
+
+        // Pending mutation carries BOTH allowFutureStartToday AND offlineScheduledAuthorization!
+        let mutA = try #require(db.pendingMutations.first(where: { $0.entity == .session && $0.entityId == sA.id }))
+        #expect(mutA.allowFutureStartToday == true)
+        #expect(mutA.offlineScheduledAuthorization?.scheduledEndMinute == 690)
+
+        // Elapsed duration & live wage remain 0 before 07:30, start at 07:30, 120m at 09:30!
+        let dayRule = PayrollEngine.rule(for: day, rules: db.payrollRules)
+        let est0006 = PayrollEngine.liveDailyEstimate(completedMinutes: 0, activeStartMinute: 450, workDate: day, rule: dayRule, now: t0006, scheduledEndMinute: 690)
+        #expect(est0006.activeElapsedMinutes == 0 && est0006.estimatedWageVND == 0)
+        let est0729 = PayrollEngine.liveDailyEstimate(completedMinutes: 0, activeStartMinute: 450, workDate: day, rule: dayRule, now: t0729, scheduledEndMinute: 690)
+        #expect(est0729.activeElapsedMinutes == 0 && est0729.estimatedWageVND == 0)
+        let est0730 = PayrollEngine.liveDailyEstimate(completedMinutes: 0, activeStartMinute: 450, workDate: day, rule: dayRule, now: t0730, scheduledEndMinute: 690)
+        #expect(est0730.activeElapsedMinutes == 0 && est0730.estimatedWageVND == 0)
+        let est0930 = PayrollEngine.liveDailyEstimate(completedMinutes: 0, activeStartMinute: 450, workDate: day, rule: dayRule, now: t0930, scheduledEndMinute: 690)
+        #expect(est0930.activeElapsedMinutes == 120 && est0930.estimatedWageVND == 50_000)
+
+        // Case B: Premature immediate completion before 07:30 STILL throws!
+        #expect(throws: DomainError.self) {
+            _ = try AttendanceService.endRealTimeSession(in: &db, sessionId: sA.id, endTime: t0730, now: t0006)
+        }
+        // Modifying schedule 11:30 -> 12:30 before 07:30 works cleanly; cancelling keeps active + custody!
+        let modifiedB = try AttendanceService.scheduleCheckout(in: &db, sessionId: sB.id, scheduledEndMinute: 750, now: t0006)
+        #expect(modifiedB.state == .active && modifiedB.scheduledEndMinute == 750)
+        let cancelledB = try AttendanceService.cancelScheduledCheckout(in: &db, sessionId: sB.id, now: t0006)
+        #expect(cancelledB.state == .active && cancelledB.scheduledEndMinute == nil && cancelledB.startMinute == 480)
+        #expect(!AttendanceService.isEquipmentAvailable(eq05.id, in: db, now: t0006))
+
+        // Deleting a future scheduled session retires reservation & schedule cleanly
+        let sC = try AttendanceService.upsertStructuredSession(
+            in: &db, workerId: wC.id, workDate: day,
+            startMinute: 450, endMinute: 690, equipmentId: eq06.id, siteId: site.id,
+            allowFutureStartToday: true, now: t0006
+        )[0]
+        #expect(!AttendanceService.isEquipmentAvailable(eq06.id, in: db, now: t0006))
+        try AttendanceService.deleteSession(in: &db, sessionId: sC.id, now: t0006)
+        #expect(AttendanceService.isEquipmentAvailable(eq06.id, in: db, now: t0006))
+
+        // At 11:30, scheduled checkout executes once: 240 min, 100,000 VND, releases IL04!
+        let executed = AttendanceService.reconcileDueScheduledCheckouts(in: &db, now: t1130)
+        #expect(executed.executedSessionIds.count == 1)
+        let doneA = try #require(db.sessions.first(where: { $0.id == sA.id }))
+        #expect(doneA.state == .completed && doneA.startMinute == 450 && doneA.endMinute == 690 && doneA.scheduledEndMinute == nil)
+        #expect(AttendanceService.isEquipmentAvailable(eq04.id, in: db, now: t1130))
+        let finalPay = PayrollEngine.dailySiteSummary(workerId: wA.id, date: day, siteId: site.id, allSessions: db.sessions, rules: db.payrollRules)
+        #expect(finalPay.totalCompletedMinutes == 240 && finalPay.dailyWageVND == 100_000)
+        // Idempotent second call executes 0
+        #expect(AttendanceService.reconcileDueScheduledCheckouts(in: &db, now: t1130).executedSessionIds.isEmpty)
+    }
+
+    @Test("v2.11.7 Live Swift-to-Fastify/SQLite Case C (when IL_LIVE_V2117_SERVER_URL is set): 00:06 -> 07:30-11:30 sync convergence across before-start, active, after-end & post-midnight rollover")
+    func testV2117_LiveSwiftToFastify_CaseC_FutureShiftOfflineConvergence() async throws {
+        guard let urlStr = ProcessInfo.processInfo.environment["IL_LIVE_V2117_SERVER_URL"],
+              let pairingCode = ProcessInfo.processInfo.environment["IL_LIVE_V2117_PAIRING_CODE"],
+              let baseURL = URL(string: urlStr) else {
+            return
+        }
+
+        func setServerVNTime(_ dayISO: String, _ hh: Int, _ mm: Int) async throws {
+            var req = URLRequest(url: baseURL.appendingPathComponent("__test/set-vn-time"))
+            req.httpMethod = "POST"
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try JSONSerialization.data(withJSONObject: ["dayISO": dayISO, "hh": hh, "mm": mm])
+            let (_, resp) = try await URLSession.shared.data(for: req)
+            #expect((resp as? HTTPURLResponse)?.statusCode == 200)
+        }
+
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("il-v2117-live-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        let localStore = LocalDatabaseStore(directoryURL: tmpDir)
+
+        struct StaticTokenProvider: BearerTokenProvider {
+            let token: String
+            func currentBearerToken() async throws -> String { token }
+        }
+
+        let unauthClient = SelfHostedAPIClient(baseURL: baseURL)
+        let paired = try await unauthClient.pairDevice(pairingCode: pairingCode, deviceName: "Swift Live E2E B53")
+        let api = SelfHostedAPIClient(baseURL: baseURL, tokenProvider: StaticTokenProvider(token: paired.token))
+        let engine = SelfHostedSyncEngine(api: api)
+
+        let day = WorkDate(year: 2026, month: 12, day: 31)
+        let t0006 = vnDate(2026, 12, 31, 0, 6)
+        let t0600 = vnDate(2026, 12, 31, 6, 0)
+        let t0930 = vnDate(2026, 12, 31, 9, 30)
+        let t1130 = vnDate(2026, 12, 31, 11, 30)
+        let t1230 = vnDate(2026, 12, 31, 12, 30)
+        let tNext0800 = vnDate(2027, 1, 1, 8, 0)
+
+        try await setServerVNTime("2026-12-31", 0, 6)
+        var db = DatabaseSnapshot()
+        let site = AttendanceService.ensureDefaultSite(in: &db, now: t0006)
+        let w1 = try AttendanceService.createWorker(in: &db, fullName: "Lê Thị Anh", birthYear: 1984, siteId: site.id, now: t0006).worker
+        let w2 = try AttendanceService.createWorker(in: &db, fullName: "Trần Văn Bình", birthYear: 1990, siteId: site.id, now: t0006).worker
+        let w3 = try AttendanceService.createWorker(in: &db, fullName: "Nguyễn Thị Cúc", birthYear: 1988, siteId: site.id, now: t0006).worker
+        let eq1 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL04", siteId: site.id, now: t0006)
+        let eq2 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL05", siteId: site.id, now: t0006)
+        let eq3 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL06", siteId: site.id, now: t0006)
+
+        // Seed directory on server at 00:06
+        let seedBatch = SelfHostedSyncEngine.prepareSyncBatch(from: db, deviceId: paired.deviceId)
+        let seedRT = try await engine.executeNetworkRoundTrip(batch: seedBatch)
+        let seedMerge = SelfHostedSyncEngine.mergeSyncResults(into: &db, batch: seedBatch, pushResponse: seedRT.pushResponse, pullResponse: seedRT.pullResponse, now: t0006)
+        #expect(seedMerge.conflictsDetected == 0)
+
+        // (1) Create w1 (07:30-11:30, IL04) offline at 00:06, reconnect BEFORE start (06:00) -> stays active+scheduled on server!
+        let s1 = try AttendanceService.upsertStructuredSession(
+            in: &db, workerId: w1.id, workDate: day,
+            startMinute: 450, endMinute: 690, equipmentId: eq1.id, siteId: site.id,
+            allowFutureStartToday: true, now: t0006
+        )[0]
+        // Also prepare w3 (07:30, IL06) created & pushed at 00:06 WITHOUT scheduled end, then scheduled offline on isolated snapshot to test Case C(4) midnight rollover convergence!
+        let s3 = try AttendanceService.startRealTimeSession(
+            in: &db, workerId: w3.id, equipmentId: eq3.id, siteId: site.id,
+            startTime: vnDate(2026, 12, 31, 7, 30), allowFutureStartToday: true, now: t0006
+        )
+
+        try await setServerVNTime("2026-12-31", 6, 0)
+        let b1 = SelfHostedSyncEngine.prepareSyncBatch(from: db, deviceId: paired.deviceId)
+        let rt1 = try await engine.executeNetworkRoundTrip(batch: b1)
+        let m1 = SelfHostedSyncEngine.mergeSyncResults(into: &db, batch: b1, pushResponse: rt1.pushResponse, pullResponse: rt1.pullResponse, now: t0600)
+        #expect(m1.conflictsDetected == 0)
+        #expect(db.sessions.first(where: { $0.id == s1.id })?.state == .active)
+        #expect(db.sessions.first(where: { $0.id == s1.id })?.scheduledEndMinute == 690)
+
+        // Snapshot offline device for s3 BEFORE midnight rollover: schedules s3 for 11:30 at 00:06 (BEFORE 07:30 start!), executes locally at 11:30, persists to disk!
+        var dbOffline3 = db
+        _ = try AttendanceService.scheduleCheckout(in: &dbOffline3, sessionId: s3.id, scheduledEndMinute: 690, now: t0006)
+        _ = AttendanceService.reconcileDueScheduledCheckouts(in: &dbOffline3, now: t1130)
+        try localStore.save(dbOffline3)
+
+        // (2) Create w2 (07:30-11:30, IL05) offline at 00:06, reconnect DURING shift (09:30) -> active+scheduled, 120 min live!
+        let s2 = try AttendanceService.upsertStructuredSession(
+            in: &db, workerId: w2.id, workDate: day,
+            startMinute: 450, endMinute: 690, equipmentId: eq2.id, siteId: site.id,
+            allowFutureStartToday: true, now: t0006
+        )[0]
+        try await setServerVNTime("2026-12-31", 9, 30)
+        let b2 = SelfHostedSyncEngine.prepareSyncBatch(from: db, deviceId: paired.deviceId)
+        let rt2 = try await engine.executeNetworkRoundTrip(batch: b2)
+        let m2 = SelfHostedSyncEngine.mergeSyncResults(into: &db, batch: b2, pushResponse: rt2.pushResponse, pullResponse: rt2.pullResponse, now: t0930)
+        #expect(m2.conflictsDetected == 0)
+        #expect(db.sessions.first(where: { $0.id == s2.id })?.state == .active)
+        #expect(db.sessions.first(where: { $0.id == s2.id })?.scheduledEndMinute == 690)
+
+        // (3) Advance server past 11:30 (12:30) -> pull confirms s1 & s2 auto-completed (240m, 100,000 VND, equipment released)!
+        try await setServerVNTime("2026-12-31", 12, 30)
+        let b3 = SelfHostedSyncEngine.prepareSyncBatch(from: db, deviceId: paired.deviceId)
+        let rt3 = try await engine.executeNetworkRoundTrip(batch: b3)
+        let m3 = SelfHostedSyncEngine.mergeSyncResults(into: &db, batch: b3, pushResponse: rt3.pushResponse, pullResponse: rt3.pullResponse, now: t1230)
+        #expect(m3.conflictsDetected == 0)
+        #expect(db.sessions.first(where: { $0.id == s1.id })?.state == .completed)
+        #expect(db.sessions.first(where: { $0.id == s1.id })?.endMinute == 690)
+        #expect(db.sessions.first(where: { $0.id == s2.id })?.state == .completed)
+        #expect(db.sessions.first(where: { $0.id == s2.id })?.endMinute == 690)
+        #expect(AttendanceService.isEquipmentAvailable(eq1.id, in: db, now: t1230))
+        #expect(AttendanceService.isEquipmentAvailable(eq2.id, in: db, now: t1230))
+
+        // (4) Advance server past midnight to 2027-01-01 08:00 (server rolls s3 -> incomplete, auto_day_rollover!)
+        // Reload dbOffline3 from disk (authorized at 00:06 < 07:30 start!), push + lost-response retry -> converges cleanly to completed 07:30-11:30!
+        try await setServerVNTime("2027-01-01", 8, 0)
+        _ = try await api.pull(since: 0)
+        var reloaded3 = try localStore.load()
+        let b4 = SelfHostedSyncEngine.prepareSyncBatch(from: reloaded3, deviceId: paired.deviceId)
+        let lostRT = try await engine.executeNetworkRoundTrip(batch: b4)
+        #expect(lostRT.pushResponse?.results.first(where: { $0.entityId == s3.id })?.status == .applied)
+        let retryRT = try await engine.executeNetworkRoundTrip(batch: b4)
+        #expect(retryRT.pushResponse?.results.allSatisfy { $0.status == .duplicate } == true)
+        let m4 = SelfHostedSyncEngine.mergeSyncResults(into: &reloaded3, batch: b4, pushResponse: retryRT.pushResponse, pullResponse: retryRT.pullResponse, now: tNext0800)
+        #expect(m4.conflictsDetected == 0)
+        #expect(reloaded3.pendingMutations.isEmpty)
+        let final3 = try #require(reloaded3.sessions.first(where: { $0.id == s3.id }))
+        #expect(final3.state == .completed && final3.startMinute == 450 && final3.endMinute == 690)
+    }
 }

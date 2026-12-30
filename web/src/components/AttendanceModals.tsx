@@ -124,7 +124,7 @@ import {
   type UnresolvedCheckoutGroup
 } from '../core/operations';
 import { Modal } from './Modal';
-import { CompactInlineTimeSelect, TimePickerControl } from './TimePickerControl';
+import { CombinedTimePicker, TimePickerControl } from './TimePickerControl';
 
 const FutureStartWarningCard: React.FC<{
   message: string;
@@ -195,13 +195,15 @@ export const QuickAddSessionModal: React.FC<{
   const [transferConfirm, setTransferConfirm] = useState<{ equipmentId: string; code: string; holder: string; allowFutureStartToday: boolean } | null>(null);
 
   const effectiveSiteId = selectedSiteId || worker.siteId || daySessions[0]?.siteId || findDefaultSiteId(dataset) || null;
-  const isFutureStartWarning = isToday && endMinute === null && startMinute > nowMin;
+  const isScheduledFutureRange = isToday && endMinute !== null && endMinute > startMinute && endMinute > nowMin;
+  const requiresLiveEquipment = isToday && (endMinute === null || isScheduledFutureRange);
+  const isFutureStartWarning = isToday && startMinute > nowMin && (endMinute === null || endMinute > startMinute);
   const quickAddBlockingError =
     workDate > today
       ? 'Không thể chấm công cho ngày trong tương lai.'
-      : isToday && endMinute !== null && startMinute > nowMin
-        ? `Không thể tạo phiên hoàn tất với giờ vào lớn hơn giờ hiện tại (${formatClockColon(nowMin)}).`
-        : endMinute === null && !equipmentId
+      : endMinute !== null && endMinute <= startMinute
+        ? 'Giờ ra phải sau giờ vào.'
+        : requiresLiveEquipment && !equipmentId
           ? 'Vui lòng chọn mã máy.'
           : null;
 
@@ -232,8 +234,8 @@ export const QuickAddSessionModal: React.FC<{
   const handleSave = async (allowTransfer = false, allowFutureStartToday = false, overrideEqId?: string) => {
     setError(null);
     setTransferConfirm(null);
-    if (allowTransfer && !(isToday && endMinute === null)) {
-      setError('Không thể chuyển máy đang sử dụng khi phiên này đã có giờ ra cụ thể hoặc thuộc ngày cũ. Hãy chọn mã máy trực tiếp.');
+    if (allowTransfer && !requiresLiveEquipment) {
+      setError('Không thể chuyển máy đang sử dụng khi phiên này đã hoàn tất hoặc thuộc ngày cũ. Hãy chọn mã máy trực tiếp.');
       return;
     }
     const targetEqId = overrideEqId ?? equipmentId;
@@ -314,7 +316,7 @@ export const QuickAddSessionModal: React.FC<{
 
       <div className="space-y-1.5">
         <label className="text-xs font-semibold text-[var(--color-ink-secondary)]">
-          {endMinute === null ? 'Mã máy (bắt buộc)' : 'Mã máy'}
+          {requiresLiveEquipment ? 'Mã máy (bắt buộc)' : 'Mã máy'}
         </label>
         <button
           type="button"
@@ -325,16 +327,26 @@ export const QuickAddSessionModal: React.FC<{
           <span className="inline-flex items-center gap-2 font-semibold tabular-nums">
             <Camera className={`w-4 h-4 ${selectedEquipmentCode ? 'text-[var(--color-primary-text)]' : 'text-[var(--color-ink-muted)]'}`} />
             <span className={selectedEquipmentCode ? 'text-[var(--color-primary-text)]' : 'text-[var(--color-ink-secondary)]'}>
-              {selectedEquipmentCode || (endMinute === null ? 'Chọn hoặc tạo mã máy' : 'Không chọn')}
+              {selectedEquipmentCode || (requiresLiveEquipment ? 'Chọn hoặc tạo mã máy' : 'Không chọn')}
             </span>
           </span>
           <ChevronDown className="w-4 h-4 text-[var(--color-ink-muted)]" />
         </button>
       </div>
 
+      {isScheduledFutureRange && !isFutureStartWarning && endMinute !== null && (
+        <div className="p-2.5 rounded-xl bg-[var(--color-primary-soft)] text-xs text-[var(--color-ink-secondary)]">
+          Giờ ra (<strong className="text-[var(--color-primary-text)] tabular-nums">{formatWallClockVietnamese(endMinute)}</strong>) sau hiện tại — phiên sẽ giữ trạng thái đang làm &amp; giữ mã máy, sau đó tự động ra ca đúng giờ hẹn.
+        </div>
+      )}
+
       {isFutureStartWarning && (
         <FutureStartWarningCard
-          message={`Giờ vào: ${formatClockColon(startMinute)} — Hiện tại: ${formatClockColon(nowMin)}.`}
+          message={
+            isScheduledFutureRange && endMinute !== null
+              ? `Giờ vào: ${formatClockColon(startMinute)} – Giờ ra dự kiến: ${formatClockColon(endMinute)} (hiện tại: ${formatClockColon(nowMin)}). Phiên sẽ giữ mã máy ngay và tự động ra ca lúc ${formatWallClockVietnamese(endMinute)}.`
+              : `Giờ vào: ${formatClockColon(startMinute)} — Hiện tại: ${formatClockColon(nowMin)}.`
+          }
           actionTitle={saving ? 'Đang lưu...' : 'Vẫn thêm'}
           disabled={saving || Boolean(quickAddBlockingError)}
           onApprove={() => handleSave(false, true)}
@@ -376,8 +388,8 @@ export const QuickAddSessionModal: React.FC<{
           siteEquipment={siteEquipmentAll}
           occupiedTodayByEqId={occupiedTodayByEqId}
           draftSelectedByEqId={new Map()}
-          allowTransferOccupied={isToday && endMinute === null}
-          allowSelectingOccupied={!(isToday && (endMinute === null || endMinute > nowMin))}
+          allowTransferOccupied={requiresLiveEquipment}
+          allowSelectingOccupied={!requiresLiveEquipment}
           onSelect={(chosenId) => {
             setEquipmentId(chosenId || '');
             setTransferConfirm(null);
@@ -428,10 +440,6 @@ export const CheckoutModal: React.FC<{
   const isToday = session.workDate === today;
   const isBeforeStart =
     session.workDate > today || (isToday && session.startMinute != null && nowMin < session.startMinute);
-  const prematureMessage =
-    isBeforeStart && session.startMinute != null
-      ? `Chưa đến giờ vào ca (${formatClockColon(session.startMinute)}). Không thể ra ca trước giờ vào.`
-      : null;
   const suggested = isToday
     ? safeSuggestedCheckoutMinute(nowMin, session.startMinute ?? null)
     : Math.min((session.startMinute ?? 450) + 240, 23 * 60 + 55);
@@ -443,6 +451,12 @@ export const CheckoutModal: React.FC<{
   const eq = dataset.equipment.find((e) => e.id === liveSession.equipmentId);
   const durationPreview = liveSession.startMinute != null && endMinute > liveSession.startMinute ? endMinute - liveSession.startMinute : 0;
   const isScheduledFuture = isScheduledCheckoutTarget(liveSession.workDate, endMinute);
+  const isInvalidEnd = liveSession.startMinute != null && endMinute <= liveSession.startMinute;
+  const isPrematureImmediate = isBeforeStart && !isScheduledFuture;
+  const prematureMessage =
+    isPrematureImmediate && liveSession.startMinute != null
+      ? `Chưa đến giờ vào ca (${formatClockColon(liveSession.startMinute)}). Không thể ra ca ngay trước giờ vào — hãy chọn giờ sau giờ vào để đặt lịch tự ra ca.`
+      : null;
 
   const handleConfirm = async () => {
     setError(null);
@@ -494,7 +508,7 @@ export const CheckoutModal: React.FC<{
           <button
             type="button"
             data-testid="single-checkout-confirm-btn"
-            disabled={saving || isBeforeStart}
+            disabled={saving || isInvalidEnd || isPrematureImmediate}
             onClick={handleConfirm}
             className={`min-h-11 px-4 rounded-xl disabled:opacity-50 text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
               isScheduledFuture
@@ -555,6 +569,7 @@ export const CheckoutModal: React.FC<{
       <TimePickerControl
         label="Giờ ra"
         value={endMinute}
+        isInvalid={isInvalidEnd}
         onChange={(m) => m !== null && setEndMinute(m)}
       />
 
@@ -822,12 +837,27 @@ export const DayDetailModal: React.FC<{
   const eqMap = useMemo(() => new Map(dataset.equipment.map((e) => [e.id, e.code])), [dataset.equipment]);
   const siteMap = useMemo(() => new Map(dataset.sites.map((s) => [s.id, s.name])), [dataset.sites]);
   const dayRule = useMemo(() => ruleForDate(workDate, dataset.payrollRules), [workDate, dataset.payrollRules]);
-  const addIsFutureStartWarning = isToday && addEnd === null && addStart > nowMin;
+  const addIsScheduledFuture = isToday && addEnd !== null && addEnd > addStart && addEnd > nowMin;
+  const addRequiresEquipment = isToday && (addEnd === null || addIsScheduledFuture);
+  const addInvalid = addEnd !== null && addEnd <= addStart;
+  const addIsFutureStartWarning = isToday && addStart > nowMin && (addEnd === null || addEnd > addStart);
   const quickFutureStartToken = useMemo(() => {
     if (!isToday || quickPreview.errors.length > 0) return null;
     for (const tok of quickPreview.tokens) {
-      if (tok.startMinute != null && tok.endMinute == null && !tok.isExplicitIncomplete && tok.startMinute > nowMin) {
-        const unchanged = sessions.some((s) => s.state === 'active' && s.startMinute === tok.startMinute && s.endMinute == null);
+      if (
+        tok.startMinute != null &&
+        !tok.isExplicitIncomplete &&
+        tok.startMinute > nowMin &&
+        (tok.endMinute == null || tok.endMinute > tok.startMinute)
+      ) {
+        const unchanged = sessions.some(
+          (s) =>
+            s.state === 'active' &&
+            s.startMinute === tok.startMinute &&
+            (tok.endMinute == null
+              ? s.endMinute == null && s.scheduledEndMinute == null
+              : s.scheduledEndMinute === tok.endMinute)
+        );
         if (!unchanged) return tok.startMinute;
       }
     }
@@ -880,8 +910,13 @@ export const DayDetailModal: React.FC<{
           <div className="divide-y divide-slate-200 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
             {sessions.map((s) => {
               const isEditing = editingSessionId === s.id;
+              const editInvalid = isEditing && editEnd !== null && editEnd <= editStart;
               const editIsFutureStartWarning =
-                isEditing && isToday && editEnd === null && editStart > nowMin && !(s.state === 'active' && s.startMinute === editStart);
+                isEditing &&
+                isToday &&
+                editStart > nowMin &&
+                (editEnd === null || editEnd > editStart) &&
+                !(s.state === 'active' && s.startMinute === editStart);
               return (
                 <div key={s.id} className="p-3 space-y-2.5">
                   {isEditing ? (
@@ -899,7 +934,7 @@ export const DayDetailModal: React.FC<{
                           </button>
                           <button
                             type="button"
-                            disabled={saving || editIsFutureStartWarning}
+                            disabled={saving || editIsFutureStartWarning || editInvalid}
                             onClick={() => saveSingleEdit(s, false)}
                             aria-label="Lưu sửa phiên"
                             className="w-9 h-9 rounded-full bg-blue-600 disabled:opacity-40 text-white inline-flex items-center justify-center cursor-pointer"
@@ -908,11 +943,11 @@ export const DayDetailModal: React.FC<{
                           </button>
                         </div>
                       </div>
-                      <TimePickerControl label="Giờ vào" value={editStart} onChange={(m) => m !== null && setEditStart(m)} />
-                      <TimePickerControl label="Giờ ra" value={editEnd} onChange={setEditEnd} allowActive={isToday || s.state === 'active'} />
-                      {s.state === 'active' && editEnd != null && isScheduledCheckoutTarget(workDate, editEnd) && (
+                      <TimePickerControl label="Giờ vào" value={editStart} isInvalid={editInvalid} onChange={(m) => m !== null && setEditStart(m)} />
+                      <TimePickerControl label="Giờ ra" value={editEnd} isInvalid={editInvalid} onChange={setEditEnd} allowActive={isToday || s.state === 'active'} />
+                      {(s.state === 'active' || isToday) && editEnd != null && editEnd > editStart && isScheduledCheckoutTarget(workDate, editEnd) && (
                         <p className="text-xs text-[var(--color-primary-text)] font-medium">
-                          Sẽ đặt lịch tự ra ca lúc {formatWallClockVietnamese(editEnd)} (vẫn đang làm & giữ máy đến giờ hẹn).
+                          Sẽ đặt lịch tự ra ca lúc {formatWallClockVietnamese(editEnd)} (vẫn đang làm &amp; giữ máy đến giờ hẹn).
                         </p>
                       )}
                       {s.state === 'active' && s.scheduledEndMinute != null && (
@@ -1061,7 +1096,7 @@ export const DayDetailModal: React.FC<{
                 </button>
                 <button
                   type="button"
-                  disabled={saving || addIsFutureStartWarning}
+                  disabled={saving || addIsFutureStartWarning || addInvalid || (addRequiresEquipment && !addEqId)}
                   onClick={() => handleSaveNewSession(false)}
                   aria-label="Lưu phiên mới"
                   className="w-9 h-9 rounded-full bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white inline-flex items-center justify-center cursor-pointer"
@@ -1073,11 +1108,13 @@ export const DayDetailModal: React.FC<{
             <TimePickerControl
               label="Giờ vào"
               value={addStart}
+              isInvalid={addInvalid}
               onChange={(m) => m !== null && setAddStart(m)}
             />
             <TimePickerControl
               label="Giờ ra"
               value={addEnd}
+              isInvalid={addInvalid}
               onChange={setAddEnd}
               allowActive={isToday && !sessions.some((s) => s.state === 'active')}
               defaultConcreteMinute={isToday ? safeSuggestedCheckoutMinute(nowMin, addStart) : null}
@@ -1092,7 +1129,7 @@ export const DayDetailModal: React.FC<{
                 <span className="inline-flex items-center gap-1.5 font-semibold tabular-nums truncate">
                   <Camera className={`w-3.5 h-3.5 shrink-0 ${addEqId ? 'text-[var(--color-primary-text)]' : 'text-[var(--color-ink-muted)]'}`} />
                   <span className={addEqId ? 'text-[var(--color-primary-text)]' : 'text-[var(--color-ink-secondary)]'}>
-                    {(addEqId && eqMap.get(addEqId)) || (addEnd === null ? 'Chọn hoặc tạo mã máy' : 'Không chọn mã máy')}
+                    {(addEqId && eqMap.get(addEqId)) || (addRequiresEquipment ? 'Chọn hoặc tạo mã máy' : 'Không chọn mã máy')}
                   </span>
                 </span>
                 <ChevronDown className="w-3.5 h-3.5 text-[var(--color-ink-muted)] shrink-0" />
@@ -1134,11 +1171,20 @@ export const DayDetailModal: React.FC<{
                 </div>
               </div>
             )}
+            {addIsScheduledFuture && !addIsFutureStartWarning && addEnd !== null && (
+              <p className="text-xs text-[var(--color-primary-text)] font-medium">
+                Sẽ đặt lịch tự ra ca lúc {formatWallClockVietnamese(addEnd)} (giữ trạng thái đang làm &amp; giữ máy đến giờ hẹn).
+              </p>
+            )}
             {addIsFutureStartWarning && (
               <FutureStartWarningCard
-                message={`Giờ vào: ${formatClockColon(addStart)} — Hiện tại: ${formatClockColon(nowMin)}.`}
+                message={
+                  addIsScheduledFuture && addEnd !== null
+                    ? `Giờ vào: ${formatClockColon(addStart)} – Giờ ra dự kiến: ${formatClockColon(addEnd)} (hiện tại: ${formatClockColon(nowMin)}). Phiên sẽ giữ máy ngay và tự ra ca lúc ${formatWallClockVietnamese(addEnd)}.`
+                    : `Giờ vào: ${formatClockColon(addStart)} — Hiện tại: ${formatClockColon(nowMin)}.`
+                }
                 actionTitle={saving ? 'Đang lưu...' : 'Vẫn thêm'}
-                disabled={saving || !addEqId}
+                disabled={saving || addInvalid || (addRequiresEquipment && !addEqId)}
                 onApprove={() => handleSaveNewSession(true)}
               />
             )}
@@ -1296,8 +1342,8 @@ export const DayDetailModal: React.FC<{
         const occupiedMap = buildOccupiedMapForSite(targetSiteScopeId, editingSess?.id ?? null);
         const isEditActiveOrScheduled =
           dayEqPickerMode === 'edit'
-            ? (isToday && (editEnd === null || (editingSess?.state === 'active' && editEnd > nowMin)))
-            : (isToday && (addEnd === null || addEnd > nowMin));
+            ? (isToday && (editEnd === null || (editEnd > editStart && editEnd > nowMin)))
+            : (isToday && (addEnd === null || (addEnd > addStart && addEnd > nowMin)));
         return (
           <SmartEquipmentPickerModal
             open={true}
@@ -1806,13 +1852,13 @@ export const BulkCheckInModal: React.FC<{
   const bulkFutureStartStarts = useMemo(() => {
     if (!isToday) return [] as number[];
     if (selectedIds.length === 0) {
-      return endMinute === null && startMinute > nowMin ? [startMinute] : [];
+      return startMinute > nowMin && (endMinute === null || endMinute > startMinute) ? [startMinute] : [];
     }
     const affected: number[] = [];
     for (const wid of selectedIds) {
       const wStart = wid in customStartMap ? customStartMap[wid] : startMinute;
       const wEnd = wid in customEndMap ? customEndMap[wid] : endMinute;
-      if (wEnd === null && wStart > nowMin) {
+      if (wStart > nowMin && (wEnd === null || wEnd > wStart)) {
         const unresolved = unresolvedMap[wid];
         const intentFp = buildCheckInIntentFingerprint({
           workDate,
@@ -1830,6 +1876,18 @@ export const BulkCheckInModal: React.FC<{
     return affected;
   }, [isToday, selectedIds, customStartMap, customEndMap, startMinute, endMinute, nowMin, unresolvedMap, workDate, selectedMap, effectiveSiteId]);
 
+  const hasBulkFutureScheduledEnd = useMemo(() => {
+    if (!isToday) return false;
+    if (selectedIds.length === 0) {
+      return endMinute !== null && endMinute > startMinute && endMinute > nowMin;
+    }
+    return selectedIds.some((wid) => {
+      const wStart = wid in customStartMap ? customStartMap[wid] : startMinute;
+      const wEnd = wid in customEndMap ? customEndMap[wid] : endMinute;
+      return wEnd !== null && wEnd > wStart && wEnd > nowMin;
+    });
+  }, [isToday, selectedIds, customStartMap, customEndMap, startMinute, endMinute, nowMin]);
+
   const hasBulkFutureStartWarning = bulkFutureStartStarts.length > 0;
   const bulkBlockingError = useMemo(() => {
     if (workDate > today) return 'Không thể chấm công cho ngày trong tương lai.';
@@ -1845,9 +1903,6 @@ export const BulkCheckInModal: React.FC<{
     if (selectedIds.length === 0 && endMinute !== null && endMinute <= startMinute) {
       return `Giờ ra chung (${formatWallClockVietnamese(endMinute)}) phải sau giờ vào chung (${formatWallClockVietnamese(startMinute)}).`;
     }
-    if (isToday && endMinute !== null && startMinute > nowMin && selectedIds.length === 0) {
-      return `Không thể tạo phiên hoàn tất với giờ vào lớn hơn giờ hiện tại (${formatClockColon(nowMin)}).`;
-    }
     for (const wid of selectedIds) {
       const wStart = wid in customStartMap ? customStartMap[wid] : startMinute;
       const wEnd = wid in customEndMap ? customEndMap[wid] : endMinute;
@@ -1855,12 +1910,9 @@ export const BulkCheckInModal: React.FC<{
         const wName = workersById.get(wid)?.fullName || 'nhân công';
         return `Giờ ra của ${wName} (${formatWallClockVietnamese(wEnd)}) phải sau giờ vào (${formatWallClockVietnamese(wStart)}).`;
       }
-      if (wEnd !== null && isToday && wStart > nowMin) {
-        return `Có phiên hoàn tất có giờ vào lớn hơn giờ hiện tại (${formatClockColon(nowMin)}).`;
-      }
     }
     return null;
-  }, [workDate, today, isToday, endMinute, startMinute, nowMin, selectedIds, customStartMap, customEndMap, workersById]);
+  }, [workDate, today, isToday, endMinute, startMinute, selectedIds, customStartMap, customEndMap, workersById]);
 
   const canApproveBulkFutureStart = selectedIds.length > 0 && missingEquipmentCount === 0 && !bulkBlockingError && !saving;
   const canSubmit = canApproveBulkFutureStart && !hasBulkFutureStartWarning;
@@ -2401,9 +2453,10 @@ export const BulkCheckInModal: React.FC<{
         const eqId = selectedMap[wid] || null;
         const wStart = wid in customStartMap ? customStartMap[wid] : startMinute;
         const wEnd = wid in customEndMap ? customEndMap[wid] : endMinute;
-        if (wEnd === null) {
-          if (!eqId) throw new DomainValidationError('Vui lòng chọn mã máy cho tất cả nhân công vào ca đang làm.');
-          if (usedEq.has(eqId)) throw new DomainValidationError('Không thể giao cùng một mã máy cho hai người đang làm cùng lúc.');
+        const requiresLiveEq = isToday && (wEnd === null || (wEnd > wStart && wEnd > nowMin));
+        if (requiresLiveEq) {
+          if (!eqId) throw new DomainValidationError('Vui lòng chọn mã máy cho tất cả nhân công vào ca hoặc đặt lịch trong ngày.');
+          if (usedEq.has(eqId)) throw new DomainValidationError('Không thể giao cùng một mã máy cho hai người đang làm hoặc đặt lịch cùng lúc.');
           usedEq.add(eqId);
         }
 
@@ -2660,6 +2713,7 @@ export const BulkCheckInModal: React.FC<{
                 : ''
         }`}
       >
+        {/* Row 1: Selection checkbox + Worker identity (left) | Start time (upper right) */}
         <div className="flex items-center justify-between gap-2">
           <label className="flex items-center gap-2 min-w-0 flex-1 text-[0.875rem] font-semibold cursor-pointer">
             <input
@@ -2689,6 +2743,22 @@ export const BulkCheckInModal: React.FC<{
           </label>
 
           {checked && (
+            <CombinedTimePicker
+              ariaLabel={`Giờ vào của ${w.fullName}`}
+              value={rowStart}
+              onChange={(m) => updateWorkerStart(w.id, m)}
+              isOverridden={hasStartOverride}
+              overrideTone="warning"
+              isInvalid={rowInvalid}
+              size="sm"
+              testId={`checkin-worker-start-${w.id}`}
+            />
+          )}
+        </div>
+
+        {/* Row 2 (only when selected): Equipment selector (left) | Optional compact reset + End time (lower right) */}
+        {checked && (
+          <div className="pl-6 flex items-center justify-between gap-2">
             <button
               type="button"
               data-testid={`open-equip-picker-${w.id}`}
@@ -2697,7 +2767,7 @@ export const BulkCheckInModal: React.FC<{
                 setPickerTargetWorker(w);
               }}
               aria-label={`Chọn mã máy cho ${w.fullName}`}
-              className={`h-8 px-2 rounded-[7px] border text-[0.75rem] font-semibold tabular-nums inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`h-8 px-2.5 rounded-[8px] border text-[0.75rem] font-semibold tabular-nums inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer il-transition ${
                 selectedEq
                   ? eqOccupiedByOther
                     ? 'border-[var(--color-warning)] bg-[var(--color-warning-bg)] text-[var(--color-warning)]'
@@ -2705,54 +2775,37 @@ export const BulkCheckInModal: React.FC<{
                   : 'border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[var(--color-ink-secondary)]'
               }`}
             >
-              <Camera className="w-3 h-3 shrink-0" />
+              <Camera className="w-3.5 h-3.5 shrink-0" />
               <span>{selectedEq ? selectedEq.code : 'Chọn máy'}</span>
               <ChevronDown className="w-3 h-3 opacity-70 shrink-0" />
             </button>
-          )}
-        </div>
 
-        {checked && (
-          <div className="pl-6 space-y-1">
-            <CompactInlineTimeSelect
-              rowLabel="Vào"
-              ariaLabelPrefix={`Giờ vào của ${w.fullName}`}
-              value={rowStart}
-              onChange={(m) => updateWorkerStart(w.id, m)}
-              isOverridden={hasStartOverride}
-              overrideTone="warning"
-              isInvalid={rowInvalid}
-              hourTestId={`checkin-worker-start-hour-${w.id}`}
-              minuteTestId={`checkin-worker-start-min-${w.id}`}
-              trailingAction={
-                hasOverride ? (
-                  <button
-                    type="button"
-                    data-testid={`reset-custom-hours-${w.id}`}
-                    onClick={() => resetCustomHoursForWorker(w.id)}
-                    aria-label={`Về giờ chung cho ${w.fullName}`}
-                    title="Về giờ chung"
-                    className="h-8 w-8 rounded-[7px] bg-[var(--color-surface-muted)] text-[var(--color-ink-secondary)] hover:text-[var(--color-ink-primary)] inline-flex items-center justify-center cursor-pointer"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                  </button>
-                ) : undefined
-              }
-            />
-
-            <CompactInlineTimeSelect
-              rowLabel="Ra"
-              ariaLabelPrefix={`Giờ ra của ${w.fullName}`}
-              value={rowEnd}
-              onChange={(m) => updateWorkerEnd(w.id, m)}
-              allowActive={isToday}
-              isOverridden={hasEndOverride}
-              overrideTone="warning"
-              isInvalid={rowInvalid}
-              hourTestId={`checkin-worker-end-hour-${w.id}`}
-              minuteTestId={`checkin-worker-end-min-${w.id}`}
-              activeTestId={`checkin-worker-end-active-${w.id}`}
-            />
+            <div className="flex items-center gap-1 shrink-0">
+              {hasOverride && (
+                <button
+                  type="button"
+                  data-testid={`reset-custom-hours-${w.id}`}
+                  onClick={() => resetCustomHoursForWorker(w.id)}
+                  aria-label={`Về giờ chung cho ${w.fullName}`}
+                  title="Về giờ chung"
+                  className="h-8 w-8 rounded-[8px] bg-[var(--color-surface-muted)] text-[var(--color-ink-secondary)] hover:text-[var(--color-ink-primary)] inline-flex items-center justify-center cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                </button>
+              )}
+              <CombinedTimePicker
+                ariaLabel={`Giờ ra của ${w.fullName}`}
+                value={rowEnd}
+                onChange={(m) => updateWorkerEnd(w.id, m)}
+                allowActive={isToday}
+                defaultConcreteMinute={isToday ? safeSuggestedCheckoutMinute(nowMin, rowStart) : null}
+                isOverridden={hasEndOverride}
+                overrideTone="warning"
+                isInvalid={rowInvalid}
+                size="sm"
+                testId={`checkin-worker-end-${w.id}`}
+              />
+            </div>
           </div>
         )}
 
@@ -2962,6 +3015,7 @@ export const BulkCheckInModal: React.FC<{
             label="Giờ vào chung"
             value={startMinute}
             isInvalid={endMinute !== null && endMinute <= startMinute}
+            testId="checkin-shared-start"
             onChange={(m) => {
               if (m !== null && m !== startMinute) {
                 setStartMinute(m);
@@ -2976,6 +3030,7 @@ export const BulkCheckInModal: React.FC<{
             label="Giờ ra chung"
             value={endMinute}
             isInvalid={endMinute !== null && endMinute <= startMinute}
+            testId="checkin-shared-end"
             onChange={(m) => {
               if (m !== endMinute) {
                 setEndMinute(m);
@@ -3045,10 +3100,10 @@ export const BulkCheckInModal: React.FC<{
         <FutureStartWarningCard
           message={
             selectedIds.length === 0
-              ? `Giờ vào: ${formatClockColon(bulkFutureStartStarts[0])} — Hiện tại: ${formatClockColon(nowMin)}. Chọn nhân công và mã máy để tiếp tục.`
+              ? `Giờ vào: ${formatClockColon(bulkFutureStartStarts[0])} — Hiện tại: ${formatClockColon(nowMin)}.${hasBulkFutureScheduledEnd ? ' Ca sẽ giữ mã máy ngay và tự động ra ca đúng giờ hẹn.' : ''} Chọn nhân công và mã máy để tiếp tục.`
               : bulkFutureStartStarts.length === 1
-                ? `Giờ vào: ${formatClockColon(bulkFutureStartStarts[0])} — Hiện tại: ${formatClockColon(nowMin)}.`
-                : `Có ${bulkFutureStartStarts.length} nhân công có giờ vào sau giờ hiện tại (${formatClockColon(nowMin)}).`
+                ? `Giờ vào: ${formatClockColon(bulkFutureStartStarts[0])} — Hiện tại: ${formatClockColon(nowMin)}.${hasBulkFutureScheduledEnd ? ' Ca sẽ giữ mã máy ngay và tự động ra ca đúng giờ hẹn.' : ''}`
+                : `Có ${bulkFutureStartStarts.length} nhân công có giờ vào sau giờ hiện tại (${formatClockColon(nowMin)}).${hasBulkFutureScheduledEnd ? ' Các phiên có giờ ra trong tương lai sẽ giữ mã máy ngay và tự động ra ca đúng giờ hẹn.' : ''}`
           }
           actionTitle={saving ? 'Đang lưu...' : 'Vẫn thêm'}
           disabled={!canApproveBulkFutureStart}
@@ -3182,31 +3237,11 @@ export const BulkCheckInModal: React.FC<{
                 : endMinute;
               const nestedInvalid = effectiveNestedEnd !== null && effectiveNestedEnd <= effectiveNestedStart;
               return (
-                <div className="space-y-1 pt-0.5" data-testid="nested-worker-direct-time-controls">
-                  <CompactInlineTimeSelect
-                    rowLabel="Vào"
-                    ariaLabelPrefix="Giờ vào người mới"
-                    value={effectiveNestedStart}
-                    isOverridden={nestedNewWorker.useCustomTime && effectiveNestedStart !== startMinute}
-                    overrideTone="warning"
-                    isInvalid={nestedInvalid}
-                    hourTestId="nested-worker-start-hour"
-                    minuteTestId="nested-worker-start-min"
-                    onChange={(m) => {
-                      if (m === null) return;
-                      setNestedNewWorker((p) => {
-                        const curEnd = p.useCustomTime ? p.customEndMinute : endMinute;
-                        const isCustom = m !== startMinute || curEnd !== endMinute;
-                        return {
-                          ...p,
-                          useCustomTime: isCustom,
-                          customStartMinute: isCustom ? m : null,
-                          customEndMinute: isCustom ? curEnd : null
-                        };
-                      });
-                    }}
-                    trailingAction={
-                      nestedNewWorker.useCustomTime ? (
+                <div className="space-y-1.5 pt-0.5" data-testid="nested-worker-direct-time-controls">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[0.75rem] font-semibold text-[var(--color-ink-secondary)]">Giờ vào</span>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {nestedNewWorker.useCustomTime && (
                         <button
                           type="button"
                           data-testid="nested-worker-reset-shared-time"
@@ -3220,37 +3255,61 @@ export const BulkCheckInModal: React.FC<{
                           }
                           aria-label="Về giờ chung"
                           title="Về giờ chung"
-                          className="h-8 w-8 rounded-[7px] bg-[var(--color-surface-muted)] text-[var(--color-ink-secondary)] hover:text-[var(--color-ink-primary)] inline-flex items-center justify-center cursor-pointer"
+                          className="h-8 w-8 rounded-[8px] bg-[var(--color-surface-muted)] text-[var(--color-ink-secondary)] hover:text-[var(--color-ink-primary)] inline-flex items-center justify-center cursor-pointer"
                         >
                           <RotateCcw className="w-3.5 h-3.5" />
                         </button>
-                      ) : undefined
-                    }
-                  />
-                  <CompactInlineTimeSelect
-                    rowLabel="Ra"
-                    ariaLabelPrefix="Giờ ra người mới"
-                    value={effectiveNestedEnd}
-                    allowActive={isToday}
-                    isOverridden={nestedNewWorker.useCustomTime && effectiveNestedEnd !== endMinute}
-                    overrideTone="warning"
-                    isInvalid={nestedInvalid}
-                    hourTestId="nested-worker-end-hour"
-                    minuteTestId="nested-worker-end-min"
-                    activeTestId="nested-worker-end-active"
-                    onChange={(m) => {
-                      setNestedNewWorker((p) => {
-                        const curStart = p.useCustomTime ? (p.customStartMinute ?? startMinute) : startMinute;
-                        const isCustom = curStart !== startMinute || m !== endMinute;
-                        return {
-                          ...p,
-                          useCustomTime: isCustom,
-                          customStartMinute: isCustom ? curStart : null,
-                          customEndMinute: isCustom ? m : null
-                        };
-                      });
-                    }}
-                  />
+                      )}
+                      <CombinedTimePicker
+                        ariaLabel="Giờ vào người mới"
+                        value={effectiveNestedStart}
+                        isOverridden={nestedNewWorker.useCustomTime && effectiveNestedStart !== startMinute}
+                        overrideTone="warning"
+                        isInvalid={nestedInvalid}
+                        size="sm"
+                        testId="nested-worker-start"
+                        onChange={(m) => {
+                          if (m === null) return;
+                          setNestedNewWorker((p) => {
+                            const curEnd = p.useCustomTime ? p.customEndMinute : endMinute;
+                            const isCustom = m !== startMinute || curEnd !== endMinute;
+                            return {
+                              ...p,
+                              useCustomTime: isCustom,
+                              customStartMinute: isCustom ? m : null,
+                              customEndMinute: isCustom ? curEnd : null
+                            };
+                          });
+                        }}
+                      />
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[0.75rem] font-semibold text-[var(--color-ink-secondary)]">Giờ ra</span>
+                    <CombinedTimePicker
+                      ariaLabel="Giờ ra người mới"
+                      value={effectiveNestedEnd}
+                      allowActive={isToday}
+                      defaultConcreteMinute={isToday ? safeSuggestedCheckoutMinute(nowMin, effectiveNestedStart) : null}
+                      isOverridden={nestedNewWorker.useCustomTime && effectiveNestedEnd !== endMinute}
+                      overrideTone="warning"
+                      isInvalid={nestedInvalid}
+                      size="sm"
+                      testId="nested-worker-end"
+                      onChange={(m) => {
+                        setNestedNewWorker((p) => {
+                          const curStart = p.useCustomTime ? (p.customStartMinute ?? startMinute) : startMinute;
+                          const isCustom = curStart !== startMinute || m !== endMinute;
+                          return {
+                            ...p,
+                            useCustomTime: isCustom,
+                            customStartMinute: isCustom ? curStart : null,
+                            customEndMinute: isCustom ? m : null
+                          };
+                        });
+                      }}
+                    />
+                  </div>
                   {nestedInvalid && (
                     <p
                       data-testid="nested-worker-invalid-time"
@@ -4287,6 +4346,7 @@ export const BulkCheckoutModal: React.FC<{
       <TimePickerControl
         label="Giờ ra chung"
         value={endMinute}
+        testId="checkout-shared-end"
         onChange={(m) => {
           if (m !== null && m !== endMinute) {
             setEndMinute(m);
@@ -4483,7 +4543,7 @@ export const BulkCheckoutModal: React.FC<{
                 data-testid={`checkout-session-row-${sid}`}
                 className={`px-2.5 py-2 space-y-1.5 il-transition ${checked ? 'bg-[var(--color-primary-soft)]/35' : ''}`}
               >
-                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5">
+                <div className="flex items-center justify-between gap-2">
                   <label className="flex items-center gap-2 min-w-0 flex-1 cursor-pointer">
                     <input
                       type="checkbox"
@@ -4511,8 +4571,14 @@ export const BulkCheckoutModal: React.FC<{
                           <span>{item.startMinute != null ? formatWallClockVietnamese(item.startMinute) : '?'}</span>
                         </span>
                         {isToday && item.startMinute != null && nowMin < item.startMinute && (
-                          <span className="text-[11px] font-semibold text-[var(--color-destructive)]">
-                            Chưa đến giờ vào
+                          <span
+                            className={`text-[11px] font-semibold ${
+                              effectiveEndMin > nowMin && effectiveEndMin > item.startMinute
+                                ? 'text-[var(--color-warning)]'
+                                : 'text-[var(--color-destructive)]'
+                            }`}
+                          >
+                            {effectiveEndMin > nowMin && effectiveEndMin > item.startMinute ? 'Sắp vào' : 'Chưa đến giờ vào'}
                           </span>
                         )}
                         {item.equipmentCode && (
@@ -4536,18 +4602,34 @@ export const BulkCheckoutModal: React.FC<{
                     </div>
                   </label>
 
-                  <div className="pl-6 sm:pl-0 flex items-center gap-1 shrink-0">
-                    <CompactInlineTimeSelect
-                      rowLabel="Ra"
-                      rowLabelClassName="sm:hidden"
-                      ariaLabelPrefix={`Giờ ra của ${item.worker?.fullName || item.label}`}
+                  <div className="flex items-center gap-1 shrink-0">
+                    {customMin !== undefined && (
+                      <button
+                        type="button"
+                        data-testid={`checkout-reset-time-${sid}`}
+                        onClick={() => {
+                          setCustomEndMap((p) => {
+                            const c = { ...p };
+                            delete c[sid];
+                            return c;
+                          });
+                        }}
+                        aria-label={`Về giờ chung cho ${item.worker?.fullName || item.label}`}
+                        title="Về giờ chung"
+                        className="h-8 w-8 rounded-[8px] bg-[var(--color-surface-muted)] text-[var(--color-ink-secondary)] hover:text-[var(--color-ink-primary)] inline-flex items-center justify-center cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    <CombinedTimePicker
+                      ariaLabel={`Giờ ra của ${item.worker?.fullName || item.label}`}
                       value={effectiveEndMin}
                       allowActive={false}
                       isOverridden={customMin !== undefined}
                       overrideTone="primary"
                       isInvalid={rowEndInvalid}
-                      hourTestId={`checkout-hour-${sid}`}
-                      minuteTestId={`checkout-min-${sid}`}
+                      size="sm"
+                      testId={`checkout-time-${sid}`}
                       onChange={(picked) => {
                         if (picked === null) return;
                         if (!checked) {
@@ -4565,26 +4647,6 @@ export const BulkCheckoutModal: React.FC<{
                           setCustomEndMap((p) => (p[sid] === picked ? p : { ...p, [sid]: picked }));
                         }
                       }}
-                      trailingAction={
-                        customMin !== undefined ? (
-                          <button
-                            type="button"
-                            data-testid={`checkout-reset-time-${sid}`}
-                            onClick={() => {
-                              setCustomEndMap((p) => {
-                                const c = { ...p };
-                                delete c[sid];
-                                return c;
-                              });
-                            }}
-                            aria-label={`Về giờ chung cho ${item.worker?.fullName || item.label}`}
-                            title="Về giờ chung"
-                            className="h-8 w-8 rounded-[7px] bg-[var(--color-surface-muted)] text-[var(--color-ink-secondary)] hover:text-[var(--color-ink-primary)] inline-flex items-center justify-center cursor-pointer"
-                          >
-                            <RotateCcw className="w-3.5 h-3.5" />
-                          </button>
-                        ) : undefined
-                      }
                     />
                   </div>
                 </div>

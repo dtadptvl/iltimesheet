@@ -1381,9 +1381,6 @@ public enum AttendanceService {
         guard let startMinute = before.startMinute else {
             throw DomainError.invalidInput("Phiên đang hoạt động thiếu giờ bắt đầu.")
         }
-        if !hasSessionStartArrived(workDate: before.workDate, startMinute: startMinute, relativeTo: now) {
-            throw DomainError.invalidInput("Chưa đến giờ vào ca (\(MinuteFormatter.formatClockColon(startMinute))). Không thể đặt lịch ra ca trước giờ vào.")
-        }
         guard scheduledEndMinute > startMinute else {
             throw DomainError.invalidInput("Giờ hẹn tự ra ca phải lớn hơn giờ vào.")
         }
@@ -2476,6 +2473,7 @@ public enum AttendanceService {
                         notes: "",
                         requireEquipmentForNewActive: requireEquipment,
                         allowEquipmentTimeOverlap: allowEquipmentTimeOverlap,
+                        allowFutureStartToday: allowFutureStartToday,
                         plannedIdentities: planned,
                         now: now,
                         source: source
@@ -2831,7 +2829,16 @@ public enum AttendanceService {
             }
         }
 
+        let isScheduledFutureTokenAt: (Int, ParsedSessionToken) -> Bool = { _, token in
+            guard source != .xlsxImport, workDate == todayDate, !token.crossesMidnight,
+                  let s = token.startMinute, let e = token.endMinute, e > s, e > nowMinute, e <= 23 * 60 + 55 else {
+                return false
+            }
+            return true
+        }
+
         let isActiveTokenAt: (Int, ParsedSessionToken) -> Bool = { idx, token in
+            if isScheduledFutureTokenAt(idx, token) { return true }
             guard token.isStartOnlyOpen && !token.isExplicitIncompleteMarker else { return false }
             if token.isExplicitActive || activateStartOnly { return true }
             if let matched = matchedSessionByTokenIdx[idx], matched.state == .active { return true }
@@ -2972,15 +2979,18 @@ public enum AttendanceService {
                       let dbIdx = db.sessions.firstIndex(where: { $0.id == existing.id }) else { continue }
 
                 let targetIsActive = isActiveTokenAt(idx, token)
+                let targetIsScheduledFuture = isScheduledFutureTokenAt(idx, token)
                 let targetState: SessionState = targetIsActive ? .active : (token.isIncomplete ? .incomplete : .completed)
                 let targetStart = token.startMinute
                 let targetEnd = targetIsActive ? nil : token.endMinute
+                let targetScheduledEnd: Int? = targetIsScheduledFuture ? token.endMinute : nil
                 let targetRaw = (targetState == .incomplete) ? token.rawText : nil
                 let targetIssue = (targetState == .incomplete) ? token.validationIssue : nil
 
                 let unchanged = existing.state == targetState &&
                     existing.startMinute == targetStart &&
                     existing.endMinute == targetEnd &&
+                    existing.scheduledEndMinute == targetScheduledEnd &&
                     existing.equipmentId == meta.equipmentId &&
                     existing.siteId == meta.siteId &&
                     existing.rawInputText == targetRaw &&
@@ -2995,6 +3005,8 @@ public enum AttendanceService {
                 var updated = existing
                 updated.startMinute = targetStart
                 updated.endMinute = targetEnd
+                updated.scheduledEndMinute = targetScheduledEnd
+                updated.scheduledCheckoutAt = targetIsScheduledFuture ? now : nil
                 updated.state = targetState
                 updated.equipmentId = meta.equipmentId
                 updated.siteId = meta.siteId
@@ -3008,6 +3020,14 @@ public enum AttendanceService {
                 let shouldApproveQuickFuture = targetIsActive && workDate == todayDate && allowFutureStartToday
                 let isUnchangedActiveStart = targetIsActive && existing.workDate == workDate && existing.startMinute == targetStart
                 let quickApprovalFlag: Bool? = shouldApproveQuickFuture ? true : (isUnchangedActiveStart ? nil : false)
+                let quickSchedAuth = targetScheduledEnd.map {
+                    OfflineScheduledCheckoutAuthorization(
+                        authorizationId: UUID(),
+                        workDate: workDate,
+                        scheduledEndMinute: $0,
+                        authorizedAt: now
+                    )
+                }
                 recordMutation(
                     in: &db,
                     entity: .session,
@@ -3018,7 +3038,8 @@ public enum AttendanceService {
                     workerId: workerId,
                     allowFutureStartToday: quickApprovalFlag,
                     approvedFutureStartWorkDate: shouldApproveQuickFuture ? workDate : nil,
-                    approvedFutureStartMinute: shouldApproveQuickFuture ? targetStart : nil
+                    approvedFutureStartMinute: shouldApproveQuickFuture ? targetStart : nil,
+                    scheduledAuthorization: quickSchedAuth
                 )
                 // Updates active or historical EquipmentAssignment IN PLACE so server session_id + equipment_id stay 100% consistent!
                 syncEquipmentAssignment(in: &db, for: updated, now: now, source: source)
@@ -3064,6 +3085,7 @@ public enum AttendanceService {
         var created: [AttendanceSession] = []
         for (idx, token) in parsed.tokens.enumerated() {
             if isActiveTokenAt(idx, token), let s = token.startMinute {
+                let targetScheduledEnd: Int? = isScheduledFutureTokenAt(idx, token) ? token.endMinute : nil
                 let active = AttendanceSession(
                     workerId: workerId,
                     workDate: workDate,
@@ -3072,6 +3094,8 @@ public enum AttendanceService {
                     state: .active,
                     equipmentId: equipmentId,
                     siteId: siteId,
+                    scheduledEndMinute: targetScheduledEnd,
+                    scheduledCheckoutAt: targetScheduledEnd != nil ? now : nil,
                     source: source,
                     createdAt: now,
                     updatedAt: now,
@@ -3080,6 +3104,14 @@ public enum AttendanceService {
                 db.sessions.append(active)
                 created.append(active)
                 let shouldApproveCreatedQuickFuture = (workDate == todayDate && allowFutureStartToday)
+                let quickSchedAuth = targetScheduledEnd.map {
+                    OfflineScheduledCheckoutAuthorization(
+                        authorizationId: UUID(),
+                        workDate: workDate,
+                        scheduledEndMinute: $0,
+                        authorizedAt: now
+                    )
+                }
                 recordMutation(
                     in: &db,
                     entity: .session,
@@ -3090,7 +3122,8 @@ public enum AttendanceService {
                     workerId: workerId,
                     allowFutureStartToday: shouldApproveCreatedQuickFuture ? true : false,
                     approvedFutureStartWorkDate: shouldApproveCreatedQuickFuture ? workDate : nil,
-                    approvedFutureStartMinute: shouldApproveCreatedQuickFuture ? s : nil
+                    approvedFutureStartMinute: shouldApproveCreatedQuickFuture ? s : nil,
+                    scheduledAuthorization: quickSchedAuth
                 )
                 syncEquipmentAssignment(in: &db, for: active, now: now, source: source)
             } else if token.isIncomplete {
@@ -3483,11 +3516,10 @@ public enum AttendanceService {
             if workDate > todayDate {
                 throw DomainError.invalidInput("Không thể chấm công cho ngày trong tương lai.")
             }
-            if !hasSessionStartArrived(workDate: workDate, startMinute: startMinute, relativeTo: now) {
-                throw DomainError.invalidInput("Chưa đến giờ vào ca (\(MinuteFormatter.formatClockColon(startMinute))). Không thể ra ca trước giờ vào.")
-            }
-            // Same-day future checkout end time (v2.11.0): NEVER mark future minutes as already completed!
-            // Keep/create the session `.active` with `scheduledEndMinute = resolvedEndMinute` and custody occupied.
+            // Same-day future checkout end time (v2.11.0 / v2.11.7): NEVER mark future minutes as already completed!
+            // Supports BOTH ongoing active sessions and authorized complete same-day future attendance ranges
+            // (e.g. creating 07:30–11:30 at 00:06 with explicit future-start approval):
+            // creates/keeps session `.active` with `scheduledEndMinute = resolvedEndMinute` and reserves custody immediately.
             if workDate == todayDate && !crossesMidnight && resolvedEndMinute > MinuteFormatter.minuteOfDay(from: now) {
                 guard resolvedEndMinute <= 23 * 60 + 55 else {
                     throw DomainError.invalidInput("Giờ hẹn tự ra ca muộn nhất là 23h55 trong ngày.")
@@ -3536,6 +3568,7 @@ public enum AttendanceService {
                         startTime: anchoredStart,
                         allowEquipmentTimeOverlap: allowEquipmentTimeOverlap,
                         allowFutureStartToday: allowFutureStartToday,
+                        plannedIdentities: plannedIdentities,
                         now: now,
                         source: source
                     )
@@ -3544,12 +3577,16 @@ public enum AttendanceService {
                         sessionId: activeCreated.id,
                         scheduledEndMinute: resolvedEndMinute,
                         now: now,
-                        source: source
+                        source: source,
+                        plannedSessionOperationId: plannedIdentities?.sessionOperationId
                     )
                     return [scheduled]
                 } else {
                     throw DomainError.invalidInput("Không thể ghi nhận giờ ra tương lai trên phiên đã hoàn tất.")
                 }
+            }
+            if !hasSessionStartArrived(workDate: workDate, startMinute: startMinute, relativeTo: now) {
+                throw DomainError.invalidInput("Chưa đến giờ vào ca (\(MinuteFormatter.formatClockColon(startMinute))). Không thể ra ca trước giờ vào.")
             }
             let endDay = crossesMidnight ? workDate.addingDays(1) : workDate
             let proposedEndDate = endDay.toStartOfDayDate().addingTimeInterval(TimeInterval(resolvedEndMinute * 60))

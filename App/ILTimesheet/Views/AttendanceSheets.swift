@@ -510,14 +510,16 @@ struct BulkShiftCheckInSheet: View {
         let effStart = (isToday && useCurrentTimeForStart) ? nowMinute : sharedStartMinute
         var affectedStarts: [Int] = []
         if selectedIds.isEmpty {
-            if sharedEndMinute == nil && effStart > nowMinute {
+            let validRange = sharedEndMinute.map { $0 > effStart } ?? true
+            if effStart > nowMinute && validRange {
                 affectedStarts.append(effStart)
             }
         } else {
             for wid in selectedIds {
                 let wStart = customStartOverrides[wid] ?? effStart
                 let wEnd: Int? = customEndOverrides.keys.contains(wid) ? (customEndOverrides[wid] ?? nil) : sharedEndMinute
-                if wEnd == nil && wStart > nowMinute {
+                let validRange = wEnd.map { $0 > wStart } ?? true
+                if wStart > nowMinute && validRange {
                     affectedStarts.append(wStart)
                 }
             }
@@ -542,10 +544,7 @@ struct BulkShiftCheckInSheet: View {
             }
         }
         let effStart = (isToday && useCurrentTimeForStart) ? nowMinute : sharedStartMinute
-        if let end = sharedEndMinute {
-            if isToday && effStart > nowMinute {
-                return "Chưa đến giờ vào chung (\(MinuteFormatter.formatClockColon(effStart))). Không thể đặt giờ ra trước giờ vào."
-            }
+        if selectedIds.isEmpty, let end = sharedEndMinute {
             if end <= effStart {
                 return "Giờ ra chung phải sau giờ vào chung."
             }
@@ -557,9 +556,6 @@ struct BulkShiftCheckInSheet: View {
             let wStart = customStartOverrides[wid] ?? effStart
             let wEnd: Int? = customEndOverrides.keys.contains(wid) ? (customEndOverrides[wid] ?? nil) : sharedEndMinute
             if let we = wEnd {
-                if isToday && wStart > nowMinute {
-                    return "Có phiên chưa đến giờ vào riêng (\(MinuteFormatter.formatClockColon(wStart))). Không thể đặt giờ ra trước giờ vào."
-                }
                 if we <= wStart {
                     return "Có giờ ra riêng không hợp lệ (phải sau giờ vào)."
                 }
@@ -1470,61 +1466,222 @@ struct BulkShiftCheckInSheet: View {
 
     private func bulkWorkerRow(_ worker: Worker, render: BulkCheckInRenderData, isRecentlyCreated: Bool) -> some View {
         let isSelected = selectedIds.contains(worker.id)
-        let hasOverride = customStartOverrides[worker.id] != nil || customEndOverrides.keys.contains(worker.id)
+        let hasStartOverride = customStartOverrides[worker.id] != nil
+        let hasEndOverride = customEndOverrides.keys.contains(worker.id)
+        let hasOverride = hasStartOverride || hasEndOverride
+        let effSharedStart = (isToday && useCurrentTimeForStart) ? nowMinute : sharedStartMinute
+        let effStart = customStartOverrides[worker.id] ?? effSharedStart
+        let effEnd: Int? = hasEndOverride ? (customEndOverrides[worker.id] ?? nil) : sharedEndMinute
+        let hasInvalidRange = isSelected && (effEnd.map { $0 <= effStart } ?? false)
         let chosenEqCode = equipmentByWorker[worker.id].flatMap { render.equipmentCodeById[$0] }
         let isJumpHighlighted = highlightedMissingWorkerId == worker.id
+
         return DSCard(
-            padding: 10,
+            padding: 9,
             borderColor: isJumpHighlighted
                 ? DSColor.warning
-                : (isRecentlyCreated ? DSColor.primaryBorder : (isSelected ? DSColor.primary.opacity(0.45) : DSColor.border))
+                : (hasInvalidRange
+                    ? DSColor.destructive
+                    : (isRecentlyCreated ? DSColor.primaryBorder : (isSelected ? DSColor.primary.opacity(0.45) : DSColor.border)))
         ) {
-            VStack(alignment: .leading, spacing: 8) {
-                Button {
-                    DSHaptics.selection()
-                    if isSelected {
-                        selectedIds.remove(worker.id)
-                        equipmentByWorker.removeValue(forKey: worker.id)
-                        customStartOverrides.removeValue(forKey: worker.id)
-                        customEndOverrides.removeValue(forKey: worker.id)
-                    } else {
-                        selectedIds.insert(worker.id)
-                    }
-                    persistDraftNow()
-                } label: {
-                    HStack(spacing: 8) {
-                        if isRecentlyCreated {
-                            RoundedRectangle(cornerRadius: 2)
-                                .fill(DSColor.primary)
-                                .frame(width: 3, height: 22)
-                                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: isSelected ? 4 : 0) {
+                // Row 1: Selection + Worker Name/Identity (left) | Start Time pill (upper right when selected)
+                HStack(alignment: .center, spacing: 8) {
+                    Button {
+                        DSHaptics.selection()
+                        if isSelected {
+                            selectedIds.remove(worker.id)
+                            equipmentByWorker.removeValue(forKey: worker.id)
+                            customStartOverrides.removeValue(forKey: worker.id)
+                            customEndOverrides.removeValue(forKey: worker.id)
+                        } else {
+                            selectedIds.insert(worker.id)
                         }
-                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                            .font(.title3)
-                            .foregroundStyle(isSelected ? DSColor.primary : DSColor.inkMuted)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(worker.displayNameWithBirthYear)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(DSColor.inkPrimary)
-                                .fixedSize(horizontal: false, vertical: true)
+                        persistDraftNow()
+                    } label: {
+                        HStack(spacing: 8) {
                             if isRecentlyCreated {
-                                Text(chosenEqCode != nil ? "Mới tạo · Đã chọn \(chosenEqCode!)" : "Mới tạo · Chọn mã máy bên dưới")
-                                    .font(.caption)
-                                    .foregroundStyle(DSColor.primaryText)
-                            } else if !isActiveEntry && render.genuineActiveWorkerIds.contains(worker.id) {
-                                Text("Đang làm hôm nay")
-                                    .font(.caption)
-                                    .foregroundStyle(DSColor.success)
+                                RoundedRectangle(cornerRadius: 2)
+                                    .fill(DSColor.primary)
+                                    .frame(width: 3, height: 20)
+                                    .accessibilityHidden(true)
                             }
+                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                .font(.title3)
+                                .foregroundStyle(isSelected ? DSColor.primary : DSColor.inkMuted)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(worker.displayNameWithBirthYear)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(DSColor.inkPrimary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                if !isSelected && isRecentlyCreated {
+                                    Text("Mới tạo")
+                                        .font(.caption2)
+                                        .foregroundStyle(DSColor.primaryText)
+                                } else if !isActiveEntry && render.genuineActiveWorkerIds.contains(worker.id) {
+                                    Text("Đang làm hôm nay")
+                                        .font(.caption2)
+                                        .foregroundStyle(DSColor.success)
+                                }
+                            }
+                            Spacer(minLength: 4)
                         }
-                        Spacer(minLength: 0)
+                        .frame(minHeight: 34)
+                        .contentShape(Rectangle())
                     }
-                    .frame(minHeight: 34)
-                }
-                .buttonStyle(.plain)
+                    .buttonStyle(.plain)
 
+                    if isSelected {
+                        Button {
+                            DSHaptics.selection()
+                            searchFocused = false
+                            activeSheet = .workerStartTime(UUID(), worker)
+                        } label: {
+                            Text(MinuteFormatter.formatWallClockVietnamese(effStart))
+                                .font(.footnote.weight(.semibold).monospacedDigit())
+                                .lineLimit(1)
+                                .foregroundStyle(
+                                    hasInvalidRange
+                                        ? DSColor.destructive
+                                        : (hasStartOverride ? DSColor.warning : DSColor.inkPrimary)
+                                )
+                                .padding(.horizontal, 10)
+                                .frame(minWidth: 74, minHeight: 32, maxHeight: 32)
+                                .background(
+                                    hasInvalidRange
+                                        ? DSColor.destructiveBg
+                                        : (hasStartOverride ? DSColor.warningBg : DSColor.surfaceMuted),
+                                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .strokeBorder(
+                                            hasInvalidRange
+                                                ? DSColor.destructive.opacity(0.75)
+                                                : (hasStartOverride ? DSColor.warning.opacity(0.55) : DSColor.border),
+                                            lineWidth: 0.75
+                                        )
+                                )
+                                .frame(minHeight: 40)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .accessibilityLabel("Giờ vào của \(worker.fullName): \(MinuteFormatter.formatWallClockVietnamese(effStart))")
+                        .accessibilityIdentifier("checkin-worker-start-\(worker.id.uuidString)")
+                    }
+                }
+
+                // Row 2 (only when selected): Equipment picker (left, aligned under name) | Reset (if overridden) + End Time pill (lower right)
                 if isSelected {
-                    bulkWorkerSelectedControls(worker: worker, chosenEqCode: chosenEqCode, hasOverride: hasOverride)
+                    HStack(alignment: .center, spacing: 6) {
+                        Button {
+                            DSHaptics.selection()
+                            searchFocused = false
+                            if !ShiftEngine.staleActiveSessions(in: store.db).isEmpty {
+                                _ = store.reconcileStaleSessionsIfNeeded()
+                            }
+                            activeSheet = .equipmentPicker(UUID(), worker)
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "camera.fill")
+                                    .font(.caption2.weight(.semibold))
+                                Text(chosenEqCode ?? "Chọn máy")
+                                    .font(.footnote.weight(.semibold).monospacedDigit())
+                                    .lineLimit(1)
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 9, weight: .semibold))
+                            }
+                            .foregroundStyle(chosenEqCode != nil ? DSColor.primaryText : DSColor.inkSecondary)
+                            .padding(.horizontal, 9)
+                            .frame(height: 32)
+                            .background(chosenEqCode != nil ? DSColor.primarySoft : DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .strokeBorder(chosenEqCode != nil ? DSColor.primaryBorder : DSColor.border, lineWidth: 0.75)
+                            )
+                            .frame(minHeight: 40)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.leading, 28)
+                        .accessibilityLabel("Chọn mã máy cho \(worker.fullName)")
+
+                        Spacer(minLength: 4)
+
+                        if hasOverride {
+                            Button {
+                                DSHaptics.selection()
+                                searchFocused = false
+                                customStartOverrides.removeValue(forKey: worker.id)
+                                customEndOverrides.removeValue(forKey: worker.id)
+                                persistDraftNow()
+                            } label: {
+                                Image(systemName: "arrow.uturn.backward")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(DSColor.inkSecondary)
+                                    .frame(width: 30, height: 32)
+                                    .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    .frame(minHeight: 40)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Về giờ chung cho \(worker.fullName)")
+                            .accessibilityIdentifier("checkin-worker-reset-\(worker.id.uuidString)")
+                        }
+
+                        Button {
+                            DSHaptics.selection()
+                            searchFocused = false
+                            activeSheet = .workerEndTime(UUID(), worker)
+                        } label: {
+                            Text(effEnd.map { MinuteFormatter.formatWallClockVietnamese($0) } ?? "Đang làm")
+                                .font(.footnote.weight(.semibold).monospacedDigit())
+                                .lineLimit(1)
+                                .foregroundStyle(
+                                    hasInvalidRange
+                                        ? DSColor.destructive
+                                        : (effEnd == nil
+                                            ? DSColor.success
+                                            : (hasEndOverride ? DSColor.warning : DSColor.inkPrimary))
+                                )
+                                .padding(.horizontal, 10)
+                                .frame(minWidth: 74, minHeight: 32, maxHeight: 32)
+                                .background(
+                                    hasInvalidRange
+                                        ? DSColor.destructiveBg
+                                        : (effEnd == nil
+                                            ? DSColor.successBg.opacity(hasEndOverride ? 1.0 : 0.8)
+                                            : (hasEndOverride ? DSColor.warningBg : DSColor.surfaceMuted)),
+                                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .strokeBorder(
+                                            hasInvalidRange
+                                                ? DSColor.destructive.opacity(0.75)
+                                                : (effEnd == nil
+                                                    ? DSColor.success.opacity(hasEndOverride ? 0.6 : 0.35)
+                                                    : (hasEndOverride ? DSColor.warning.opacity(0.55) : DSColor.border)),
+                                            lineWidth: 0.75
+                                        )
+                                )
+                                .frame(minHeight: 40)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .accessibilityLabel("Giờ ra của \(worker.fullName): \(effEnd.map { MinuteFormatter.formatWallClockVietnamese($0) } ?? "Đang làm")")
+                        .accessibilityIdentifier("checkin-worker-end-\(worker.id.uuidString)")
+                    }
+
+                    if hasInvalidRange {
+                        Text("Giờ ra phải sau giờ vào (\(MinuteFormatter.formatWallClockVietnamese(effStart))–\(effEnd.map { MinuteFormatter.formatWallClockVietnamese($0) } ?? "")).")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(DSColor.destructive)
+                            .padding(.leading, 28)
+                    }
                 }
             }
         }
@@ -1533,149 +1690,6 @@ struct BulkShiftCheckInSheet: View {
                 .strokeBorder(isJumpHighlighted ? DSColor.warning : Color.clear, lineWidth: 2)
         )
         .id("bulk-worker-row-\(worker.id.uuidString)")
-    }
-
-    @ViewBuilder
-    private func bulkWorkerSelectedControls(worker: Worker, chosenEqCode: String?, hasOverride: Bool) -> some View {
-        let effSharedStart = (isToday && useCurrentTimeForStart) ? nowMinute : sharedStartMinute
-        let hasStartOverride = customStartOverrides[worker.id] != nil
-        let hasEndOverride = customEndOverrides.keys.contains(worker.id)
-        let effStart = customStartOverrides[worker.id] ?? effSharedStart
-        let effEnd: Int? = hasEndOverride ? (customEndOverrides[worker.id] ?? nil) : sharedEndMinute
-        let hasInvalidRange = effEnd.map { $0 <= effStart } ?? false
-
-        VStack(alignment: .leading, spacing: 4) {
-        HStack(spacing: 6) {
-            Button {
-                DSHaptics.selection()
-                searchFocused = false
-                if !ShiftEngine.staleActiveSessions(in: store.db).isEmpty {
-                    _ = store.reconcileStaleSessionsIfNeeded()
-                }
-                activeSheet = .equipmentPicker(UUID(), worker)
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "camera.fill")
-                        .font(.caption2.weight(.semibold))
-                    Text(chosenEqCode ?? "Chọn máy")
-                        .font(.footnote.weight(.semibold).monospacedDigit())
-                        .lineLimit(1)
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.system(size: 9.5, weight: .semibold))
-                }
-                .foregroundStyle(chosenEqCode != nil ? DSColor.primaryText : DSColor.inkSecondary)
-                .padding(.horizontal, 9)
-                .frame(height: 36)
-                .background(chosenEqCode != nil ? DSColor.primarySoft : DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(chosenEqCode != nil ? DSColor.primaryBorder : DSColor.border, lineWidth: 0.5)
-                )
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .fixedSize(horizontal: true, vertical: false)
-            .accessibilityLabel("Chọn mã máy cho \(worker.fullName)")
-
-            Spacer(minLength: 4)
-
-            HStack(spacing: 4) {
-                Button {
-                    DSHaptics.selection()
-                    searchFocused = false
-                    activeSheet = .workerStartTime(UUID(), worker)
-                } label: {
-                    Text(MinuteFormatter.formatWallClockVietnamese(effStart))
-                        .font(.footnote.weight(.semibold).monospacedDigit())
-                        .lineLimit(1)
-                        .foregroundStyle(hasStartOverride ? DSColor.warning : DSColor.inkPrimary)
-                        .padding(.horizontal, 8)
-                        .frame(height: 36)
-                        .background(hasStartOverride ? DSColor.warningBg : DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(hasStartOverride ? DSColor.warning.opacity(0.5) : DSColor.border, lineWidth: 0.5)
-                        )
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .fixedSize(horizontal: true, vertical: false)
-                .accessibilityLabel("Giờ vào của \(worker.fullName): \(MinuteFormatter.formatWallClockVietnamese(effStart))")
-                .accessibilityIdentifier("checkin-worker-start-\(worker.id.uuidString)")
-
-                Text("–")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(DSColor.inkMuted)
-                    .accessibilityHidden(true)
-
-                Button {
-                    DSHaptics.selection()
-                    searchFocused = false
-                    activeSheet = .workerEndTime(UUID(), worker)
-                } label: {
-                    Text(effEnd.map { MinuteFormatter.formatWallClockVietnamese($0) } ?? "Đang làm")
-                        .font(.footnote.weight(.semibold).monospacedDigit())
-                        .lineLimit(1)
-                        .foregroundStyle(
-                            hasEndOverride
-                                ? (effEnd == nil ? DSColor.success : DSColor.warning)
-                                : (effEnd == nil ? DSColor.success : DSColor.inkPrimary)
-                        )
-                        .padding(.horizontal, 8)
-                        .frame(height: 36)
-                        .background(
-                            hasEndOverride
-                                ? (effEnd == nil ? DSColor.successBg : DSColor.warningBg)
-                                : (effEnd == nil ? DSColor.successBg.opacity(0.75) : DSColor.surfaceMuted),
-                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .strokeBorder(
-                                    hasEndOverride
-                                        ? (effEnd == nil ? DSColor.success.opacity(0.55) : DSColor.warning.opacity(0.5))
-                                        : (effEnd == nil ? DSColor.success.opacity(0.35) : DSColor.border),
-                                    lineWidth: 0.5
-                                )
-                        )
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .fixedSize(horizontal: true, vertical: false)
-                .accessibilityLabel("Giờ ra của \(worker.fullName): \(effEnd.map { MinuteFormatter.formatWallClockVietnamese($0) } ?? "Đang làm")")
-                .accessibilityIdentifier("checkin-worker-end-\(worker.id.uuidString)")
-
-                if hasOverride {
-                    Button {
-                        DSHaptics.selection()
-                        searchFocused = false
-                        customStartOverrides.removeValue(forKey: worker.id)
-                        customEndOverrides.removeValue(forKey: worker.id)
-                        persistDraftNow()
-                    } label: {
-                        Image(systemName: "arrow.uturn.backward")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(DSColor.inkSecondary)
-                            .frame(width: 30, height: 36)
-                            .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .frame(minHeight: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Về giờ chung cho \(worker.fullName)")
-                    .accessibilityIdentifier("checkin-worker-reset-\(worker.id.uuidString)")
-                }
-            }
-        }
-        if hasInvalidRange {
-            Text("Giờ ra phải sau giờ vào (\(MinuteFormatter.formatWallClockVietnamese(effStart))–\(effEnd.map { MinuteFormatter.formatWallClockVietnamese($0) } ?? "")).")
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(DSColor.destructive)
-        }
-        }
     }
 
     private func submit(allowFutureStartToday: Bool = false) {
@@ -3308,7 +3322,8 @@ struct QuickAddWorkerSessionSheet: View {
     }
 
     private var futureStartWarning: (startMinute: Int, nowMinute: Int)? {
-        guard isToday, isActiveEntry, effectiveStartMinute > nowMinute else { return nil }
+        let validRange = endMinute.map { $0 > effectiveStartMinute } ?? true
+        guard isToday, effectiveStartMinute > nowMinute, validRange else { return nil }
         return (effectiveStartMinute, nowMinute)
     }
 
@@ -3318,14 +3333,19 @@ struct QuickAddWorkerSessionSheet: View {
         }
         let effStart = effectiveStartMinute
         if let end = endMinute {
-            if isToday && effStart > nowMinute {
-                return "Chưa đến giờ vào (\(MinuteFormatter.formatClockColon(effStart))). Không thể đặt giờ ra trước giờ vào."
-            }
             if end <= effStart {
                 return "Giờ ra phải sau giờ vào."
             }
             if end > 23 * 60 + 55 {
                 return "Giờ ra muộn nhất là 23h55 trong ngày."
+            }
+            if isToday && end > nowMinute {
+                if selectedEquipmentId == nil {
+                    return "Vui lòng chọn mã máy."
+                }
+                if hasExistingActiveToday {
+                    return "Nhân công đang có phiên chạy. Hãy chọn giờ ra cụ thể không đặt lịch trùng."
+                }
             }
             for b in blockedIntervals where effStart < b.endMinute && end > b.startMinute {
                 return "Trùng giờ với phiên \(MinuteFormatter.formatClockColon(b.startMinute))–\(MinuteFormatter.formatClockColon(b.endMinute))."
@@ -3345,7 +3365,8 @@ struct QuickAddWorkerSessionSheet: View {
     }
 
     private var canApproveFutureStart: Bool {
-        validationError == nil && (!isActiveEntry || selectedEquipmentId != nil)
+        let needsEquipment = isActiveEntry || (isToday && (endMinute.map { $0 > nowMinute } ?? false))
+        return validationError == nil && (!needsEquipment || selectedEquipmentId != nil)
     }
 
     private var canSave: Bool {
@@ -3751,7 +3772,8 @@ struct EditDayAttendanceSheet: View {
     }
 
     private var structAddFutureStartWarning: (startMinute: Int, nowMinute: Int)? {
-        guard isToday, structIsActive, structStartMinute > nowMinute else { return nil }
+        let validRange = structEndMinute.map { $0 > structStartMinute } ?? true
+        guard isToday, structStartMinute > nowMinute, validRange else { return nil }
         return (structStartMinute, nowMinute)
     }
 
@@ -3760,14 +3782,19 @@ struct EditDayAttendanceSheet: View {
             return "Không thể chấm công cho ngày trong tương lai."
         }
         if let end = structEndMinute {
-            if isToday && structStartMinute > nowMinute {
-                return "Chưa đến giờ vào (\(MinuteFormatter.formatClockColon(structStartMinute))). Không thể đặt giờ ra trước giờ vào."
-            }
             if end <= structStartMinute {
                 return "Giờ ra phải sau giờ vào."
             }
             if end > 23 * 60 + 55 {
                 return "Giờ ra muộn nhất là 23h55 trong ngày."
+            }
+            if isToday && end > nowMinute {
+                if structEquipmentId == nil {
+                    return "Vui lòng chọn mã máy cho phiên hẹn giờ."
+                }
+                if hasExistingActiveSession {
+                    return "Nhân công đã có phiên đang làm. Hãy chọn giờ ra cụ thể."
+                }
             }
             for b in blockedIntervals where structStartMinute < b.endMinute && end > b.startMinute {
                 return "Khoảng giờ bị trùng với phiên \(MinuteFormatter.formatClockColon(b.startMinute))–\(MinuteFormatter.formatClockColon(b.endMinute))."
@@ -3788,12 +3815,13 @@ struct EditDayAttendanceSheet: View {
 
     private var quickTextFutureStartWarning: (startMinute: Int, nowMinute: Int)? {
         guard isToday, quickParsePreview.errors.isEmpty else { return nil }
-        for token in quickParsePreview.tokens where token.isStartOnlyOpen && !token.isExplicitIncompleteMarker {
-            if let st = token.startMinute, st > nowMinute {
-                let unchanged = orderedSessions.contains { $0.state == .active && $0.startMinute == st && $0.endMinute == nil }
-                if !unchanged {
-                    return (st, nowMinute)
-                }
+        for token in quickParsePreview.tokens where !token.isExplicitIncompleteMarker {
+            guard let st = token.startMinute, st > nowMinute else { continue }
+            let isOpenOrScheduledRange = token.isStartOnlyOpen || (token.endMinute.map { $0 > st && $0 <= 23 * 60 + 55 } ?? false)
+            guard isOpenOrScheduledRange else { continue }
+            let unchanged = orderedSessions.contains { $0.state == .active && $0.startMinute == st && $0.endMinute == nil && $0.scheduledEndMinute == token.endMinute }
+            if !unchanged {
+                return (st, nowMinute)
             }
         }
         return nil
@@ -4626,7 +4654,9 @@ struct EditSingleSessionSheet: View {
     }
 
     private var editFutureStartWarning: (startMinute: Int, nowMinute: Int)? {
-        guard isToday, endMinute == nil, startMinute > nowMinute else { return nil }
+        let validRange = endMinute.map { $0 > startMinute } ?? true
+        guard isToday, startMinute > nowMinute, validRange else { return nil }
+        if session.state == .completed && endMinute != nil { return nil }
         if session.state == .active && session.startMinute == startMinute {
             return nil
         }
@@ -4638,9 +4668,6 @@ struct EditSingleSessionSheet: View {
             return "Không thể chấm công cho ngày trong tương lai."
         }
         if let end = endMinute {
-            if isToday && startMinute > nowMinute {
-                return "Chưa đến giờ vào (\(MinuteFormatter.formatClockColon(startMinute))). Không thể đặt giờ ra trước giờ vào."
-            }
             if end <= startMinute {
                 return "Giờ ra phải sau giờ vào."
             }

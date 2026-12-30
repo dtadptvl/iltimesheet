@@ -623,10 +623,18 @@ struct FlexiblePayrollAndPaymentSheetTests {
         #expect(throws: Error.self) {
             _ = try AttendanceService.startRealTimeSession(in: &db, workerId: wA.id, equipmentId: nil, siteId: site.id, startTime: t1400, allowFutureStartToday: true, now: t1359)
         }
-        // Completed session with future start MUST remain blocked (no premature payable wages!)
+        // Future range WITHOUT allowFutureStartToday MUST remain blocked!
         #expect(throws: Error.self) {
-            _ = try AttendanceService.upsertStructuredSession(in: &db, workerId: wA.id, workDate: day, startMinute: 14 * 60, endMinute: 14 * 60 + 30, equipmentId: eq1.id, siteId: site.id, allowFutureStartToday: true, now: t1359)
+            _ = try AttendanceService.upsertStructuredSession(in: &db, workerId: wA.id, workDate: day, startMinute: 14 * 60, endMinute: 14 * 60 + 30, equipmentId: eq1.id, siteId: site.id, allowFutureStartToday: false, now: t1359)
         }
+        // Future range WITH allowFutureStartToday = true (v2.11.7) creates a scheduled `.active` session (NOT completed, 0 premature wages!)
+        var dbFutureRangeCheck = db
+        let scheduledFutureRange = try AttendanceService.upsertStructuredSession(in: &dbFutureRangeCheck, workerId: wA.id, workDate: day, startMinute: 14 * 60, endMinute: 14 * 60 + 30, equipmentId: eq1.id, siteId: site.id, allowFutureStartToday: true, now: t1359)
+        #expect(scheduledFutureRange.count == 1)
+        #expect(scheduledFutureRange[0].state == .active)
+        #expect(scheduledFutureRange[0].endMinute == nil)
+        #expect(scheduledFutureRange[0].scheduledEndMinute == 14 * 60 + 30)
+        #expect(PayrollEngine.dailySiteSummary(workerId: wA.id, date: day, siteId: site.id, allSessions: dbFutureRangeCheck.sessions, rules: dbFutureRangeCheck.payrollRules).totalCompletedMinutes == 0)
 
         // Explicitly approved 14:00 at 13:59 SUCCEEDS, records exact 14:00 start, immediate custody at 13:59, zero official wages!
         let approvedSession = try AttendanceService.startRealTimeSession(
@@ -790,12 +798,16 @@ struct FlexiblePayrollAndPaymentSheetTests {
         }
 
         // Exact 6 acceptance cases:
-        // 1. 13:46 | start 13:50 | end 14:00 -> REJECT (must NOT create 10m / 5,000 VND or release custody!)
+        // 1. 13:46 | start 13:50 | end 14:00 -> REJECT immediate completion (`endRealTimeSession`), while scheduling future checkout (`14:00 > 13:50`) keeps session active & 0 completed wages!
         do {
             var (db, site, wA, _, s) = try makeFixture()
+            // Immediate premature checkout preview at current clock (13:46) is rejected:
+            let immediatePrev = ShiftEngine.checkoutPreview(session: s, proposedEndDate: t1346, allDaySessions: db.sessions, now: t1346)
+            #expect(immediatePrev.isValid == false)
+            // Future scheduled checkout preview (14:00) is permitted ONLY as scheduled future:
             let prev = ShiftEngine.checkoutPreview(session: s, proposedEndDate: t1400, allDaySessions: db.sessions, now: t1346)
-            #expect(prev.isValid == false)
-            #expect(prev.validationMessage?.contains("13:50") == true)
+            #expect(prev.isValid == true)
+            #expect(prev.isScheduledFuture == true)
 
             #expect(throws: Error.self) {
                 _ = try AttendanceService.endRealTimeSession(in: &db, sessionId: s.id, endTime: t1400, now: t1346)
@@ -808,20 +820,21 @@ struct FlexiblePayrollAndPaymentSheetTests {
             let daySum = PayrollEngine.dailySiteSummary(workerId: wA.id, date: day, siteId: site.id, allSessions: db.sessions, rules: db.payrollRules)
             #expect(daySum.totalCompletedMinutes == 0 && daySum.dailyWageVND == 0)
 
-            // Structured editing & quick-text completion CANNOT bypass the guard at 13:46!
-            #expect(throws: Error.self) {
-                _ = try AttendanceService.upsertStructuredSession(in: &db, sessionId: s.id, workerId: wA.id, workDate: day, startMinute: 13 * 60 + 50, endMinute: 14 * 60, equipmentId: s.equipmentId, siteId: site.id, allowFutureStartToday: true, now: t1346)
-            }
-            #expect(throws: Error.self) {
-                _ = try AttendanceService.saveDaySessionsFromText(in: &db, workerId: wA.id, workDate: day, text: "13h50-14h", equipmentId: s.equipmentId, siteId: site.id, allowFutureStartToday: true, now: t1346)
-            }
+            // Structured editing & quick-text with future end 14:00 at 13:46 schedule checkout — NEVER prematurely complete or release custody!
+            let structSched = try AttendanceService.upsertStructuredSession(in: &db, sessionId: s.id, workerId: wA.id, workDate: day, startMinute: 13 * 60 + 50, endMinute: 14 * 60, equipmentId: s.equipmentId, siteId: site.id, allowFutureStartToday: true, now: t1346)
+            #expect(structSched.first?.state == .active && structSched.first?.endMinute == nil && structSched.first?.scheduledEndMinute == 14 * 60)
+            let quickSched = try AttendanceService.saveDaySessionsFromText(in: &db, workerId: wA.id, workDate: day, text: "13h50-14h", equipmentId: s.equipmentId, siteId: site.id, allowFutureStartToday: true, now: t1346)
+            #expect(quickSched.first?.state == .active && quickSched.first?.endMinute == nil && quickSched.first?.scheduledEndMinute == 14 * 60)
+            #expect(db.equipmentAssignments.first { $0.sessionId == s.id }?.returnedAt == nil)
+            let daySumAfter = PayrollEngine.dailySiteSummary(workerId: wA.id, date: day, siteId: site.id, allSessions: db.sessions, rules: db.payrollRules)
+            #expect(daySumAfter.totalCompletedMinutes == 0 && daySumAfter.dailyWageVND == 0)
         }
 
-        // 2. 13:49 | start 13:50 | end 14:00 -> REJECT (1 minute before start!)
+        // 2. 13:49 | start 13:50 | end 14:00 -> REJECT immediate completion (1 minute before start!)
         do {
             var (db, _, _, _, s) = try makeFixture()
-            let prev = ShiftEngine.checkoutPreview(session: s, proposedEndDate: t1400, allDaySessions: db.sessions, now: t1349)
-            #expect(prev.isValid == false)
+            let immediatePrev = ShiftEngine.checkoutPreview(session: s, proposedEndDate: t1349, allDaySessions: db.sessions, now: t1349)
+            #expect(immediatePrev.isValid == false)
             #expect(throws: Error.self) {
                 _ = try AttendanceService.endRealTimeSession(in: &db, sessionId: s.id, endTime: t1400, now: t1349)
             }

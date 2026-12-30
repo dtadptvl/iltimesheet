@@ -122,7 +122,7 @@ import {
   type UnresolvedCheckInGroup,
   type UnresolvedCheckoutGroup
 } from './operations.ts';
-import type { AppDataset, Worker } from './types.ts';
+import type { AppDataset, AttendanceSession, Worker } from './types.ts';
 
 test('Web TypeScript payroll matches shared backend/iOS payroll_fixtures.json', () => {
   const fixturePath = path.resolve(import.meta.dirname, '../../../backend/shared/payroll_fixtures.json');
@@ -518,11 +518,15 @@ test('v2.6.3 Build 27: Future-start override rules, 2h30p duration formatting & 
       () => buildRecordSessionOps(ds, { workerId: 'W1', workDate: today, startMinute: futureStart, endMinute: null, equipmentId: 'E1', siteId: 'S1', allowFutureStartToday: false }),
       DomainValidationError
     );
-    // Completed session with future start ALWAYS throws
-    assert.throws(
-      () => buildRecordSessionOps(ds, { workerId: 'W1', workDate: today, startMinute: futureStart, endMinute: Math.min(1440, futureStart + 5), equipmentId: 'E1', siteId: 'S1', allowFutureStartToday: true }),
-      DomainValidationError
-    );
+    // Future range WITH approval (v2.11.7) schedules an active session (NOT completed, zero premature wages)
+    if (futureStart + 5 <= 1435) {
+      const schedOps = buildRecordSessionOps(ds, { workerId: 'W1', workDate: today, startMinute: futureStart, endMinute: futureStart + 5, equipmentId: 'E1', siteId: 'S1', allowFutureStartToday: true });
+      const schedWire = (schedOps[0].payload as { session: { state: string; endMinute: number | null; scheduledEndMinute?: number | null; allowFutureStartToday?: boolean } }).session;
+      assert.equal(schedWire.state, 'active');
+      assert.equal(schedWire.endMinute, null);
+      assert.equal(schedWire.scheduledEndMinute, futureStart + 5);
+      assert.equal(schedWire.allowFutureStartToday, true);
+    }
     // Missing equipment ALWAYS throws even with approval
     assert.throws(
       () => buildRecordSessionOps(ds, { workerId: 'W1', workDate: today, startMinute: futureStart, endMinute: null, equipmentId: null, siteId: 'S1', allowFutureStartToday: true }),
@@ -570,13 +574,26 @@ test('v2.6.4 Build 28: Premature checkout hotfix — exact 6 boundary cases acro
     latestSeq: 1
   };
 
-  // 1. 13:46 -> REJECT checkout, structured edit & quick-text completion
-  assert.throws(() => buildCheckoutSessionOps(ds, activeSession, end1400, vn('13', '46')), /Chưa đến giờ vào ca \(13:50\)/);
-  assert.throws(() => buildUpdateSessionOps(ds, activeSession, { startMinute: start1350, endMinute: end1400, equipmentId: 'E1', siteId: 'S1', notes: '', allowFutureStartToday: true, now: vn('13', '46') }), /Chưa đến giờ vào ca \(13:50\)/);
-  assert.throws(() => buildQuickTextSaveOps(ds, { workerId: 'W1', workDate: day, text: '13h50-14h', defaultEquipmentId: 'E1', defaultSiteId: 'S1', expectedBaselineRevisions: { 'S-FUT': 1 }, allowFutureStartToday: true, now: vn('13', '46') }), /Chưa đến giờ vào ca \(13:50\)/);
+  // 1. 13:46 -> Premature immediate completion (<= now) MUST throw, while scheduling future checkout (14:00 > 13:50) keeps session active & custody intact!
+  assert.throws(() => buildCheckoutSessionOps(ds, activeSession, 13 * 60 + 46, vn('13', '46')), DomainValidationError);
+  const sched1346 = buildCheckoutSessionOps(ds, activeSession, end1400, vn('13', '46'));
+  assert.equal(sched1346.length, 1);
+  assert.equal((sched1346[0].payload as { session: { state: string; endMinute: number | null; scheduledEndMinute: number } }).session.state, 'active');
+  assert.equal((sched1346[0].payload as { session: { endMinute: number | null } }).session.endMinute, null);
+  assert.equal((sched1346[0].payload as { session: { scheduledEndMinute: number } }).session.scheduledEndMinute, end1400);
 
-  // 2. 13:49 -> REJECT
-  assert.throws(() => buildCheckoutSessionOps(ds, activeSession, end1400, vn('13', '49')), /Chưa đến giờ vào ca \(13:50\)/);
+  const editSched1346 = buildUpdateSessionOps(ds, activeSession, { startMinute: start1350, endMinute: end1400, equipmentId: 'E1', siteId: 'S1', notes: '', allowFutureStartToday: true, now: vn('13', '46') });
+  assert.equal((editSched1346[0].payload as { session: { state: string; endMinute: number | null; scheduledEndMinute: number } }).session.state, 'active');
+  assert.equal((editSched1346[0].payload as { session: { scheduledEndMinute: number } }).session.scheduledEndMinute, end1400);
+
+  const quickSched1346 = buildQuickTextSaveOps(ds, { workerId: 'W1', workDate: day, text: '13h50-14h', defaultEquipmentId: 'E1', defaultSiteId: 'S1', expectedBaselineRevisions: { 'S-FUT': 1 }, allowFutureStartToday: true, now: vn('13', '46') });
+  assert.equal((quickSched1346[0].payload as { session: { state: string; endMinute: number | null; scheduledEndMinute: number } }).session.state, 'active');
+  assert.equal((quickSched1346[0].payload as { session: { scheduledEndMinute: number } }).session.scheduledEndMinute, end1400);
+
+  // 2. 13:49 -> Premature immediate completion STILL throws; future 14:00 schedules active session!
+  assert.throws(() => buildCheckoutSessionOps(ds, activeSession, 13 * 60 + 49, vn('13', '49')), DomainValidationError);
+  const sched1349 = buildCheckoutSessionOps(ds, activeSession, end1400, vn('13', '49'));
+  assert.equal((sched1349[0].payload as { session: { state: string; scheduledEndMinute: number } }).session.state, 'active');
 
   // 3. 13:50 | 14:00 -> v2.11.0 Scheduled Checkout (`14:00 > 13:50`): stays active & keeps equipment occupied until 14:00!
   const ops1350 = buildCheckoutSessionOps(ds, activeSession, end1400, vn('13', '50'));
@@ -2992,4 +3009,87 @@ test('v2.11.4 Case B: bulk checkout sorting (Theo tên / Theo mã máy) preserve
   saveCheckOutSortOption('equipment', fakeStorage);
   assert.equal(loadCheckOutSortOption(fakeStorage), 'equipment');
   assert.deepEqual(Array.from(mem.keys()), [CHECKOUT_SORT_STORAGE_KEY]);
+});
+
+test('v2.11.7 Cases A & B: Complete same-day future attendance ranges (00:06 -> 07:30-11:30), custody reservation, modify/cancel & premature-completion guards', () => {
+  const vn = (iso: string) => new Date(iso);
+  const t0006 = vn('2026-12-31T00:06:00+07:00');
+  const day = '2026-12-31';
+  const tomorrow = '2027-01-01';
+  const ds: AppDataset = {
+    sites: [{ id: 'S1', name: 'Trịnh Xá', normalizedName: 'trinh xa', isActive: true, createdAt: '', updatedAt: '', revision: 1 }],
+    workers: [
+      { id: 'W1', fullName: 'Lê Thị Anh', birthYear: 1984, cccd: null, siteId: 'S1', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 },
+      { id: 'W2', fullName: 'Trần Văn Bình', birthYear: 1990, cccd: null, siteId: 'S1', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 }
+    ],
+    equipment: [
+      { id: 'E1', code: 'IL04', normalizedCode: 'IL04', siteId: 'S1', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 }
+    ],
+    equipmentAssignments: [],
+    sessions: [],
+    payments: [],
+    payrollRules: [V1_PAYROLL_RULE, V2_PAYROLL_RULE],
+    latestSeq: 1
+  };
+
+  // 1. Unapproved future range MUST throw
+  assert.throws(
+    () => buildRecordSessionOps(ds, { workerId: 'W1', workDate: day, startMinute: 450, endMinute: 690, equipmentId: 'E1', siteId: 'S1', allowFutureStartToday: false, now: t0006 }),
+    DomainValidationError
+  );
+  // Invalid range (11:30 -> 07:30) MUST throw
+  assert.throws(
+    () => buildRecordSessionOps(ds, { workerId: 'W1', workDate: day, startMinute: 690, endMinute: 450, equipmentId: 'E1', siteId: 'S1', allowFutureStartToday: true, now: t0006 }),
+    DomainValidationError
+  );
+  // Future calendar date MUST throw
+  assert.throws(
+    () => buildRecordSessionOps(ds, { workerId: 'W1', workDate: tomorrow, startMinute: 450, endMinute: 690, equipmentId: 'E1', siteId: 'S1', allowFutureStartToday: true, now: t0006 }),
+    DomainValidationError
+  );
+  // Missing equipment MUST throw
+  assert.throws(
+    () => buildRecordSessionOps(ds, { workerId: 'W1', workDate: day, startMinute: 450, endMinute: 690, equipmentId: null, siteId: 'S1', allowFutureStartToday: true, now: t0006 }),
+    DomainValidationError
+  );
+
+  // 2. Approved 07:30-11:30 at 00:06 creates active+scheduled session + immediate open assignment + allowFutureStartToday: true
+  const ops = buildRecordSessionOps(ds, { workerId: 'W1', workDate: day, startMinute: 450, endMinute: 690, equipmentId: 'E1', siteId: 'S1', allowFutureStartToday: true, now: t0006 });
+  assert.equal(ops.length, 2);
+  const sWire = (ops[0].payload as { session: AttendanceSession & { allowFutureStartToday?: boolean } }).session;
+  const aWire = (ops[1].payload as { equipmentAssignment: { returnedAt: string | null; equipmentId: string; sessionId: string } }).equipmentAssignment;
+  assert.equal(sWire.state, 'active');
+  assert.equal(sWire.startMinute, 450);
+  assert.equal(sWire.endMinute, null);
+  assert.equal(sWire.scheduledEndMinute, 690);
+  assert.equal(sWire.allowFutureStartToday, true);
+  assert.equal(aWire.equipmentId, 'E1');
+  assert.equal(aWire.returnedAt, null);
+
+  // 3. Equipment picker context treats 07:30-11:30 at 00:06 as live custody (blocks selecting occupied without transfer!)
+  const ctx = resolveEquipmentPickerContext({
+    workDate: day,
+    today: day,
+    effectiveStartMinute: 450,
+    effectiveEndMinute: 690,
+    nowMinute: 6,
+    supportsActiveTransfer: true
+  });
+  assert.equal(ctx.requiresLiveCustody, true);
+  assert.equal(ctx.allowSelectingOccupied, false);
+
+  // 4. Modify schedule 11:30 -> 12:00 before 07:30 works; cancel preserves active + custody; premature immediate checkout STILL fails!
+  const dsWithSched: AppDataset = {
+    ...ds,
+    sessions: [{ ...sWire, revision: 1 }],
+    equipmentAssignments: [{ id: 'A1', equipmentId: 'E1', workerId: 'W1', workDate: day, sessionId: sWire.id, assignedAt: t0006.toISOString(), returnedAt: null, siteId: 'S1', notes: '', updatedAt: t0006.toISOString(), revision: 1 }]
+  };
+  const modOps = buildCheckoutSessionOps(dsWithSched, dsWithSched.sessions[0], 720, t0006);
+  assert.equal(modOps.length, 1);
+  assert.equal((modOps[0].payload as { session: { state: string; scheduledEndMinute: number } }).session.scheduledEndMinute, 720);
+  const cancelOps = buildCancelScheduledCheckoutOps(dsWithSched.sessions[0]);
+  assert.equal((cancelOps[0].payload as { session: { state: string; scheduledEndMinute: number | null } }).session.state, 'active');
+  assert.equal((cancelOps[0].payload as { session: { scheduledEndMinute: number | null } }).session.scheduledEndMinute, null);
+  assert.throws(() => buildCheckoutSessionOps(dsWithSched, dsWithSched.sessions[0], 450, t0006), DomainValidationError);
+  assert.throws(() => buildCheckoutSessionOps(dsWithSched, dsWithSched.sessions[0], 6, t0006), DomainValidationError);
 });

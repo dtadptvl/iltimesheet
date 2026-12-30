@@ -498,7 +498,12 @@ public enum ShiftEngine {
         let resolved = resolvedShift(for: session, schedules: schedules)
         let win = resolved.map { window(for: $0, on: operationalDate, schedules: schedules) }
 
-        if !AttendanceService.hasSessionStartArrived(workDate: session.workDate, startMinute: startMin, relativeTo: now) {
+        let today = WorkDate(date: now)
+        let nowMinute = MinuteFormatter.minuteOfDay(from: now)
+        let isScheduledFutureCandidate =
+            session.workDate == today && endDate == today && endMinOfDay > nowMinute && endMinOfDay <= 23 * 60 + 55
+
+        if !isScheduledFutureCandidate && !AttendanceService.hasSessionStartArrived(workDate: session.workDate, startMinute: startMin, relativeTo: now) {
             return CheckoutPreviewSummary(
                 startMinute: relStart,
                 endMinute: relEnd,
@@ -523,9 +528,6 @@ public enum ShiftEngine {
                 validationMessage: "Giờ ra phải lớn hơn giờ vào (\(MinuteFormatter.formatClockColonWithNextDay(relStart)))."
             )
         }
-
-        let today = WorkDate(date: now)
-        let nowMinute = MinuteFormatter.minuteOfDay(from: now)
 
         if endDate > today {
             return CheckoutPreviewSummary(
