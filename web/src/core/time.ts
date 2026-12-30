@@ -243,21 +243,20 @@ export function maxAuthorizedEndMinuteForToday(date: Date = new Date()): number 
 }
 
 /**
- * Revised v2.7.4 automatic checkout suggestion using two exact 30-minute windows per hour:
- * - `:00–:25` -> current hour `:00`
- * - `:26–:55` -> current hour `:30`
+ * Revised v2.11.5 automatic checkout suggestion using 15-minute intervals with 4-minute forward tolerance:
+ * - `:00–:10` -> current hour `:00`
+ * - `:11–:25` -> current hour `:15`
+ * - `:26–:40` -> current hour `:30`
+ * - `:41–:55` -> current hour `:45`
  * - `:56–:59` -> next hour `:00` (clamped at 1440)
  *
+ * Equivalent calculation: `Math.min(Math.floor((clamped + 4) / 15) * 15, 1440)`.
  * Parity-matched 1:1 with Swift `MinuteFormatter.suggestedCheckoutMinute`.
  */
 export function suggestedCheckoutMinute(minuteOfDay: number): number {
   const clamped = Math.max(0, Math.min(1440, Math.floor(minuteOfDay)));
   if (clamped >= 1440) return 1440;
-  const hour = Math.floor(clamped / 60);
-  const minPart = clamped % 60;
-  if (minPart <= 25) return hour * 60;
-  if (minPart <= 55) return hour * 60 + 30;
-  return Math.min((hour + 1) * 60, 1440);
+  return Math.min(Math.floor((clamped + 4) / 15) * 15, 1440);
 }
 
 /**

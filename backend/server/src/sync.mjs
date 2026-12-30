@@ -64,16 +64,13 @@ export function suggestedRoundedEndMinute(minuteOfDay) {
 }
 
 /**
- * Revised v2.7.4 automatic checkout suggestion (two 30-minute windows per hour: :00 and :30).
+ * Revised v2.11.5 automatic checkout suggestion using 15-minute intervals with 4-minute forward tolerance:
+ * :00–:10 -> :00, :11–:25 -> :15, :26–:40 -> :30, :41–:55 -> :45, :56–:59 -> next :00.
  */
 export function suggestedCheckoutMinute(minuteOfDay) {
   const clamped = Math.max(0, Math.min(1440, Math.floor(minuteOfDay)));
   if (clamped >= 1440) return 1440;
-  const hour = Math.floor(clamped / 60);
-  const minPart = clamped % 60;
-  if (minPart <= 25) return hour * 60;
-  if (minPart <= 55) return hour * 60 + 30;
-  return Math.min((hour + 1) * 60, 1440);
+  return Math.min(Math.floor((clamped + 4) / 15) * 15, 1440);
 }
 
 function formatClockColon(minute) {

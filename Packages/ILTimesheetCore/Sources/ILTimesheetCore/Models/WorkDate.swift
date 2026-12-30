@@ -383,8 +383,8 @@ public enum MinuteFormatter {
     /// rounding ceiling, with exact `HH:45` authorizing up to `(HH+1):00`.
     /// Examples: 11:26 -> 11:30, 16:42 -> 16:45, 16:45 -> 17:00, 16:53 -> 17:00, 17:00 -> 17:00, 17:15 -> 17:15.
     ///
-    /// Note (v2.7.4): This helper defines the **maximum authorized** manual payable checkout time, strictly
-    /// separated from the automatic checkout **suggestion** (`suggestedCheckoutMinute`, two 30-min windows/hour).
+    /// Note (v2.11.5): This helper defines the **maximum authorized** manual payable checkout time, strictly
+    /// separated from the automatic checkout **suggestion** (`suggestedCheckoutMinute`, 15-min intervals with 4-min forward tolerance).
     public static func maxAuthorizedEndMinute(fromMinute actualMinute: Int) -> Int {
         let clamped = max(0, min(actualMinute, 1440))
         if clamped >= 1440 { return 1440 }
@@ -412,32 +412,25 @@ public enum MinuteFormatter {
         maxAuthorizedEndMinute(from: date, calendar: calendar)
     }
 
-    /// Revised v2.7.4 automatic checkout suggestion using two exact 30-minute windows per hour:
-    /// - `:00–:25` -> current hour `:00`
-    /// - `:26–:55` -> current hour `:30`
+    /// Revised v2.11.5 automatic checkout suggestion using 15-minute intervals with 4-minute forward tolerance:
+    /// - `:00–:10` -> current hour `:00`
+    /// - `:11–:25` -> current hour `:15`
+    /// - `:26–:40` -> current hour `:30`
+    /// - `:41–:55` -> current hour `:45`
     /// - `:56–:59` -> next hour `:00` (clamped at 1440 / 24:00)
     ///
-    /// Each boundary (`:00` and `:30`) owns exactly 30 consecutive minutes (`-4 min` to `+25 min` inclusive):
-    /// `16:26–16:55 -> 16:30`, `16:56–17:25 -> 17:00`, `17:26–17:55 -> 17:30`, `17:56–18:25 -> 18:00`.
+    /// Equivalent calculation: `min(((clamped + 4) / 15) * 15, 1440)`.
     public static func suggestedCheckoutMinute(fromMinute actualMinute: Int) -> Int {
         let clamped = max(0, min(actualMinute, 1440))
         if clamped >= 1440 { return 1440 }
-        let hour = clamped / 60
-        let minutePart = clamped % 60
-        if minutePart <= 25 {
-            return hour * 60
-        } else if minutePart <= 55 {
-            return hour * 60 + 30
-        } else {
-            return min((hour + 1) * 60, 1440)
-        }
+        return min(((clamped + 4) / 15) * 15, 1440)
     }
 
     public static func suggestedCheckoutMinute(from date: Date, calendar: Calendar = .vietnam) -> Int {
         suggestedCheckoutMinute(fromMinute: minuteOfDay(from: date, calendar: calendar))
     }
 
-    /// Worker-safe checkout suggestion that applies the two-window `:00`/`:30` rule without ever
+    /// Worker-safe checkout suggestion that applies the 15-minute (4-minute forward tolerance) rule without ever
     /// suggesting a time `<= startMinute` or inventing future payable time for recently started workers.
     /// - When the raw suggestion is valid (`> startMinute` and `<= maxAllowedMinute`), returns it directly.
     /// - When the raw suggestion is `<= startMinute` (e.g. recently started worker) or exceeds `maxAllowedMinute`

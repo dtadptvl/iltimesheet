@@ -399,8 +399,9 @@ final class ILTimesheetUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Ra ca (3 người đang làm)"].waitForExistence(timeout: 5), "Top-bar checkout badge MUST show 3 active workers!")
         usleep(500_000)
 
-        // 9b. v2.11.4 CASE A (Native): Shared active hours + Phạm Thị Dũng individual completed (08:00-11:00) ->
-        // Smart Equipment Picker MUST allow selecting occupied IL01 directly WITHOUT offering Chuyển máy!
+        // 9b. v2.11.4/v2.11.5 CASE A & B & C (Native):
+        // Verify ZERO `Giờ riêng` activation button, direct one-tap individual start/end editing,
+        // ZERO `Gợi ý` / `Hiện tại` shortcuts inside picker, and occupied IL01 selectable without Chuyển máy!
         checkInBtn.tap()
         XCTAssertTrue(addWorkerBtn.waitForExistence(timeout: 6))
         let dungRow = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Phạm Thị Dũng'")).firstMatch
@@ -408,18 +409,22 @@ final class ILTimesheetUITests: XCTestCase {
         XCTAssertTrue(dungRow.waitForExistence(timeout: 4))
         dungRow.tap()
         usleep(250_000)
-        let customHoursBtn = app.buttons["Giờ riêng"].firstMatch
-        if !customHoursBtn.isHittable { app.swipeUp(); usleep(250_000) }
-        XCTAssertTrue(customHoursBtn.waitForExistence(timeout: 4))
-        customHoursBtn.tap()
-        usleep(250_000)
-        // Set Giờ vào riêng = 07:00, Giờ ra riêng = 08:00 (non-overlapping with 08:00-12:00 morning session & completed!)
-        let rowStartBtn = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Giờ vào riêng'")).firstMatch
+
+        XCTAssertFalse(app.buttons["Giờ riêng"].exists, "Intermediate Giờ riêng activation button MUST be removed!")
+
+        // Directly tap visible individual start time pill for Phạm Thị Dũng -> set 07:00
+        let rowStartBtn = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Giờ vào của Phạm Thị Dũng'")).firstMatch
         if !rowStartBtn.isHittable { app.swipeUp(); usleep(250_000) }
-        XCTAssertTrue(rowStartBtn.waitForExistence(timeout: 4))
+        XCTAssertTrue(rowStartBtn.waitForExistence(timeout: 4), "Direct start-time button must be immediately visible without Giờ riêng!")
+        try? XCUIScreen.main.screenshot().pngRepresentation.write(
+            to: URL(fileURLWithPath: "/tmp/v2115_native_direct_time_checkin.png")
+        )
         rowStartBtn.tap()
         let rsHour = app.pickerWheels.element(boundBy: 0)
         XCTAssertTrue(rsHour.waitForExistence(timeout: 4))
+        // Verify zero Gợi ý / Hiện tại shortcuts inside the time picker!
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Gợi ý'")).firstMatch.exists, "Gợi ý shortcut MUST be removed!")
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Hiện tại'")).firstMatch.exists, "Hiện tại shortcut MUST be removed!")
         rsHour.adjust(toPickerWheelValue: "07 giờ")
         usleep(200_000)
         let rsMin = app.pickerWheels.element(boundBy: 1)
@@ -427,9 +432,10 @@ final class ILTimesheetUITests: XCTestCase {
         app.buttons["Chọn giờ"].firstMatch.tap()
         usleep(250_000)
 
-        let rowEndBtn = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Giờ ra riêng'")).firstMatch
+        // Directly tap visible individual end time pill (`Đang làm`) for Phạm Thị Dũng -> set 08:00
+        let rowEndBtn = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Giờ ra của Phạm Thị Dũng'")).firstMatch
         if !rowEndBtn.isHittable { app.swipeUp(); usleep(250_000) }
-        XCTAssertTrue(rowEndBtn.waitForExistence(timeout: 4))
+        XCTAssertTrue(rowEndBtn.waitForExistence(timeout: 4), "Direct end-time button must be immediately visible!")
         rowEndBtn.tap()
         let reHour = app.pickerWheels.element(boundBy: 0)
         XCTAssertTrue(reHour.waitForExistence(timeout: 4))
@@ -439,6 +445,10 @@ final class ILTimesheetUITests: XCTestCase {
         if reMin.exists { reMin.adjust(toPickerWheelValue: "00 phút"); usleep(150_000) }
         app.buttons["Chọn giờ"].firstMatch.tap()
         usleep(250_000)
+
+        // Verify Về giờ chung reset button appeared for customized worker
+        let resetBtn = app.buttons["Về giờ chung cho Phạm Thị Dũng"]
+        XCTAssertTrue(resetBtn.waitForExistence(timeout: 3), "Về giờ chung reset control must appear when individual hours differ from shared")
 
         // Open Smart Equipment Picker for Phạm Thị Dũng -> IL01 (occupied by Nguyễn Văn An) MUST be selectable without Chuyển máy!
         let dungEqBtn = app.buttons["Chọn mã máy cho Phạm Thị Dũng"]
@@ -451,9 +461,6 @@ final class ILTimesheetUITests: XCTestCase {
         scrollToElement(il01Selectable, in: app, maxSwipes: 6)
         XCTAssertTrue(il01Selectable.waitForExistence(timeout: 4), "Occupied IL01 MUST be directly selectable for completed individual override!")
         XCTAssertFalse(app.buttons["Chuyển máy"].exists, "Chuyển máy MUST NOT be offered for completed individual override!")
-        try? XCUIScreen.main.screenshot().pngRepresentation.write(
-            to: URL(fileURLWithPath: "/tmp/v2114_native_caseA_picker_completed_override.png")
-        )
         il01Selectable.tap()
         usleep(300_000)
         // Cancel check-in cleanly so step 10 runs on the exact 3 active + 2 completed state

@@ -163,13 +163,6 @@ struct ShiftCheckOutSheet: View {
                             minute: $endMinute,
                             minMinute: min(startMinute + 1, 23 * 60 + 55),
                             maxMinute: 23 * 60 + 55,
-                            quickCurrentMinute: isToday ? nowMinute : nil,
-                            quickSuggestedMinute: isToday ? MinuteFormatter.safeSuggestedCheckoutMinute(fromMinute: nowMinute, startMinute: startMinute, maxAllowedMinute: 23 * 60 + 55) : nil,
-                            isCurrentTimeLive: isToday && useCurrentTime,
-                            onSelectCurrentTime: {
-                                useCurrentTime = true
-                                localErrorMessage = nil
-                            },
                             onUserChanged: {
                                 useCurrentTime = false
                                 localErrorMessage = nil
@@ -330,6 +323,8 @@ struct BulkShiftCheckInSheet: View {
         case cancelConfirm(UUID)
         case addWorker(UUID)
         case equipmentPicker(UUID, Worker)
+        case workerStartTime(UUID, Worker)
+        case workerEndTime(UUID, Worker)
         case checkout(UUID, Worker, AttendanceSession)
 
         var id: String {
@@ -337,6 +332,8 @@ struct BulkShiftCheckInSheet: View {
             case .cancelConfirm(let token): return "cancel-\(token.uuidString)"
             case .addWorker(let token): return "add-\(token.uuidString)"
             case .equipmentPicker(let token, let w): return "eq-\(token.uuidString)-\(w.id.uuidString)"
+            case .workerStartTime(let token, let w): return "start-\(token.uuidString)-\(w.id.uuidString)"
+            case .workerEndTime(let token, let w): return "end-\(token.uuidString)-\(w.id.uuidString)"
             case .checkout(let token, _, let s): return "co-\(token.uuidString)-\(s.id.uuidString)"
             }
         }
@@ -804,6 +801,10 @@ struct BulkShiftCheckInSheet: View {
                         addWorkerSheetContent(render: render)
                     case .equipmentPicker(_, let targetWorker):
                         equipmentPickerSheetContent(targetWorker: targetWorker, render: render)
+                    case .workerStartTime(_, let targetWorker):
+                        workerStartTimePickerSheet(targetWorker: targetWorker)
+                    case .workerEndTime(_, let targetWorker):
+                        workerEndTimePickerSheet(targetWorker: targetWorker)
                     case .checkout(_, let worker, let session):
                         ShiftCheckOutSheet(worker: worker, session: session)
                             .environmentObject(store)
@@ -1174,6 +1175,107 @@ struct BulkShiftCheckInSheet: View {
         )
     }
 
+    @ViewBuilder
+    private func workerStartTimePickerSheet(targetWorker: Worker) -> some View {
+        let effSharedStart = (isToday && useCurrentTimeForStart) ? nowMinute : sharedStartMinute
+        let currentStart = customStartOverrides[targetWorker.id] ?? effSharedStart
+        let hasStartOverride = customStartOverrides[targetWorker.id] != nil
+        let workerBlocked = blockedIntervals(for: targetWorker.id)
+        DSTwoColumnTimePickerSheet(
+            title: "Giờ vào · \(targetWorker.fullName)",
+            initialMinute: currentStart,
+            existingExactMinute: (currentStart % 5 != 0) ? currentStart : nil,
+            allowActive: false,
+            isCurrentlyActive: false,
+            resetToSharedAction: hasStartOverride ? {
+                customStartOverrides.removeValue(forKey: targetWorker.id)
+                persistDraftNow()
+            } : nil,
+            fiveMinuteProvider: { hour in
+                DSTimeMenuCatalog.validStartMinutes(
+                    forHour: hour,
+                    minMinute: 0,
+                    maxMinute: 23 * 60 + 55,
+                    blocked: workerBlocked
+                )
+            },
+            onSelectActive: nil,
+            onCommitMinute: { picked in
+                if picked == effSharedStart {
+                    customStartOverrides.removeValue(forKey: targetWorker.id)
+                } else {
+                    customStartOverrides[targetWorker.id] = picked
+                }
+                // Keep end valid if a concrete end override is now <= picked
+                if customEndOverrides.keys.contains(targetWorker.id),
+                   let existingEnd = customEndOverrides[targetWorker.id] ?? nil,
+                   existingEnd <= picked {
+                    customEndOverrides[targetWorker.id] = isToday ? nil : min(picked + 60, 23 * 60 + 55)
+                }
+                localErrorMessage = nil
+                persistDraftNow()
+            }
+        )
+    }
+
+    @ViewBuilder
+    private func workerEndTimePickerSheet(targetWorker: Worker) -> some View {
+        let effSharedStart = (isToday && useCurrentTimeForStart) ? nowMinute : sharedStartMinute
+        let wStart = customStartOverrides[targetWorker.id] ?? effSharedStart
+        let hasEndOverride = customEndOverrides.keys.contains(targetWorker.id)
+        let currentEnd: Int? = hasEndOverride ? (customEndOverrides[targetWorker.id] ?? nil) : sharedEndMinute
+        let workerBlocked = blockedIntervals(for: targetWorker.id)
+        let defaultConcrete: Int = {
+            if isToday {
+                return MinuteFormatter.safeSuggestedCheckoutMinute(
+                    fromMinute: nowMinute,
+                    startMinute: wStart,
+                    maxAllowedMinute: 23 * 60 + 55
+                )
+            }
+            let target = min(wStart + 240, 23 * 60 + 55)
+            return target > wStart ? (target / 5) * 5 : min(wStart + 5, 23 * 60 + 55)
+        }()
+        let canSelectActive = isToday && DSTimeMenuCatalog.nextBlockedStart(after: wStart, blocked: workerBlocked) == nil
+        DSTwoColumnTimePickerSheet(
+            title: "Giờ ra · \(targetWorker.fullName)",
+            initialMinute: currentEnd ?? defaultConcrete,
+            existingExactMinute: (currentEnd.map { $0 % 5 != 0 } ?? false) ? currentEnd : nil,
+            allowActive: canSelectActive,
+            isCurrentlyActive: currentEnd == nil,
+            resetToSharedAction: hasEndOverride ? {
+                customEndOverrides.removeValue(forKey: targetWorker.id)
+                persistDraftNow()
+            } : nil,
+            fiveMinuteProvider: { hour in
+                DSTimeMenuCatalog.validEndMinutes(
+                    forHour: hour,
+                    startMinute: wStart,
+                    maxMinute: 23 * 60 + 55,
+                    blocked: workerBlocked
+                )
+            },
+            onSelectActive: {
+                if sharedEndMinute == nil {
+                    customEndOverrides.removeValue(forKey: targetWorker.id)
+                } else {
+                    customEndOverrides[targetWorker.id] = nil
+                }
+                localErrorMessage = nil
+                persistDraftNow()
+            },
+            onCommitMinute: { picked in
+                if sharedEndMinute == picked {
+                    customEndOverrides.removeValue(forKey: targetWorker.id)
+                } else {
+                    customEndOverrides[targetWorker.id] = picked
+                }
+                localErrorMessage = nil
+                persistDraftNow()
+            }
+        )
+    }
+
     private var bulkTimeCard: some View {
         let effSharedStart = (isToday && useCurrentTimeForStart) ? nowMinute : sharedStartMinute
         return DSCard(padding: DSSpacing.md) {
@@ -1185,15 +1287,6 @@ struct BulkShiftCheckInSheet: View {
                     minute: $sharedStartMinute,
                     minMinute: 0,
                     maxMinute: 23 * 60 + 55,
-                    quickCurrentMinute: isToday ? nowMinute : nil,
-                    quickSuggestedMinute: isToday ? MinuteFormatter.suggestedRoundedStartMinute(fromMinute: nowMinute) : nil,
-                    isCurrentTimeLive: isToday && useCurrentTimeForStart,
-                    onSelectCurrentTime: {
-                        useCurrentTimeForStart = true
-                        didManuallyEditStart = true
-                        localErrorMessage = nil
-                        persistDraftNow()
-                    },
                     onUserChanged: {
                         useCurrentTimeForStart = false
                         didManuallyEditStart = (sharedStartMinute != initialDefaultStartMinute)
@@ -1209,8 +1302,8 @@ struct BulkShiftCheckInSheet: View {
                     endMinute: $sharedEndMinute,
                     startMinute: effSharedStart,
                     maxMinute: 23 * 60 + 55,
-                    quickCurrentMinute: isToday ? nowMinute : nil,
-                    quickSuggestedMinute: isToday ? MinuteFormatter.safeSuggestedCheckoutMinute(fromMinute: nowMinute, startMinute: effSharedStart, maxAllowedMinute: 23 * 60 + 55) : nil,
+                    allowActiveOption: isToday,
+                    defaultConcreteMinute: isToday ? MinuteFormatter.safeSuggestedCheckoutMinute(fromMinute: nowMinute, startMinute: effSharedStart, maxAllowedMinute: 23 * 60 + 55) : nil,
                     onUserChanged: {
                         didManuallyEditEnd = (sharedEndMinute != initialDefaultEndMinute)
                         localErrorMessage = nil
@@ -1452,7 +1545,13 @@ struct BulkShiftCheckInSheet: View {
 
     @ViewBuilder
     private func bulkWorkerSelectedControls(worker: Worker, chosenEqCode: String?, hasOverride: Bool) -> some View {
-        HStack(spacing: 8) {
+        let effSharedStart = (isToday && useCurrentTimeForStart) ? nowMinute : sharedStartMinute
+        let hasStartOverride = customStartOverrides[worker.id] != nil
+        let hasEndOverride = customEndOverrides.keys.contains(worker.id)
+        let effStart = customStartOverrides[worker.id] ?? effSharedStart
+        let effEnd: Int? = hasEndOverride ? (customEndOverrides[worker.id] ?? nil) : sharedEndMinute
+
+        HStack(spacing: 6) {
             Button {
                 DSHaptics.selection()
                 searchFocused = false
@@ -1461,17 +1560,17 @@ struct BulkShiftCheckInSheet: View {
                 }
                 activeSheet = .equipmentPicker(UUID(), worker)
             } label: {
-                HStack(spacing: 5) {
+                HStack(spacing: 4) {
                     Image(systemName: "camera.fill")
                         .font(.caption2.weight(.semibold))
                     Text(chosenEqCode ?? "Chọn máy")
                         .font(.footnote.weight(.semibold).monospacedDigit())
                         .lineLimit(1)
                     Image(systemName: "chevron.up.chevron.down")
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(.system(size: 9.5, weight: .semibold))
                 }
                 .foregroundStyle(chosenEqCode != nil ? DSColor.primaryText : DSColor.inkSecondary)
-                .padding(.horizontal, 10)
+                .padding(.horizontal, 9)
                 .frame(height: 36)
                 .background(chosenEqCode != nil ? DSColor.primarySoft : DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .overlay(
@@ -1485,80 +1584,97 @@ struct BulkShiftCheckInSheet: View {
             .fixedSize(horizontal: true, vertical: false)
             .accessibilityLabel("Chọn mã máy cho \(worker.fullName)")
 
-            Spacer(minLength: 6)
+            Spacer(minLength: 4)
 
-            Button {
-                searchFocused = false
-                if hasOverride {
-                    customStartOverrides.removeValue(forKey: worker.id)
-                    customEndOverrides.removeValue(forKey: worker.id)
-                } else {
-                    let baseStart = (isToday && useCurrentTimeForStart)
-                        ? MinuteFormatter.suggestedRoundedStartMinute(from: Date())
-                        : sharedStartMinute
-                    customStartOverrides[worker.id] = baseStart
-                    customEndOverrides[worker.id] = sharedEndMinute
-                }
-                persistDraftNow()
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "clock")
-                        .font(.caption2.weight(.semibold))
-                    Text(hasOverride ? "Giờ chung" : "Giờ riêng")
-                        .font(.footnote.weight(.semibold))
+            HStack(spacing: 4) {
+                Button {
+                    DSHaptics.selection()
+                    searchFocused = false
+                    activeSheet = .workerStartTime(UUID(), worker)
+                } label: {
+                    Text(MinuteFormatter.formatWallClockVietnamese(effStart))
+                        .font(.footnote.weight(.semibold).monospacedDigit())
                         .lineLimit(1)
+                        .foregroundStyle(hasStartOverride ? DSColor.warning : DSColor.inkPrimary)
+                        .padding(.horizontal, 8)
+                        .frame(height: 36)
+                        .background(hasStartOverride ? DSColor.warningBg : DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(hasStartOverride ? DSColor.warning.opacity(0.5) : DSColor.border, lineWidth: 0.5)
+                        )
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                 }
-                .foregroundStyle(hasOverride ? DSColor.warning : DSColor.primaryText)
-                .padding(.horizontal, 10)
-                .frame(height: 36)
-                .background(hasOverride ? DSColor.warningBg : DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .fixedSize(horizontal: true, vertical: false)
-        }
+                .buttonStyle(.plain)
+                .fixedSize(horizontal: true, vertical: false)
+                .accessibilityLabel("Giờ vào của \(worker.fullName): \(MinuteFormatter.formatWallClockVietnamese(effStart))")
+                .accessibilityIdentifier("checkin-worker-start-\(worker.id.uuidString)")
 
-        if hasOverride {
-            let workerStartBinding = Binding<Int>(
-                get: { customStartOverrides[worker.id] ?? sharedStartMinute },
-                set: {
-                    customStartOverrides[worker.id] = $0
-                    persistDraftNow()
+                Text("–")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(DSColor.inkMuted)
+                    .accessibilityHidden(true)
+
+                Button {
+                    DSHaptics.selection()
+                    searchFocused = false
+                    activeSheet = .workerEndTime(UUID(), worker)
+                } label: {
+                    Text(effEnd.map { MinuteFormatter.formatWallClockVietnamese($0) } ?? "Đang làm")
+                        .font(.footnote.weight(.semibold).monospacedDigit())
+                        .lineLimit(1)
+                        .foregroundStyle(
+                            hasEndOverride
+                                ? (effEnd == nil ? DSColor.success : DSColor.warning)
+                                : (effEnd == nil ? DSColor.success : DSColor.inkPrimary)
+                        )
+                        .padding(.horizontal, 8)
+                        .frame(height: 36)
+                        .background(
+                            hasEndOverride
+                                ? (effEnd == nil ? DSColor.successBg : DSColor.warningBg)
+                                : (effEnd == nil ? DSColor.successBg.opacity(0.75) : DSColor.surfaceMuted),
+                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(
+                                    hasEndOverride
+                                        ? (effEnd == nil ? DSColor.success.opacity(0.55) : DSColor.warning.opacity(0.5))
+                                        : (effEnd == nil ? DSColor.success.opacity(0.35) : DSColor.border),
+                                    lineWidth: 0.5
+                                )
+                        )
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                 }
-            )
-            let workerEndBinding = Binding<Int?>(
-                get: {
-                    if customEndOverrides.keys.contains(worker.id) {
-                        return customEndOverrides[worker.id] ?? nil
+                .buttonStyle(.plain)
+                .fixedSize(horizontal: true, vertical: false)
+                .accessibilityLabel("Giờ ra của \(worker.fullName): \(effEnd.map { MinuteFormatter.formatWallClockVietnamese($0) } ?? "Đang làm")")
+                .accessibilityIdentifier("checkin-worker-end-\(worker.id.uuidString)")
+
+                if hasOverride {
+                    Button {
+                        DSHaptics.selection()
+                        searchFocused = false
+                        customStartOverrides.removeValue(forKey: worker.id)
+                        customEndOverrides.removeValue(forKey: worker.id)
+                        persistDraftNow()
+                    } label: {
+                        Image(systemName: "arrow.uturn.backward")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(DSColor.inkSecondary)
+                            .frame(width: 30, height: 36)
+                            .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
                     }
-                    return sharedEndMinute
-                },
-                set: {
-                    customEndOverrides[worker.id] = $0
-                    persistDraftNow()
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Về giờ chung cho \(worker.fullName)")
+                    .accessibilityIdentifier("checkin-worker-reset-\(worker.id.uuidString)")
                 }
-            )
-            let wStartVal = customStartOverrides[worker.id] ?? sharedStartMinute
-            let workerBlocked = blockedIntervals(for: worker.id)
-            DSTimeMinuteDropdown(
-                title: "Giờ vào riêng",
-                minute: workerStartBinding,
-                minMinute: 0,
-                maxMinute: 23 * 60 + 55,
-                blockedIntervals: workerBlocked,
-                quickCurrentMinute: isToday ? nowMinute : nil,
-                quickSuggestedMinute: isToday ? MinuteFormatter.suggestedRoundedStartMinute(fromMinute: nowMinute) : nil
-            )
-            DSEndTimeDropdown(
-                title: "Giờ ra riêng",
-                endMinute: workerEndBinding,
-                startMinute: wStartVal,
-                maxMinute: 23 * 60 + 55,
-                blockedIntervals: workerBlocked,
-                quickCurrentMinute: isToday ? nowMinute : nil,
-                quickSuggestedMinute: isToday ? MinuteFormatter.safeSuggestedCheckoutMinute(fromMinute: nowMinute, startMinute: wStartVal, maxAllowedMinute: 23 * 60 + 55) : nil
-            )
+            }
         }
     }
 
@@ -1905,8 +2021,6 @@ private struct CheckInNewWorkerSheet: View {
                         minute: $customStartMinute,
                         minMinute: 0,
                         maxMinute: 23 * 60 + 55,
-                        quickCurrentMinute: isToday ? nowMinute : nil,
-                        quickSuggestedMinute: isToday ? MinuteFormatter.suggestedRoundedStartMinute(fromMinute: nowMinute) : nil,
                         onUserChanged: {
                             if let curEnd = customEndMinute, curEnd <= customStartMinute {
                                 customEndMinute = nil
@@ -1919,8 +2033,8 @@ private struct CheckInNewWorkerSheet: View {
                         endMinute: $customEndMinute,
                         startMinute: customStartMinute,
                         maxMinute: 23 * 60 + 55,
-                        quickCurrentMinute: isToday ? nowMinute : nil,
-                        quickSuggestedMinute: isToday ? MinuteFormatter.safeSuggestedCheckoutMinute(fromMinute: nowMinute, startMinute: customStartMinute, maxAllowedMinute: 23 * 60 + 55) : nil,
+                        allowActiveOption: isToday,
+                        defaultConcreteMinute: isToday ? MinuteFormatter.safeSuggestedCheckoutMinute(fromMinute: nowMinute, startMinute: customStartMinute, maxAllowedMinute: 23 * 60 + 55) : nil,
                         onUserChanged: {
                             updateCustomTimeState()
                         }
@@ -2133,14 +2247,25 @@ struct BulkShiftCheckOutSheet: View {
     @State private var isReconcilingRemote = false
     @State private var reconciliationError: String? = nil
     @State private var draftStorageError: String? = nil
-    @State private var expandedCustomSessionId: UUID? = nil
+    private enum BulkCheckOutActiveSheet: Identifiable {
+        case cancelConfirm(UUID)
+        case sessionEndTime(UUID, DisplaySessionRow)
+
+        var id: String {
+            switch self {
+            case .cancelConfirm(let token): return "co-cancel-\(token.uuidString)"
+            case .sessionEndTime(let token, let row): return "co-end-\(token.uuidString)-\(row.sessionId.uuidString)"
+            }
+        }
+    }
+
+    @State private var activeCheckOutSheet: BulkCheckOutActiveSheet? = nil
     @State private var searchQuery = ""
     @State private var sortOption: CheckOutSortOption = {
         let raw = UserDefaults.standard.string(forKey: CheckOutSortOption.userDefaultsKey) ?? ""
         return CheckOutSortOption(rawValue: raw) ?? .name
     }()
     @State private var isSubmitting = false
-    @State private var showCancelConfirmSheet = false
     @State private var hasInitialized = false
     @State private var finishedOrDiscarded = false
 
@@ -2419,7 +2544,7 @@ struct BulkShiftCheckOutSheet: View {
 
     private func requestClose() {
         if hasMeaningfulChanges {
-            showCancelConfirmSheet = true
+            activeCheckOutSheet = .cancelConfirm(UUID())
         } else {
             finishedOrDiscarded = true
             _ = store.clearCheckOutDraft(forSiteId: activeSiteId)
@@ -2574,13 +2699,6 @@ struct BulkShiftCheckOutSheet: View {
                                 minute: $sharedEndMinute,
                                 minMinute: 1,
                                 maxMinute: 23 * 60 + 55,
-                                quickCurrentMinute: isToday ? nowMinute : nil,
-                                quickSuggestedMinute: isToday ? MinuteFormatter.safeSuggestedCheckoutMinute(fromMinute: nowMinute, startMinute: nil, maxAllowedMinute: 23 * 60 + 55) : nil,
-                                isCurrentTimeLive: isToday && useCurrentTime,
-                                onSelectCurrentTime: {
-                                    useCurrentTime = true
-                                    didManuallyEditSharedEnd = true
-                                },
                                 onUserChanged: {
                                     useCurrentTime = false
                                     didManuallyEditSharedEnd = true
@@ -2653,16 +2771,12 @@ struct BulkShiftCheckOutSheet: View {
                                             sessionContextBySessionId.removeValue(forKey: sid)
                                             customEndOverridesBySessionId.removeValue(forKey: sid)
                                             failedMessagesBySessionId.removeValue(forKey: sid)
-                                            if expandedCustomSessionId == sid {
-                                                expandedCustomSessionId = nil
-                                            }
                                         }
                                     } else {
                                         selectedSessionIds = selectedSessionIds.filter { unresolvedSet.contains($0) }
                                         for sid in Array(customEndOverridesBySessionId.keys) where !unresolvedSet.contains(sid) {
                                             customEndOverridesBySessionId.removeValue(forKey: sid)
                                         }
-                                        expandedCustomSessionId = nil
                                     }
                                 } else {
                                     for sid in visibleIds where !selectedSet.contains(sid) {
@@ -2716,25 +2830,66 @@ struct BulkShiftCheckOutSheet: View {
                         .accessibilityIdentifier("bulk-checkout-confirm-btn")
                 }
             }
-            .sheet(isPresented: $showCancelConfirmSheet) {
-                CheckOutCancelConfirmSheet(
-                    selectedCount: selectedSessionIds.count,
-                    hasUnresolvedSubmissions: hasUnresolvedSubmissions,
-                    onContinue: { showCancelConfirmSheet = false },
-                    onSaveAndExit: {
-                        showCancelConfirmSheet = false
-                        // P1-3: NEVER dismiss checkout when draft persistence fails!
-                        if persistDraftIfNeeded() {
+            .sheet(item: $activeCheckOutSheet) { sheet in
+                switch sheet {
+                case .cancelConfirm:
+                    CheckOutCancelConfirmSheet(
+                        selectedCount: selectedSessionIds.count,
+                        hasUnresolvedSubmissions: hasUnresolvedSubmissions,
+                        onContinue: { activeCheckOutSheet = nil },
+                        onSaveAndExit: {
+                            activeCheckOutSheet = nil
+                            // P1-3: NEVER dismiss checkout when draft persistence fails!
+                            if persistDraftIfNeeded() {
+                                dismiss()
+                            }
+                        },
+                        onDiscard: {
+                            activeCheckOutSheet = nil
+                            finishedOrDiscarded = true
+                            _ = store.clearCheckOutDraft(forSiteId: activeSiteId)
                             dismiss()
                         }
-                    },
-                    onDiscard: {
-                        showCancelConfirmSheet = false
-                        finishedOrDiscarded = true
-                        _ = store.clearCheckOutDraft(forSiteId: activeSiteId)
-                        dismiss()
-                    }
-                )
+                    )
+                case .sessionEndTime(_, let row):
+                    let sid = row.sessionId
+                    let itemStartMin = row.startMinute ?? 0
+                    let currentEffEnd = effectiveTargetEndMinute(for: sid)
+                    let hasOverride = customEndOverridesBySessionId[sid] != nil
+                    DSTwoColumnTimePickerSheet(
+                        title: "Giờ ra · \(row.worker?.fullName ?? row.label)",
+                        initialMinute: currentEffEnd,
+                        existingExactMinute: (currentEffEnd % 5 != 0) ? currentEffEnd : nil,
+                        allowActive: false,
+                        isCurrentlyActive: false,
+                        resetToSharedAction: hasOverride ? {
+                            customEndOverridesBySessionId.removeValue(forKey: sid)
+                        } : nil,
+                        fiveMinuteProvider: { hour in
+                            DSTimeMenuCatalog.validStartMinutes(
+                                forHour: hour,
+                                minMinute: min(itemStartMin + 1, 23 * 60 + 55),
+                                maxMinute: 23 * 60 + 55,
+                                blocked: []
+                            )
+                        },
+                        onSelectActive: nil,
+                        onCommitMinute: { picked in
+                            if !selectedSessionIds.contains(sid) {
+                                selectedSessionIds.append(sid)
+                                if sessionContextBySessionId[sid] == nil,
+                                   let captured = CheckOutDraftStore.captureSessionContext(sessionId: sid, in: store.db) {
+                                    sessionContextBySessionId[sid] = captured
+                                }
+                            }
+                            if picked == sharedEndMinute && !useCurrentTime {
+                                customEndOverridesBySessionId.removeValue(forKey: sid)
+                            } else {
+                                customEndOverridesBySessionId[sid] = picked
+                            }
+                        }
+                    )
+                }
             }
             .onChange(of: draftSignature) { _, _ in
                 _ = persistDraftIfNeeded()
@@ -2784,7 +2939,6 @@ struct BulkShiftCheckOutSheet: View {
                         sharedEndMinute = 17 * 60
                     }
                 }
-                expandedCustomSessionId = nil
                 hasInitialized = true
             }
         }
@@ -2794,7 +2948,7 @@ struct BulkShiftCheckOutSheet: View {
         let sid = row.sessionId
         let isSelected = selectedSessionIds.contains(sid)
         let customMinute = customEndOverridesBySessionId[sid]
-        let isExpanded = expandedCustomSessionId == sid
+        let effectiveEnd = effectiveTargetEndMinute(for: sid)
 
         return DSCard(
             padding: 10,
@@ -2813,9 +2967,6 @@ struct BulkShiftCheckOutSheet: View {
                             sessionContextBySessionId.removeValue(forKey: sid)
                             customEndOverridesBySessionId.removeValue(forKey: sid)
                             failedMessagesBySessionId.removeValue(forKey: sid)
-                            if expandedCustomSessionId == sid {
-                                expandedCustomSessionId = nil
-                            }
                         } else {
                             selectedSessionIds.append(sid)
                             if sessionContextBySessionId[sid] == nil,
@@ -2893,55 +3044,61 @@ struct BulkShiftCheckOutSheet: View {
                     }
                     .buttonStyle(.plain)
 
-                    Button {
-                        DSHaptics.selection()
-                        if !isSelected {
-                            selectedSessionIds.append(sid)
-                        }
-                        if customMinute == nil {
-                            let seedMin: Int
-                            if isToday {
-                                seedMin = MinuteFormatter.safeSuggestedCheckoutMinute(
-                                    fromMinute: nowMinute,
-                                    startMinute: row.startMinute,
-                                    maxAllowedMinute: 23 * 60 + 55
-                                )
-                            } else {
-                                seedMin = max(sharedEndMinute, (row.startMinute ?? 0) + 5)
+                    HStack(spacing: 4) {
+                        Button {
+                            DSHaptics.selection()
+                            if !isSelected {
+                                selectedSessionIds.append(sid)
+                                if sessionContextBySessionId[sid] == nil,
+                                   let captured = CheckOutDraftStore.captureSessionContext(sessionId: sid, in: store.db) {
+                                    sessionContextBySessionId[sid] = captured
+                                }
                             }
-                            customEndOverridesBySessionId[sid] = seedMin
-                            expandedCustomSessionId = sid
-                        } else if isExpanded {
-                            expandedCustomSessionId = nil
-                        } else {
-                            expandedCustomSessionId = sid
-                        }
-                    } label: {
-                        if let customMinute {
+                            activeCheckOutSheet = .sessionEndTime(UUID(), row)
+                        } label: {
                             HStack(spacing: 4) {
-                                Image(systemName: "clock.fill")
-                                    .font(.caption2)
-                                Text(MinuteFormatter.formatWallClockVietnamese(customMinute))
+                                Image(systemName: customMinute != nil ? "clock.fill" : "clock")
+                                    .font(.caption2.weight(.semibold))
+                                Text(MinuteFormatter.formatWallClockVietnamese(effectiveEnd))
                                     .font(.caption.weight(.semibold).monospacedDigit())
                                     .lineLimit(1)
                             }
-                            .foregroundStyle(DSColor.primaryText)
-                            .padding(.horizontal, 8)
-                            .frame(minHeight: 34)
-                            .background(DSColor.primarySoft, in: Capsule())
-                        } else {
-                            Image(systemName: "clock")
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(isSelected ? DSColor.primaryText : DSColor.inkMuted)
-                                .frame(width: 36, height: 36)
-                                .background(DSColor.surfaceMuted, in: Circle())
+                            .foregroundStyle(customMinute != nil ? DSColor.primaryText : (isSelected ? DSColor.inkPrimary : DSColor.inkSecondary))
+                            .padding(.horizontal, 9)
+                            .frame(height: 36)
+                            .background(
+                                customMinute != nil ? DSColor.primarySoft : DSColor.surfaceMuted,
+                                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .strokeBorder(customMinute != nil ? DSColor.primaryBorder : DSColor.border, lineWidth: 0.5)
+                            )
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Giờ ra của \(row.label): \(MinuteFormatter.formatWallClockVietnamese(effectiveEnd))")
+                        .accessibilityIdentifier("checkout-time-btn-\(sid.uuidString)")
+
+                        if customMinute != nil {
+                            Button {
+                                DSHaptics.selection()
+                                customEndOverridesBySessionId.removeValue(forKey: sid)
+                            } label: {
+                                Image(systemName: "arrow.uturn.backward")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(DSColor.inkSecondary)
+                                    .frame(width: 30, height: 36)
+                                    .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    .frame(minHeight: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Về giờ chung cho \(row.label)")
+                            .accessibilityIdentifier("checkout-reset-btn-\(sid.uuidString)")
                         }
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(
-                        customMinute.map { "Giờ ra riêng \(MinuteFormatter.formatWallClockVietnamese($0)) cho \(row.label)" }
-                            ?? "Đặt giờ ra riêng cho \(row.label)"
-                    )
                 }
 
                 if let failureMsg = row.failureMessage {
@@ -2949,34 +3106,6 @@ struct BulkShiftCheckOutSheet: View {
                         .font(.caption)
                         .foregroundStyle(DSColor.destructive)
                         .fixedSize(horizontal: false, vertical: true)
-                }
-
-                if isSelected && isExpanded, customMinute != nil {
-                    let itemStartMin = row.startMinute ?? 0
-                    VStack(spacing: 6) {
-                        DSTimeMinuteDropdown(
-                            title: "Giờ ra riêng",
-                            minute: Binding(
-                                get: { customEndOverridesBySessionId[sid] ?? sharedEndMinute },
-                                set: { customEndOverridesBySessionId[sid] = $0 }
-                            ),
-                            minMinute: min(itemStartMin + 1, 23 * 60 + 55),
-                            maxMinute: 23 * 60 + 55,
-                            quickCurrentMinute: isToday ? nowMinute : nil,
-                            quickSuggestedMinute: isToday ? MinuteFormatter.safeSuggestedCheckoutMinute(fromMinute: nowMinute, startMinute: itemStartMin, maxAllowedMinute: 23 * 60 + 55) : nil
-                        )
-                        HStack {
-                            Spacer()
-                            Button("Dùng giờ chung") {
-                                customEndOverridesBySessionId.removeValue(forKey: sid)
-                                expandedCustomSessionId = nil
-                            }
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(DSColor.inkSecondary)
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.top, 2)
                 }
             }
         }
@@ -3296,13 +3425,6 @@ struct QuickAddWorkerSessionSheet: View {
                                 minMinute: 0,
                                 maxMinute: 23 * 60 + 55,
                                 blockedIntervals: blockedIntervals,
-                                quickCurrentMinute: isToday ? nowMinute : nil,
-                                quickSuggestedMinute: isToday ? AttendanceService.suggestedRoundedStartMinute(forWorker: worker.id, on: workDate, in: store.db, now: Date()) : nil,
-                                isCurrentTimeLive: isToday && useCurrentTimeForStart,
-                                onSelectCurrentTime: {
-                                    useCurrentTimeForStart = true
-                                    localErrorMessage = nil
-                                },
                                 onUserChanged: {
                                     useCurrentTimeForStart = false
                                     localErrorMessage = nil
@@ -3328,8 +3450,7 @@ struct QuickAddWorkerSessionSheet: View {
                                 maxMinute: 23 * 60 + 55,
                                 blockedIntervals: blockedIntervals,
                                 allowActiveOption: canBeActive(at: (isToday && useCurrentTimeForStart) ? nowMinute : startMinute),
-                                quickCurrentMinute: isToday ? nowMinute : nil,
-                                quickSuggestedMinute: isToday ? MinuteFormatter.safeSuggestedCheckoutMinute(fromMinute: nowMinute, startMinute: (isToday && useCurrentTimeForStart) ? nowMinute : startMinute, maxAllowedMinute: 23 * 60 + 55) : nil,
+                                defaultConcreteMinute: isToday ? MinuteFormatter.safeSuggestedCheckoutMinute(fromMinute: nowMinute, startMinute: (isToday && useCurrentTimeForStart) ? nowMinute : startMinute, maxAllowedMinute: 23 * 60 + 55) : nil,
                                 onUserChanged: {
                                     localErrorMessage = nil
                                     if endMinute != nil && useCurrentTimeForStart {
@@ -3981,8 +4102,6 @@ struct EditDayAttendanceSheet: View {
                                     minMinute: 0,
                                     maxMinute: 23 * 60 + 55,
                                     blockedIntervals: blockedIntervals,
-                                    quickCurrentMinute: isToday ? nowMinute : nil,
-                                    quickSuggestedMinute: isToday ? MinuteFormatter.suggestedRoundedStartMinute(fromMinute: nowMinute) : nil,
                                     onUserChanged: {
                                         addErrorMessage = nil
                                         let canBeActive = canNewSessionBeActive(at: structStartMinute)
@@ -4005,8 +4124,7 @@ struct EditDayAttendanceSheet: View {
                                     maxMinute: 23 * 60 + 55,
                                     blockedIntervals: blockedIntervals,
                                     allowActiveOption: canNewSessionBeActive(at: structStartMinute),
-                                    quickCurrentMinute: isToday ? nowMinute : nil,
-                                    quickSuggestedMinute: isToday ? MinuteFormatter.safeSuggestedCheckoutMinute(fromMinute: nowMinute, startMinute: structStartMinute, maxAllowedMinute: 23 * 60 + 55) : nil,
+                                    defaultConcreteMinute: isToday ? MinuteFormatter.safeSuggestedCheckoutMinute(fromMinute: nowMinute, startMinute: structStartMinute, maxAllowedMinute: 23 * 60 + 55) : nil,
                                     onUserChanged: {
                                         addErrorMessage = nil
                                     }
@@ -4593,7 +4711,6 @@ struct EditSingleSessionSheet: View {
                         minMinute: 0,
                         maxMinute: 23 * 60 + 55,
                         blockedIntervals: effectiveBlockedIntervals,
-                        quickCurrentMinute: isToday ? nowMinute : nil,
                         onUserChanged: {
                             localErrorMessage = nil
                             let canBeActive = !effectiveBlockedIntervals.contains(where: { $0.isActive }) &&
@@ -4623,8 +4740,7 @@ struct EditSingleSessionSheet: View {
                         maxMinute: 23 * 60 + 55,
                         blockedIntervals: effectiveBlockedIntervals,
                         allowActiveOption: !effectiveBlockedIntervals.contains(where: { $0.isActive }),
-                        quickCurrentMinute: isToday ? nowMinute : nil,
-                        quickSuggestedMinute: isToday ? MinuteFormatter.safeSuggestedCheckoutMinute(fromMinute: nowMinute, startMinute: startMinute, maxAllowedMinute: 23 * 60 + 55) : nil,
+                        defaultConcreteMinute: isToday ? MinuteFormatter.safeSuggestedCheckoutMinute(fromMinute: nowMinute, startMinute: startMinute, maxAllowedMinute: 23 * 60 + 55) : nil,
                         onUserChanged: {
                             localErrorMessage = nil
                         }

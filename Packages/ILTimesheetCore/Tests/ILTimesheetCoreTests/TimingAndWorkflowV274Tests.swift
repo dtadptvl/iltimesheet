@@ -5,21 +5,26 @@ import Testing
 @Suite("v2.7.4 Timing Windows, Authorization Separation, Fast Codec & 20-Worker Flow")
 struct TimingAndWorkflowV274Tests {
 
-    @Test("All 60 minutes per hour follow exact two 30-minute checkout suggestion windows (:00 and :30)")
+    @Test("All 60 minutes per hour follow exact 15-minute checkout suggestion windows with 4-minute forward tolerance (v2.11.5)")
     func allSixtyMinutesPerHour() {
         for hour in [0, 7, 16, 17, 22, 23] {
             for minutePart in 0...59 {
                 let actual = hour * 60 + minutePart
                 let suggested = MinuteFormatter.suggestedCheckoutMinute(fromMinute: actual)
                 let expected: Int
-                if minutePart <= 25 {
+                if minutePart <= 10 {
                     expected = hour * 60
-                } else if minutePart <= 55 {
+                } else if minutePart <= 25 {
+                    expected = hour * 60 + 15
+                } else if minutePart <= 40 {
                     expected = hour * 60 + 30
+                } else if minutePart <= 55 {
+                    expected = hour * 60 + 45
                 } else {
                     expected = min((hour + 1) * 60, 1440)
                 }
                 #expect(suggested == expected, "Failed at \(hour):\(String(format: "%02d", minutePart))")
+                #expect(suggested == min(((actual + 4) / 15) * 15, 1440))
                 // Every automatic suggestion MUST be <= maxAuthorizedEndMinute
                 let maxAuth = MinuteFormatter.maxAuthorizedEndMinute(fromMinute: actual)
                 #expect(suggested <= maxAuth, "Suggestion exceeded maxAuthorized at \(hour):\(minutePart)")
@@ -27,33 +32,74 @@ struct TimingAndWorkflowV274Tests {
         }
     }
 
-    @Test("Exact boundary examples: :25, :26, :55, :56 and midnight")
-    func exactBoundaryExamples() {
-        #expect(MinuteFormatter.suggestedCheckoutMinute(fromMinute: 16 * 60 + 25) == 16 * 60)
-        #expect(MinuteFormatter.suggestedCheckoutMinute(fromMinute: 16 * 60 + 26) == 16 * 60 + 30)
-        #expect(MinuteFormatter.suggestedCheckoutMinute(fromMinute: 16 * 60 + 30) == 16 * 60 + 30)
-        #expect(MinuteFormatter.suggestedCheckoutMinute(fromMinute: 16 * 60 + 45) == 16 * 60 + 30)
-        #expect(MinuteFormatter.suggestedCheckoutMinute(fromMinute: 16 * 60 + 55) == 16 * 60 + 30)
-        #expect(MinuteFormatter.suggestedCheckoutMinute(fromMinute: 16 * 60 + 56) == 17 * 60)
-        #expect(MinuteFormatter.suggestedCheckoutMinute(fromMinute: 17 * 60 + 0) == 17 * 60)
-        #expect(MinuteFormatter.suggestedCheckoutMinute(fromMinute: 17 * 60 + 5) == 17 * 60)
-        #expect(MinuteFormatter.suggestedCheckoutMinute(fromMinute: 17 * 60 + 15) == 17 * 60)
-        #expect(MinuteFormatter.suggestedCheckoutMinute(fromMinute: 17 * 60 + 25) == 17 * 60)
+    @Test("Exact v2.11.5 boundary examples (:10/:11, :25/:26, :40/:41, :55/:56), check-in floor, midnight & Scheduled Checkout at 17:42 -> 17:45")
+    func exactBoundaryExamples() throws {
+        // Owner-approved examples
+        #expect(MinuteFormatter.suggestedCheckoutMinute(fromMinute: 17 * 60 + 9) == 17 * 60)
+        #expect(MinuteFormatter.suggestedCheckoutMinute(fromMinute: 17 * 60 + 10) == 17 * 60)
+        #expect(MinuteFormatter.suggestedCheckoutMinute(fromMinute: 17 * 60 + 11) == 17 * 60 + 15)
+        #expect(MinuteFormatter.suggestedCheckoutMinute(fromMinute: 17 * 60 + 14) == 17 * 60 + 15)
+        #expect(MinuteFormatter.suggestedCheckoutMinute(fromMinute: 17 * 60 + 25) == 17 * 60 + 15)
         #expect(MinuteFormatter.suggestedCheckoutMinute(fromMinute: 17 * 60 + 26) == 17 * 60 + 30)
-        #expect(MinuteFormatter.suggestedCheckoutMinute(fromMinute: 17 * 60 + 30) == 17 * 60 + 30)
-        #expect(MinuteFormatter.suggestedCheckoutMinute(fromMinute: 17 * 60 + 45) == 17 * 60 + 30)
-        #expect(MinuteFormatter.suggestedCheckoutMinute(fromMinute: 17 * 60 + 55) == 17 * 60 + 30)
+        #expect(MinuteFormatter.suggestedCheckoutMinute(fromMinute: 17 * 60 + 40) == 17 * 60 + 30)
+        #expect(MinuteFormatter.suggestedCheckoutMinute(fromMinute: 17 * 60 + 41) == 17 * 60 + 45)
+        #expect(MinuteFormatter.suggestedCheckoutMinute(fromMinute: 17 * 60 + 42) == 17 * 60 + 45)
+        #expect(MinuteFormatter.suggestedCheckoutMinute(fromMinute: 17 * 60 + 55) == 17 * 60 + 45)
         #expect(MinuteFormatter.suggestedCheckoutMinute(fromMinute: 17 * 60 + 56) == 18 * 60)
-        // Reported 22:54 case -> 22:30 (divisible by 5, never enables Phút lẻ!)
-        #expect(MinuteFormatter.suggestedCheckoutMinute(fromMinute: 22 * 60 + 54) == 22 * 60 + 30)
+        #expect(MinuteFormatter.suggestedCheckoutMinute(fromMinute: 17 * 60 + 59) == 18 * 60)
+        #expect(MinuteFormatter.suggestedCheckoutMinute(fromMinute: 22 * 60 + 54) == 22 * 60 + 45)
+        // Unchanged check-in floor-to-15-minute behavior (NO 4-min forward tolerance!)
+        #expect(MinuteFormatter.suggestedRoundedStartMinute(fromMinute: 7 * 60 + 14) == 7 * 60)
+        #expect(MinuteFormatter.suggestedRoundedStartMinute(fromMinute: 7 * 60 + 15) == 7 * 60 + 15)
+        #expect(MinuteFormatter.suggestedRoundedStartMinute(fromMinute: 7 * 60 + 29) == 7 * 60 + 15)
+        #expect(MinuteFormatter.suggestedRoundedStartMinute(fromMinute: 7 * 60 + 38) == 7 * 60 + 30)
+        #expect(MinuteFormatter.suggestedRoundedStartMinute(fromMinute: 13 * 60 + 59) == 13 * 60 + 45)
         // Midnight boundaries
         #expect(MinuteFormatter.suggestedCheckoutMinute(fromMinute: 0) == 0)
-        #expect(MinuteFormatter.suggestedCheckoutMinute(fromMinute: 25) == 0)
-        #expect(MinuteFormatter.suggestedCheckoutMinute(fromMinute: 26) == 30)
-        #expect(MinuteFormatter.suggestedCheckoutMinute(fromMinute: 23 * 60 + 55) == 23 * 60 + 30)
+        #expect(MinuteFormatter.suggestedCheckoutMinute(fromMinute: 10) == 0)
+        #expect(MinuteFormatter.suggestedCheckoutMinute(fromMinute: 11) == 15)
+        #expect(MinuteFormatter.suggestedCheckoutMinute(fromMinute: 23 * 60 + 55) == 23 * 60 + 45)
         #expect(MinuteFormatter.suggestedCheckoutMinute(fromMinute: 23 * 60 + 56) == 1440)
-        // Safe single-day picker suggestion at 23:57 stays at 23:55 (never invents future time)
+        // Safe single-day picker suggestion at 23:57 stays at 23:55 (never invents midnight / overnight time)
         #expect(MinuteFormatter.safeSuggestedCheckoutMinute(fromMinute: 23 * 60 + 57, startMinute: 20 * 60) == 23 * 60 + 55)
+
+        // Case E — Controlled-clock Scheduled Checkout integration: at 17:42, suggested checkout is 17:45;
+        // submitting schedules checkout (keeping session active & equipment occupied) until 17:45 arrives!
+        var db = DatabaseSnapshot()
+        let site = WorkSite(name: "Trịnh Xá")
+        db.sites.append(site)
+        let worker = Worker(fullName: "Nguyễn Văn A", birthYear: 1985, siteId: site.id)
+        db.workers.append(worker)
+        let eq = Equipment(code: "IL01", siteId: site.id)
+        db.equipment.append(eq)
+        let day = WorkDate(year: 2026, month: 12, day: 30)
+        let t1300 = day.toStartOfDayDate().addingTimeInterval(13 * 3600)
+        let t1742 = day.toStartOfDayDate().addingTimeInterval((17 * 60 + 42) * 60)
+        let t1745 = day.toStartOfDayDate().addingTimeInterval((17 * 60 + 45) * 60)
+        let active = try AttendanceService.startRealTimeSession(
+            in: &db, workerId: worker.id, equipmentId: eq.id, siteId: site.id, startTime: t1300, now: t1300
+        )
+        let suggestedAt1742 = MinuteFormatter.safeSuggestedCheckoutMinute(from: t1742, startMinute: active.startMinute)
+        #expect(suggestedAt1742 == 17 * 60 + 45)
+        let schedResult = try AttendanceService.checkoutOrScheduleSession(
+            in: &db, sessionId: active.id, targetEndMinute: suggestedAt1742, now: t1742
+        )
+        guard case .scheduled = schedResult else {
+            Issue.record("Expected .scheduled when submitting 17:45 at 17:42")
+            return
+        }
+        let beforeDue = try #require(db.sessions.first(where: { $0.id == active.id }))
+        #expect(beforeDue.state == .active)
+        #expect(beforeDue.scheduledEndMinute == 17 * 60 + 45)
+        #expect(db.equipmentAssignments.first(where: { $0.sessionId == active.id })?.returnedAt == nil)
+        // Advance to 17:45 -> reconciles to exact 17:45 completion & releases custody!
+        let execResult = AttendanceService.reconcileDueScheduledCheckouts(in: &db, now: t1745)
+        #expect(execResult.executedSessionIds == [active.id])
+        let afterDue = try #require(db.sessions.first(where: { $0.id == active.id }))
+        #expect(afterDue.state == .completed)
+        #expect(afterDue.endMinute == 17 * 60 + 45)
+        #expect(afterDue.scheduledEndMinute == nil)
+        #expect(db.equipmentAssignments.first(where: { $0.sessionId == active.id })?.returnedAt != nil)
     }
 
     @Test("Separation of suggestions from manual checkout authorization & recently started fallback")
@@ -75,20 +121,22 @@ struct TimingAndWorkflowV274Tests {
             startTime: start1300, now: now1720
         )
 
-        // At 17:20, automatic suggestion is 17:00, but manual checkout at 17:20 MUST remain valid!
-        #expect(MinuteFormatter.safeSuggestedCheckoutMinute(fromMinute: 17 * 60 + 20, startMinute: 13 * 60) == 17 * 60)
+        // At 17:20, automatic suggestion is 17:15, and manual checkout at 17:20 MUST remain valid!
+        #expect(MinuteFormatter.safeSuggestedCheckoutMinute(fromMinute: 17 * 60 + 20, startMinute: 13 * 60) == 17 * 60 + 15)
         #expect(MinuteFormatter.maxAuthorizedEndMinute(fromMinute: 17 * 60 + 20) == 17 * 60 + 30)
         let completed = try AttendanceService.endRealTimeSession(
             in: &db, sessionId: session.id, endTime: now1720, now: now1720
         )
         #expect(completed.first?.endMinute == 17 * 60 + 20)
 
-        // Recently started worker: started 17:00, now 17:18 -> raw suggestion 17:00 <= start -> fallback 17:15 (no invented future time)
+        // Recently started worker: started 17:00, now 17:08 -> raw suggestion 17:00 <= start -> fallback 17:05 (no invented future time)
+        #expect(MinuteFormatter.safeSuggestedCheckoutMinute(fromMinute: 17 * 60 + 8, startMinute: 17 * 60) == 17 * 60 + 5)
+        // Started 17:00, now 17:18 -> raw suggestion 17:15 > start -> 17:15
         #expect(MinuteFormatter.safeSuggestedCheckoutMinute(fromMinute: 17 * 60 + 18, startMinute: 17 * 60) == 17 * 60 + 15)
         // Started 17:00, now 17:03 -> no 5-min value between 17:00 and 17:03 -> exact 17:03 (never invents 17:05!)
         #expect(MinuteFormatter.safeSuggestedCheckoutMinute(fromMinute: 17 * 60 + 3, startMinute: 17 * 60) == 17 * 60 + 3)
-        // Started 22:30, now 22:54 -> raw 22:30 <= start -> fallback 22:50 (5-minute multiple!)
-        #expect(MinuteFormatter.safeSuggestedCheckoutMinute(fromMinute: 22 * 60 + 54, startMinute: 22 * 60 + 30) == 22 * 60 + 50)
+        // Started 22:30, now 22:54 -> raw 22:45 > 22:30 -> 22:45 (5-minute multiple!)
+        #expect(MinuteFormatter.safeSuggestedCheckoutMinute(fromMinute: 22 * 60 + 54, startMinute: 22 * 60 + 30) == 22 * 60 + 45)
     }
 
     @Test("Fast ISO8601 codec round-trip parity & batch weeklyPayrolls equivalence")

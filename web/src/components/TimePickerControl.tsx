@@ -1,6 +1,5 @@
 import React, { useMemo } from 'react';
 import { Clock } from 'lucide-react';
-import { formatWallClockVietnamese } from '../core/time';
 
 const HOURS = Array.from({ length: 24 }, (_, i) => i);
 const MINUTES_FIVE = [0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55];
@@ -10,39 +9,34 @@ interface TimePickerControlProps {
   value: number | null; // null represents "Đang làm" when allowActive is true
   onChange: (minute: number | null) => void;
   allowActive?: boolean;
-  quickSuggestedMinute?: number | null;
-  quickCurrentMinute?: number | null;
-  suggestedLabel?: string;
+  /** Non-visible initial concrete minute used ONLY when switching from `Đang làm` (`null`) to a concrete time. */
+  defaultConcreteMinute?: number | null;
 }
 
 /**
  * Compact two-column Hour (00–23) + Minute (universal 5-minute increments 00..55) selector.
- * - Preserves existing historical exact-minute timestamps or deliberate `Hiện tại` values (e.g. 08:03)
- *   verbatim in the minute select without silently rounding them when opened or collapsed.
- * - Switching from `Đang làm` (`null`) initializes strictly from the valid 5-minute suggestion (`quickSuggestedMinute`).
+ * - Preserves existing historical exact-minute timestamps (e.g. 08:03) verbatim without rounding.
+ * - Zero `Gợi ý` / `Hiện tại` / `Phút lẻ` shortcut clutter; keeps `Đang làm` toggle when `allowActive` is true.
  */
 export const TimePickerControl: React.FC<TimePickerControlProps> = ({
   label,
   value,
   onChange,
   allowActive = false,
-  quickSuggestedMinute = null,
-  quickCurrentMinute = null,
-  suggestedLabel = 'Gợi ý'
+  defaultConcreteMinute = null
 }) => {
   const activeMode = allowActive && value === null;
   const fallbackFiveMinute = useMemo(() => {
-    if (quickSuggestedMinute != null) return quickSuggestedMinute;
-    if (quickCurrentMinute != null) return Math.floor(quickCurrentMinute / 5) * 5;
+    if (defaultConcreteMinute != null) return defaultConcreteMinute;
     return 7 * 60 + 30;
-  }, [quickSuggestedMinute, quickCurrentMinute]);
+  }, [defaultConcreteMinute]);
 
   const currentMinute = value ?? fallbackFiveMinute;
   const selectedHour = Math.floor(Math.max(0, Math.min(1439, currentMinute)) / 60);
   const selectedMin = Math.max(0, Math.min(1439, currentMinute)) % 60;
 
-  // Universal 5-minute manual selection (00..55); if an existing historical exact minute or deliberate
-  // `Hiện tại` value is currently selected, include only that single preserved minute so it is never silently rounded.
+  // Universal 5-minute manual selection (00..55); if an existing historical exact minute is currently
+  // selected, include only that single preserved minute so it is never silently rounded.
   const minuteOptions = useMemo(() => {
     if (value !== null && selectedMin % 5 !== 0) {
       return [...MINUTES_FIVE, selectedMin].sort((a, b) => a - b);
@@ -59,8 +53,6 @@ export const TimePickerControl: React.FC<TimePickerControlProps> = ({
     onChange(selectedHour * 60 + m);
   };
 
-  const hasShortcuts = allowActive || quickSuggestedMinute != null || quickCurrentMinute != null;
-
   return (
     <div className="space-y-2">
       <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -69,47 +61,19 @@ export const TimePickerControl: React.FC<TimePickerControlProps> = ({
           <span>{label}</span>
         </label>
 
-        {hasShortcuts && (
+        {allowActive && (
           <div className="il-segmented">
-            {allowActive && (
-              <button
-                type="button"
-                onClick={() => onChange(null)}
-                className={`px-2.5 h-7 rounded-[7px] text-[0.75rem] font-semibold il-transition cursor-pointer ${
-                  activeMode
-                    ? 'bg-[var(--color-active)] text-white'
-                    : 'text-[var(--color-ink-secondary)] hover:text-[var(--color-ink-primary)]'
-                }`}
-              >
-                Đang làm
-              </button>
-            )}
-            {quickSuggestedMinute != null && (
-              <button
-                type="button"
-                onClick={() => onChange(quickSuggestedMinute)}
-                className={`px-2.5 h-7 rounded-[7px] text-[0.75rem] font-semibold tabular-nums il-transition cursor-pointer ${
-                  value === quickSuggestedMinute
-                    ? 'bg-[var(--color-surface)] text-[var(--color-ink-primary)] shadow-xs'
-                    : 'text-[var(--color-ink-secondary)] hover:text-[var(--color-ink-primary)]'
-                }`}
-              >
-                {suggestedLabel} {formatWallClockVietnamese(quickSuggestedMinute)}
-              </button>
-            )}
-            {quickCurrentMinute != null && quickCurrentMinute !== quickSuggestedMinute && (
-              <button
-                type="button"
-                onClick={() => onChange(quickCurrentMinute)}
-                className={`px-2.5 h-7 rounded-[7px] text-[0.75rem] font-semibold tabular-nums il-transition cursor-pointer ${
-                  value === quickCurrentMinute
-                    ? 'bg-[var(--color-surface)] text-[var(--color-primary-text)] shadow-xs'
-                    : 'text-[var(--color-ink-secondary)] hover:text-[var(--color-ink-primary)]'
-                }`}
-              >
-                Hiện tại {formatWallClockVietnamese(quickCurrentMinute)}
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => onChange(null)}
+              className={`px-2.5 h-7 rounded-[7px] text-[0.75rem] font-semibold il-transition cursor-pointer ${
+                activeMode
+                  ? 'bg-[var(--color-active)] text-white'
+                  : 'text-[var(--color-ink-secondary)] hover:text-[var(--color-ink-primary)]'
+              }`}
+            >
+              Đang làm
+            </button>
           </div>
         )}
       </div>
@@ -121,7 +85,7 @@ export const TimePickerControl: React.FC<TimePickerControlProps> = ({
           </span>
           <button
             type="button"
-            onClick={() => onChange(quickSuggestedMinute ?? fallbackFiveMinute)}
+            onClick={() => onChange(fallbackFiveMinute)}
             className="text-[0.8125rem] font-semibold text-[var(--color-primary-text)] hover:underline cursor-pointer"
           >
             Chọn giờ ra
@@ -141,6 +105,7 @@ export const TimePickerControl: React.FC<TimePickerControlProps> = ({
               </option>
             ))}
           </select>
+
           <select
             aria-label={`${label} - Phút`}
             value={selectedMin}
