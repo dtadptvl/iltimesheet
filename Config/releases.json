@@ -469,6 +469,15 @@
       "gitCommit": "268539f2195c8ac4ae0efd2a493316fde567c5a8",
       "ipaSha256": "fbb37dc2941412386e50b06c9cb3ec4373b76fa2f2b0eead76fbfa64c48a858c",
       "notes": "v2.11.6 (Build 52, Telegram #161): Unified 15-minute automatic time suggestion rule (4-min forward tolerance, capped at 23:55 for same-day start) across both check-in and checkout on iOS, Web, and Backend (fixing 23:28 -> 23:30); replaced intermediate Web DirectTimePickerModal with genuine compact one-tap 2-row inline selectors (zero overflow on 390px mobile Safari & desktop); fixed P1 silent end-time mutation across iOS & Web and guarded invalid intermediate intervals in equipment-picker context."
+    },
+    {
+      "marketingVersion": "2.11.7",
+      "buildNumber": 53,
+      "releaseType": "patch",
+      "date": "2026-12-31",
+      "gitCommit": "75e82ef21cc630da6ed92589551b740706b7eb71",
+      "ipaSha256": "d9ec9701bfd7f76391b128ac991235015bb2bc9069a164ecba001f76f1f45eb8",
+      "notes": "Compact unified 2-row selected-worker check-in layout on iOS & Web, Web combined 1-tap dual-grid time picker, and complete same-day future shift ranges via Scheduled Checkout (Telegram #162)"
     }
   ]
 }
