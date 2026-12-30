@@ -478,6 +478,15 @@
       "gitCommit": "75e82ef21cc630da6ed92589551b740706b7eb71",
       "ipaSha256": "d9ec9701bfd7f76391b128ac991235015bb2bc9069a164ecba001f76f1f45eb8",
       "notes": "Compact unified 2-row selected-worker check-in layout on iOS & Web, Web combined 1-tap dual-grid time picker, and complete same-day future shift ranges via Scheduled Checkout (Telegram #162)"
+    },
+    {
+      "marketingVersion": "2.11.8",
+      "buildNumber": 54,
+      "releaseType": "patch",
+      "date": "2026-12-31",
+      "gitCommit": "035d5e92006fce5ff71777fb007ac8b011ff2d8e",
+      "ipaSha256": "f6b1e3e255752ffa5c28527f5375f4d70bbf7fcd8b89f5c3d791e9d9f0dd84cc",
+      "notes": "v2.11.8 Build 54: Quick Text scheduled checkout preservation, confirm-on-submit future-start dialog (removing persistent inline warning cards across iOS & Web), and live Swift-to-SQLite offline future-shift first-sync E2E verification (Telegram #163)."
     }
   ]
 }
