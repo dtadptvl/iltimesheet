@@ -803,6 +803,9 @@ public struct AttendanceSession: Identifiable, Codable, Sendable, Equatable {
             return rawInputText ?? "?"
         case .active:
             if let s = startMinute {
+                if let sched = scheduledEndMinute {
+                    return "\(MinuteFormatter.formatClockVietnamese(s))-\(MinuteFormatter.formatClockVietnamese(sched))"
+                }
                 return "\(MinuteFormatter.formatClockVietnamese(s))-"
             }
             return "Đang làm"

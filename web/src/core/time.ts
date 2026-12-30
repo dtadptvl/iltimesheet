@@ -412,7 +412,11 @@ export function formatSessionsForQuickEditing(sessions: AttendanceSession[]): st
     .sort((a, b) => (a.startMinute ?? 9999) - (b.startMinute ?? 9999))
     .map((s) => {
       const st = s.startMinute != null ? formatClockVietnamese(s.startMinute) : '';
-      if (s.state === 'active') return `${st}-`;
+      if (s.state === 'active') {
+        return s.scheduledEndMinute != null
+          ? `${st}-${formatClockVietnamese(s.scheduledEndMinute)}`
+          : `${st}-`;
+      }
       if (s.endMinute == null) return `${st}-?`;
       return `${st}-${formatClockVietnamese(s.endMinute)}`;
     })

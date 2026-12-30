@@ -2793,7 +2793,13 @@ public enum AttendanceService {
             || distinctExistingNotes.count > 1
             || distinctExistingShifts.count > 1
 
-        // 1. Refuse ambiguous text edits when the day has heterogeneous metadata AND session count changes
+        // 1. Refuse ambiguous text edits when the day has heterogeneous metadata or an active scheduled checkout AND session count changes
+        let hasScheduledActiveSession = previousSessions.contains { $0.state == .active && $0.scheduledEndMinute != nil }
+        if hasScheduledActiveSession && !parsed.tokens.isEmpty && parsed.tokens.count != previousSessions.count {
+            throw DomainError.ambiguousSessionTextEdit(
+                reason: "Ngày này đang có phiên đặt lịch tự ra ca. Hãy dùng Thêm phiên mới hoặc xóa trực tiếp từng phiên để giữ nguyên lịch tự ra ca và mã máy."
+            )
+        }
         if hasHeterogeneousMetadata && !parsed.tokens.isEmpty && parsed.tokens.count != previousSessions.count {
             let codes = previousSessions
                 .compactMap { $0.equipmentId }
@@ -2858,6 +2864,7 @@ public enum AttendanceService {
             throw DomainError.activeSessionAlreadyExists(workerName: db.workers[workerIdx].displayNameWithBirthYear)
         }
         if let (activeIdx, activeToken) = activeTokens.first, let activeStart = activeToken.startMinute {
+            let activeEnd = isScheduledFutureTokenAt(activeIdx, activeToken) ? (activeToken.endMinute ?? 1440) : 1440
             let otherActive = db.sessions.filter { !$0.isDeleted && !previousIds.contains($0.id) && $0.workerId == workerId && $0.state == .active }
             for other in otherActive {
                 if other.effectiveShiftDate == workDate || !ShiftEngine.isStalePreviousDayActive(other, schedules: db.shiftSchedules, now: now) {
@@ -2865,9 +2872,9 @@ public enum AttendanceService {
                 }
             }
             for (otherIdx, other) in parsed.tokens.enumerated() where otherIdx != activeIdx && !other.isIncomplete && !isActiveTokenAt(otherIdx, other) {
-                guard other.startMinute != nil, let oe = other.endMinute else { continue }
+                guard let os = other.startMinute, let oe = other.endMinute else { continue }
                 let effectiveEnd = other.crossesMidnight ? 1440 : oe
-                if activeStart < effectiveEnd {
+                if activeStart < effectiveEnd && os < activeEnd {
                     throw DomainError.overlappingSession(existingRange: other.rawText)
                 }
             }
@@ -3006,7 +3013,11 @@ public enum AttendanceService {
                 updated.startMinute = targetStart
                 updated.endMinute = targetEnd
                 updated.scheduledEndMinute = targetScheduledEnd
-                updated.scheduledCheckoutAt = targetIsScheduledFuture ? now : nil
+                if targetIsScheduledFuture {
+                    updated.scheduledCheckoutAt = (existing.scheduledEndMinute == targetScheduledEnd) ? (existing.scheduledCheckoutAt ?? now) : now
+                } else {
+                    updated.scheduledCheckoutAt = nil
+                }
                 updated.state = targetState
                 updated.equipmentId = meta.equipmentId
                 updated.siteId = meta.siteId
@@ -4793,7 +4804,13 @@ public enum AttendanceService {
 
         func matchesExact(_ token: ParsedSessionToken, _ session: AttendanceSession) -> Bool {
             if !token.isIncomplete, let ts = token.startMinute, let te = token.endMinute {
-                return session.state == .completed && session.startMinute == ts && session.endMinute == te
+                if session.state == .completed && session.startMinute == ts && session.endMinute == te {
+                    return true
+                }
+                if session.state == .active && session.startMinute == ts && session.scheduledEndMinute == te {
+                    return true
+                }
+                return false
             }
             if token.isStartOnlyOpen, let ts = token.startMinute {
                 guard session.startMinute == ts && session.endMinute == nil else { return false }
@@ -4801,7 +4818,7 @@ public enum AttendanceService {
                     return session.state == .incomplete
                 }
                 if session.state == .active {
-                    return true
+                    return session.scheduledEndMinute == nil
                 }
                 return session.state == .incomplete && !token.isExplicitActive && !activateStartOnly
             }
@@ -4844,16 +4861,18 @@ public enum AttendanceService {
         }
 
         func intervalsOverlap(_ token: ParsedSessionToken, _ session: AttendanceSession) -> Bool {
+            let sessionEffEnd = session.endMinute ?? session.scheduledEndMinute
             guard let tRange = effectiveInterval(start: token.startMinute, end: token.endMinute, openEnd: token.isStartOnlyOpen),
-                  let sRange = effectiveInterval(start: session.startMinute, end: session.endMinute, openEnd: session.endMinute == nil) else {
+                  let sRange = effectiveInterval(start: session.startMinute, end: sessionEffEnd, openEnd: sessionEffEnd == nil) else {
                 return false
             }
             return tRange.0 < sRange.1 && sRange.0 < tRange.1
         }
 
         func sharesSameSideEndpoint(_ token: ParsedSessionToken, _ session: AttendanceSession) -> Bool {
+            let sessionEffEnd = session.endMinute ?? session.scheduledEndMinute
             let sameStart = token.startMinute != nil && token.startMinute == session.startMinute
-            let sameEnd = token.endMinute != nil && token.endMinute == session.endMinute
+            let sameEnd = token.endMinute != nil && token.endMinute == sessionEffEnd
             return sameStart || sameEnd
         }
 

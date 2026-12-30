@@ -25,6 +25,7 @@ import {
   formatDurationHMMParts,
   formatDurationShortVietnamese,
   formatLiveElapsed,
+  formatSessionsForQuickEditing,
   formatWallClockRangeVietnamese,
   formatWallClockVietnamese,
   liveElapsedMinutes,
@@ -3092,4 +3093,132 @@ test('v2.11.7 Cases A & B: Complete same-day future attendance ranges (00:06 -> 
   assert.equal((cancelOps[0].payload as { session: { scheduledEndMinute: number | null } }).session.scheduledEndMinute, null);
   assert.throws(() => buildCheckoutSessionOps(dsWithSched, dsWithSched.sessions[0], 450, t0006), DomainValidationError);
   assert.throws(() => buildCheckoutSessionOps(dsWithSched, dsWithSched.sessions[0], 6, t0006), DomainValidationError);
+});
+
+test('v2.11.8 Case A: Quick Text preserves scheduled checkout, session identity, custody, no-op on unchanged/reordered, deliberate modify/cancel & ambiguity guard', () => {
+  const t0108 = new Date('2026-12-31T01:08:00+07:00');
+  const day = '2026-12-31';
+  const s1: AttendanceSession = {
+    id: 'S-COMP-1',
+    workerId: 'W1',
+    workDate: day,
+    startMinute: 0,
+    endMinute: 60,
+    scheduledEndMinute: null,
+    scheduledCheckoutAt: null,
+    state: 'completed',
+    equipmentId: 'E-IL09',
+    siteId: 'S1',
+    notes: 'Ca đêm',
+    source: 'server',
+    createdAt: t0108.toISOString(),
+    updatedAt: t0108.toISOString(),
+    revision: 1
+  };
+  const s2: AttendanceSession = {
+    id: 'S-SCHED-2',
+    workerId: 'W1',
+    workDate: day,
+    startMinute: 450,
+    endMinute: null,
+    scheduledEndMinute: 690,
+    scheduledCheckoutAt: t0108.toISOString(),
+    state: 'active',
+    equipmentId: 'E-IL04',
+    siteId: 'S1',
+    notes: 'Ca sáng hẹn giờ',
+    source: 'server',
+    createdAt: t0108.toISOString(),
+    updatedAt: t0108.toISOString(),
+    revision: 2
+  };
+  const ds: AppDataset = {
+    sites: [{ id: 'S1', name: 'Trịnh Xá', normalizedName: 'trinh xa', isActive: true, createdAt: '', updatedAt: '', revision: 1 }],
+    workers: [{ id: 'W1', fullName: 'Lê Thị Anh', birthYear: 1984, cccd: null, siteId: 'S1', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 }],
+    equipment: [
+      { id: 'E-IL09', code: 'IL09', normalizedCode: 'IL09', siteId: 'S1', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 },
+      { id: 'E-IL04', code: 'IL04', normalizedCode: 'IL04', siteId: 'S1', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 }
+    ],
+    equipmentAssignments: [
+      { id: 'A2', equipmentId: 'E-IL04', workerId: 'W1', workDate: day, sessionId: 'S-SCHED-2', assignedAt: t0108.toISOString(), returnedAt: null, siteId: 'S1', notes: '', updatedAt: t0108.toISOString(), revision: 1 }
+    ],
+    sessions: [s1, s2],
+    payments: [],
+    payrollRules: [V1_PAYROLL_RULE, V2_PAYROLL_RULE],
+    latestSeq: 2
+  };
+
+  // 1. Opening Quick Text accurately represents scheduled end (`7h30-11h30`, NOT `7h30-`)!
+  const formatted = formatSessionsForQuickEditing([s1, s2]);
+  assert.equal(formatted, '0h-1h\n7h30-11h30');
+
+  // 2. Saving unchanged text produces ZERO operations (true no-op!)
+  const noOpOps = buildQuickTextSaveOps(ds, {
+    workerId: 'W1', workDate: day, text: formatted,
+    defaultEquipmentId: null, defaultSiteId: 'S1',
+    expectedBaselineRevisions: { 'S-COMP-1': 1, 'S-SCHED-2': 2 },
+    allowFutureStartToday: false, now: t0108
+  });
+  assert.equal(noOpOps.length, 0);
+
+  // 3. Editing ONLY completed session (`0h-1h` -> `0h-1h05`) mutates ONLY S-COMP-1; S-SCHED-2 untouched!
+  const edit1Ops = buildQuickTextSaveOps(ds, {
+    workerId: 'W1', workDate: day, text: '0h-1h05\n7h30-11h30',
+    defaultEquipmentId: null, defaultSiteId: 'S1',
+    expectedBaselineRevisions: { 'S-COMP-1': 1, 'S-SCHED-2': 2 },
+    allowFutureStartToday: false, now: t0108
+  });
+  assert.equal(edit1Ops.length, 1);
+  assert.equal(edit1Ops[0].entityId, 'S-COMP-1');
+  assert.equal((edit1Ops[0].payload as { session: AttendanceSession }).session.endMinute, 65);
+
+  // 4. Reordering with equivalent notation (`07:30-11:30\n00:00-01:00`) produces ZERO operations!
+  const reorderOps = buildQuickTextSaveOps(ds, {
+    workerId: 'W1', workDate: day, text: '07:30-11:30\n00:00-01:00',
+    defaultEquipmentId: null, defaultSiteId: 'S1',
+    expectedBaselineRevisions: { 'S-COMP-1': 1, 'S-SCHED-2': 2 },
+    allowFutureStartToday: false, now: t0108
+  });
+  assert.equal(reorderOps.length, 0);
+
+  // 5. Deliberate schedule modification (`7h30-11h30` -> `7h30-12h`) updates ONLY S-SCHED-2 scheduledEndMinute = 720, keeps custody!
+  const modSchedOps = buildQuickTextSaveOps(ds, {
+    workerId: 'W1', workDate: day, text: '0h-1h\n7h30-12h',
+    defaultEquipmentId: null, defaultSiteId: 'S1',
+    expectedBaselineRevisions: { 'S-COMP-1': 1, 'S-SCHED-2': 2 },
+    allowFutureStartToday: false, now: t0108
+  });
+  assert.equal(modSchedOps.length, 1);
+  assert.equal(modSchedOps[0].entityId, 'S-SCHED-2');
+  const modSess = (modSchedOps[0].payload as { session: AttendanceSession }).session;
+  assert.equal(modSess.state, 'active');
+  assert.equal(modSess.endMinute, null);
+  assert.equal(modSess.scheduledEndMinute, 720);
+  assert.equal(modSess.equipmentId, 'E-IL04');
+
+  // 6. Deliberate schedule cancellation (`7h30-11h30` -> `7h30-`) clears scheduledEndMinute = null while keeping active + custody!
+  const cancelSchedOps = buildQuickTextSaveOps(ds, {
+    workerId: 'W1', workDate: day, text: '0h-1h\n7h30-',
+    defaultEquipmentId: null, defaultSiteId: 'S1',
+    expectedBaselineRevisions: { 'S-COMP-1': 1, 'S-SCHED-2': 2 },
+    allowFutureStartToday: false, now: t0108
+  });
+  assert.equal(cancelSchedOps.length, 1);
+  assert.equal(cancelSchedOps[0].entityId, 'S-SCHED-2');
+  const cancelSess = (cancelSchedOps[0].payload as { session: AttendanceSession }).session;
+  assert.equal(cancelSess.state, 'active');
+  assert.equal(cancelSess.endMinute, null);
+  assert.equal(cancelSess.scheduledEndMinute, null);
+
+  // 7. Ambiguous simultaneous multi-session edits MUST be rejected!
+  assert.throws(
+    () =>
+      buildQuickTextSaveOps(ds, {
+        workerId: 'W1', workDate: day, text: '0h10-0h50\n8h-12h',
+        defaultEquipmentId: null, defaultSiteId: 'S1',
+        expectedBaselineRevisions: { 'S-COMP-1': 1, 'S-SCHED-2': 2 },
+        allowFutureStartToday: true, now: t0108
+      }),
+    DomainValidationError
+  );
 });

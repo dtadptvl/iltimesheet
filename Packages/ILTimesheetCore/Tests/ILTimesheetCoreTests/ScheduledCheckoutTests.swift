@@ -661,4 +661,276 @@ struct ScheduledCheckoutTests {
         let final3 = try #require(reloaded3.sessions.first(where: { $0.id == s3.id }))
         #expect(final3.state == .completed && final3.startMinute == 450 && final3.endMinute == 690)
     }
+
+    @Test("v2.11.8 Case A: Quick Text preserves scheduled checkout, session identity, custody, no-op on unchanged/reordered, deliberate modify/cancel & ambiguity guard")
+    func testV2118_CaseA_QuickTextPreservesScheduledCheckout() throws {
+        let day = WorkDate(year: 2026, month: 12, day: 31)
+        let t0108 = vnDate(2026, 12, 31, 1, 8)
+        let t1130 = vnDate(2026, 12, 31, 11, 30)
+        let t1200 = vnDate(2026, 12, 31, 12, 0)
+
+        var db = DatabaseSnapshot()
+        let site = AttendanceService.ensureDefaultSite(in: &db, now: t0108)
+        let worker = try AttendanceService.createWorker(in: &db, fullName: "Lê Thị Anh", birthYear: 1984, siteId: site.id, now: t0108).worker
+        let eq04 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL04", siteId: site.id, now: t0108)
+        let eq09 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL09", siteId: site.id, now: t0108)
+
+        // Create completed 00h00-01h00 (IL09) and scheduled future 07h30-11h30 (IL04)
+        let s1 = try AttendanceService.upsertStructuredSession(
+            in: &db, workerId: worker.id, workDate: day,
+            startMinute: 0, endMinute: 60, equipmentId: eq09.id, siteId: site.id,
+            notes: "Ca đêm ngắn", now: t0108
+        )[0]
+        let s2 = try AttendanceService.upsertStructuredSession(
+            in: &db, workerId: worker.id, workDate: day,
+            startMinute: 450, endMinute: 690, equipmentId: eq04.id, siteId: site.id,
+            notes: "Ca sáng hẹn giờ", allowFutureStartToday: true, now: t0108
+        )[0]
+        #expect(s2.state == .active && s2.endMinute == nil && s2.scheduledEndMinute == 690)
+        let origSchedAt = s2.scheduledCheckoutAt
+        let origRev2 = s2.revision
+        let origAssign2 = try #require(db.equipmentAssignments.first(where: { $0.sessionId == s2.id && $0.deletedAt == nil }))
+        #expect(origAssign2.returnedAt == nil)
+
+        // 1. Opening Quick Text accurately represents scheduled end time (`7h30-11h30`, NOT `7h30-`)!
+        let daySessions = db.sessions.filter { !$0.isDeleted && $0.workerId == worker.id && $0.workDate == day }
+        let formatted = SessionTextParser.formatSessionsForEditing(daySessions)
+        #expect(formatted == "0h-1h\n7h30-11h30")
+
+        // 2. Saving unchanged Quick Text is a true NO-OP (0 mutations, rev unchanged, custody untouched)!
+        let mutCountBeforeNoOp = db.pendingMutations.count
+        _ = try AttendanceService.saveDaySessionsFromText(
+            in: &db, workerId: worker.id, workDate: day, text: formatted,
+            allowFutureStartToday: false, now: t0108
+        )
+        #expect(db.pendingMutations.count == mutCountBeforeNoOp)
+        let afterNoOp2 = try #require(db.sessions.first(where: { $0.id == s2.id }))
+        #expect(afterNoOp2.revision == origRev2 && afterNoOp2.scheduledEndMinute == 690 && afterNoOp2.scheduledCheckoutAt == origSchedAt)
+
+        // 3. Editing ONLY the completed session (`0h-1h` -> `0h-1h05`) preserves s2's exact UUID, scheduledEndMinute, auth, notes & custody!
+        _ = try AttendanceService.saveDaySessionsFromText(
+            in: &db, workerId: worker.id, workDate: day, text: "0h-1h05\n7h30-11h30",
+            allowFutureStartToday: false, now: t0108
+        )
+        let edited1 = try #require(db.sessions.first(where: { $0.id == s1.id }))
+        let untouched2 = try #require(db.sessions.first(where: { $0.id == s2.id }))
+        #expect(edited1.endMinute == 65 && edited1.equipmentId == eq09.id)
+        #expect(untouched2.revision == origRev2)
+        #expect(untouched2.state == .active && untouched2.endMinute == nil && untouched2.scheduledEndMinute == 690)
+        #expect(untouched2.scheduledCheckoutAt == origSchedAt && untouched2.equipmentId == eq04.id && untouched2.notes == "Ca sáng hẹn giờ")
+        #expect(db.equipmentAssignments.first(where: { $0.id == origAssign2.id })?.returnedAt == nil)
+
+        // 4. Reordering with equivalent notation (`07:30-11:30\n00:00-01:05`) is a true NO-OP preserving both identities!
+        let mutCountBeforeReorder = db.pendingMutations.count
+        _ = try AttendanceService.saveDaySessionsFromText(
+            in: &db, workerId: worker.id, workDate: day, text: "07:30-11:30\n00:00-01:05",
+            allowFutureStartToday: false, now: t0108
+        )
+        #expect(db.pendingMutations.count == mutCountBeforeReorder)
+
+        // 5. Ambiguous multi-session edits (changing BOTH intervals without unique anchors) MUST be rejected!
+        #expect(throws: DomainError.self) {
+            _ = try AttendanceService.saveDaySessionsFromText(
+                in: &db, workerId: worker.id, workDate: day, text: "0h10-0h50\n8h-12h",
+                allowFutureStartToday: true, now: t0108
+            )
+        }
+
+        // 6. Explicit valid schedule modification (`7h30-11h30` -> `7h30-12h`) updates scheduledEndMinute = 720 while keeping custody open!
+        _ = try AttendanceService.saveDaySessionsFromText(
+            in: &db, workerId: worker.id, workDate: day, text: "0h-1h05\n7h30-12h",
+            allowFutureStartToday: false, now: t0108
+        )
+        let mod2 = try #require(db.sessions.first(where: { $0.id == s2.id }))
+        #expect(mod2.state == .active && mod2.endMinute == nil && mod2.scheduledEndMinute == 720 && mod2.equipmentId == eq04.id)
+        #expect(db.equipmentAssignments.first(where: { $0.sessionId == s2.id && $0.deletedAt == nil })?.returnedAt == nil)
+
+        // 7. Scheduled checkout does NOT run early at 11:30 (modified to 12:00!), and executes cleanly at 12:00 releasing IL04!
+        #expect(AttendanceService.reconcileDueScheduledCheckouts(in: &db, now: t1130).executedSessionIds.isEmpty)
+        let exec = AttendanceService.reconcileDueScheduledCheckouts(in: &db, now: t1200)
+        #expect(exec.executedSessionIds == [s2.id])
+        let done2 = try #require(db.sessions.first(where: { $0.id == s2.id }))
+        #expect(done2.state == .completed && done2.startMinute == 450 && done2.endMinute == 720 && done2.scheduledEndMinute == nil)
+        #expect(AttendanceService.isEquipmentAvailable(eq04.id, in: db, now: t1200))
+    }
+
+    @Test("v2.11.8 Live Swift-to-Fastify/SQLite Case D (when IL_LIVE_V2118_SERVER_URL is set): Entire future shift created offline and FIRST synced after scheduled end AND after midnight")
+    func testV2118_LiveSwiftToFastify_CaseD_FullyOfflineFirstSyncAfterEndAndAfterMidnight() async throws {
+        guard let urlStr = ProcessInfo.processInfo.environment["IL_LIVE_V2118_SERVER_URL"],
+              let pairingCode = ProcessInfo.processInfo.environment["IL_LIVE_V2118_PAIRING_CODE"],
+              let baseURL = URL(string: urlStr) else {
+            return
+        }
+
+        func setServerVNTime(_ dayISO: String, _ hh: Int, _ mm: Int) async throws {
+            var req = URLRequest(url: baseURL.appendingPathComponent("__test/set-vn-time"))
+            req.httpMethod = "POST"
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try JSONSerialization.data(withJSONObject: ["dayISO": dayISO, "hh": hh, "mm": mm])
+            let (_, resp) = try await URLSession.shared.data(for: req)
+            #expect((resp as? HTTPURLResponse)?.statusCode == 200)
+        }
+
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("il-v2118-live-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        let storeD1 = LocalDatabaseStore(directoryURL: tmpDir.appendingPathComponent("d1"))
+        let storeD2 = LocalDatabaseStore(directoryURL: tmpDir.appendingPathComponent("d2"))
+        let storeD3 = LocalDatabaseStore(directoryURL: tmpDir.appendingPathComponent("d3"))
+
+        struct StaticTokenProvider: BearerTokenProvider {
+            let token: String
+            func currentBearerToken() async throws -> String { token }
+        }
+
+        let unauthClient = SelfHostedAPIClient(baseURL: baseURL)
+        let paired = try await unauthClient.pairDevice(pairingCode: pairingCode, deviceName: "Swift Live E2E B54")
+        let api = SelfHostedAPIClient(baseURL: baseURL, tokenProvider: StaticTokenProvider(token: paired.token))
+        let engine = SelfHostedSyncEngine(api: api)
+
+        let day = WorkDate(year: 2026, month: 12, day: 31)
+        let nextDay = WorkDate(year: 2027, month: 1, day: 1)
+        let t0006 = vnDate(2026, 12, 31, 0, 6)
+        let t1130 = vnDate(2026, 12, 31, 11, 30)
+        let t1200 = vnDate(2026, 12, 31, 12, 0)
+        let t1230 = vnDate(2026, 12, 31, 12, 30)
+        let tNext0730 = vnDate(2027, 1, 1, 7, 30)
+        let tNext0800 = vnDate(2027, 1, 1, 8, 0)
+
+        // Seed shared directory (Site, workers, equipment) at 00:06 — NO attendance sessions yet!
+        try await setServerVNTime("2026-12-31", 0, 6)
+        var dbBase = DatabaseSnapshot()
+        let site = AttendanceService.ensureDefaultSite(in: &dbBase, now: t0006)
+        let wD1 = try AttendanceService.createWorker(in: &dbBase, fullName: "Lê Thị Anh", birthYear: 1984, siteId: site.id, now: t0006).worker
+        let wD2 = try AttendanceService.createWorker(in: &dbBase, fullName: "Trần Văn Bình", birthYear: 1990, siteId: site.id, now: t0006).worker
+        let wD3 = try AttendanceService.createWorker(in: &dbBase, fullName: "Nguyễn Thị Cúc", birthYear: 1988, siteId: site.id, now: t0006).worker
+        let wOther = try AttendanceService.createWorker(in: &dbBase, fullName: "Phạm Văn Dũng", birthYear: 1991, siteId: site.id, now: t0006).worker
+        let eq04 = try AttendanceService.findOrCreateEquipment(in: &dbBase, code: "IL04", siteId: site.id, now: t0006)
+        let eq05 = try AttendanceService.findOrCreateEquipment(in: &dbBase, code: "IL05", siteId: site.id, now: t0006)
+        let eq06 = try AttendanceService.findOrCreateEquipment(in: &dbBase, code: "IL06", siteId: site.id, now: t0006)
+
+        let seedBatch = SelfHostedSyncEngine.prepareSyncBatch(from: dbBase, deviceId: paired.deviceId)
+        let seedRT = try await engine.executeNetworkRoundTrip(batch: seedBatch)
+        let seedMerge = SelfHostedSyncEngine.mergeSyncResults(into: &dbBase, batch: seedBatch, pushResponse: seedRT.pushResponse, pullResponse: seedRT.pullResponse, now: t0006)
+        #expect(seedMerge.conflictsDetected == 0)
+
+        // === SCENARIO D1: Entire future shift (07:30-11:30, IL04) created OFFLINE at 00:06, completed locally at 11:30, persisted & reloaded, FIRST synced at 12:30 ===
+        var dbOffline1 = dbBase
+        let sD1 = try AttendanceService.upsertStructuredSession(
+            in: &dbOffline1, workerId: wD1.id, workDate: day,
+            startMinute: 450, endMinute: 690, equipmentId: eq04.id, siteId: site.id,
+            allowFutureStartToday: true, now: t0006
+        )[0]
+        #expect(sD1.state == .active && sD1.scheduledEndMinute == 690)
+        #expect(!AttendanceService.isEquipmentAvailable(eq04.id, in: dbOffline1, now: t0006))
+        let exec1 = AttendanceService.reconcileDueScheduledCheckouts(in: &dbOffline1, now: t1130)
+        #expect(exec1.executedSessionIds == [sD1.id])
+        try storeD1.save(dbOffline1)
+
+        // === SCENARIO D2: Entire future shift (07:30-11:30, IL05) created OFFLINE at 00:06, completed locally at 11:30, persisted & reloaded, FIRST synced AFTER MIDNIGHT ===
+        var dbOffline2 = dbBase
+        let sD2 = try AttendanceService.upsertStructuredSession(
+            in: &dbOffline2, workerId: wD2.id, workDate: day,
+            startMinute: 450, endMinute: 690, equipmentId: eq05.id, siteId: site.id,
+            allowFutureStartToday: true, now: t0006
+        )[0]
+        let exec2 = AttendanceService.reconcileDueScheduledCheckouts(in: &dbOffline2, now: t1130)
+        #expect(exec2.executedSessionIds == [sD2.id])
+        try storeD2.save(dbOffline2)
+
+        // === SCENARIO D3: Offline shift for wD3 (07:30-11:30, IL06) colliding with an authoritative server session (08:00-10:00) -> MUST preserve conflict! ===
+        var dbOffline3 = dbBase
+        let sD3 = try AttendanceService.upsertStructuredSession(
+            in: &dbOffline3, workerId: wD3.id, workDate: day,
+            startMinute: 450, endMinute: 690, equipmentId: eq06.id, siteId: site.id,
+            allowFutureStartToday: true, now: t0006
+        )[0]
+        _ = AttendanceService.reconcileDueScheduledCheckouts(in: &dbOffline3, now: t1130)
+        try storeD3.save(dbOffline3)
+
+        // On server at 12:00: wOther legitimately starts an active session using IL04, AND wD3 has an authoritative completed session 08:00-10:00!
+        try await setServerVNTime("2026-12-31", 12, 0)
+        var dbServerSide = dbBase
+        let sOtherSameDay = try AttendanceService.startRealTimeSession(
+            in: &dbServerSide, workerId: wOther.id, equipmentId: eq04.id, siteId: site.id,
+            startTime: t1200, now: t1200
+        )
+        _ = try AttendanceService.upsertStructuredSession(
+            in: &dbServerSide, workerId: wD3.id, workDate: day,
+            startMinute: 480, endMinute: 600, equipmentId: nil, siteId: site.id,
+            now: t1200
+        )
+        let srvBatch = SelfHostedSyncEngine.prepareSyncBatch(from: dbServerSide, deviceId: paired.deviceId)
+        let srvRT = try await engine.executeNetworkRoundTrip(batch: srvBatch)
+        let srvMerge = SelfHostedSyncEngine.mergeSyncResults(into: &dbServerSide, batch: srvBatch, pushResponse: srvRT.pushResponse, pullResponse: srvRT.pullResponse, now: t1200)
+        #expect(srvMerge.conflictsDetected == 0)
+
+        // Connect D1 for the VERY FIRST TIME at 12:30 (+ lost-response retry!)
+        try await setServerVNTime("2026-12-31", 12, 30)
+        var reloadedD1 = try storeD1.load()
+        let batchD1 = SelfHostedSyncEngine.prepareSyncBatch(from: reloadedD1, deviceId: paired.deviceId)
+        #expect(batchD1.operations.count == 2)
+        // First push commits; simulate lost HTTP response (do NOT merge yet), then retry exact same batch!
+        let d1LostRT = try await engine.executeNetworkRoundTrip(batch: batchD1)
+        #expect(d1LostRT.pushResponse?.results.allSatisfy { $0.status == .applied } == true)
+        let d1RetryRT = try await engine.executeNetworkRoundTrip(batch: batchD1)
+        #expect(d1RetryRT.pushResponse?.results.allSatisfy { $0.status == .duplicate } == true)
+        let d1Merge = SelfHostedSyncEngine.mergeSyncResults(into: &reloadedD1, batch: batchD1, pushResponse: d1RetryRT.pushResponse, pullResponse: d1RetryRT.pullResponse, now: t1230)
+        #expect(d1Merge.conflictsDetected == 0)
+        #expect(reloadedD1.pendingMutations.isEmpty)
+        let finalD1 = try #require(reloadedD1.sessions.first(where: { $0.id == sD1.id }))
+        #expect(finalD1.state == .completed && finalD1.startMinute == 450 && finalD1.endMinute == 690 && finalD1.scheduledEndMinute == nil)
+        #expect(PayrollEngine.dailySiteSummary(workerId: wD1.id, date: day, siteId: site.id, allSessions: reloadedD1.sessions, rules: reloadedD1.payrollRules).dailyWageVND == 100_000)
+        // Legitimate intervening IL04 custody held by wOther at 12:00 MUST remain active & untouched!
+        #expect(reloadedD1.sessions.first(where: { $0.id == sOtherSameDay.id })?.state == .active)
+        #expect(reloadedD1.equipmentAssignments.filter { $0.deletedAt == nil && $0.equipmentId == eq04.id && $0.returnedAt == nil }.map(\.sessionId) == [sOtherSameDay.id])
+
+        // Connect D3 at 12:30 -> MUST return legitimate conflict (overlap with wD3's 08:00-10:00), NEVER bypassed!
+        let reloadedD3 = try storeD3.load()
+        let batchD3 = SelfHostedSyncEngine.prepareSyncBatch(from: reloadedD3, deviceId: paired.deviceId)
+        let d3RT = try await engine.executeNetworkRoundTrip(batch: batchD3)
+        let d3SessRes = try #require(d3RT.pushResponse?.results.first(where: { $0.entityId == sD3.id }))
+        #expect(d3SessRes.status == .conflict)
+
+        // Advance past midnight to 2027-01-01 07:30: sync dbNextDay with server rollover, then wOther legitimately starts using IL05 on the new day!
+        try await setServerVNTime("2027-01-01", 7, 30)
+        var dbNextDay = reloadedD1
+        let pullBatch = SelfHostedSyncEngine.prepareSyncBatch(from: dbNextDay, deviceId: paired.deviceId)
+        let pullRT = try await engine.executeNetworkRoundTrip(batch: pullBatch)
+        _ = SelfHostedSyncEngine.mergeSyncResults(into: &dbNextDay, batch: pullBatch, pushResponse: pullRT.pushResponse, pullResponse: pullRT.pullResponse, now: tNext0730)
+        let sOtherNextDay = try AttendanceService.startRealTimeSession(
+            in: &dbNextDay, workerId: wOther.id, equipmentId: eq05.id, siteId: site.id,
+            startTime: tNext0730, now: tNext0730
+        )
+        let nextBatch = SelfHostedSyncEngine.prepareSyncBatch(from: dbNextDay, deviceId: paired.deviceId)
+        let nextRT = try await engine.executeNetworkRoundTrip(batch: nextBatch)
+        let nextMerge = SelfHostedSyncEngine.mergeSyncResults(into: &dbNextDay, batch: nextBatch, pushResponse: nextRT.pushResponse, pullResponse: nextRT.pullResponse, now: tNext0730)
+        #expect(nextMerge.conflictsDetected == 0)
+
+        // Connect D2 for the VERY FIRST TIME AFTER MIDNIGHT (2027-01-01 08:00) + lost-response retry!
+        try await setServerVNTime("2027-01-01", 8, 0)
+        var reloadedD2 = try storeD2.load()
+        let batchD2 = SelfHostedSyncEngine.prepareSyncBatch(from: reloadedD2, deviceId: paired.deviceId)
+        #expect(batchD2.operations.count == 2)
+        let d2LostRT = try await engine.executeNetworkRoundTrip(batch: batchD2)
+        #expect(d2LostRT.pushResponse?.results.allSatisfy { $0.status == .applied } == true)
+        let d2RetryRT = try await engine.executeNetworkRoundTrip(batch: batchD2)
+        #expect(d2RetryRT.pushResponse?.results.allSatisfy { $0.status == .duplicate } == true)
+        let d2Merge = SelfHostedSyncEngine.mergeSyncResults(into: &reloadedD2, batch: batchD2, pushResponse: d2RetryRT.pushResponse, pullResponse: d2RetryRT.pullResponse, now: tNext0800)
+        #expect(d2Merge.conflictsDetected == 0)
+        #expect(reloadedD2.pendingMutations.isEmpty)
+        let finalD2 = try #require(reloadedD2.sessions.first(where: { $0.id == sD2.id }))
+        #expect(finalD2.workDate == day && finalD2.state == .completed && finalD2.startMinute == 450 && finalD2.endMinute == 690 && finalD2.scheduledEndMinute == nil)
+        #expect(PayrollEngine.dailySiteSummary(workerId: wD2.id, date: day, siteId: site.id, allSessions: reloadedD2.sessions, rules: reloadedD2.payrollRules).dailyWageVND == 100_000)
+        // Intervening 2027-01-01 active IL05 assignment for wOther MUST remain active & untouched!
+        #expect(reloadedD2.equipmentAssignments.filter { $0.deletedAt == nil && $0.equipmentId == eq05.id && $0.returnedAt == nil }.map(\.sessionId) == [sOtherNextDay.id])
+        // Zero duplicate sessions or assignments!
+        #expect(reloadedD2.sessions.filter { !$0.isDeleted && $0.workerId == wD1.id && $0.workDate == day }.count == 1)
+        #expect(reloadedD2.sessions.filter { !$0.isDeleted && $0.workerId == wD2.id && $0.workDate == day }.count == 1)
+        #expect(reloadedD2.equipmentAssignments.filter { $0.deletedAt == nil && $0.sessionId == sD1.id }.count == 1)
+        #expect(reloadedD2.equipmentAssignments.filter { $0.deletedAt == nil && $0.sessionId == sD2.id }.count == 1)
+        #expect(reloadedD2.equipmentAssignments.first(where: { $0.sessionId == sD1.id })?.returnedAt != nil)
+        #expect(reloadedD2.equipmentAssignments.first(where: { $0.sessionId == sD2.id })?.returnedAt != nil)
+        _ = nextDay
+    }
 }

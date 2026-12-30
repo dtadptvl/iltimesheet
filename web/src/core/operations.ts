@@ -1365,9 +1365,28 @@ export function buildQuickTextSaveOps(
 
   for (let i = 0; i < parsed.tokens.length; i++) {
     const t = parsed.tokens[i];
-    const exact = previous.find(
-      (p) => !usedPrevIds.has(p.id) && p.startMinute === t.startMinute && p.endMinute === t.endMinute
-    );
+    const tokScheduled = isScheduledFutureTok(t);
+    const exact = previous.find((p) => {
+      if (usedPrevIds.has(p.id)) return false;
+      if (tokScheduled) {
+        return p.state === 'active' && p.startMinute === t.startMinute && (p.scheduledEndMinute ?? null) === t.endMinute;
+      }
+      if (t.startMinute != null && t.endMinute != null) {
+        return p.state === 'completed' && p.startMinute === t.startMinute && p.endMinute === t.endMinute;
+      }
+      if (t.startMinute != null && t.endMinute == null) {
+        if (t.isExplicitIncomplete) {
+          return p.state === 'incomplete' && p.startMinute === t.startMinute && p.endMinute == null;
+        }
+        return (
+          p.state === 'active' &&
+          p.startMinute === t.startMinute &&
+          p.endMinute == null &&
+          (p.scheduledEndMinute ?? null) == null
+        );
+      }
+      return p.startMinute === t.startMinute && p.endMinute === t.endMinute;
+    });
     if (exact) {
       matchedByTokIdx.set(i, exact);
       usedPrevIds.add(exact.id);
@@ -1376,13 +1395,39 @@ export function buildQuickTextSaveOps(
 
   const unmatchedTokIdxs = parsed.tokens.map((_, i) => i).filter((i) => !matchedByTokIdx.has(i));
   const unmatchedPrevs = previous.filter((p) => !usedPrevIds.has(p.id));
+  const hasScheduledExisting = previous.some((p) => p.state === 'active' && p.scheduledEndMinute != null);
+
+  const sessionEffEnd = (p: AttendanceSession): number | null =>
+    p.endMinute ?? (p.state === 'active' ? (p.scheduledEndMinute ?? null) : null);
+
+  const isCredibleQuickMatch = (t: (typeof parsed.tokens)[number], p: AttendanceSession): boolean => {
+    const pEnd = sessionEffEnd(p);
+    const sameStart = t.startMinute != null && t.startMinute === p.startMinute;
+    const sameEnd = t.endMinute != null && pEnd != null && t.endMinute === pEnd;
+    if (sameStart || sameEnd) return true;
+    if (t.startMinute != null && t.endMinute == null && p.endMinute == null) return true;
+    if (t.startMinute != null && p.startMinute != null) {
+      const tEnd = t.endMinute ?? 1440;
+      const effPEnd = pEnd ?? 1440;
+      if (t.startMinute < effPEnd && p.startMinute < tEnd) return true;
+    }
+    return false;
+  };
 
   if (unmatchedTokIdxs.length === 1 && unmatchedPrevs.length === 1) {
-    matchedByTokIdx.set(unmatchedTokIdxs[0], unmatchedPrevs[0]);
-    usedPrevIds.add(unmatchedPrevs[0].id);
-  } else if (hasHeterogeneous && unmatchedTokIdxs.length > 0 && parsed.tokens.length === previous.length) {
+    const t = parsed.tokens[unmatchedTokIdxs[0]];
+    const p = unmatchedPrevs[0];
+    if (previous.length === 1 || isCredibleQuickMatch(t, p)) {
+      matchedByTokIdx.set(unmatchedTokIdxs[0], p);
+      usedPrevIds.add(p.id);
+    } else {
+      throw new DomainValidationError(
+        'Không thể xác định chắc chắn phiên tương ứng để giữ đúng mã máy và lịch tự ra ca. Hãy sửa trực tiếp từng phiên.'
+      );
+    }
+  } else if ((hasHeterogeneous || hasScheduledExisting) && unmatchedTokIdxs.length > 0 && parsed.tokens.length === previous.length) {
     throw new DomainValidationError(
-      'Không thể xác định chính xác phiên tương ứng khi sửa nhiều phiên cùng lúc. Hãy sửa trực tiếp từng phiên để tránh nhầm mã máy.'
+      'Không thể xác định chính xác phiên tương ứng khi sửa nhiều phiên cùng lúc. Hãy sửa trực tiếp từng phiên để tránh nhầm mã máy hoặc lịch tự ra ca.'
     );
   }
 

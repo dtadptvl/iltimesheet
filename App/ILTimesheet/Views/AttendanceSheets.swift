@@ -1,49 +1,58 @@
 import SwiftUI
 import ILTimesheetCore
 
-// MARK: - Shared One-Tap Same-Day Future-Start Warning Card
+// MARK: - Shared Same-Day Future-Start Confirmation Dialog Payload (v2.11.8)
 
-private struct DSFutureStartWarningCard: View {
+private struct FutureStartConfirmPayload: Equatable {
     let message: String
-    let actionTitle: String
-    let isEnabled: Bool
-    let onApprove: () -> Void
+    let confirmTitle: String
+    let reviewedFingerprint: String
+    let affectedWorkerIds: Set<UUID>
+}
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .top, spacing: 8) {
-                Image(systemName: "clock.badge.exclamationmark")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(DSColor.warning)
-                    .padding(.top, 1)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Giờ vào lớn hơn giờ hiện tại")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(DSColor.inkPrimary)
-                    Text(message)
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(DSColor.inkSecondary)
-                }
+private enum FutureStartConfirmationCopy {
+    struct Entry {
+        let workerName: String?
+        let startMinute: Int
+        let scheduledEndMinute: Int?
+    }
+
+    static func buildMessage(
+        entries: [Entry],
+        nowMinute: Int,
+        isEditing: Bool
+    ) -> String {
+        let nowStr = MinuteFormatter.formatWallClockVietnamese(nowMinute)
+        let hasScheduledEnd = entries.contains { $0.scheduledEndMinute != nil }
+        let verb = isEditing ? "lưu" : "thêm"
+
+        if entries.count == 1, let single = entries.first {
+            let startStr = MinuteFormatter.formatWallClockVietnamese(single.startMinute)
+            if let endMin = single.scheduledEndMinute {
+                let endStr = MinuteFormatter.formatWallClockVietnamese(endMin)
+                return "Giờ vào: \(startStr) – Giờ ra: \(endStr) — Hiện tại: \(nowStr).\nPhiên sẽ giữ mã máy ngay và tự động ra ca lúc \(endStr).\n\nBạn có muốn tiếp tục \(verb) ca làm này không?"
             }
-            Button {
-                onApprove()
-            } label: {
-                Text(actionTitle)
-                    .font(.subheadline.weight(.semibold))
-                    .frame(maxWidth: .infinity)
-                    .frame(minHeight: 40)
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(DSColor.warning)
-            .disabled(!isEnabled)
+            return "Giờ vào: \(startStr) — Hiện tại: \(nowStr).\n\nBạn có muốn tiếp tục \(verb) ca làm này không?"
         }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(DSColor.warning.opacity(0.12), in: RoundedRectangle(cornerRadius: DSRadius.md, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: DSRadius.md, style: .continuous)
-                .strokeBorder(DSColor.warning.opacity(0.45), lineWidth: 1)
-        )
+
+        let previewLimit = 3
+        let previewParts = entries.prefix(previewLimit).map { e -> String in
+            let timeStr = e.scheduledEndMinute.map {
+                "\(MinuteFormatter.formatWallClockVietnamese(e.startMinute))–\(MinuteFormatter.formatWallClockVietnamese($0))"
+            } ?? MinuteFormatter.formatWallClockVietnamese(e.startMinute)
+            if let name = e.workerName, !name.isEmpty {
+                return "\(name) (\(timeStr))"
+            }
+            return timeStr
+        }
+        let remainder = max(0, entries.count - previewLimit)
+        let summaryList = remainder > 0
+            ? "\(previewParts.joined(separator: ", ")) và \(remainder) người khác"
+            : previewParts.joined(separator: ", ")
+        let schedNote = hasScheduledEnd
+            ? "\nCác phiên có giờ ra trong tương lai sẽ giữ mã máy ngay và tự động ra ca đúng giờ hẹn."
+            : ""
+        return "Có \(entries.count) nhân công có giờ vào sau giờ hiện tại (\(nowStr)): \(summaryList).\(schedNote)\n\nBạn có muốn tiếp tục \(verb) các ca làm này không?"
     }
 }
 
@@ -357,6 +366,8 @@ struct BulkShiftCheckInSheet: View {
     @State private var missingJumpHint: String? = nil
     @State private var localErrorMessage: String? = nil
     @State private var transferAlertInfo: (equipmentId: UUID, code: String, holder: String, targetWorkerId: UUID, targetWorkerName: String)? = nil
+    @State private var pendingFutureStartConfirm: FutureStartConfirmPayload? = nil
+    @State private var isSubmitting = false
     @FocusState private var searchFocused: Bool
 
     init(
@@ -567,12 +578,96 @@ struct BulkShiftCheckInSheet: View {
         return nil
     }
 
-    private var canApproveFutureStart: Bool {
-        !selectedIds.isEmpty && missingEquipmentCount == 0 && timeValidationError == nil
+    private var canSubmit: Bool {
+        !selectedIds.isEmpty && missingEquipmentCount == 0 && timeValidationError == nil && !isSubmitting
     }
 
-    private var canSubmit: Bool {
-        canApproveFutureStart && bulkFutureStartSummary == nil
+    private func bulkSubmissionIntentFingerprint(nowMin: Int) -> String {
+        let effStart = (isToday && useCurrentTimeForStart) ? nowMin : sharedStartMinute
+        let parts = selectedIds
+            .sorted { $0.uuidString < $1.uuidString }
+            .map { wid -> String in
+                let wStart = customStartOverrides[wid] ?? effStart
+                let wEnd: Int? = customEndOverrides.keys.contains(wid) ? (customEndOverrides[wid] ?? nil) : sharedEndMinute
+                let eqStr = equipmentByWorker[wid]?.uuidString ?? "none"
+                let endStr = wEnd.map(String.init) ?? "active"
+                return "\(wid.uuidString):\(wStart):\(endStr):\(eqStr)"
+            }
+        return "\(selectedDate.isoString)|\(effectiveSiteScopeId?.uuidString ?? "none")|\(parts.joined(separator: ";"))"
+    }
+
+    private func handleConfirmTap() {
+        guard !isSubmitting else { return }
+        localErrorMessage = nil
+        draftStorageError = nil
+        guard !selectedIds.isEmpty else {
+            localErrorMessage = "Vui lòng chọn ít nhất một nhân công."
+            return
+        }
+        if let timeErr = timeValidationError {
+            localErrorMessage = timeErr
+            return
+        }
+        if missingEquipmentCount > 0 {
+            localErrorMessage = "Vui lòng chọn mã máy cho tất cả nhân công vào ca đang làm hoặc đặt lịch trong ngày."
+            return
+        }
+
+        let liveNowMin = MinuteFormatter.minuteOfDay(from: Date())
+        let effStart = (isToday && useCurrentTimeForStart) ? liveNowMin : sharedStartMinute
+
+        // Check duplicate equipment among workers claiming live custody in this batch before asking confirmation
+        var seenLiveEq = Set<UUID>()
+        for wid in selectedIds {
+            if effectivePickerContext(for: wid).requiresLiveCustody, let eqId = equipmentByWorker[wid] {
+                if !seenLiveEq.insert(eqId).inserted {
+                    localErrorMessage = "Không thể giao cùng một mã máy cho hai người đang làm hoặc đặt lịch cùng lúc."
+                    return
+                }
+            }
+        }
+
+        var hasApprovedUnresolvedFutureStart = false
+        if isToday {
+            let sortedSelected = selectedIds
+                .compactMap { store.worker(by: $0) }
+                .sorted(by: VietnameseSearch.compareWorkers)
+            let unresolvedByWorker = Dictionary(uniqueKeysWithValues: unresolvedSubmissions.map { ($0.workerId, $0) })
+            var futureEntries: [FutureStartConfirmationCopy.Entry] = []
+            var affectedIds = Set<UUID>()
+            for worker in sortedSelected {
+                let wid = worker.id
+                let wStart = customStartOverrides[wid] ?? effStart
+                let wEnd: Int? = customEndOverrides.keys.contains(wid) ? (customEndOverrides[wid] ?? nil) : sharedEndMinute
+                let validRange = wEnd.map { $0 > wStart } ?? true
+                guard wStart > liveNowMin && validRange else { continue }
+                if let unres = unresolvedByWorker[wid],
+                   unres.approvedFutureStartToday,
+                   unres.workDate == selectedDate,
+                   unres.startMinute == wStart,
+                   unres.endMinute == wEnd,
+                   unres.equipmentId == equipmentByWorker[wid] {
+                    hasApprovedUnresolvedFutureStart = true
+                    continue
+                }
+                affectedIds.insert(wid)
+                let schedEnd: Int? = (wEnd != nil && wEnd! > liveNowMin) ? wEnd : nil
+                futureEntries.append(.init(workerName: worker.fullName, startMinute: wStart, scheduledEndMinute: schedEnd))
+            }
+            if !futureEntries.isEmpty {
+                let fp = bulkSubmissionIntentFingerprint(nowMin: liveNowMin)
+                let msg = FutureStartConfirmationCopy.buildMessage(entries: futureEntries, nowMinute: liveNowMin, isEditing: false)
+                pendingFutureStartConfirm = FutureStartConfirmPayload(
+                    message: msg,
+                    confirmTitle: "Vẫn thêm",
+                    reviewedFingerprint: fp,
+                    affectedWorkerIds: affectedIds
+                )
+                return
+            }
+        }
+
+        submit(allowFutureStartToday: hasApprovedUnresolvedFutureStart)
     }
 
     private var confirmButtonTitle: String {
@@ -763,7 +858,7 @@ struct BulkShiftCheckInSheet: View {
                         Button("Hủy") { requestCancel() }
                     }
                     ToolbarItem(placement: .confirmationAction) {
-                        Button(confirmButtonTitle) { submit() }
+                        Button(confirmButtonTitle) { handleConfirmTap() }
                             .fontWeight(.semibold)
                             .disabled(!canSubmit)
                     }
@@ -833,6 +928,31 @@ struct BulkShiftCheckInSheet: View {
                         Text("Máy \(info.code) đang do \(info.holder) giữ hôm nay. Chuyển máy sang \(info.targetWorkerName) và bắt đầu phiên mới? (Phiên đang làm của \(info.holder) sẽ không bị tự chốt giờ.)")
                     }
                 }
+                .alert("Giờ vào lớn hơn giờ hiện tại", isPresented: Binding(
+                    get: { pendingFutureStartConfirm != nil },
+                    set: { if !$0 { pendingFutureStartConfirm = nil } }
+                )) {
+                    Button(pendingFutureStartConfirm?.confirmTitle ?? "Vẫn thêm") {
+                        guard let confirm = pendingFutureStartConfirm else { return }
+                        pendingFutureStartConfirm = nil
+                        guard !isSubmitting else { return }
+                        let liveNow = MinuteFormatter.minuteOfDay(from: Date())
+                        guard bulkSubmissionIntentFingerprint(nowMin: liveNow) == confirm.reviewedFingerprint else {
+                            handleConfirmTap()
+                            return
+                        }
+                        approvedFutureStartWorkerIds = confirm.affectedWorkerIds
+                        persistDraftNow()
+                        submit(allowFutureStartToday: true)
+                    }
+                    Button("Quay lại sửa giờ", role: .cancel) {
+                        pendingFutureStartConfirm = nil
+                    }
+                } message: {
+                    if let confirm = pendingFutureStartConfirm {
+                        Text(confirm.message)
+                    }
+                }
         }
     }
 
@@ -881,8 +1001,7 @@ struct BulkShiftCheckInSheet: View {
 
     private func orderedMissingEquipmentWorkerIds(render: BulkCheckInRenderData) -> [UUID] {
         let missingSet = Set(selectedIds.filter { wid in
-            let wEnd: Int? = customEndOverrides.keys.contains(wid) ? (customEndOverrides[wid] ?? nil) : sharedEndMinute
-            return wEnd == nil && equipmentByWorker[wid] == nil
+            effectivePickerContext(for: wid).requiresLiveCustody && equipmentByWorker[wid] == nil
         })
         guard !missingSet.isEmpty else { return [] }
         var ordered: [UUID] = []
@@ -1332,22 +1451,6 @@ struct BulkShiftCheckInSheet: View {
         if let timeErr = timeValidationError {
             DSBanner(icon: "exclamationmark.triangle.fill", title: timeErr, tone: .destructive)
         }
-        if let warn = bulkFutureStartSummary {
-            let msg = selectedIds.isEmpty
-                ? "Giờ vào: \(MinuteFormatter.formatClockColon(warn.latestStart)) — Hiện tại: \(MinuteFormatter.formatClockColon(warn.nowMin)). Chọn nhân công và mã máy để tiếp tục."
-                : (warn.count == 1
-                    ? "Giờ vào: \(MinuteFormatter.formatClockColon(warn.latestStart)) — Hiện tại: \(MinuteFormatter.formatClockColon(warn.nowMin))."
-                    : "Có \(warn.count) nhân công có giờ vào sau giờ hiện tại (\(MinuteFormatter.formatClockColon(warn.nowMin))).")
-            DSFutureStartWarningCard(
-                message: msg,
-                actionTitle: "Vẫn thêm",
-                isEnabled: canApproveFutureStart
-            ) {
-                approvedFutureStartWorkerIds = selectedIds
-                persistDraftNow()
-                submit(allowFutureStartToday: true)
-            }
-        }
     }
 
     @ViewBuilder
@@ -1693,6 +1796,9 @@ struct BulkShiftCheckInSheet: View {
     }
 
     private func submit(allowFutureStartToday: Bool = false) {
+        guard !isSubmitting else { return }
+        isSubmitting = true
+        defer { isSubmitting = false }
         localErrorMessage = nil
         draftStorageError = nil
         _ = store.reconcileStaleSessionsIfNeeded()
@@ -1702,6 +1808,9 @@ struct BulkShiftCheckInSheet: View {
             allowEquipmentTimeOverlap: true,
             allowFutureStartToday: allowFutureStartToday
         )
+        if !allowFutureStartToday {
+            approvedFutureStartWorkerIds = []
+        }
         if let storageErr = outcome.draftStorageError {
             draftStorageError = storageErr
         }
@@ -3274,6 +3383,8 @@ struct QuickAddWorkerSessionSheet: View {
     @State private var showEquipmentPicker = false
     @State private var selectedSiteId: UUID? = nil
     @State private var transferAlertInfo: (equipmentId: UUID, code: String, holder: String, allowFutureStartToday: Bool)? = nil
+    @State private var pendingFutureStartConfirm: FutureStartConfirmPayload? = nil
+    @State private var isSubmitting = false
     @State private var localErrorMessage: String? = nil
 
     private var isToday: Bool { workDate == .today() }
@@ -3370,7 +3481,40 @@ struct QuickAddWorkerSessionSheet: View {
     }
 
     private var canSave: Bool {
-        canApproveFutureStart && futureStartWarning == nil
+        canApproveFutureStart && !isSubmitting
+    }
+
+    private func quickAddIntentFingerprint() -> String {
+        let effStart = effectiveStartMinute
+        return "\(workDate.isoString)|\(effStart)|\(endMinute.map(String.init) ?? "active")|\(selectedEquipmentId?.uuidString ?? "none")"
+    }
+
+    private func handleSaveTap() {
+        guard !isSubmitting else { return }
+        localErrorMessage = nil
+        if let err = validationError {
+            localErrorMessage = err
+            return
+        }
+        let liveNow = MinuteFormatter.minuteOfDay(from: Date())
+        let effStart = (isToday && useCurrentTimeForStart) ? liveNow : startMinute
+        let validRange = endMinute.map { $0 > effStart } ?? true
+        if isToday && effStart > liveNow && validRange {
+            let schedEnd: Int? = (endMinute != nil && endMinute! > liveNow) ? endMinute : nil
+            let msg = FutureStartConfirmationCopy.buildMessage(
+                entries: [.init(workerName: worker.fullName, startMinute: effStart, scheduledEndMinute: schedEnd)],
+                nowMinute: liveNow,
+                isEditing: false
+            )
+            pendingFutureStartConfirm = FutureStartConfirmPayload(
+                message: msg,
+                confirmTitle: "Vẫn thêm",
+                reviewedFingerprint: quickAddIntentFingerprint(),
+                affectedWorkerIds: [worker.id]
+            )
+            return
+        }
+        save(allowFutureStartToday: false)
     }
 
     private func suggestedConcreteEnd(forStart startMin: Int) -> Int? {
@@ -3427,16 +3571,6 @@ struct QuickAddWorkerSessionSheet: View {
 
                     if let err = localErrorMessage ?? validationError {
                         DSBanner(icon: "exclamationmark.triangle.fill", title: err, tone: localErrorMessage != nil ? .destructive : .warning)
-                    }
-
-                    if let warn = futureStartWarning {
-                        DSFutureStartWarningCard(
-                            message: "Giờ vào: \(MinuteFormatter.formatClockColon(warn.startMinute)) — Hiện tại: \(MinuteFormatter.formatClockColon(warn.nowMinute)).",
-                            actionTitle: "Vẫn thêm",
-                            isEnabled: canApproveFutureStart
-                        ) {
-                            save(allowFutureStartToday: true)
-                        }
                     }
 
                     // Giờ vào + Giờ ra (two-column pickers)
@@ -3521,7 +3655,7 @@ struct QuickAddWorkerSessionSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button {
-                        save()
+                        handleSaveTap()
                     } label: {
                         Image(systemName: "checkmark")
                             .font(.subheadline.weight(.bold))
@@ -3577,11 +3711,36 @@ struct QuickAddWorkerSessionSheet: View {
                     Text("Mã máy \(info.code) đang được \(info.holder) sử dụng. Chuyển máy sẽ gỡ mã máy khỏi phiên đang chạy của \(info.holder) và giao cho \(worker.displayNameWithBirthYear).")
                 }
             }
+            .alert("Giờ vào lớn hơn giờ hiện tại", isPresented: Binding(
+                get: { pendingFutureStartConfirm != nil },
+                set: { if !$0 { pendingFutureStartConfirm = nil } }
+            )) {
+                Button(pendingFutureStartConfirm?.confirmTitle ?? "Vẫn thêm") {
+                    guard let confirm = pendingFutureStartConfirm else { return }
+                    pendingFutureStartConfirm = nil
+                    guard !isSubmitting else { return }
+                    guard quickAddIntentFingerprint() == confirm.reviewedFingerprint else {
+                        handleSaveTap()
+                        return
+                    }
+                    save(allowFutureStartToday: true)
+                }
+                Button("Quay lại sửa giờ", role: .cancel) {
+                    pendingFutureStartConfirm = nil
+                }
+            } message: {
+                if let confirm = pendingFutureStartConfirm {
+                    Text(confirm.message)
+                }
+            }
         }
         .presentationDetents([.medium, .large])
     }
 
     private func save(allowFutureStartToday: Bool = false) {
+        guard !isSubmitting else { return }
+        isSubmitting = true
+        defer { isSubmitting = false }
         localErrorMessage = nil
         if let concreteEnd = endMinute {
             let effStart = (isToday && useCurrentTimeForStart) ? MinuteFormatter.minuteOfDay(from: Date()) : startMinute
@@ -3598,7 +3757,7 @@ struct QuickAddWorkerSessionSheet: View {
                 siteId: selectedSiteId,
                 requireEquipmentForNewActive: true,
                 allowEquipmentTimeOverlap: true,
-                allowFutureStartToday: false
+                allowFutureStartToday: allowFutureStartToday
             ) {
             case .success:
                 DSHaptics.success()
@@ -3683,6 +3842,8 @@ struct EditDayAttendanceSheet: View {
     @State private var editingSession: AttendanceSession? = nil
     @State private var dayDetailEquipmentPicker: DayDetailEquipmentPickerTarget? = nil
     @State private var addSessionTransferInfo: (equipmentId: UUID, code: String, holder: String, allowFutureStartToday: Bool)? = nil
+    @State private var pendingDayFutureConfirm: (mode: String, payload: FutureStartConfirmPayload)? = nil
+    @State private var isSubmittingDayAction = false
 
     // Local collapsible "Thêm phiên mới" state (X discards & collapses; Checkmark validates & saves immediately)
     @State private var showAddSession = false
@@ -4080,9 +4241,9 @@ struct EditDayAttendanceSheet: View {
                                     .accessibilityLabel("Hủy thêm phiên")
 
                                     Button {
-                                        saveNewSessionImmediately(allowFutureStartToday: false)
+                                        handleAddSessionSaveTap()
                                     } label: {
-                                        let canCheckSave = structAddValidationError == nil && structAddFutureStartWarning == nil
+                                        let canCheckSave = structAddValidationError == nil && !isSubmittingDayAction
                                         Image(systemName: "checkmark")
                                             .font(.subheadline.weight(.bold))
                                             .foregroundStyle(Color.white)
@@ -4090,7 +4251,7 @@ struct EditDayAttendanceSheet: View {
                                             .background(canCheckSave ? DSColor.primary : DSColor.inkMuted.opacity(0.4), in: Circle())
                                     }
                                     .buttonStyle(.plain)
-                                    .disabled(structAddValidationError != nil || structAddFutureStartWarning != nil)
+                                    .disabled(structAddValidationError != nil || isSubmittingDayAction)
                                     .accessibilityLabel("Lưu phiên mới")
                                 }
                             } else {
@@ -4177,16 +4338,6 @@ struct EditDayAttendanceSheet: View {
                                         tone: addErrorMessage != nil ? .destructive : .warning
                                     )
                                 }
-
-                                if let warn = structAddFutureStartWarning {
-                                    DSFutureStartWarningCard(
-                                        message: "Giờ vào: \(MinuteFormatter.formatClockColon(warn.startMinute)) — Hiện tại: \(MinuteFormatter.formatClockColon(warn.nowMinute)).",
-                                        actionTitle: "Vẫn thêm",
-                                        isEnabled: structAddValidationError == nil
-                                    ) {
-                                        saveNewSessionImmediately(allowFutureStartToday: true)
-                                    }
-                                }
                             }
                         }
                     }
@@ -4215,9 +4366,9 @@ struct EditDayAttendanceSheet: View {
                                     .accessibilityLabel("Hủy nhập nhanh")
 
                                     Button {
-                                        saveQuickTextImmediately(allowFutureStartToday: false)
+                                        handleQuickTextSaveTap()
                                     } label: {
-                                        let canQuickSave = quickParsePreview.errors.isEmpty && quickTextFutureStartWarning == nil
+                                        let canQuickSave = quickParsePreview.errors.isEmpty && !isQuickTextBaselineStale && !isSubmittingDayAction
                                         Image(systemName: "checkmark")
                                             .font(.subheadline.weight(.bold))
                                             .foregroundStyle(Color.white)
@@ -4225,7 +4376,7 @@ struct EditDayAttendanceSheet: View {
                                             .background(canQuickSave ? DSColor.primary : DSColor.inkMuted.opacity(0.4), in: Circle())
                                     }
                                     .buttonStyle(.plain)
-                                    .disabled(!quickParsePreview.errors.isEmpty || quickTextFutureStartWarning != nil)
+                                    .disabled(!quickParsePreview.errors.isEmpty || isQuickTextBaselineStale || isSubmittingDayAction)
                                     .accessibilityLabel("Lưu nhập nhanh")
                                 }
                             } else {
@@ -4359,16 +4510,6 @@ struct EditDayAttendanceSheet: View {
                                         }
                                     }
                                 }
-
-                                if let warn = quickTextFutureStartWarning {
-                                    DSFutureStartWarningCard(
-                                        message: "Giờ vào: \(MinuteFormatter.formatClockColon(warn.startMinute)) — Hiện tại: \(MinuteFormatter.formatClockColon(warn.nowMinute)).",
-                                        actionTitle: "Vẫn lưu",
-                                        isEnabled: quickParsePreview.errors.isEmpty && !isQuickTextBaselineStale
-                                    ) {
-                                        saveQuickTextImmediately(allowFutureStartToday: true)
-                                    }
-                                }
                             }
                         }
                     }
@@ -4488,6 +4629,36 @@ struct EditDayAttendanceSheet: View {
                     Text("Mã máy \(info.code) đang được \(info.holder) giữ hôm nay. Chuyển máy sẽ gỡ mã máy khỏi phiên đang làm của \(info.holder) và giao cho \(worker.displayNameWithBirthYear).")
                 }
             }
+            .alert("Giờ vào lớn hơn giờ hiện tại", isPresented: Binding(
+                get: { pendingDayFutureConfirm != nil },
+                set: { if !$0 { pendingDayFutureConfirm = nil } }
+            )) {
+                Button(pendingDayFutureConfirm?.payload.confirmTitle ?? "Vẫn thêm") {
+                    guard let confirm = pendingDayFutureConfirm else { return }
+                    pendingDayFutureConfirm = nil
+                    guard !isSubmittingDayAction else { return }
+                    if confirm.mode == "add" {
+                        guard addSessionIntentFingerprint() == confirm.payload.reviewedFingerprint else {
+                            handleAddSessionSaveTap()
+                            return
+                        }
+                        saveNewSessionImmediately(allowFutureStartToday: true)
+                    } else {
+                        guard quickTextIntentFingerprint() == confirm.payload.reviewedFingerprint else {
+                            handleQuickTextSaveTap()
+                            return
+                        }
+                        saveQuickTextImmediately(allowFutureStartToday: true)
+                    }
+                }
+                Button("Quay lại sửa giờ", role: .cancel) {
+                    pendingDayFutureConfirm = nil
+                }
+            } message: {
+                if let confirm = pendingDayFutureConfirm {
+                    Text(confirm.payload.message)
+                }
+            }
         }
     }
 
@@ -4516,7 +4687,82 @@ struct EditDayAttendanceSheet: View {
         }
     }
 
+    private func addSessionIntentFingerprint() -> String {
+        "\(workDate.isoString)|\(structStartMinute)|\(structEndMinute.map(String.init) ?? "active")|\(structEquipmentId?.uuidString ?? "none")"
+    }
+
+    private func quickTextIntentFingerprint() -> String {
+        "\(workDate.isoString)|\(quickText)|\(quickEquipmentId?.uuidString ?? "none")|\(quickSiteId?.uuidString ?? "none")"
+    }
+
+    private func handleAddSessionSaveTap() {
+        guard !isSubmittingDayAction else { return }
+        addErrorMessage = nil
+        if let err = structAddValidationError {
+            addErrorMessage = err
+            return
+        }
+        let liveNow = MinuteFormatter.minuteOfDay(from: Date())
+        let validRange = structEndMinute.map { $0 > structStartMinute } ?? true
+        if isToday && structStartMinute > liveNow && validRange {
+            let schedEnd: Int? = (structEndMinute != nil && structEndMinute! > liveNow) ? structEndMinute : nil
+            let msg = FutureStartConfirmationCopy.buildMessage(
+                entries: [.init(workerName: worker.fullName, startMinute: structStartMinute, scheduledEndMinute: schedEnd)],
+                nowMinute: liveNow,
+                isEditing: false
+            )
+            pendingDayFutureConfirm = (
+                mode: "add",
+                payload: FutureStartConfirmPayload(
+                    message: msg,
+                    confirmTitle: "Vẫn thêm",
+                    reviewedFingerprint: addSessionIntentFingerprint(),
+                    affectedWorkerIds: [worker.id]
+                )
+            )
+            return
+        }
+        saveNewSessionImmediately(allowFutureStartToday: false)
+    }
+
+    private func handleQuickTextSaveTap() {
+        guard !isSubmittingDayAction else { return }
+        quickTextErrorMessage = nil
+        guard quickParsePreview.errors.isEmpty, !isQuickTextBaselineStale else { return }
+        let liveNow = MinuteFormatter.minuteOfDay(from: Date())
+        if isToday {
+            for token in quickParsePreview.tokens where !token.isExplicitIncompleteMarker {
+                guard let st = token.startMinute, st > liveNow else { continue }
+                let isOpenOrScheduledRange = token.isStartOnlyOpen || (token.endMinute.map { $0 > st && $0 <= 23 * 60 + 55 } ?? false)
+                guard isOpenOrScheduledRange else { continue }
+                let unchanged = orderedSessions.contains { $0.state == .active && $0.startMinute == st && $0.endMinute == nil && $0.scheduledEndMinute == token.endMinute }
+                if !unchanged {
+                    let schedEnd: Int? = (token.endMinute != nil && token.endMinute! > liveNow) ? token.endMinute : nil
+                    let msg = FutureStartConfirmationCopy.buildMessage(
+                        entries: [.init(workerName: worker.fullName, startMinute: st, scheduledEndMinute: schedEnd)],
+                        nowMinute: liveNow,
+                        isEditing: true
+                    )
+                    pendingDayFutureConfirm = (
+                        mode: "quick",
+                        payload: FutureStartConfirmPayload(
+                            message: msg,
+                            confirmTitle: "Vẫn lưu",
+                            reviewedFingerprint: quickTextIntentFingerprint(),
+                            affectedWorkerIds: [worker.id]
+                        )
+                    )
+                    return
+                }
+            }
+        }
+        saveQuickTextImmediately(allowFutureStartToday: false)
+    }
+
     private func saveNewSessionImmediately(allowFutureStartToday: Bool = false) {
+        guard !isSubmittingDayAction else { return }
+        isSubmittingDayAction = true
+        defer { isSubmittingDayAction = false }
         addErrorMessage = nil
         if let err = structAddValidationError {
             addErrorMessage = err
@@ -4537,7 +4783,7 @@ struct EditDayAttendanceSheet: View {
                 siteId: structSiteId,
                 requireEquipmentForNewActive: true,
                 allowEquipmentTimeOverlap: true,
-                allowFutureStartToday: false
+                allowFutureStartToday: allowFutureStartToday
             ) {
             case .success: result = .success(())
             case .failure(let err): result = .failure(err)
@@ -4569,6 +4815,9 @@ struct EditDayAttendanceSheet: View {
     }
 
     private func saveQuickTextImmediately(allowFutureStartToday: Bool = false) {
+        guard !isSubmittingDayAction else { return }
+        isSubmittingDayAction = true
+        defer { isSubmittingDayAction = false }
         quickTextErrorMessage = nil
         switch store.saveDaySessionsFromTextResult(
             workerId: worker.id,
@@ -4621,6 +4870,8 @@ struct EditSingleSessionSheet: View {
     @State private var siteId: UUID? = nil
     @State private var notes = ""
     @State private var showEquipmentPicker = false
+    @State private var pendingFutureStartConfirm: FutureStartConfirmPayload? = nil
+    @State private var isSubmitting = false
     @State private var localErrorMessage: String? = nil
 
     init(
@@ -4696,20 +4947,6 @@ struct EditSingleSessionSheet: View {
                         Text(err)
                             .font(.caption)
                             .foregroundStyle(DSColor.destructive)
-                    }
-                }
-
-                if let warn = editFutureStartWarning {
-                    Section {
-                        DSFutureStartWarningCard(
-                            message: "Giờ vào: \(MinuteFormatter.formatClockColon(warn.startMinute)) — Hiện tại: \(MinuteFormatter.formatClockColon(warn.nowMinute)).",
-                            actionTitle: "Vẫn lưu",
-                            isEnabled: editValidationError == nil
-                        ) {
-                            saveEdit(allowFutureStartToday: true)
-                        }
-                        .listRowInsets(EdgeInsets(top: 6, leading: 6, bottom: 6, trailing: 6))
-                        .listRowBackground(Color.clear)
                     }
                 }
 
@@ -4867,16 +5104,77 @@ struct EditSingleSessionSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Hủy") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(onDraftCommit != nil ? "Xong" : "Lưu phiên") {
-                        saveEdit(allowFutureStartToday: false)
+                        handleSaveEditTap()
                     }
                     .fontWeight(.semibold)
-                    .disabled(editValidationError != nil || editFutureStartWarning != nil)
+                    .disabled(editValidationError != nil || isSubmitting)
+                }
+            }
+            .alert("Giờ vào lớn hơn giờ hiện tại", isPresented: Binding(
+                get: { pendingFutureStartConfirm != nil },
+                set: { if !$0 { pendingFutureStartConfirm = nil } }
+            )) {
+                Button(pendingFutureStartConfirm?.confirmTitle ?? "Vẫn lưu") {
+                    guard let confirm = pendingFutureStartConfirm else { return }
+                    pendingFutureStartConfirm = nil
+                    guard !isSubmitting else { return }
+                    guard editIntentFingerprint() == confirm.reviewedFingerprint else {
+                        handleSaveEditTap()
+                        return
+                    }
+                    saveEdit(allowFutureStartToday: true)
+                }
+                Button("Quay lại sửa giờ", role: .cancel) {
+                    pendingFutureStartConfirm = nil
+                }
+            } message: {
+                if let confirm = pendingFutureStartConfirm {
+                    Text(confirm.message)
                 }
             }
         }
     }
 
+    private func editIntentFingerprint() -> String {
+        "\(session.id.uuidString)|\(startMinute)|\(endMinute.map(String.init) ?? "active")|\(equipmentId?.uuidString ?? "none")|\(siteId?.uuidString ?? "none")"
+    }
+
+    private func handleSaveEditTap() {
+        guard !isSubmitting else { return }
+        localErrorMessage = nil
+        if let err = editValidationError {
+            localErrorMessage = err
+            return
+        }
+        let liveNow = MinuteFormatter.minuteOfDay(from: Date())
+        let validRange = endMinute.map { $0 > startMinute } ?? true
+        let needsFutureConfirm = isToday
+            && startMinute > liveNow
+            && validRange
+            && !(session.state == .completed && endMinute != nil)
+            && !(session.state == .active && session.startMinute == startMinute)
+        if needsFutureConfirm {
+            let schedEnd: Int? = (endMinute != nil && endMinute! > liveNow) ? endMinute : nil
+            let msg = FutureStartConfirmationCopy.buildMessage(
+                entries: [.init(workerName: worker.fullName, startMinute: startMinute, scheduledEndMinute: schedEnd)],
+                nowMinute: liveNow,
+                isEditing: true
+            )
+            pendingFutureStartConfirm = FutureStartConfirmPayload(
+                message: msg,
+                confirmTitle: "Vẫn lưu",
+                reviewedFingerprint: editIntentFingerprint(),
+                affectedWorkerIds: [worker.id]
+            )
+            return
+        }
+        saveEdit(allowFutureStartToday: false)
+    }
+
     private func saveEdit(allowFutureStartToday: Bool = false) {
+        guard !isSubmitting else { return }
+        isSubmitting = true
+        defer { isSubmitting = false }
         localErrorMessage = nil
 
         if let err = editValidationError {

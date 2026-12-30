@@ -126,33 +126,97 @@ import {
 import { Modal } from './Modal';
 import { CombinedTimePicker, TimePickerControl } from './TimePickerControl';
 
-const FutureStartWarningCard: React.FC<{
+interface FutureStartConfirmEntry {
+  workerName?: string | null;
+  startMinute: number;
+  scheduledEndMinute?: number | null;
+}
+
+function buildFutureStartDialogMessage(
+  entries: FutureStartConfirmEntry[],
+  nowMinute: number,
+  isEditing = false
+): string {
+  const nowStr = formatWallClockVietnamese(nowMinute);
+  const hasScheduledEnd = entries.some((e) => e.scheduledEndMinute != null);
+  const verb = isEditing ? 'lưu' : 'thêm';
+
+  if (entries.length === 1) {
+    const single = entries[0];
+    const startStr = formatWallClockVietnamese(single.startMinute);
+    if (single.scheduledEndMinute != null) {
+      const endStr = formatWallClockVietnamese(single.scheduledEndMinute);
+      return `Giờ vào: ${startStr} – Giờ ra: ${endStr} — Hiện tại: ${nowStr}.\nPhiên sẽ giữ mã máy ngay và tự động ra ca lúc ${endStr}.\n\nBạn có muốn tiếp tục ${verb} ca làm này không?`;
+    }
+    return `Giờ vào: ${startStr} — Hiện tại: ${nowStr}.\n\nBạn có muốn tiếp tục ${verb} ca làm này không?`;
+  }
+
+  const previewLimit = 3;
+  const previewParts = entries.slice(0, previewLimit).map((e) => {
+    const timeStr =
+      e.scheduledEndMinute != null
+        ? `${formatWallClockVietnamese(e.startMinute)}–${formatWallClockVietnamese(e.scheduledEndMinute)}`
+        : formatWallClockVietnamese(e.startMinute);
+    return e.workerName ? `${e.workerName} (${timeStr})` : timeStr;
+  });
+  const remainder = Math.max(0, entries.length - previewLimit);
+  const summaryList =
+    remainder > 0
+      ? `${previewParts.join(', ')} và ${remainder} người khác`
+      : previewParts.join(', ');
+  const schedNote = hasScheduledEnd
+    ? '\nCác phiên có giờ ra trong tương lai sẽ giữ mã máy ngay và tự động ra ca đúng giờ hẹn.'
+    : '';
+  return `Có ${entries.length} nhân công có giờ vào sau giờ hiện tại (${nowStr}): ${summaryList}.${schedNote}\n\nBạn có muốn tiếp tục ${verb} các ca làm này không?`;
+}
+
+const FutureStartConfirmDialog: React.FC<{
+  open: boolean;
   message: string;
-  actionTitle: string;
-  disabled: boolean;
-  onApprove: () => void;
-}> = ({ message, actionTitle, disabled, onApprove }) => (
-  <div
-    data-testid="future-start-warning"
-    className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 space-y-2"
+  confirmTitle: string;
+  busy?: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}> = ({ open, message, confirmTitle, busy = false, onConfirm, onCancel }) => (
+  <Modal
+    open={open}
+    title="Giờ vào lớn hơn giờ hiện tại"
+    onClose={onCancel}
+    maxWidthClass="max-w-sm"
+    hideCloseIcon
   >
-    <div className="flex items-start gap-2">
-      <Clock className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
-      <div className="text-xs space-y-0.5">
-        <p className="font-semibold text-amber-900 dark:text-amber-100">Giờ vào lớn hơn giờ hiện tại</p>
-        <p className="text-amber-800 dark:text-amber-200 tabular-nums">{message}</p>
+    <div data-testid="future-start-confirm-dialog" className="space-y-4">
+      <div className="flex items-start gap-2.5">
+        <Clock className="w-5 h-5 shrink-0 mt-0.5 text-[var(--color-warning)]" aria-hidden="true" />
+        <p
+          data-testid="future-start-confirm-message"
+          className="text-[0.875rem] leading-relaxed text-[var(--color-ink-primary)] whitespace-pre-line tabular-nums"
+        >
+          {message}
+        </p>
+      </div>
+      <div className="space-y-2 pt-1">
+        <button
+          type="button"
+          data-testid="future-start-confirm-proceed"
+          disabled={busy}
+          onClick={onConfirm}
+          className="w-full min-h-11 px-4 rounded-[9px] il-btn-primary disabled:opacity-45 text-[0.9375rem] font-semibold cursor-pointer"
+        >
+          {busy ? 'Đang lưu...' : confirmTitle}
+        </button>
+        <button
+          type="button"
+          data-testid="future-start-confirm-cancel"
+          disabled={busy}
+          onClick={onCancel}
+          className="w-full min-h-11 px-4 rounded-[9px] border border-[var(--color-border-strong)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-muted)] text-[0.9375rem] font-semibold text-[var(--color-ink-primary)] il-transition cursor-pointer"
+        >
+          Quay lại sửa giờ
+        </button>
       </div>
     </div>
-    <button
-      type="button"
-      data-testid="future-start-override-btn"
-      disabled={disabled}
-      onClick={onApprove}
-      className="w-full min-h-10 px-3 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-45 text-white text-xs font-semibold cursor-pointer"
-    >
-      {actionTitle}
-    </button>
-  </div>
+  </Modal>
 );
 
 // ============================================================
@@ -192,7 +256,9 @@ export const QuickAddSessionModal: React.FC<{
   const [eqPickerOpen, setEqPickerOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const submittingRef = useRef(false);
   const [transferConfirm, setTransferConfirm] = useState<{ equipmentId: string; code: string; holder: string; allowFutureStartToday: boolean } | null>(null);
+  const [pendingFutureConfirm, setPendingFutureConfirm] = useState<{ message: string; fingerprint: string } | null>(null);
 
   const effectiveSiteId = selectedSiteId || worker.siteId || daySessions[0]?.siteId || findDefaultSiteId(dataset) || null;
   const isScheduledFutureRange = isToday && endMinute !== null && endMinute > startMinute && endMinute > nowMin;
@@ -232,6 +298,7 @@ export const QuickAddSessionModal: React.FC<{
   );
 
   const handleSave = async (allowTransfer = false, allowFutureStartToday = false, overrideEqId?: string) => {
+    if (submittingRef.current || saving) return;
     setError(null);
     setTransferConfirm(null);
     if (allowTransfer && !requiresLiveEquipment) {
@@ -239,6 +306,7 @@ export const QuickAddSessionModal: React.FC<{
       return;
     }
     const targetEqId = overrideEqId ?? equipmentId;
+    submittingRef.current = true;
     try {
       const ops = buildRecordSessionOps(dataset, {
         workerId: worker.id,
@@ -265,11 +333,34 @@ export const QuickAddSessionModal: React.FC<{
         setError(e instanceof Error ? e.message : 'Không thể lưu phiên mới.');
       }
     } finally {
+      submittingRef.current = false;
       setSaving(false);
     }
   };
 
+  const quickAddFingerprint = () => `${workDate}|${startMinute}|${endMinute ?? 'active'}|${equipmentId || 'none'}`;
+
+  const handleQuickAddConfirmTap = () => {
+    if (submittingRef.current || saving || quickAddBlockingError) return;
+    const liveNow = nowMinuteOfDayVN();
+    const validRange = endMinute === null || endMinute > startMinute;
+    if (isToday && startMinute > liveNow && validRange) {
+      const schedEnd = endMinute !== null && endMinute > liveNow ? endMinute : null;
+      setPendingFutureConfirm({
+        message: buildFutureStartDialogMessage(
+          [{ workerName: worker.fullName, startMinute, scheduledEndMinute: schedEnd }],
+          liveNow,
+          false
+        ),
+        fingerprint: quickAddFingerprint()
+      });
+      return;
+    }
+    void handleSave(false, false);
+  };
+
   return (
+    <>
     <Modal
       open={open}
       title="Thêm phiên mới"
@@ -279,8 +370,9 @@ export const QuickAddSessionModal: React.FC<{
       headerRight={
         <button
           type="button"
-          disabled={saving || isFutureStartWarning || Boolean(quickAddBlockingError)}
-          onClick={() => handleSave(false, false)}
+          data-testid="quick-add-submit-btn"
+          disabled={saving || Boolean(quickAddBlockingError)}
+          onClick={handleQuickAddConfirmTap}
           aria-label="Lưu phiên mới"
           className="min-h-10 min-w-10 inline-flex items-center justify-center rounded-full bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white cursor-pointer"
         >
@@ -334,23 +426,10 @@ export const QuickAddSessionModal: React.FC<{
         </button>
       </div>
 
-      {isScheduledFutureRange && !isFutureStartWarning && endMinute !== null && (
+      {isScheduledFutureRange && endMinute !== null && (
         <div className="p-2.5 rounded-xl bg-[var(--color-primary-soft)] text-xs text-[var(--color-ink-secondary)]">
           Giờ ra (<strong className="text-[var(--color-primary-text)] tabular-nums">{formatWallClockVietnamese(endMinute)}</strong>) sau hiện tại — phiên sẽ giữ trạng thái đang làm &amp; giữ mã máy, sau đó tự động ra ca đúng giờ hẹn.
         </div>
-      )}
-
-      {isFutureStartWarning && (
-        <FutureStartWarningCard
-          message={
-            isScheduledFutureRange && endMinute !== null
-              ? `Giờ vào: ${formatClockColon(startMinute)} – Giờ ra dự kiến: ${formatClockColon(endMinute)} (hiện tại: ${formatClockColon(nowMin)}). Phiên sẽ giữ mã máy ngay và tự động ra ca lúc ${formatWallClockVietnamese(endMinute)}.`
-              : `Giờ vào: ${formatClockColon(startMinute)} — Hiện tại: ${formatClockColon(nowMin)}.`
-          }
-          actionTitle={saving ? 'Đang lưu...' : 'Vẫn thêm'}
-          disabled={saving || Boolean(quickAddBlockingError)}
-          onApprove={() => handleSave(false, true)}
-        />
       )}
 
       {transferConfirm && (
@@ -420,6 +499,25 @@ export const QuickAddSessionModal: React.FC<{
         />
       )}
     </Modal>
+
+    <FutureStartConfirmDialog
+      open={Boolean(pendingFutureConfirm)}
+      message={pendingFutureConfirm?.message || ''}
+      confirmTitle="Vẫn thêm"
+      busy={saving}
+      onCancel={() => setPendingFutureConfirm(null)}
+      onConfirm={() => {
+        const confirm = pendingFutureConfirm;
+        setPendingFutureConfirm(null);
+        if (!confirm || submittingRef.current || saving) return;
+        if (quickAddFingerprint() !== confirm.fingerprint) {
+          handleQuickAddConfirmTap();
+          return;
+        }
+        void handleSave(false, true);
+      }}
+    />
+    </>
   );
 };
 
@@ -646,8 +744,16 @@ export const DayDetailModal: React.FC<{
 
   const [generalError, setGeneralError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const submittingDayRef = useRef(false);
   const [dayEqPickerMode, setDayEqPickerMode] = useState<'edit' | 'add' | null>(null);
   const [addTransferConfirm, setAddTransferConfirm] = useState<{ equipmentId: string; code: string; holder: string; allowFutureStartToday: boolean } | null>(null);
+  const [pendingDayFutureConfirm, setPendingDayFutureConfirm] = useState<{
+    mode: 'edit' | 'add' | 'quick';
+    session?: AttendanceSession;
+    message: string;
+    confirmTitle: string;
+    fingerprint: string;
+  } | null>(null);
 
   const workerSiteId = worker.siteId || findDefaultSiteId(dataset) || null;
   const sortedSites = useMemo(
@@ -723,6 +829,8 @@ export const DayDetailModal: React.FC<{
   };
 
   const saveSingleEdit = async (s: AttendanceSession, allowFutureStartToday = false) => {
+    if (submittingDayRef.current || saving) return;
+    submittingDayRef.current = true;
     setGeneralError(null);
     try {
       const ops = buildUpdateSessionOps(dataset, s, {
@@ -745,8 +853,39 @@ export const DayDetailModal: React.FC<{
     } catch (e) {
       setGeneralError(e instanceof Error ? e.message : 'Không thể cập nhật phiên.');
     } finally {
+      submittingDayRef.current = false;
       setSaving(false);
     }
+  };
+
+  const editIntentFingerprint = (s: AttendanceSession) =>
+    `${s.id}|${editStart}|${editEnd ?? 'active'}|${editEqId || 'none'}|${editSiteId || 'none'}`;
+
+  const handleEditConfirmTap = (s: AttendanceSession) => {
+    if (submittingDayRef.current || saving) return;
+    if (editEnd !== null && editEnd <= editStart) return;
+    const liveNow = nowMinuteOfDayVN();
+    const needsConfirm =
+      isToday &&
+      editStart > liveNow &&
+      (editEnd === null || editEnd > editStart) &&
+      !(s.state === 'active' && s.startMinute === editStart);
+    if (needsConfirm) {
+      const schedEnd = editEnd !== null && editEnd > liveNow ? editEnd : null;
+      setPendingDayFutureConfirm({
+        mode: 'edit',
+        session: s,
+        message: buildFutureStartDialogMessage(
+          [{ workerName: worker.fullName, startMinute: editStart, scheduledEndMinute: schedEnd }],
+          liveNow,
+          true
+        ),
+        confirmTitle: 'Vẫn lưu',
+        fingerprint: editIntentFingerprint(s)
+      });
+      return;
+    }
+    void saveSingleEdit(s, false);
   };
 
   const handleDeleteSession = async (s: AttendanceSession) => {
@@ -763,6 +902,8 @@ export const DayDetailModal: React.FC<{
   };
 
   const handleSaveNewSession = async (allowFutureStartToday = false, allowTransfer = false, overrideEqId?: string) => {
+    if (submittingDayRef.current || saving) return;
+    submittingDayRef.current = true;
     setAddError(null);
     setAddTransferConfirm(null);
     const targetEqId = overrideEqId ?? addEqId;
@@ -792,11 +933,36 @@ export const DayDetailModal: React.FC<{
         setAddError(e instanceof Error ? e.message : 'Không thể lưu phiên mới.');
       }
     } finally {
+      submittingDayRef.current = false;
       setSaving(false);
     }
   };
 
+  const addIntentFingerprint = () => `${workDate}|${addStart}|${addEnd ?? 'active'}|${addEqId || 'none'}|${addSiteId || 'none'}`;
+
+  const handleAddConfirmTap = () => {
+    if (submittingDayRef.current || saving || addInvalid || (addRequiresEquipment && !addEqId)) return;
+    const liveNow = nowMinuteOfDayVN();
+    if (isToday && addStart > liveNow && (addEnd === null || addEnd > addStart)) {
+      const schedEnd = addEnd !== null && addEnd > liveNow ? addEnd : null;
+      setPendingDayFutureConfirm({
+        mode: 'add',
+        message: buildFutureStartDialogMessage(
+          [{ workerName: worker.fullName, startMinute: addStart, scheduledEndMinute: schedEnd }],
+          liveNow,
+          false
+        ),
+        confirmTitle: 'Vẫn thêm',
+        fingerprint: addIntentFingerprint()
+      });
+      return;
+    }
+    void handleSaveNewSession(false);
+  };
+
   const handleSaveQuickText = async (allowFutureStartToday = false) => {
+    if (submittingDayRef.current || saving) return;
+    submittingDayRef.current = true;
     setQuickError(null);
     try {
       const ops = buildQuickTextSaveOps(dataset, {
@@ -830,8 +996,50 @@ export const DayDetailModal: React.FC<{
     } catch (e) {
       setQuickError(e instanceof Error ? e.message : 'Không thể lưu nhập nhanh.');
     } finally {
+      submittingDayRef.current = false;
       setSaving(false);
     }
+  };
+
+  const quickIntentFingerprint = () => `${workDate}|${quickText}|${quickEqId || 'none'}|${quickSiteId || 'none'}`;
+
+  const handleQuickTextConfirmTap = () => {
+    if (submittingDayRef.current || saving || quickPreview.errors.length > 0 || isQuickBaselineStale) return;
+    const liveNow = nowMinuteOfDayVN();
+    if (isToday) {
+      for (const tok of quickPreview.tokens) {
+        if (
+          tok.startMinute != null &&
+          !tok.isExplicitIncomplete &&
+          tok.startMinute > liveNow &&
+          (tok.endMinute == null || tok.endMinute > tok.startMinute)
+        ) {
+          const unchanged = sessions.some(
+            (s) =>
+              s.state === 'active' &&
+              s.startMinute === tok.startMinute &&
+              (tok.endMinute == null
+                ? s.endMinute == null && s.scheduledEndMinute == null
+                : s.scheduledEndMinute === tok.endMinute)
+          );
+          if (!unchanged) {
+            const schedEnd = tok.endMinute != null && tok.endMinute > liveNow ? tok.endMinute : null;
+            setPendingDayFutureConfirm({
+              mode: 'quick',
+              message: buildFutureStartDialogMessage(
+                [{ workerName: worker.fullName, startMinute: tok.startMinute, scheduledEndMinute: schedEnd }],
+                liveNow,
+                true
+              ),
+              confirmTitle: 'Vẫn lưu',
+              fingerprint: quickIntentFingerprint()
+            });
+            return;
+          }
+        }
+      }
+    }
+    void handleSaveQuickText(false);
   };
 
   const eqMap = useMemo(() => new Map(dataset.equipment.map((e) => [e.id, e.code])), [dataset.equipment]);
@@ -865,6 +1073,7 @@ export const DayDetailModal: React.FC<{
   }, [isToday, quickPreview, nowMin, sessions]);
 
   return (
+    <>
     <Modal
       open={open}
       title="Chi tiết chấm công"
@@ -934,8 +1143,8 @@ export const DayDetailModal: React.FC<{
                           </button>
                           <button
                             type="button"
-                            disabled={saving || editIsFutureStartWarning || editInvalid}
-                            onClick={() => saveSingleEdit(s, false)}
+                            disabled={saving || editInvalid}
+                            onClick={() => handleEditConfirmTap(s)}
                             aria-label="Lưu sửa phiên"
                             className="w-9 h-9 rounded-full bg-blue-600 disabled:opacity-40 text-white inline-flex items-center justify-center cursor-pointer"
                           >
@@ -959,14 +1168,6 @@ export const DayDetailModal: React.FC<{
                         >
                           Hủy lịch tự ra ca ({formatWallClockVietnamese(s.scheduledEndMinute)})
                         </button>
-                      )}
-                      {editIsFutureStartWarning && (
-                        <FutureStartWarningCard
-                          message={`Giờ vào: ${formatClockColon(editStart)} — Hiện tại: ${formatClockColon(nowMin)}.`}
-                          actionTitle={saving ? 'Đang lưu...' : 'Vẫn lưu'}
-                          disabled={saving}
-                          onApprove={() => saveSingleEdit(s, true)}
-                        />
                       )}
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                         <button
@@ -1096,8 +1297,8 @@ export const DayDetailModal: React.FC<{
                 </button>
                 <button
                   type="button"
-                  disabled={saving || addIsFutureStartWarning || addInvalid || (addRequiresEquipment && !addEqId)}
-                  onClick={() => handleSaveNewSession(false)}
+                  disabled={saving || addInvalid || (addRequiresEquipment && !addEqId)}
+                  onClick={handleAddConfirmTap}
                   aria-label="Lưu phiên mới"
                   className="w-9 h-9 rounded-full bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white inline-flex items-center justify-center cursor-pointer"
                 >
@@ -1171,22 +1372,10 @@ export const DayDetailModal: React.FC<{
                 </div>
               </div>
             )}
-            {addIsScheduledFuture && !addIsFutureStartWarning && addEnd !== null && (
+            {addIsScheduledFuture && addEnd !== null && (
               <p className="text-xs text-[var(--color-primary-text)] font-medium">
                 Sẽ đặt lịch tự ra ca lúc {formatWallClockVietnamese(addEnd)} (giữ trạng thái đang làm &amp; giữ máy đến giờ hẹn).
               </p>
-            )}
-            {addIsFutureStartWarning && (
-              <FutureStartWarningCard
-                message={
-                  addIsScheduledFuture && addEnd !== null
-                    ? `Giờ vào: ${formatClockColon(addStart)} – Giờ ra dự kiến: ${formatClockColon(addEnd)} (hiện tại: ${formatClockColon(nowMin)}). Phiên sẽ giữ máy ngay và tự ra ca lúc ${formatWallClockVietnamese(addEnd)}.`
-                    : `Giờ vào: ${formatClockColon(addStart)} — Hiện tại: ${formatClockColon(nowMin)}.`
-                }
-                actionTitle={saving ? 'Đang lưu...' : 'Vẫn thêm'}
-                disabled={saving || addInvalid || (addRequiresEquipment && !addEqId)}
-                onApprove={() => handleSaveNewSession(true)}
-              />
             )}
             {addError && <p className="text-xs text-red-600 dark:text-red-400">{addError}</p>}
           </>
@@ -1236,8 +1425,9 @@ export const DayDetailModal: React.FC<{
                 </button>
                 <button
                   type="button"
-                  disabled={saving || quickPreview.errors.length > 0 || quickFutureStartToken !== null}
-                  onClick={() => handleSaveQuickText(false)}
+                  data-testid="day-detail-quick-save-btn"
+                  disabled={saving || quickPreview.errors.length > 0 || isQuickBaselineStale}
+                  onClick={handleQuickTextConfirmTap}
                   aria-label="Lưu nhập nhanh"
                   className="w-9 h-9 rounded-full bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white inline-flex items-center justify-center cursor-pointer"
                 >
@@ -1260,30 +1450,23 @@ export const DayDetailModal: React.FC<{
             {quickPreview.errors.length > 0 ? (
               <p className="text-xs text-red-600 dark:text-red-400">{quickPreview.errors.join(' ')}</p>
             ) : (
-              quickText.trim() && (
+              quickText.trim() && (() => {
+                const completedPreviewMins = quickPreview.tokens.reduce((a, t) => {
+                  const isFutureSched = isToday && t.startMinute != null && t.endMinute != null && t.endMinute > nowMin;
+                  if (isFutureSched) return a;
+                  return a + (t.startMinute != null && t.endMinute != null ? t.endMinute - t.startMinute : 0);
+                }, 0);
+                return (
                 <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-400 tabular-nums">
                   <span>
-                    {quickPreview.tokens.length} phiên ·{' '}
-                    {formatDurationHMM(
-                      quickPreview.tokens.reduce(
-                        (a, t) => a + (t.startMinute != null && t.endMinute != null ? t.endMinute - t.startMinute : 0),
-                        0
-                      )
-                    )}
+                    {quickPreview.tokens.length} phiên · {formatDurationHMM(completedPreviewMins)}
                   </span>
                   <span className="font-semibold text-blue-600 dark:text-blue-400">
-                    {formatVND(
-                      dailyWageVND(
-                        quickPreview.tokens.reduce(
-                          (a, t) => a + (t.startMinute != null && t.endMinute != null ? t.endMinute - t.startMinute : 0),
-                          0
-                        ),
-                        ruleForDate(workDate, dataset.payrollRules)
-                      )
-                    )}
+                    {formatVND(dailyWageVND(completedPreviewMins, ruleForDate(workDate, dataset.payrollRules)))}
                   </span>
                 </div>
-              )
+                );
+              })()
             )}
 
             {isQuickBaselineStale && (
@@ -1298,15 +1481,6 @@ export const DayDetailModal: React.FC<{
                   Tải lại giờ mới nhất
                 </button>
               </div>
-            )}
-
-            {quickFutureStartToken !== null && (
-              <FutureStartWarningCard
-                message={`Giờ vào: ${formatClockColon(quickFutureStartToken)} — Hiện tại: ${formatClockColon(nowMin)}.`}
-                actionTitle={saving ? 'Đang lưu...' : 'Vẫn lưu'}
-                disabled={saving || quickPreview.errors.length > 0 || isQuickBaselineStale}
-                onApprove={() => handleSaveQuickText(true)}
-              />
             )}
 
             {quickError && (
@@ -1395,6 +1569,39 @@ export const DayDetailModal: React.FC<{
         );
       })()}
     </Modal>
+
+    <FutureStartConfirmDialog
+      open={Boolean(pendingDayFutureConfirm)}
+      message={pendingDayFutureConfirm?.message || ''}
+      confirmTitle={pendingDayFutureConfirm?.confirmTitle || 'Vẫn lưu'}
+      busy={saving}
+      onCancel={() => setPendingDayFutureConfirm(null)}
+      onConfirm={() => {
+        const confirm = pendingDayFutureConfirm;
+        setPendingDayFutureConfirm(null);
+        if (!confirm || submittingDayRef.current || saving) return;
+        if (confirm.mode === 'edit' && confirm.session) {
+          if (editIntentFingerprint(confirm.session) !== confirm.fingerprint) {
+            handleEditConfirmTap(confirm.session);
+            return;
+          }
+          void saveSingleEdit(confirm.session, true);
+        } else if (confirm.mode === 'add') {
+          if (addIntentFingerprint() !== confirm.fingerprint) {
+            handleAddConfirmTap();
+            return;
+          }
+          void handleSaveNewSession(true);
+        } else if (confirm.mode === 'quick') {
+          if (quickIntentFingerprint() !== confirm.fingerprint) {
+            handleQuickTextConfirmTap();
+            return;
+          }
+          void handleSaveQuickText(true);
+        }
+      }}
+    />
+    </>
   );
 };
 
@@ -1558,6 +1765,12 @@ export const BulkCheckInModal: React.FC<{
     failures: BulkGroupFailureItem[];
   } | null>(null);
   const [saving, setSaving] = useState(false);
+  const submittingBulkRef = useRef(false);
+  const [pendingBulkFutureConfirm, setPendingBulkFutureConfirm] = useState<{
+    message: string;
+    fingerprint: string;
+    affectedWorkerIds: string[];
+  } | null>(null);
   const [lastJumpedMissingId, setLastJumpedMissingId] = useState<string | null>(null);
   const [highlightedMissingId, setHighlightedMissingId] = useState<string | null>(null);
   const [missingJumpHint, setMissingJumpHint] = useState<string | null>(null);
@@ -1914,8 +2127,99 @@ export const BulkCheckInModal: React.FC<{
     return null;
   }, [workDate, today, isToday, endMinute, startMinute, selectedIds, customStartMap, customEndMap, workersById]);
 
-  const canApproveBulkFutureStart = selectedIds.length > 0 && missingEquipmentCount === 0 && !bulkBlockingError && !saving;
-  const canSubmit = canApproveBulkFutureStart && !hasBulkFutureStartWarning;
+  const canSubmit = selectedIds.length > 0 && missingEquipmentCount === 0 && !bulkBlockingError && !saving;
+
+  const bulkSubmissionIntentFingerprint = () => {
+    const parts = [...selectedIds]
+      .sort()
+      .map((wid) => {
+        const wStart = wid in customStartMap ? customStartMap[wid] : startMinute;
+        const wEnd = wid in customEndMap ? customEndMap[wid] : endMinute;
+        const eqId = selectedMap[wid] || 'none';
+        return `${wid}:${wStart}:${wEnd === null ? 'active' : wEnd}:${eqId}`;
+      });
+    return `${workDate}|${effectiveSiteId || 'none'}|${parts.join(';')}`;
+  };
+
+  const handleConfirmTap = () => {
+    if (submittingBulkRef.current || saving) return;
+    setError(null);
+    if (selectedIds.length === 0) {
+      setError('Vui lòng chọn ít nhất một nhân công.');
+      return;
+    }
+    if (bulkBlockingError) {
+      setError(bulkBlockingError);
+      return;
+    }
+    if (missingEquipmentCount > 0) {
+      setError('Vui lòng chọn mã máy cho tất cả nhân công vào ca hoặc đặt lịch trong ngày.');
+      return;
+    }
+
+    const liveNowMin = nowMinuteOfDayVN();
+    const seenLiveEq = new Set<string>();
+    for (const wid of selectedIds) {
+      const wStart = wid in customStartMap ? customStartMap[wid] : startMinute;
+      const wEnd = wid in customEndMap ? customEndMap[wid] : endMinute;
+      const eqId = selectedMap[wid] || null;
+      const requiresLiveEq = isToday && (wEnd === null || (wEnd > wStart && wEnd > liveNowMin));
+      if (requiresLiveEq) {
+        if (!eqId) {
+          setError('Vui lòng chọn mã máy cho tất cả nhân công vào ca hoặc đặt lịch trong ngày.');
+          return;
+        }
+        if (seenLiveEq.has(eqId)) {
+          setError('Không thể giao cùng một mã máy cho hai người đang làm hoặc đặt lịch cùng lúc.');
+          return;
+        }
+        seenLiveEq.add(eqId);
+      }
+    }
+
+    if (isToday) {
+      const sortedWorkers = selectedIds
+        .map((wid) => workersById.get(wid))
+        .filter((w): w is Worker => Boolean(w))
+        .sort(compareWorkers);
+      const futureEntries: FutureStartConfirmEntry[] = [];
+      const affectedWorkerIds: string[] = [];
+      for (const w of sortedWorkers) {
+        const wid = w.id;
+        const wStart = wid in customStartMap ? customStartMap[wid] : startMinute;
+        const wEnd = wid in customEndMap ? customEndMap[wid] : endMinute;
+        if (wStart > liveNowMin && (wEnd === null || wEnd > wStart)) {
+          const unresolved = unresolvedRef.current[wid];
+          const intentFp = buildCheckInIntentFingerprint({
+            workDate,
+            startMinute: wStart,
+            endMinute: wEnd,
+            equipmentId: selectedMap[wid] || null,
+            siteId: effectiveSiteId
+          });
+          if (unresolved && unresolved.approvedFutureStartToday && unresolved.intentFingerprint === intentFp) {
+            continue;
+          }
+          affectedWorkerIds.push(wid);
+          futureEntries.push({
+            workerName: w.fullName,
+            startMinute: wStart,
+            scheduledEndMinute: wEnd !== null && wEnd > liveNowMin ? wEnd : null
+          });
+        }
+      }
+      if (futureEntries.length > 0) {
+        setPendingBulkFutureConfirm({
+          message: buildFutureStartDialogMessage(futureEntries, liveNowMin, false),
+          fingerprint: bulkSubmissionIntentFingerprint(),
+          affectedWorkerIds
+        });
+        return;
+      }
+    }
+
+    void handleSubmit(false);
+  };
 
   const handleSmartCreateOrRestoreEquipment = async (
     canonicalCode: string,
@@ -2402,14 +2706,19 @@ export const BulkCheckInModal: React.FC<{
     });
   };
 
-  const handleSubmit = async (allowFutureStartToday = false) => {
+  const handleSubmit = async (allowFutureStartToday = false, approvedWorkerIdsOverride?: string[]) => {
+    if (submittingBulkRef.current || saving) return;
+    submittingBulkRef.current = true;
     setError(null);
     if (selectedIds.length === 0) {
+      submittingBulkRef.current = false;
       setError('Vui lòng chọn ít nhất một nhân công.');
       return;
     }
     if (allowFutureStartToday) {
-      setApprovedFutureStartWorkerIds([...selectedIds]);
+      setApprovedFutureStartWorkerIds(approvedWorkerIdsOverride ?? [...selectedIds]);
+    } else {
+      setApprovedFutureStartWorkerIds([]);
     }
     const groups: SyncOperationGroup[] = [];
     const submittedMeta: Array<{ workerId: string; label: string }> = [];
@@ -2586,6 +2895,7 @@ export const BulkCheckInModal: React.FC<{
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Không thể lưu hàng loạt.');
     } finally {
+      submittingBulkRef.current = false;
       setSaving(false);
     }
   };
@@ -2879,7 +3189,7 @@ export const BulkCheckInModal: React.FC<{
             type="button"
             data-testid="checkin-submit-btn"
             disabled={!canSubmit}
-            onClick={() => handleSubmit(false)}
+            onClick={handleConfirmTap}
             className="min-h-11 px-5 rounded-xl il-btn-primary disabled:opacity-40 text-sm font-semibold tabular-nums cursor-pointer"
           >
             {saving ? 'Đang lưu...' : selectedIds.length > 0 ? `Xong (${selectedIds.length})` : 'Xong'}
@@ -3094,21 +3404,6 @@ export const BulkCheckInModal: React.FC<{
         <div className="p-2.5 rounded-xl bg-[var(--color-destructive-bg)] border border-[var(--color-destructive-border)] text-xs text-[var(--color-destructive)]">
           {bulkBlockingError}
         </div>
-      )}
-
-      {hasBulkFutureStartWarning && (
-        <FutureStartWarningCard
-          message={
-            selectedIds.length === 0
-              ? `Giờ vào: ${formatClockColon(bulkFutureStartStarts[0])} — Hiện tại: ${formatClockColon(nowMin)}.${hasBulkFutureScheduledEnd ? ' Ca sẽ giữ mã máy ngay và tự động ra ca đúng giờ hẹn.' : ''} Chọn nhân công và mã máy để tiếp tục.`
-              : bulkFutureStartStarts.length === 1
-                ? `Giờ vào: ${formatClockColon(bulkFutureStartStarts[0])} — Hiện tại: ${formatClockColon(nowMin)}.${hasBulkFutureScheduledEnd ? ' Ca sẽ giữ mã máy ngay và tự động ra ca đúng giờ hẹn.' : ''}`
-                : `Có ${bulkFutureStartStarts.length} nhân công có giờ vào sau giờ hiện tại (${formatClockColon(nowMin)}).${hasBulkFutureScheduledEnd ? ' Các phiên có giờ ra trong tương lai sẽ giữ mã máy ngay và tự động ra ca đúng giờ hẹn.' : ''}`
-          }
-          actionTitle={saving ? 'Đang lưu...' : 'Vẫn thêm'}
-          disabled={!canApproveBulkFutureStart}
-          onApprove={() => handleSubmit(true)}
-        />
       )}
 
       <div className="space-y-2">
@@ -3481,6 +3776,24 @@ export const BulkCheckInModal: React.FC<{
           : 'Bản nháp đang nhập dở sẽ bị bỏ. Chấm công đã lưu và danh bạ không bị ảnh hưởng.'}
       </p>
     </Modal>
+
+    <FutureStartConfirmDialog
+      open={Boolean(pendingBulkFutureConfirm)}
+      message={pendingBulkFutureConfirm?.message || ''}
+      confirmTitle="Vẫn thêm"
+      busy={saving}
+      onCancel={() => setPendingBulkFutureConfirm(null)}
+      onConfirm={() => {
+        const confirm = pendingBulkFutureConfirm;
+        setPendingBulkFutureConfirm(null);
+        if (!confirm || submittingBulkRef.current || saving) return;
+        if (bulkSubmissionIntentFingerprint() !== confirm.fingerprint) {
+          handleConfirmTap();
+          return;
+        }
+        void handleSubmit(true, confirm.affectedWorkerIds);
+      }}
+    />
 
     {/* Smart Equipment Picker for a Specific Worker in the Check-In Draft */}
     {pickerTargetWorker && (() => {
