@@ -1299,6 +1299,13 @@ export function buildQuickTextSaveOps(
     throw new DomainValidationError(parsed.errors.join('\n'));
   }
 
+  const hasScheduledExisting = previous.some((p) => p.state === 'active' && p.scheduledEndMinute != null);
+  if (hasScheduledExisting && parsed.tokens.length > 0 && parsed.tokens.length !== previous.length) {
+    throw new DomainValidationError(
+      'Ngày này đang có phiên đặt lịch tự ra ca. Hãy dùng Thêm phiên mới, sửa hoặc xóa trực tiếp từng phiên để giữ nguyên lịch tự ra ca và mã máy.'
+    );
+  }
+
   const distinctEq = new Set(previous.map((s) => s.equipmentId || ''));
   const distinctSites = new Set(previous.map((s) => s.siteId || ''));
   const hasHeterogeneous = distinctEq.size > 1 || distinctSites.size > 1;
@@ -1395,7 +1402,6 @@ export function buildQuickTextSaveOps(
 
   const unmatchedTokIdxs = parsed.tokens.map((_, i) => i).filter((i) => !matchedByTokIdx.has(i));
   const unmatchedPrevs = previous.filter((p) => !usedPrevIds.has(p.id));
-  const hasScheduledExisting = previous.some((p) => p.state === 'active' && p.scheduledEndMinute != null);
 
   const sessionEffEnd = (p: AttendanceSession): number | null =>
     p.endMinute ?? (p.state === 'active' ? (p.scheduledEndMinute ?? null) : null);

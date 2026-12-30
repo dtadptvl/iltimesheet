@@ -123,7 +123,7 @@ import {
   type UnresolvedCheckInGroup,
   type UnresolvedCheckoutGroup
 } from './operations.ts';
-import type { AppDataset, AttendanceSession, Worker } from './types.ts';
+import type { AppDataset, AttendanceSession, EquipmentAssignment, Worker } from './types.ts';
 
 test('Web TypeScript payroll matches shared backend/iOS payroll_fixtures.json', () => {
   const fixturePath = path.resolve(import.meta.dirname, '../../../backend/shared/payroll_fixtures.json');
@@ -3221,4 +3221,292 @@ test('v2.11.8 Case A: Quick Text preserves scheduled checkout, session identity,
       }),
     DomainValidationError
   );
+});
+
+test('v2.11.9 Web Quick Text safety parity: rejects non-empty session-count changes when active scheduled checkout exists (homogeneous & heterogeneous), preserves whole-day clear & ordinary workflows', () => {
+  const t0108 = new Date('2026-12-31T01:08:00+07:00');
+  const day = '2026-12-31';
+
+  const makeDataset = (sessions: AttendanceSession[], assignments: EquipmentAssignment[]): AppDataset => ({
+    sites: [{ id: 'S1', name: 'Trịnh Xá', normalizedName: 'trinh xa', isActive: true, createdAt: '', updatedAt: '', revision: 1 }],
+    workers: [{ id: 'W1', fullName: 'Nguyễn Văn Bình', birthYear: 1990, cccd: null, siteId: 'S1', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 }],
+    equipment: [
+      { id: 'E-IL04', code: 'IL04', normalizedCode: 'IL04', siteId: 'S1', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 }
+    ],
+    equipmentAssignments: assignments,
+    sessions,
+    payments: [],
+    payrollRules: [V1_PAYROLL_RULE, V2_PAYROLL_RULE],
+    latestSeq: 5
+  });
+
+  const singleSched: AttendanceSession = {
+    id: 'S-SCHED-ONLY',
+    workerId: 'W1',
+    workDate: day,
+    startMinute: 450,
+    endMinute: null,
+    scheduledEndMinute: 690,
+    scheduledCheckoutAt: t0108.toISOString(),
+    state: 'active',
+    equipmentId: 'E-IL04',
+    siteId: 'S1',
+    notes: 'Lịch hẹn sáng',
+    source: 'server',
+    createdAt: t0108.toISOString(),
+    updatedAt: t0108.toISOString(),
+    revision: 3
+  };
+  const schedAssign: EquipmentAssignment = {
+    id: 'A-SCHED-ONLY',
+    equipmentId: 'E-IL04',
+    workerId: 'W1',
+    workDate: day,
+    sessionId: 'S-SCHED-ONLY',
+    assignedAt: t0108.toISOString(),
+    returnedAt: null,
+    siteId: 'S1',
+    notes: '',
+    updatedAt: t0108.toISOString(),
+    revision: 1
+  };
+  const dsSingle = makeDataset([singleSched], [schedAssign]);
+
+  // 1. Exact reproduction: 1 scheduled session (7h30-11h30, IL04) -> "0h-1h\n7h30-12h"
+  // MUST throw DomainValidationError instead of deleting S-SCHED-ONLY + A-SCHED-ONLY and recreating!
+  assert.throws(
+    () =>
+      buildQuickTextSaveOps(dsSingle, {
+        workerId: 'W1',
+        workDate: day,
+        text: '0h-1h\n7h30-12h',
+        defaultEquipmentId: 'E-IL04',
+        defaultSiteId: 'S1',
+        expectedBaselineRevisions: { 'S-SCHED-ONLY': 3 },
+        allowFutureStartToday: true,
+        now: t0108
+      }),
+    (err: unknown) =>
+      err instanceof DomainValidationError &&
+      err.message.includes('đặt lịch tự ra ca') &&
+      err.message.includes('Thêm phiên mới')
+  );
+
+  // 2. Adding a session while keeping scheduled text identical ("7h30-11h30" -> "0h-1h\n7h30-11h30")
+  // with homogeneous equipment/Site MUST also be rejected safely (Swift parity).
+  assert.throws(
+    () =>
+      buildQuickTextSaveOps(dsSingle, {
+        workerId: 'W1',
+        workDate: day,
+        text: '0h-1h\n7h30-11h30',
+        defaultEquipmentId: 'E-IL04',
+        defaultSiteId: 'S1',
+        expectedBaselineRevisions: { 'S-SCHED-ONLY': 3 },
+        allowFutureStartToday: true,
+        now: t0108
+      }),
+    DomainValidationError
+  );
+
+  // 3. Removing a session while an active scheduled checkout exists (homogeneous equipment IL04 + Site S1!)
+  const compSameEq: AttendanceSession = {
+    id: 'S-COMP-HOMO',
+    workerId: 'W1',
+    workDate: day,
+    startMinute: 0,
+    endMinute: 60,
+    scheduledEndMinute: null,
+    scheduledCheckoutAt: null,
+    state: 'completed',
+    equipmentId: 'E-IL04',
+    siteId: 'S1',
+    notes: 'Ca đêm cùng máy',
+    source: 'server',
+    createdAt: t0108.toISOString(),
+    updatedAt: t0108.toISOString(),
+    revision: 1
+  };
+  const dsTwoHomo = makeDataset([compSameEq, singleSched], [schedAssign]);
+
+  // Removing completed session while scheduled exists (2 -> 1) -> rejected
+  assert.throws(
+    () =>
+      buildQuickTextSaveOps(dsTwoHomo, {
+        workerId: 'W1',
+        workDate: day,
+        text: '7h30-11h30',
+        defaultEquipmentId: 'E-IL04',
+        defaultSiteId: 'S1',
+        expectedBaselineRevisions: { 'S-COMP-HOMO': 1, 'S-SCHED-ONLY': 3 },
+        allowFutureStartToday: true,
+        now: t0108
+      }),
+    DomainValidationError
+  );
+
+  // Removing scheduled session while completed remains (2 -> 1) -> rejected
+  assert.throws(
+    () =>
+      buildQuickTextSaveOps(dsTwoHomo, {
+        workerId: 'W1',
+        workDate: day,
+        text: '0h-1h',
+        defaultEquipmentId: 'E-IL04',
+        defaultSiteId: 'S1',
+        expectedBaselineRevisions: { 'S-COMP-HOMO': 1, 'S-SCHED-ONLY': 3 },
+        allowFutureStartToday: true,
+        now: t0108
+      }),
+    DomainValidationError
+  );
+
+  // 4. Explicit whole-day clearing (empty text "") preserves explicit deletion semantics!
+  const clearOps = buildQuickTextSaveOps(dsSingle, {
+    workerId: 'W1',
+    workDate: day,
+    text: '   ',
+    defaultEquipmentId: 'E-IL04',
+    defaultSiteId: 'S1',
+    expectedBaselineRevisions: { 'S-SCHED-ONLY': 3 },
+    allowFutureStartToday: false,
+    now: t0108
+  });
+  assert.ok(clearOps.some((op) => op.entity === 'session' && op.entityId === 'S-SCHED-ONLY' && (op.payload as { session: AttendanceSession }).session.deletedAt != null));
+  assert.ok(clearOps.some((op) => op.entity === 'equipmentAssignment' && op.entityId === 'A-SCHED-ONLY'));
+
+  // 5. Unchanged text & reordered equivalent notation remain true no-ops (0 ops)
+  assert.equal(
+    buildQuickTextSaveOps(dsSingle, {
+      workerId: 'W1',
+      workDate: day,
+      text: '7h30-11h30',
+      defaultEquipmentId: 'E-IL04',
+      defaultSiteId: 'S1',
+      expectedBaselineRevisions: { 'S-SCHED-ONLY': 3 },
+      allowFutureStartToday: false,
+      now: t0108
+    }).length,
+    0
+  );
+  assert.equal(
+    buildQuickTextSaveOps(dsTwoHomo, {
+      workerId: 'W1',
+      workDate: day,
+      text: '07:30-11:30\n00:00-01:00',
+      defaultEquipmentId: 'E-IL04',
+      defaultSiteId: 'S1',
+      expectedBaselineRevisions: { 'S-COMP-HOMO': 1, 'S-SCHED-ONLY': 3 },
+      allowFutureStartToday: false,
+      now: t0108
+    }).length,
+    0
+  );
+
+  // 6. Editing unrelated existing session preserves S-SCHED-ONLY UUID, scheduledEndMinute, notes, revision & open custody!
+  const unrelatedEditOps = buildQuickTextSaveOps(dsTwoHomo, {
+    workerId: 'W1',
+    workDate: day,
+    text: '0h-1h05\n7h30-11h30',
+    defaultEquipmentId: 'E-IL04',
+    defaultSiteId: 'S1',
+    expectedBaselineRevisions: { 'S-COMP-HOMO': 1, 'S-SCHED-ONLY': 3 },
+    allowFutureStartToday: false,
+    now: t0108
+  });
+  assert.equal(unrelatedEditOps.length, 1);
+  assert.equal(unrelatedEditOps[0].entityId, 'S-COMP-HOMO');
+  assert.equal((unrelatedEditOps[0].payload as { session: AttendanceSession }).session.endMinute, 65);
+
+  // 7. Deliberate unambiguous schedule modification (7h30-11h30 -> 7h30-12h) & cancellation (7h30-) stay in-place!
+  const modOps = buildQuickTextSaveOps(dsSingle, {
+    workerId: 'W1',
+    workDate: day,
+    text: '7h30-12h',
+    defaultEquipmentId: 'E-IL04',
+    defaultSiteId: 'S1',
+    expectedBaselineRevisions: { 'S-SCHED-ONLY': 3 },
+    allowFutureStartToday: false,
+    now: t0108
+  });
+  assert.equal(modOps.length, 1);
+  assert.equal(modOps[0].entity, 'session');
+  assert.equal(modOps[0].entityId, 'S-SCHED-ONLY');
+  assert.equal(modOps[0].baseRevision, 3);
+  const modSess = (modOps[0].payload as { session: AttendanceSession }).session;
+  assert.equal(modSess.state, 'active');
+  assert.equal(modSess.scheduledEndMinute, 720);
+  assert.equal(modSess.notes, 'Lịch hẹn sáng');
+  assert.equal(modSess.deletedAt ?? null, null);
+
+  const cancelOps = buildQuickTextSaveOps(dsSingle, {
+    workerId: 'W1',
+    workDate: day,
+    text: '7h30-',
+    defaultEquipmentId: 'E-IL04',
+    defaultSiteId: 'S1',
+    expectedBaselineRevisions: { 'S-SCHED-ONLY': 3 },
+    allowFutureStartToday: false,
+    now: t0108
+  });
+  assert.equal(cancelOps.length, 1);
+  assert.equal(cancelOps[0].entityId, 'S-SCHED-ONLY');
+  const cancelSess = (cancelOps[0].payload as { session: AttendanceSession }).session;
+  assert.equal(cancelSess.state, 'active');
+  assert.equal(cancelSess.scheduledEndMinute, null);
+  assert.equal(cancelSess.notes, 'Lịch hẹn sáng');
+
+  // 8. Ordinary Quick Text workflows WITHOUT scheduled sessions remain completely unaffected!
+  const histDay = '2026-12-30';
+  const ordinary1: AttendanceSession = {
+    id: 'S-ORD-1',
+    workerId: 'W1',
+    workDate: histDay,
+    startMinute: 450,
+    endMinute: 690,
+    scheduledEndMinute: null,
+    scheduledCheckoutAt: null,
+    state: 'completed',
+    equipmentId: 'E-IL04',
+    siteId: 'S1',
+    notes: '',
+    source: 'server',
+    createdAt: t0108.toISOString(),
+    updatedAt: t0108.toISOString(),
+    revision: 1
+  };
+  const dsOrd = makeDataset([ordinary1], []);
+  const addOrdOps = buildQuickTextSaveOps(dsOrd, {
+    workerId: 'W1',
+    workDate: histDay,
+    text: '7h30-11h30\n13h-17h',
+    defaultEquipmentId: 'E-IL04',
+    defaultSiteId: 'S1',
+    expectedBaselineRevisions: { 'S-ORD-1': 1 },
+    allowFutureStartToday: false,
+    now: t0108
+  });
+  assert.ok(addOrdOps.some((op) => op.entity === 'session' && op.baseRevision === 0));
+  assert.equal(addOrdOps.some((op) => op.entityId === 'S-ORD-1'), false, 'Existing unchanged session preserved');
+
+  const ordinary2: AttendanceSession = {
+    ...ordinary1,
+    id: 'S-ORD-2',
+    startMinute: 780,
+    endMinute: 1020
+  };
+  const dsOrdTwo = makeDataset([ordinary1, ordinary2], []);
+  const removeOrdOps = buildQuickTextSaveOps(dsOrdTwo, {
+    workerId: 'W1',
+    workDate: histDay,
+    text: '7h30-11h30',
+    defaultEquipmentId: 'E-IL04',
+    defaultSiteId: 'S1',
+    expectedBaselineRevisions: { 'S-ORD-1': 1, 'S-ORD-2': 1 },
+    allowFutureStartToday: false,
+    now: t0108
+  });
+  assert.equal(removeOrdOps.length, 1);
+  assert.equal(removeOrdOps[0].entityId, 'S-ORD-2');
+  assert.ok((removeOrdOps[0].payload as { session: AttendanceSession }).session.deletedAt != null);
 });

@@ -1005,6 +1005,11 @@ export const DayDetailModal: React.FC<{
 
   const handleQuickTextConfirmTap = () => {
     if (submittingDayRef.current || saving || quickPreview.errors.length > 0 || isQuickBaselineStale) return;
+    const hasScheduledActive = sessions.some((s) => s.state === 'active' && s.scheduledEndMinute != null);
+    if (hasScheduledActive && quickPreview.tokens.length > 0 && quickPreview.tokens.length !== sessions.length) {
+      void handleSaveQuickText(false);
+      return;
+    }
     const liveNow = nowMinuteOfDayVN();
     if (isToday) {
       for (const tok of quickPreview.tokens) {
