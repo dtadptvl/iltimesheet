@@ -25,6 +25,9 @@ struct TimingAndWorkflowV274Tests {
                 }
                 #expect(suggested == expected, "Failed at \(hour):\(String(format: "%02d", minutePart))")
                 #expect(suggested == min(((actual + 4) / 15) * 15, 1440))
+                // Universal v2.11.6 rule: check-in start suggestion matches checkout suggestion (capped at 23:55 for single-day start!)
+                let suggestedStart = MinuteFormatter.suggestedRoundedStartMinute(fromMinute: actual)
+                #expect(suggestedStart == min(expected, 23 * 60 + 55), "Start suggestion mismatch at \(hour):\(minutePart)")
                 // Every automatic suggestion MUST be <= maxAuthorizedEndMinute
                 let maxAuth = MinuteFormatter.maxAuthorizedEndMinute(fromMinute: actual)
                 #expect(suggested <= maxAuth, "Suggestion exceeded maxAuthorized at \(hour):\(minutePart)")
@@ -48,12 +51,20 @@ struct TimingAndWorkflowV274Tests {
         #expect(MinuteFormatter.suggestedCheckoutMinute(fromMinute: 17 * 60 + 56) == 18 * 60)
         #expect(MinuteFormatter.suggestedCheckoutMinute(fromMinute: 17 * 60 + 59) == 18 * 60)
         #expect(MinuteFormatter.suggestedCheckoutMinute(fromMinute: 22 * 60 + 54) == 22 * 60 + 45)
-        // Unchanged check-in floor-to-15-minute behavior (NO 4-min forward tolerance!)
-        #expect(MinuteFormatter.suggestedRoundedStartMinute(fromMinute: 7 * 60 + 14) == 7 * 60)
-        #expect(MinuteFormatter.suggestedRoundedStartMinute(fromMinute: 7 * 60 + 15) == 7 * 60 + 15)
-        #expect(MinuteFormatter.suggestedRoundedStartMinute(fromMinute: 7 * 60 + 29) == 7 * 60 + 15)
-        #expect(MinuteFormatter.suggestedRoundedStartMinute(fromMinute: 7 * 60 + 38) == 7 * 60 + 30)
-        #expect(MinuteFormatter.suggestedRoundedStartMinute(fromMinute: 13 * 60 + 59) == 13 * 60 + 45)
+        // Universal v2.11.6 check-in start suggestions (identical 15-min + 4-min forward tolerance, capped at 23:55)
+        #expect(MinuteFormatter.suggestedRoundedStartMinute(fromMinute: 7 * 60 + 9) == 7 * 60)
+        #expect(MinuteFormatter.suggestedRoundedStartMinute(fromMinute: 7 * 60 + 10) == 7 * 60)
+        #expect(MinuteFormatter.suggestedRoundedStartMinute(fromMinute: 7 * 60 + 11) == 7 * 60 + 15)
+        #expect(MinuteFormatter.suggestedRoundedStartMinute(fromMinute: 7 * 60 + 14) == 7 * 60 + 15)
+        #expect(MinuteFormatter.suggestedRoundedStartMinute(fromMinute: 7 * 60 + 25) == 7 * 60 + 15)
+        #expect(MinuteFormatter.suggestedRoundedStartMinute(fromMinute: 7 * 60 + 26) == 7 * 60 + 30)
+        #expect(MinuteFormatter.suggestedRoundedStartMinute(fromMinute: 13 * 60 + 28) == 13 * 60 + 30)
+        #expect(MinuteFormatter.suggestedRoundedStartMinute(fromMinute: 17 * 60 + 42) == 17 * 60 + 45)
+        // Exact owner-reported scenario: at 23:28, Vào ca MUST suggest 23:30 (NOT 23:15)!
+        #expect(MinuteFormatter.suggestedRoundedStartMinute(fromMinute: 23 * 60 + 28) == 23 * 60 + 30)
+        #expect(MinuteFormatter.suggestedRoundedStartMinute(fromMinute: 23 * 60 + 55) == 23 * 60 + 45)
+        #expect(MinuteFormatter.suggestedRoundedStartMinute(fromMinute: 23 * 60 + 56) == 23 * 60 + 55)
+        #expect(MinuteFormatter.suggestedRoundedStartMinute(fromMinute: 23 * 60 + 59) == 23 * 60 + 55)
         // Midnight boundaries
         #expect(MinuteFormatter.suggestedCheckoutMinute(fromMinute: 0) == 0)
         #expect(MinuteFormatter.suggestedCheckoutMinute(fromMinute: 10) == 0)
@@ -62,6 +73,47 @@ struct TimingAndWorkflowV274Tests {
         #expect(MinuteFormatter.suggestedCheckoutMinute(fromMinute: 23 * 60 + 56) == 1440)
         // Safe single-day picker suggestion at 23:57 stays at 23:55 (never invents midnight / overnight time)
         #expect(MinuteFormatter.safeSuggestedCheckoutMinute(fromMinute: 23 * 60 + 57, startMinute: 20 * 60) == 23 * 60 + 55)
+
+        // Owner scenario at 23:28 -> suggested start 23:30 still enforces explicit future-start approval (NO silent bypass!)
+        var db2328 = DatabaseSnapshot()
+        let site2328 = WorkSite(name: "Trịnh Xá")
+        db2328.sites.append(site2328)
+        let w2328 = Worker(fullName: "Nguyễn Văn A", birthYear: 1990, siteId: site2328.id)
+        db2328.workers.append(w2328)
+        let eq2328 = Equipment(code: "IL01", siteId: site2328.id)
+        db2328.equipment.append(eq2328)
+        let day2328 = WorkDate(year: 2026, month: 12, day: 30)
+        let t2328 = day2328.toStartOfDayDate().addingTimeInterval((23 * 60 + 28) * 60)
+        let suggestedStart2328 = AttendanceService.suggestedRoundedStartMinute(forWorker: w2328.id, on: day2328, in: db2328, now: t2328)
+        #expect(suggestedStart2328 == 23 * 60 + 30)
+        let t2330 = day2328.toStartOfDayDate().addingTimeInterval(Double(suggestedStart2328 * 60))
+        #expect(throws: DomainError.self) {
+            _ = try AttendanceService.startRealTimeSession(
+                in: &db2328, workerId: w2328.id, equipmentId: eq2328.id, siteId: site2328.id,
+                startTime: t2330, allowFutureStartToday: false, now: t2328
+            )
+        }
+        let approved2330 = try AttendanceService.startRealTimeSession(
+            in: &db2328, workerId: w2328.id, equipmentId: eq2328.id, siteId: site2328.id,
+            startTime: t2330, allowFutureStartToday: true, now: t2328
+        )
+        #expect(approved2330.state == .active)
+        #expect(approved2330.startMinute == 23 * 60 + 30)
+
+        // Case D: Invalid intermediate interval (13:00-12:00) MUST NOT authorize transfer or live custody!
+        let invalidCtx = EquipmentPickerAttendanceContext.resolve(
+            workDate: day2328,
+            effectiveStartMinute: 13 * 60,
+            effectiveEndMinute: 12 * 60,
+            supportsActiveTransfer: true,
+            now: t2328
+        )
+        #expect(invalidCtx.hasInvalidInterval == true)
+        #expect(invalidCtx.isEffectiveActive == false)
+        #expect(invalidCtx.isEffectiveScheduledFuture == false)
+        #expect(invalidCtx.requiresLiveCustody == false)
+        #expect(invalidCtx.allowTransferOccupied == false)
+        #expect(invalidCtx.allowSelectingOccupied == false)
 
         // Case E — Controlled-clock Scheduled Checkout integration: at 17:42, suggested checkout is 17:45;
         // submitting schedules checkout (keeping session active & equipment occupied) until 17:45 arrives!

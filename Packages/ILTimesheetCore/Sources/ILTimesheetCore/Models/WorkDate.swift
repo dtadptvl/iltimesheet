@@ -366,13 +366,35 @@ public enum MinuteFormatter {
         return (comps.hour ?? 0) * 60 + (comps.minute ?? 0)
     }
 
-    // MARK: - Worker-Friendly Payable Time Rounding (v2.2.0 Day-First Defaults)
+    // MARK: - Universal 15-Minute Automatic Attendance Time Suggestions (v2.11.6)
 
-    /// Rounds an actual check-in minute downward to the preceding 15-minute boundary.
-    /// Examples: 07:38 -> 07:30, 13:14 -> 13:00, 13:22 -> 13:15, 13:30 -> 13:30, 13:59 -> 13:45.
+    /// Universal automatic attendance-time suggestion using 15-minute intervals with 4-minute forward tolerance
+    /// (applied identically to both check-in and checkout):
+    /// - `:00–:10` -> current hour `:00`
+    /// - `:11–:25` -> current hour `:15`
+    /// - `:26–:40` -> current hour `:30`
+    /// - `:41–:55` -> current hour `:45`
+    /// - `:56–:59` -> next hour `:00` (clamped at 1440 / 24:00)
+    ///
+    /// Equivalent calculation: `min(((clamped + 4) / 15) * 15, 1440)`.
+    /// Examples: 07:09 -> 07:00, 07:11 -> 07:15, 13:28 -> 13:30, 17:42 -> 17:45, 23:28 -> 23:30.
+    public static func suggestedAttendanceMinute(fromMinute actualMinute: Int) -> Int {
+        let clamped = max(0, min(actualMinute, 1440))
+        if clamped >= 1440 { return 1440 }
+        return min(((clamped + 4) / 15) * 15, 1440)
+    }
+
+    public static func suggestedAttendanceMinute(from date: Date, calendar: Calendar = .vietnam) -> Int {
+        suggestedAttendanceMinute(fromMinute: minuteOfDay(from: date, calendar: calendar))
+    }
+
+    /// Automatic check-in start suggestion using the universal 15-minute (4-minute forward tolerance) rule,
+    /// capped at `23:55` (`1435`) so `23:56–23:59` never invents `24:00` or next-day attendance.
+    /// Note: When the suggested start is up to 4 minutes ahead of `actualMinute` (e.g. `23:28 -> 23:30`),
+    /// explicit future-start approval (`allowFutureStartToday`) remains enforced without silent bypass.
     public static func suggestedRoundedStartMinute(fromMinute actualMinute: Int) -> Int {
         let clamped = max(0, min(actualMinute, 23 * 60 + 59))
-        return (clamped / 15) * 15
+        return min(suggestedAttendanceMinute(fromMinute: clamped), 23 * 60 + 55)
     }
 
     public static func suggestedRoundedStartMinute(from date: Date, calendar: Calendar = .vietnam) -> Int {
@@ -412,18 +434,10 @@ public enum MinuteFormatter {
         maxAuthorizedEndMinute(from: date, calendar: calendar)
     }
 
-    /// Revised v2.11.5 automatic checkout suggestion using 15-minute intervals with 4-minute forward tolerance:
-    /// - `:00–:10` -> current hour `:00`
-    /// - `:11–:25` -> current hour `:15`
-    /// - `:26–:40` -> current hour `:30`
-    /// - `:41–:55` -> current hour `:45`
-    /// - `:56–:59` -> next hour `:00` (clamped at 1440 / 24:00)
-    ///
-    /// Equivalent calculation: `min(((clamped + 4) / 15) * 15, 1440)`.
+    /// Universal automatic checkout suggestion delegating to `suggestedAttendanceMinute(fromMinute:)`:
+    /// 15-minute intervals with 4-minute forward tolerance (`min(((clamped + 4) / 15) * 15, 1440)`).
     public static func suggestedCheckoutMinute(fromMinute actualMinute: Int) -> Int {
-        let clamped = max(0, min(actualMinute, 1440))
-        if clamped >= 1440 { return 1440 }
-        return min(((clamped + 4) / 15) * 15, 1440)
+        suggestedAttendanceMinute(fromMinute: actualMinute)
     }
 
     public static func suggestedCheckoutMinute(from date: Date, calendar: Calendar = .vietnam) -> Int {

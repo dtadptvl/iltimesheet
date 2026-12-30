@@ -1160,8 +1160,8 @@ public enum AttendanceService {
         return MinuteFormatter.minuteOfDay(from: date) > MinuteFormatter.minuteOfDay(from: maxAllowed)
     }
 
-    /// Computes a worker-friendly default start minute (actual time rounded down to the preceding 15-minute boundary
-    /// for today) that NEVER overlaps an existing completed session for the same worker on `workDate`.
+    /// Computes the universal default start minute (15-minute intervals with 4-minute forward tolerance,
+    /// capped at `23:55` for today) that NEVER overlaps an existing completed session for the same worker on `workDate`.
     public static func suggestedRoundedStartMinute(
         forWorker workerId: UUID?,
         on workDate: WorkDate,
@@ -1188,9 +1188,6 @@ public enum AttendanceService {
         // If baseStart falls inside or before the end of an existing completed session, advance past it so we never double-count.
         if let latestEnd = completed.map(\.end).max(), baseStart < latestEnd {
             let safeCandidate = max(baseStart, latestEnd)
-            if workDate == today {
-                return min(safeCandidate, actualMinute)
-            }
             return min(safeCandidate, 23 * 60 + 55)
         }
         return baseStart

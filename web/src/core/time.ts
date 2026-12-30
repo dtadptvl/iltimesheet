@@ -206,12 +206,30 @@ export function formatLiveElapsed(minutes: number): string {
 }
 
 /**
- * Worker-friendly start-time rounding: floor downward to preceding 15-minute boundary.
- * 07:38 -> 07:30 | 13:14 -> 13:00 | 13:22 -> 13:15 | 13:30 -> 13:30 | 13:59 -> 13:45
+ * Universal automatic attendance-time suggestion (v2.11.6) using 15-minute intervals with
+ * 4-minute forward tolerance — shared identically by check-in and checkout:
+ * - `:00–:10` -> current hour `:00`
+ * - `:11–:25` -> current hour `:15`
+ * - `:26–:40` -> current hour `:30`
+ * - `:41–:55` -> current hour `:45`
+ * - `:56–:59` -> next hour `:00` (clamped at 1440 / 24:00)
+ *
+ * Equivalent calculation: `Math.min(Math.floor((clamped + 4) / 15) * 15, 1440)`.
+ * Parity-matched 1:1 with Swift `MinuteFormatter.suggestedAttendanceMinute`.
+ */
+export function suggestedAttendanceMinute(minuteOfDay: number): number {
+  const clamped = Math.max(0, Math.min(1440, Math.floor(minuteOfDay)));
+  if (clamped >= 1440) return 1440;
+  return Math.min(Math.floor((clamped + 4) / 15) * 15, 1440);
+}
+
+/**
+ * Automatic check-in start suggestion using the universal 15-minute (4-minute forward tolerance) rule,
+ * capped at `23:55` (`1435`) so `23:56–23:59` never invents `24:00` or next-day attendance.
  */
 export function suggestedRoundedStartMinute(minuteOfDay: number): number {
   const clamped = Math.max(0, Math.min(1439, Math.floor(minuteOfDay)));
-  return Math.floor(clamped / 15) * 15;
+  return Math.min(suggestedAttendanceMinute(clamped), 23 * 60 + 55);
 }
 
 /**
@@ -243,20 +261,10 @@ export function maxAuthorizedEndMinuteForToday(date: Date = new Date()): number 
 }
 
 /**
- * Revised v2.11.5 automatic checkout suggestion using 15-minute intervals with 4-minute forward tolerance:
- * - `:00–:10` -> current hour `:00`
- * - `:11–:25` -> current hour `:15`
- * - `:26–:40` -> current hour `:30`
- * - `:41–:55` -> current hour `:45`
- * - `:56–:59` -> next hour `:00` (clamped at 1440)
- *
- * Equivalent calculation: `Math.min(Math.floor((clamped + 4) / 15) * 15, 1440)`.
- * Parity-matched 1:1 with Swift `MinuteFormatter.suggestedCheckoutMinute`.
+ * Universal automatic checkout suggestion delegating to `suggestedAttendanceMinute`.
  */
 export function suggestedCheckoutMinute(minuteOfDay: number): number {
-  const clamped = Math.max(0, Math.min(1440, Math.floor(minuteOfDay)));
-  if (clamped >= 1440) return 1440;
-  return Math.min(Math.floor((clamped + 4) / 15) * 15, 1440);
+  return suggestedAttendanceMinute(minuteOfDay);
 }
 
 /**

@@ -10,7 +10,7 @@ import { buildApp } from '../src/app.mjs';
 import { generatePairingCode } from '../src/auth.mjs';
 import { openDatabase, SCHEMA_VERSION } from '../src/db.mjs';
 import { hashWebPasscode } from '../src/webAuth.mjs';
-import { applyPushOperations, maxAuthorizedEndMinute, pullSince, suggestedCheckoutMinute } from '../src/sync.mjs';
+import { applyPushOperations, maxAuthorizedEndMinute, pullSince, suggestedCheckoutMinute, suggestedRoundedStartMinute } from '../src/sync.mjs';
 import { dailyWageVND, hourlyRateVND, ruleForDate, weeklyWageVND } from '../src/payroll.mjs';
 
 function makeTempDir() {
@@ -2590,7 +2590,7 @@ test('v2.6.3 Build 27: Authoritative same-day future-start override, strict bool
   });
   try {
     const health = (await app.inject({ method: 'GET', url: '/health/ready' })).json();
-    assert.equal(health.version, '2.11.5');
+    assert.equal(health.version, '2.11.6');
 
     const loginRes = await app.inject({ method: 'POST', url: '/api/web/auth/login', payload: { passcode: '272727' } });
     const cookiePair = String(loginRes.headers['set-cookie']).split(';')[0];
@@ -2895,7 +2895,7 @@ test('v2.7.0 Build 29: Authoritative Site management (create, rename, empty-only
     assert.equal(health.statusCode, 200);
     assert.equal(health.json().ok, true);
     assert.equal(health.json().db, 'ok');
-    assert.equal(health.json().version, '2.11.5');
+    assert.equal(health.json().version, '2.11.6');
 
     const badAuth = await app.inject({ method: 'GET', url: '/api/v1/auth/me', headers: { authorization: 'Bearer invalid-token' } });
     assert.equal(badAuth.statusCode, 401);
@@ -3713,7 +3713,7 @@ test('22. v2.7.3 Build 32: Payment Sheet Năm sinh / CCCD column (XLSX + PDF, or
   }
 });
 
-test('v2.11.5 Checkout suggestion windows (15-min intervals with 4-min forward tolerance) and separated manual checkout ceiling', async () => {
+test('v2.11.6 Universal suggestion windows (15-min intervals with 4-min forward tolerance) for check-in & checkout and separated manual checkout ceiling', async () => {
   for (const hour of [0, 7, 16, 17, 22, 23]) {
     for (let m = 0; m < 60; m++) {
       const actual = hour * 60 + m;
@@ -3729,9 +3729,11 @@ test('v2.11.5 Checkout suggestion windows (15-min intervals with 4-min forward t
                 : Math.min((hour + 1) * 60, 1440);
       assert.equal(suggestedCheckoutMinute(actual), expected);
       assert.equal(suggestedCheckoutMinute(actual), Math.min(Math.floor((actual + 4) / 15) * 15, 1440));
+      assert.equal(suggestedRoundedStartMinute(actual), Math.min(expected, 23 * 60 + 55));
       assert.ok(suggestedCheckoutMinute(actual) <= maxAuthorizedEndMinute(actual));
     }
   }
+  assert.equal(suggestedRoundedStartMinute(23 * 60 + 28), 23 * 60 + 30);
 
   const dir = makeTempDir();
   const dbPath = path.join(dir, 'timing-v274.db');
@@ -4092,7 +4094,7 @@ test('v2.9.2 Build 42: Web auth returns operatorScopeId & recoveryKey ONLY when 
   try {
     const ready = await app1.inject({ method: 'GET', url: '/health/ready' });
     assert.equal(ready.statusCode, 200);
-    assert.equal(ready.json().version, '2.11.5');
+    assert.equal(ready.json().version, '2.11.6');
 
     // Unauthenticated session MUST NOT leak operatorScopeId or recoveryKey
     const unauth = await app1.inject({ method: 'GET', url: '/api/web/auth/session' });
@@ -4189,7 +4191,7 @@ test('v2.11.0 Build 47: Scheduled Checkout (Cases A–F: future custody retentio
 
   try {
     const health = (await app.inject({ method: 'GET', url: '/health/ready' })).json();
-    assert.equal(health.version, '2.11.5');
+    assert.equal(health.version, '2.11.6');
     assert.equal(health.schemaVersion, 4);
 
     // Pair modern Build 47 iOS device AND legacy Build 46 iOS device

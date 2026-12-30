@@ -172,6 +172,7 @@ export interface EquipmentPickerAttendanceContext {
   effectiveStartMinute: number;
   effectiveEndMinute: number | null;
   isToday: boolean;
+  hasInvalidInterval: boolean;
   isEffectiveActive: boolean;
   isEffectiveScheduledFuture: boolean;
   requiresLiveCustody: boolean;
@@ -181,8 +182,9 @@ export interface EquipmentPickerAttendanceContext {
 
 /**
  * Resolves effective equipment-picker eligibility & transfer permission for a specific attendance entry
- * (v2.11.4). Accounts for workDate, individual vs shared hours (distinguishing absent override vs
- * explicit null active override), and same-day future scheduled checkout semantics.
+ * (v2.11.4 / v2.11.6). Accounts for workDate, individual vs shared hours (distinguishing absent override vs
+ * explicit null active override), invalid intermediate intervals (start >= end), and same-day future scheduled
+ * checkout semantics.
  */
 export function resolveEquipmentPickerContext(input: {
   workDate: string;
@@ -194,9 +196,11 @@ export function resolveEquipmentPickerContext(input: {
 }): EquipmentPickerAttendanceContext {
   const supportsActiveTransfer = input.supportsActiveTransfer ?? true;
   const isToday = input.workDate === input.today;
-  const isEffectiveActive = isToday && input.effectiveEndMinute === null;
+  const hasInvalidInterval =
+    input.effectiveEndMinute !== null && input.effectiveEndMinute <= input.effectiveStartMinute;
+  const isEffectiveActive = !hasInvalidInterval && isToday && input.effectiveEndMinute === null;
   const isEffectiveScheduledFuture =
-    isToday && input.effectiveEndMinute !== null && input.effectiveEndMinute > input.nowMinute;
+    !hasInvalidInterval && isToday && input.effectiveEndMinute !== null && input.effectiveEndMinute > input.nowMinute;
   const requiresLiveCustody = isEffectiveActive || isEffectiveScheduledFuture;
 
   return {
@@ -205,11 +209,12 @@ export function resolveEquipmentPickerContext(input: {
     effectiveStartMinute: input.effectiveStartMinute,
     effectiveEndMinute: input.effectiveEndMinute,
     isToday,
+    hasInvalidInterval,
     isEffectiveActive,
     isEffectiveScheduledFuture,
     requiresLiveCustody,
     allowTransferOccupied: supportsActiveTransfer && isEffectiveActive,
-    allowSelectingOccupied: !requiresLiveCustody
+    allowSelectingOccupied: !hasInvalidInterval && !requiresLiveCustody
   };
 }
 

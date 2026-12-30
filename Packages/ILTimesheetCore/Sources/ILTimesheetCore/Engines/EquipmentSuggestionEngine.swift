@@ -224,6 +224,7 @@ public struct EquipmentPickerAttendanceContext: Sendable, Equatable {
     public let effectiveStartMinute: Int
     public let effectiveEndMinute: Int?
     public let isToday: Bool
+    public let hasInvalidInterval: Bool
     public let isEffectiveActive: Bool
     public let isEffectiveScheduledFuture: Bool
     public let requiresLiveCustody: Bool
@@ -240,8 +241,9 @@ public struct EquipmentPickerAttendanceContext: Sendable, Equatable {
         let today = WorkDate(date: now)
         let nowMin = MinuteFormatter.minuteOfDay(from: now)
         let isToday = (workDate == today)
-        let isEffectiveActive = isToday && (effectiveEndMinute == nil)
-        let isEffectiveScheduledFuture = isToday && (effectiveEndMinute.map { $0 > nowMin } ?? false)
+        let hasInvalidInterval = effectiveEndMinute.map { $0 <= effectiveStartMinute } ?? false
+        let isEffectiveActive = !hasInvalidInterval && isToday && (effectiveEndMinute == nil)
+        let isEffectiveScheduledFuture = !hasInvalidInterval && isToday && (effectiveEndMinute.map { $0 > nowMin } ?? false)
         let requiresLiveCustody = isEffectiveActive || isEffectiveScheduledFuture
         return EquipmentPickerAttendanceContext(
             workDate: workDate,
@@ -249,11 +251,12 @@ public struct EquipmentPickerAttendanceContext: Sendable, Equatable {
             effectiveStartMinute: effectiveStartMinute,
             effectiveEndMinute: effectiveEndMinute,
             isToday: isToday,
+            hasInvalidInterval: hasInvalidInterval,
             isEffectiveActive: isEffectiveActive,
             isEffectiveScheduledFuture: isEffectiveScheduledFuture,
             requiresLiveCustody: requiresLiveCustody,
             allowTransferOccupied: supportsActiveTransfer && isEffectiveActive,
-            allowSelectingOccupied: !requiresLiveCustody
+            allowSelectingOccupied: !hasInvalidInterval && !requiresLiveCustody
         )
     }
 

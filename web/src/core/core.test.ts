@@ -139,8 +139,10 @@ test('Web TypeScript payroll matches shared backend/iOS payroll_fixtures.json', 
 
 test('Worker-friendly rounding and compact Vietnamese duration formatting match iOS rules', () => {
   assert.equal(suggestedRoundedStartMinute(7 * 60 + 38), 7 * 60 + 30);
-  assert.equal(suggestedRoundedStartMinute(13 * 60 + 14), 13 * 60);
-  assert.equal(suggestedRoundedStartMinute(13 * 60 + 59), 13 * 60 + 45);
+  assert.equal(suggestedRoundedStartMinute(13 * 60 + 10), 13 * 60);
+  assert.equal(suggestedRoundedStartMinute(13 * 60 + 14), 13 * 60 + 15);
+  assert.equal(suggestedRoundedStartMinute(13 * 60 + 59), 14 * 60);
+  assert.equal(suggestedRoundedStartMinute(23 * 60 + 28), 23 * 60 + 30);
 
   assert.equal(suggestedRoundedEndMinute(11 * 60 + 26), 11 * 60 + 30);
   assert.equal(suggestedRoundedEndMinute(16 * 60 + 42), 16 * 60 + 45);
@@ -998,7 +1000,7 @@ test('Web Hotfix: Unresolved grouped retry planners preserve operationIds across
   assert.equal(inEditUncommitted.clearUnresolved, true);
 });
 
-test('v2.11.5 Checkout suggestions: all 60 minutes per hour follow 15-min windows (4-min forward tolerance) & stay separate from maxAuthorizedEndMinute', () => {
+test('v2.11.6 Universal time suggestions: all 60 minutes per hour follow 15-min windows (4-min forward tolerance) for BOTH check-in & checkout', () => {
   for (const hour of [0, 7, 16, 17, 22, 23]) {
     for (let m = 0; m < 60; m++) {
       const actual = hour * 60 + m;
@@ -1012,12 +1014,13 @@ test('v2.11.5 Checkout suggestions: all 60 minutes per hour follow 15-min window
               : m <= 55
                 ? hour * 60 + 45
                 : Math.min((hour + 1) * 60, 1440);
-      assert.equal(suggestedCheckoutMinute(actual), expected, `hour=${hour} min=${m}`);
+      assert.equal(suggestedCheckoutMinute(actual), expected, `checkout hour=${hour} min=${m}`);
       assert.equal(suggestedCheckoutMinute(actual), Math.min(Math.floor((actual + 4) / 15) * 15, 1440));
+      assert.equal(suggestedRoundedStartMinute(actual), Math.min(expected, 23 * 60 + 55), `start hour=${hour} min=${m}`);
       assert.ok(suggestedCheckoutMinute(actual) <= maxAuthorizedEndMinute(actual), `suggestion <= ceiling at ${hour}:${m}`);
     }
   }
-  // Exact owner-approved boundary table
+  // Exact owner-approved boundary table (both check-in & checkout)
   assert.equal(suggestedCheckoutMinute(17 * 60 + 9), 17 * 60);
   assert.equal(suggestedCheckoutMinute(17 * 60 + 10), 17 * 60);
   assert.equal(suggestedCheckoutMinute(17 * 60 + 11), 17 * 60 + 15);
@@ -1031,12 +1034,31 @@ test('v2.11.5 Checkout suggestions: all 60 minutes per hour follow 15-min window
   assert.equal(suggestedCheckoutMinute(17 * 60 + 56), 18 * 60);
   assert.equal(suggestedCheckoutMinute(17 * 60 + 59), 18 * 60);
   assert.equal(suggestedCheckoutMinute(22 * 60 + 54), 22 * 60 + 45);
-  // Unchanged check-in floor-to-15-minute rounding
-  assert.equal(suggestedRoundedStartMinute(7 * 60 + 14), 7 * 60);
-  assert.equal(suggestedRoundedStartMinute(7 * 60 + 15), 7 * 60 + 15);
-  assert.equal(suggestedRoundedStartMinute(7 * 60 + 29), 7 * 60 + 15);
-  assert.equal(suggestedRoundedStartMinute(7 * 60 + 38), 7 * 60 + 30);
-  assert.equal(suggestedRoundedStartMinute(13 * 60 + 59), 13 * 60 + 45);
+  // Universal check-in suggestions incl. owner's 23:28 -> 23:30 scenario & midnight-safe 23:55 cap
+  assert.equal(suggestedRoundedStartMinute(7 * 60 + 9), 7 * 60);
+  assert.equal(suggestedRoundedStartMinute(7 * 60 + 11), 7 * 60 + 15);
+  assert.equal(suggestedRoundedStartMinute(7 * 60 + 14), 7 * 60 + 15);
+  assert.equal(suggestedRoundedStartMinute(13 * 60 + 28), 13 * 60 + 30);
+  assert.equal(suggestedRoundedStartMinute(17 * 60 + 42), 17 * 60 + 45);
+  assert.equal(suggestedRoundedStartMinute(23 * 60 + 28), 23 * 60 + 30);
+  assert.equal(suggestedRoundedStartMinute(23 * 60 + 55), 23 * 60 + 45);
+  assert.equal(suggestedRoundedStartMinute(23 * 60 + 56), 23 * 60 + 55);
+  assert.equal(suggestedRoundedStartMinute(23 * 60 + 59), 23 * 60 + 55);
+  // Case D: Invalid intermediate interval (13:00-12:00) MUST NOT authorize transfer or live custody
+  const invalidCtx = resolveEquipmentPickerContext({
+    workDate: '2026-12-30',
+    today: '2026-12-30',
+    effectiveStartMinute: 13 * 60,
+    effectiveEndMinute: 12 * 60,
+    nowMinute: 17 * 60,
+    supportsActiveTransfer: true
+  });
+  assert.equal(invalidCtx.hasInvalidInterval, true);
+  assert.equal(invalidCtx.isEffectiveActive, false);
+  assert.equal(invalidCtx.isEffectiveScheduledFuture, false);
+  assert.equal(invalidCtx.requiresLiveCustody, false);
+  assert.equal(invalidCtx.allowTransferOccupied, false);
+  assert.equal(invalidCtx.allowSelectingOccupied, false);
   // Recently started fallbacks never invent future payable time
   assert.equal(safeSuggestedCheckoutMinute(17 * 60 + 8, 17 * 60), 17 * 60 + 5);
   assert.equal(safeSuggestedCheckoutMinute(17 * 60 + 18, 17 * 60), 17 * 60 + 15);

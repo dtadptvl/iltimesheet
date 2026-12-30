@@ -1349,12 +1349,14 @@ struct ShiftWorkflowTests {
 
     @Test("v2.2.0 Build 15: Worker-friendly time rounding (incl. 16:45 -> 17:00), 8h payroll boundary, and immediate equipment reuse")
     func dayFirstRoundingPayrollAndImmediateEquipmentReuse() throws {
-        // 1. Start-time rounding: floor downward to preceding 15-minute boundary
+        // 1. Universal 15-minute start-time suggestion (4-minute forward tolerance, v2.11.6)
         #expect(MinuteFormatter.suggestedRoundedStartMinute(fromMinute: 7 * 60 + 38) == 7 * 60 + 30)   // 07:38 -> 07:30
-        #expect(MinuteFormatter.suggestedRoundedStartMinute(fromMinute: 13 * 60 + 14) == 13 * 60)      // 13:14 -> 13:00
+        #expect(MinuteFormatter.suggestedRoundedStartMinute(fromMinute: 13 * 60 + 10) == 13 * 60)      // 13:10 -> 13:00
+        #expect(MinuteFormatter.suggestedRoundedStartMinute(fromMinute: 13 * 60 + 14) == 13 * 60 + 15) // 13:14 -> 13:15
         #expect(MinuteFormatter.suggestedRoundedStartMinute(fromMinute: 13 * 60 + 22) == 13 * 60 + 15) // 13:22 -> 13:15
         #expect(MinuteFormatter.suggestedRoundedStartMinute(fromMinute: 13 * 60 + 30) == 13 * 60 + 30) // 13:30 -> 13:30
-        #expect(MinuteFormatter.suggestedRoundedStartMinute(fromMinute: 13 * 60 + 59) == 13 * 60 + 45) // 13:59 -> 13:45
+        #expect(MinuteFormatter.suggestedRoundedStartMinute(fromMinute: 13 * 60 + 59) == 14 * 60)      // 13:59 -> 14:00
+        #expect(MinuteFormatter.suggestedRoundedStartMinute(fromMinute: 23 * 60 + 28) == 23 * 60 + 30) // 23:28 -> 23:30 (owner scenario!)
 
         // 2. End-time rounding: round upward to next 15-minute boundary + explicit HH:45 -> (HH+1):00
         #expect(MinuteFormatter.suggestedRoundedEndMinute(fromMinute: 11 * 60 + 26) == 11 * 60 + 30)   // 11:26 -> 11:30
@@ -1431,13 +1433,15 @@ struct ShiftWorkflowTests {
             in: &db, sessionId: sB.id, endTime: makeVNDate(2026, 12, 25, 12, 30), now: makeVNDate(2026, 12, 25, 12, 30)
         )
 
-        // Worker A returns at 13:14 -> suggested start 13:00
-        let now1314 = makeVNDate(2026, 12, 25, 13, 14)
-        let start2 = AttendanceService.suggestedRoundedStartMinute(forWorker: wA.id, on: dec25, in: db, now: now1314)
+        // Worker A returns at 13:10 -> suggested start 13:00 (and at 13:14 -> 13:15 under v2.11.6 universal rule!)
+        let now1310 = makeVNDate(2026, 12, 25, 13, 10)
+        let start2 = AttendanceService.suggestedRoundedStartMinute(forWorker: wA.id, on: dec25, in: db, now: now1310)
         #expect(start2 == 13 * 60)
+        let startAt1314 = AttendanceService.suggestedRoundedStartMinute(forWorker: wA.id, on: dec25, in: db, now: makeVNDate(2026, 12, 25, 13, 14))
+        #expect(startAt1314 == 13 * 60 + 15)
         let s2 = try AttendanceService.startRealTimeSession(
             in: &db, workerId: wA.id, equipmentId: eq43.id, siteId: site.id,
-            startTime: makeVNDate(2026, 12, 25, 13, 0), now: now1314
+            startTime: makeVNDate(2026, 12, 25, 13, 0), now: now1310
         )
 
         // At 16:45, arbitrary future 17:05 MUST still be rejected!

@@ -1206,12 +1206,7 @@ struct BulkShiftCheckInSheet: View {
                 } else {
                     customStartOverrides[targetWorker.id] = picked
                 }
-                // Keep end valid if a concrete end override is now <= picked
-                if customEndOverrides.keys.contains(targetWorker.id),
-                   let existingEnd = customEndOverrides[targetWorker.id] ?? nil,
-                   existingEnd <= picked {
-                    customEndOverrides[targetWorker.id] = isToday ? nil : min(picked + 60, 23 * 60 + 55)
-                }
+                // Preserve any explicitly selected end time untouched (v2.11.6 P1: never silently clear or invent end time)
                 localErrorMessage = nil
                 persistDraftNow()
             }
@@ -1291,9 +1286,6 @@ struct BulkShiftCheckInSheet: View {
                         useCurrentTimeForStart = false
                         didManuallyEditStart = (sharedStartMinute != initialDefaultStartMinute)
                         localErrorMessage = nil
-                        if let curEnd = sharedEndMinute, curEnd <= sharedStartMinute {
-                            sharedEndMinute = nil
-                        }
                         persistDraftNow()
                     }
                 )
@@ -1550,7 +1542,9 @@ struct BulkShiftCheckInSheet: View {
         let hasEndOverride = customEndOverrides.keys.contains(worker.id)
         let effStart = customStartOverrides[worker.id] ?? effSharedStart
         let effEnd: Int? = hasEndOverride ? (customEndOverrides[worker.id] ?? nil) : sharedEndMinute
+        let hasInvalidRange = effEnd.map { $0 <= effStart } ?? false
 
+        VStack(alignment: .leading, spacing: 4) {
         HStack(spacing: 6) {
             Button {
                 DSHaptics.selection()
@@ -1675,6 +1669,12 @@ struct BulkShiftCheckInSheet: View {
                     .accessibilityIdentifier("checkin-worker-reset-\(worker.id.uuidString)")
                 }
             }
+        }
+        if hasInvalidRange {
+            Text("Giờ ra phải sau giờ vào (\(MinuteFormatter.formatWallClockVietnamese(effStart))–\(effEnd.map { MinuteFormatter.formatWallClockVietnamese($0) } ?? "")).")
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(DSColor.destructive)
+        }
         }
     }
 
@@ -2022,9 +2022,6 @@ private struct CheckInNewWorkerSheet: View {
                         minMinute: 0,
                         maxMinute: 23 * 60 + 55,
                         onUserChanged: {
-                            if let curEnd = customEndMinute, curEnd <= customStartMinute {
-                                customEndMinute = nil
-                            }
                             updateCustomTimeState()
                         }
                     )
@@ -2039,6 +2036,11 @@ private struct CheckInNewWorkerSheet: View {
                             updateCustomTimeState()
                         }
                     )
+                    if let curEnd = customEndMinute, curEnd <= customStartMinute {
+                        Text("Giờ ra (\(MinuteFormatter.formatWallClockVietnamese(curEnd))) phải sau giờ vào (\(MinuteFormatter.formatWallClockVietnamese(customStartMinute))).")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(DSColor.destructive)
+                    }
 
                     HStack {
                         Text(useCustomTime ? "Đang dùng giờ riêng cho người này" : "Đang dùng giờ chung của đợt vào ca")
@@ -2172,8 +2174,8 @@ private struct CheckInNewWorkerSheet: View {
             resolvedCCCD = digits
         }
 
-        if useCustomTime, let endMin = customEndMinute, endMin <= customStartMinute {
-            validationError = "Giờ ra riêng phải sau giờ vào riêng."
+        if let endMin = customEndMinute, endMin <= customStartMinute {
+            validationError = "Giờ ra phải sau giờ vào."
             return
         }
 
@@ -3428,16 +3430,7 @@ struct QuickAddWorkerSessionSheet: View {
                                 onUserChanged: {
                                     useCurrentTimeForStart = false
                                     localErrorMessage = nil
-                                    let activeOK = canBeActive(at: startMinute)
-                                    let nextB = DSTimeMenuCatalog.nextBlockedStart(after: startMinute, blocked: blockedIntervals)
-                                    if let curEnd = endMinute {
-                                        let exceedsNext = nextB.map { curEnd > $0 } ?? false
-                                        if curEnd <= startMinute || exceedsNext {
-                                            endMinute = (isToday && activeOK) ? nil : suggestedConcreteEnd(forStart: startMinute)
-                                        }
-                                    } else if !activeOK {
-                                        endMinute = suggestedConcreteEnd(forStart: startMinute)
-                                    }
+                                    // Preserve any explicitly selected end time untouched (v2.11.6 P1)
                                 }
                             )
 
@@ -4104,16 +4097,7 @@ struct EditDayAttendanceSheet: View {
                                     blockedIntervals: blockedIntervals,
                                     onUserChanged: {
                                         addErrorMessage = nil
-                                        let canBeActive = canNewSessionBeActive(at: structStartMinute)
-                                        let nextBlocked = DSTimeMenuCatalog.nextBlockedStart(after: structStartMinute, blocked: blockedIntervals)
-                                        if let curEnd = structEndMinute {
-                                            let exceedsNext = nextBlocked.map { curEnd > $0 } ?? false
-                                            if curEnd <= structStartMinute || exceedsNext {
-                                                structEndMinute = (isToday && canBeActive) ? nil : suggestedConcreteEndMinute(forStart: structStartMinute)
-                                            }
-                                        } else if !canBeActive {
-                                            structEndMinute = suggestedConcreteEndMinute(forStart: structStartMinute)
-                                        }
+                                        // Preserve any explicitly selected end time untouched (v2.11.6 P1)
                                     }
                                 )
 
@@ -4713,23 +4697,7 @@ struct EditSingleSessionSheet: View {
                         blockedIntervals: effectiveBlockedIntervals,
                         onUserChanged: {
                             localErrorMessage = nil
-                            let canBeActive = !effectiveBlockedIntervals.contains(where: { $0.isActive }) &&
-                                DSTimeMenuCatalog.nextBlockedStart(after: startMinute, blocked: effectiveBlockedIntervals) == nil
-                            let nextBlocked = DSTimeMenuCatalog.nextBlockedStart(after: startMinute, blocked: effectiveBlockedIntervals)
-                            if let curEnd = endMinute {
-                                let exceedsNext = nextBlocked.map { curEnd > $0 } ?? false
-                                if curEnd <= startMinute || exceedsNext {
-                                    if canBeActive {
-                                        endMinute = nil
-                                    } else {
-                                        let upper = min(nextBlocked ?? (23 * 60 + 55), isToday ? maxAuthorizedEndMinute : (23 * 60 + 55))
-                                        endMinute = upper > startMinute ? upper : nil
-                                    }
-                                }
-                            } else if !canBeActive {
-                                let upper = min(nextBlocked ?? (23 * 60 + 55), isToday ? maxAuthorizedEndMinute : (23 * 60 + 55))
-                                endMinute = upper > startMinute ? upper : nil
-                            }
+                            // Preserve any explicitly selected end time untouched (v2.11.6 P1)
                         }
                     )
 

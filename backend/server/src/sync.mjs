@@ -64,13 +64,23 @@ export function suggestedRoundedEndMinute(minuteOfDay) {
 }
 
 /**
- * Revised v2.11.5 automatic checkout suggestion using 15-minute intervals with 4-minute forward tolerance:
+ * Universal v2.11.6 automatic attendance-time suggestion using 15-minute intervals with 4-minute
+ * forward tolerance (shared across check-in and checkout):
  * :00–:10 -> :00, :11–:25 -> :15, :26–:40 -> :30, :41–:55 -> :45, :56–:59 -> next :00.
  */
-export function suggestedCheckoutMinute(minuteOfDay) {
+export function suggestedAttendanceMinute(minuteOfDay) {
   const clamped = Math.max(0, Math.min(1440, Math.floor(minuteOfDay)));
   if (clamped >= 1440) return 1440;
   return Math.min(Math.floor((clamped + 4) / 15) * 15, 1440);
+}
+
+export function suggestedRoundedStartMinute(minuteOfDay) {
+  const clamped = Math.max(0, Math.min(1439, Math.floor(minuteOfDay)));
+  return Math.min(suggestedAttendanceMinute(clamped), 23 * 60 + 55);
+}
+
+export function suggestedCheckoutMinute(minuteOfDay) {
+  return suggestedAttendanceMinute(minuteOfDay);
 }
 
 function formatClockColon(minute) {
