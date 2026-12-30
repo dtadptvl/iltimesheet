@@ -433,6 +433,15 @@
       "gitCommit": "b83e84d9d09e244291e855bcd2c2a990c6096de3",
       "ipaSha256": "7e3d0a94bc5922386a3911b405eb4422fc38c9e3a2665ca61129aad546206937",
       "notes": "v2.11.1 Build 48: Scheduled checkout custody protection against legacy/stale equipment mutations (P1-1) and strict automatic-rollover-only offline scheduled checkout reconciliation with durable authorization proof (P1-2)."
+    },
+    {
+      "marketingVersion": "2.11.3",
+      "buildNumber": 49,
+      "releaseType": "patch",
+      "date": "2026-12-30",
+      "gitCommit": "89fdf2be243f15116301cd4920fdee69cc83deed",
+      "ipaSha256": "cd9f3f30027fafa29ae2a619c498142ca28f8b95cf67f2d1ad8a09c818b7d3c7",
+      "notes": "v2.11.3 Build 49: Fix stale native attendance status on morning-to-afternoon transitions (P1-1), fix intermittent unresponsive equipment picker button in bulk check-in (P1-2), add bulk checkout search across iOS & Web, remove custom-hours activation toggle in integrated worker registration, and unify Smart Equipment Picker across all attendance detail/edit/add workflows."
     }
   ]
 }
