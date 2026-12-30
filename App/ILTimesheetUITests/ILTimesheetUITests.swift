@@ -295,8 +295,22 @@ final class ILTimesheetUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Ra ca (5 người đang làm)"].waitForExistence(timeout: 5))
         usleep(450_000)
 
-        // 6. Morning Checkout via Ra ca + Case C (Bulk Checkout Search preserving hidden selections!)
+        // 6. Morning Checkout via Ra ca + v2.11.4 Case B (Sorting) & Case C (Top Hủy / Ra ca / Xong (N), zero bottom button!)
         app.buttons["Ra ca (5 người đang làm)"].tap()
+        let checkoutNavBar = app.navigationBars["Ra ca"]
+        XCTAssertTrue(checkoutNavBar.waitForExistence(timeout: 5), "Ra ca navigation bar must exist")
+        XCTAssertTrue(checkoutNavBar.buttons["Hủy"].exists, "Top-left Hủy button must exist in Ra ca")
+        XCTAssertTrue(checkoutNavBar.buttons["Xong"].exists, "Top-right Xong button must exist in Ra ca")
+        XCTAssertFalse(checkoutNavBar.buttons["Xong"].isEnabled, "Top-right Xong must be disabled when 0 sessions selected")
+
+        // Verify sorting controls (`Theo tên` / `Theo mã máy`) exist and work without disturbing selections
+        let sortNameBtn = app.buttons["bulk-checkout-sort-name"]
+        let sortEquipBtn = app.buttons["bulk-checkout-sort-equipment"]
+        XCTAssertTrue(sortNameBtn.waitForExistence(timeout: 4), "Theo tên sort option must exist")
+        XCTAssertTrue(sortEquipBtn.waitForExistence(timeout: 4), "Theo mã máy sort option must exist")
+        sortEquipBtn.tap()
+        usleep(250_000)
+
         let searchField = app.textFields["bulk-checkout-search"]
         XCTAssertTrue(searchField.waitForExistence(timeout: 5), "Bulk checkout search field must exist")
         searchField.tap()
@@ -306,6 +320,8 @@ final class ILTimesheetUITests: XCTestCase {
         XCTAssertTrue(selectFiltered.waitForExistence(timeout: 4), "Filtered select button must appear")
         selectFiltered.tap()
         usleep(250_000)
+        XCTAssertTrue(checkoutNavBar.buttons["Xong (1)"].waitForExistence(timeout: 3), "Top-right button must update to Xong (1)")
+
         let clearBtns = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Xóa'"))
         if let clearBtn = clearBtns.allElementsBoundByIndex.last(where: { $0.isHittable }) {
             clearBtn.tap()
@@ -316,9 +332,16 @@ final class ILTimesheetUITests: XCTestCase {
         usleep(300_000)
         // Dismiss keyboard if visible so controls below are cleanly tappable
         if app.keyboards.count > 0 {
-            app.navigationBars["Ra ca"].tap()
+            checkoutNavBar.tap()
             usleep(250_000)
         }
+        // Switch back to Theo tên -> selection of IL02 (Xong (1)) MUST remain intact!
+        sortNameBtn.tap()
+        usleep(200_000)
+        XCTAssertTrue(checkoutNavBar.buttons["Xong (1)"].exists, "Switching sort option MUST preserve existing selection!")
+        sortEquipBtn.tap()
+        usleep(200_000)
+
         // Set Giờ ra chung to 12:00 so morning shift completes cleanly (08:00-12:00 = 4:00)
         let sharedEndBtn = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Giờ ra chung'")).firstMatch
         XCTAssertTrue(sharedEndBtn.waitForExistence(timeout: 4))
@@ -339,10 +362,17 @@ final class ILTimesheetUITests: XCTestCase {
         XCTAssertTrue(selectAllBtn.waitForExistence(timeout: 4))
         selectAllBtn.tap()
         usleep(300_000)
-        let checkoutConfirm = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Ra ca' AND label CONTAINS '5 nhân công'")).firstMatch
-        scrollToElement(checkoutConfirm, in: app, maxSwipes: 6)
-        XCTAssertTrue(checkoutConfirm.waitForExistence(timeout: 5))
-        checkoutConfirm.tap()
+
+        // Confirm bottom submission button is COMPLETELY REMOVED and top-right Xong (5) submits directly WITHOUT scrolling!
+        let legacyBottomBtn = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Ra ca & trả máy'")).firstMatch
+        XCTAssertFalse(legacyBottomBtn.exists, "Legacy bottom Ra ca & trả máy button MUST be completely removed!")
+        let topConfirm5 = checkoutNavBar.buttons["Xong (5)"]
+        XCTAssertTrue(topConfirm5.waitForExistence(timeout: 4), "Top-right Xong (5) must appear in Ra ca navigation bar")
+        XCTAssertTrue(topConfirm5.isEnabled)
+        try? XCUIScreen.main.screenshot().pngRepresentation.write(
+            to: URL(fileURLWithPath: "/tmp/v2114_native_checkout_sort_top_xong.png")
+        )
+        topConfirm5.tap()
 
         // 7. Verify all 5 immediately transition to Đã hoàn tất · 5
         XCTAssertTrue(app.staticTexts["Đã hoàn tất · 5"].waitForExistence(timeout: 8), "All 5 morning workers must appear completed")
@@ -368,6 +398,71 @@ final class ILTimesheetUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Đã hoàn tất · 2"].waitForExistence(timeout: 5), "Remaining 2 completed workers MUST stay in Đã hoàn tất!")
         XCTAssertTrue(app.buttons["Ra ca (3 người đang làm)"].waitForExistence(timeout: 5), "Top-bar checkout badge MUST show 3 active workers!")
         usleep(500_000)
+
+        // 9b. v2.11.4 CASE A (Native): Shared active hours + Phạm Thị Dũng individual completed (08:00-11:00) ->
+        // Smart Equipment Picker MUST allow selecting occupied IL01 directly WITHOUT offering Chuyển máy!
+        checkInBtn.tap()
+        XCTAssertTrue(addWorkerBtn.waitForExistence(timeout: 6))
+        let dungRow = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Phạm Thị Dũng'")).firstMatch
+        scrollToElement(dungRow, in: app, maxSwipes: 10)
+        XCTAssertTrue(dungRow.waitForExistence(timeout: 4))
+        dungRow.tap()
+        usleep(250_000)
+        let customHoursBtn = app.buttons["Giờ riêng"].firstMatch
+        if !customHoursBtn.isHittable { app.swipeUp(); usleep(250_000) }
+        XCTAssertTrue(customHoursBtn.waitForExistence(timeout: 4))
+        customHoursBtn.tap()
+        usleep(250_000)
+        // Set Giờ vào riêng = 07:00, Giờ ra riêng = 08:00 (non-overlapping with 08:00-12:00 morning session & completed!)
+        let rowStartBtn = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Giờ vào riêng'")).firstMatch
+        if !rowStartBtn.isHittable { app.swipeUp(); usleep(250_000) }
+        XCTAssertTrue(rowStartBtn.waitForExistence(timeout: 4))
+        rowStartBtn.tap()
+        let rsHour = app.pickerWheels.element(boundBy: 0)
+        XCTAssertTrue(rsHour.waitForExistence(timeout: 4))
+        rsHour.adjust(toPickerWheelValue: "07 giờ")
+        usleep(200_000)
+        let rsMin = app.pickerWheels.element(boundBy: 1)
+        if rsMin.exists { rsMin.adjust(toPickerWheelValue: "00 phút"); usleep(150_000) }
+        app.buttons["Chọn giờ"].firstMatch.tap()
+        usleep(250_000)
+
+        let rowEndBtn = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Giờ ra riêng'")).firstMatch
+        if !rowEndBtn.isHittable { app.swipeUp(); usleep(250_000) }
+        XCTAssertTrue(rowEndBtn.waitForExistence(timeout: 4))
+        rowEndBtn.tap()
+        let reHour = app.pickerWheels.element(boundBy: 0)
+        XCTAssertTrue(reHour.waitForExistence(timeout: 4))
+        reHour.adjust(toPickerWheelValue: "08 giờ")
+        usleep(200_000)
+        let reMin = app.pickerWheels.element(boundBy: 1)
+        if reMin.exists { reMin.adjust(toPickerWheelValue: "00 phút"); usleep(150_000) }
+        app.buttons["Chọn giờ"].firstMatch.tap()
+        usleep(250_000)
+
+        // Open Smart Equipment Picker for Phạm Thị Dũng -> IL01 (occupied by Nguyễn Văn An) MUST be selectable without Chuyển máy!
+        let dungEqBtn = app.buttons["Chọn mã máy cho Phạm Thị Dũng"]
+        if !dungEqBtn.isHittable { app.swipeDown(); usleep(250_000) }
+        XCTAssertTrue(dungEqBtn.waitForExistence(timeout: 4))
+        dungEqBtn.tap()
+        let dungPickerNav = app.navigationBars["Chọn máy · Phạm Thị Dũng"]
+        XCTAssertTrue(dungPickerNav.waitForExistence(timeout: 5), "Smart picker must open for Phạm Thị Dũng")
+        let il01Selectable = app.buttons.matching(NSPredicate(format: "label CONTAINS 'IL01' AND label CONTAINS 'Vẫn chọn cho phiên đã hoàn tất'")).firstMatch
+        scrollToElement(il01Selectable, in: app, maxSwipes: 6)
+        XCTAssertTrue(il01Selectable.waitForExistence(timeout: 4), "Occupied IL01 MUST be directly selectable for completed individual override!")
+        XCTAssertFalse(app.buttons["Chuyển máy"].exists, "Chuyển máy MUST NOT be offered for completed individual override!")
+        try? XCUIScreen.main.screenshot().pngRepresentation.write(
+            to: URL(fileURLWithPath: "/tmp/v2114_native_caseA_picker_completed_override.png")
+        )
+        il01Selectable.tap()
+        usleep(300_000)
+        // Cancel check-in cleanly so step 10 runs on the exact 3 active + 2 completed state
+        app.navigationBars["Vào ca"].buttons["Hủy"].tap()
+        let discardBtn = app.buttons["Xác nhận hủy"]
+        if discardBtn.waitForExistence(timeout: 3) {
+            discardBtn.tap()
+            usleep(300_000)
+        }
 
         // 10. Open & dismiss attendance details + verify Case E (Universal Smart Equipment Picker in Thêm phiên mới!)
         let anCard = app.staticTexts["Nguyễn Văn An"].firstMatch

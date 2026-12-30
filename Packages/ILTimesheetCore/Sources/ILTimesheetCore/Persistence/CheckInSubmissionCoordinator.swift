@@ -783,6 +783,31 @@ public enum CheckInSubmissionCoordinator {
             committedSnapshot = currentSnapshot
             committedSession = existingSession
         } else {
+            // Execution-path guard (v2.11.4): NEVER allow a stale picker, changed individual hours,
+            // historical date, or future scheduled checkout to silently convert into an active transfer.
+            let endOverrides = draft.decodedCustomEndOverrides()
+            let effectiveCtx = EquipmentPickerAttendanceContext.resolveForDraftWorker(
+                workerId: targetWorkerId,
+                workDate: draft.workDate,
+                sharedStartMinute: draft.sharedStartMinute,
+                useCurrentTimeForStart: draft.useCurrentTimeForStart,
+                sharedEndMinute: draft.sharedEndMinute,
+                customStartOverrides: draft.customStartOverrides,
+                customEndOverrides: endOverrides,
+                supportsActiveTransfer: true,
+                now: now
+            )
+            guard effectiveCtx.isEffectiveActive else {
+                if !effectiveCtx.isToday {
+                    throw DomainError.invalidInput(
+                        "Không thể chuyển máy đang sử dụng cho ngày cũ (\(draft.workDate.displayDDMMYYYY)). Hãy chọn mã máy trực tiếp cho phiên đã hoàn tất."
+                    )
+                }
+                throw DomainError.invalidInput(
+                    "Không thể chuyển máy đang sử dụng khi phiên này đã có giờ ra cụ thể. Hãy chọn mã máy trực tiếp cho phiên đã hoàn tất hoặc xóa giờ ra riêng để vào ca đang làm."
+                )
+            }
+
             let planned = AttendanceService.PlannedSubmissionIdentities(
                 sessionId: prior?.sessionId ?? UUID(),
                 assignmentId: prior?.assignmentId ?? UUID(),
@@ -880,7 +905,8 @@ public enum CheckInSubmissionCoordinator {
         now: Date
     ) {
         let today = WorkDate(date: now)
-        let isActiveEntry = draft.sharedEndMinute == nil
+        let effectiveEnd: Int? = op.intendedUseCustomTime ? op.intendedCustomEndMinute : draft.sharedEndMinute
+        let isActiveEntry = (draft.workDate == today && effectiveEnd == nil)
         let workerAlreadyActiveToday = db.sessions.contains {
             !$0.isDeleted && $0.workerId == worker.id && $0.state == .active && $0.workDate >= today && $0.effectiveShiftDate >= today
         }

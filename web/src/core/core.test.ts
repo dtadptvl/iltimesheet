@@ -39,15 +39,21 @@ import {
   todayVN
 } from './time.ts';
 import {
+  CHECKOUT_SORT_STORAGE_KEY,
   compareEquipmentCodes,
   compareWorkers,
+  loadCheckOutSortOption,
   maskCCCD,
   parseWorkerIdentifier,
+  saveCheckOutSortOption,
+  sortCheckOutItems,
   workerDisplayName
 } from './vietnamese.ts';
 import {
   evaluateSmartEquipmentPicker,
   extractSiteEquipmentPrefixes,
+  resolveDraftWorkerEquipmentPickerContext,
+  resolveEquipmentPickerContext,
   validateNewEquipmentCode
 } from './equipmentSuggestions.ts';
 import {
@@ -2791,4 +2797,157 @@ test('v2.11.0 Build 47: Web Scheduled Checkout (future custody retention, modify
   const reval = revalidateWebCheckOutDraft(draftWithSched, dsScheduled, vn('11', '40'));
   assert.deepEqual(reval.confirmedCompletedSessionIds, [s1.id]);
   assert.equal(reval.conflicts.length, 0);
+});
+
+test('v2.11.4 Case A: per-worker effective equipment picker context handles mixed shared/individual, scheduled future, and historical dates', () => {
+  const today = '2026-12-30';
+  const yesterday = '2026-12-29';
+  const nowMin = 13 * 60 + 30; // 13:30
+
+  // 1. Shared active (13h00-active), Worker A has completed individual hours (8h00-12h00)
+  const ctxA = resolveDraftWorkerEquipmentPickerContext({
+    workerId: 'WA',
+    workDate: today,
+    today,
+    sharedStartMinute: 13 * 60,
+    sharedEndMinute: null,
+    customStartMap: { WA: 8 * 60 },
+    customEndMap: { WA: 12 * 60 },
+    nowMinute: nowMin
+  });
+  assert.equal(ctxA.isEffectiveActive, false);
+  assert.equal(ctxA.isEffectiveScheduledFuture, false);
+  assert.equal(ctxA.requiresLiveCustody, false);
+  assert.equal(ctxA.allowTransferOccupied, false);
+  assert.equal(ctxA.allowSelectingOccupied, true);
+
+  // 2. Inverse: Shared completed (8h00-12h00), Worker B has EXPLICIT null active individual override
+  const ctxB = resolveDraftWorkerEquipmentPickerContext({
+    workerId: 'WB',
+    workDate: today,
+    today,
+    sharedStartMinute: 8 * 60,
+    sharedEndMinute: 12 * 60,
+    customStartMap: { WB: 13 * 60 },
+    customEndMap: { WB: null },
+    nowMinute: nowMin
+  });
+  assert.equal(ctxB.isEffectiveActive, true);
+  assert.equal(ctxB.requiresLiveCustody, true);
+  assert.equal(ctxB.allowTransferOccupied, true);
+  assert.equal(ctxB.allowSelectingOccupied, false);
+
+  // 3. Same-day future scheduled checkout (13h00-17h00 while now=13h30) claims live custody!
+  const ctxSched = resolveDraftWorkerEquipmentPickerContext({
+    workerId: 'WC',
+    workDate: today,
+    today,
+    sharedStartMinute: 13 * 60,
+    sharedEndMinute: null,
+    customStartMap: { WC: 13 * 60 },
+    customEndMap: { WC: 17 * 60 },
+    nowMinute: nowMin
+  });
+  assert.equal(ctxSched.isEffectiveActive, false);
+  assert.equal(ctxSched.isEffectiveScheduledFuture, true);
+  assert.equal(ctxSched.requiresLiveCustody, true);
+  assert.equal(ctxSched.allowTransferOccupied, false);
+  assert.equal(ctxSched.allowSelectingOccupied, false);
+
+  // 4. Historical date (yesterday) even with unset end never allows transfer and allows historical occupied selection
+  const ctxHist = resolveEquipmentPickerContext({
+    workDate: yesterday,
+    today,
+    effectiveStartMinute: 8 * 60,
+    effectiveEndMinute: null,
+    nowMinute: nowMin
+  });
+  assert.equal(ctxHist.isToday, false);
+  assert.equal(ctxHist.requiresLiveCustody, false);
+  assert.equal(ctxHist.allowTransferOccupied, false);
+  assert.equal(ctxHist.allowSelectingOccupied, true);
+});
+
+test('v2.11.4 Case B: bulk checkout sorting (Theo tên / Theo mã máy) preserves natural equipment order, ties, missing last, and clean preference storage', () => {
+  const mkW = (id: string, fullName: string, birthYear: number): AppDataset['workers'][number] => ({
+    id,
+    fullName,
+    birthYear,
+    cccd: null,
+    notes: '',
+    siteId: 'SITE-1',
+    isActive: true,
+    createdAt: '2026-12-30T00:00:00Z',
+    updatedAt: '2026-12-30T00:00:00Z',
+    deletedAt: null,
+    revision: 1
+  });
+
+  const rows = [
+    { sessionId: 'S1', worker: mkW('W1', 'Dương Văn Hoa', 1975), label: 'Dương Văn Hoa · 1975', equipmentCode: 'IL36' },
+    { sessionId: 'S2', worker: mkW('W2', 'Đỗ Thị Giang', 1989), label: 'Đỗ Thị Giang · 1989', equipmentCode: 'IL10' },
+    { sessionId: 'S3', worker: mkW('W3', 'Vũ Thị Lan', 1995), label: 'Vũ Thị Lan · 1995', equipmentCode: null },
+    { sessionId: 'S4', worker: mkW('W4', 'Phạm Văn Em', 1992), label: 'Phạm Văn Em · 1992', equipmentCode: 'EX12' },
+    { sessionId: 'S5', worker: mkW('W5', 'Lê Thị Dung', 1988), label: 'Lê Thị Dung · 1988', equipmentCode: 'IL02' },
+    { sessionId: 'S6', worker: mkW('W6', 'Trần Văn Cường', 1985), label: 'Trần Văn Cường · 1985', equipmentCode: 'EX02' },
+    { sessionId: 'S7', worker: mkW('W7', 'Nguyễn Thị Hằng', 1973), label: 'Nguyễn Thị Hằng · 1973', equipmentCode: 'IL09' },
+    { sessionId: 'S8', worker: mkW('W8', 'Chu Thị Bính', 1980), label: 'Chu Thị Bính · 1980', equipmentCode: 'EX09' },
+    { sessionId: 'S9', worker: mkW('W9', 'Nguyễn Văn An', 1990), label: 'Nguyễn Văn An · 1990', equipmentCode: 'IL02' },
+    { sessionId: 'S10', worker: mkW('W10', 'Hoàng Văn Bảo', 1991), label: 'Hoàng Văn Bảo · 1991', equipmentCode: '' }
+  ];
+
+  const byName = sortCheckOutItems(rows, 'name');
+  assert.deepEqual(
+    byName.map((r) => r.worker?.fullName),
+    [
+      'Nguyễn Văn An',
+      'Hoàng Văn Bảo',
+      'Chu Thị Bính',
+      'Trần Văn Cường',
+      'Lê Thị Dung',
+      'Phạm Văn Em',
+      'Đỗ Thị Giang',
+      'Nguyễn Thị Hằng',
+      'Dương Văn Hoa',
+      'Vũ Thị Lan'
+    ]
+  );
+
+  const byEq = sortCheckOutItems(rows, 'equipment');
+  assert.deepEqual(
+    byEq.map((r) => `${r.equipmentCode ?? 'NONE'}|${r.worker?.fullName}`),
+    [
+      'EX02|Trần Văn Cường',
+      'EX09|Chu Thị Bính',
+      'EX12|Phạm Văn Em',
+      'IL02|Nguyễn Văn An',
+      'IL02|Lê Thị Dung',
+      'IL09|Nguyễn Thị Hằng',
+      'IL10|Đỗ Thị Giang',
+      'IL36|Dương Văn Hoa',
+      '|Hoàng Văn Bảo',
+      'NONE|Vũ Thị Lan'
+    ]
+  );
+
+  // Natural IL2 < IL10 check
+  const nat = sortCheckOutItems(
+    [
+      { sessionId: 'A', worker: mkW('WA', 'Nguyễn Văn A', 1990), label: 'Nguyễn Văn A', equipmentCode: 'IL10' },
+      { sessionId: 'B', worker: mkW('WB', 'Nguyễn Văn B', 1990), label: 'Nguyễn Văn B', equipmentCode: 'IL2' }
+    ],
+    'equipment'
+  );
+  assert.deepEqual(nat.map((r) => r.equipmentCode), ['IL2', 'IL10']);
+
+  // Local preference storage stays completely isolated from checkout drafts!
+  const mem = new Map<string, string>();
+  const fakeStorage = {
+    getItem: (k: string) => mem.get(k) ?? null,
+    setItem: (k: string, v: string) => { mem.set(k, v); }
+  };
+  assert.equal(loadCheckOutSortOption(fakeStorage), 'name');
+  saveCheckOutSortOption('equipment', fakeStorage);
+  assert.equal(loadCheckOutSortOption(fakeStorage), 'equipment');
+  assert.deepEqual(Array.from(mem.keys()), [CHECKOUT_SORT_STORAGE_KEY]);
 });

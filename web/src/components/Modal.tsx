@@ -6,7 +6,9 @@ interface ModalProps {
   title: string;
   subtitle?: string;
   onClose: () => void;
+  headerLeft?: React.ReactNode;
   headerRight?: React.ReactNode;
+  hideCloseIcon?: boolean;
   stickySubheader?: React.ReactNode;
   footer?: React.ReactNode;
   maxWidthClass?: string;
@@ -18,7 +20,9 @@ export const Modal: React.FC<ModalProps> = ({
   title,
   subtitle,
   onClose,
+  headerLeft,
   headerRight,
+  hideCloseIcon = false,
   stickySubheader,
   footer,
   maxWidthClass = 'max-w-lg',
@@ -48,27 +52,56 @@ export const Modal: React.FC<ModalProps> = ({
       <div
         className={`w-full ${maxWidthClass} max-h-[92dvh] flex flex-col bg-[var(--color-surface-elevated)] rounded-t-[10px] sm:rounded-[10px] border border-[var(--color-border-strong)] overflow-hidden`}
       >
-        <div className="flex items-center justify-between gap-3 px-4 py-3.5 border-b border-[var(--color-border)] shrink-0">
-          <div className="min-w-0">
-            <h2 className="text-[1.0625rem] font-semibold tracking-[-0.01em] text-[var(--color-ink-primary)] truncate">
-              {title}
-            </h2>
-            {subtitle && (
-              <p className="text-[0.8125rem] text-[var(--color-ink-secondary)] truncate mt-0.5">{subtitle}</p>
-            )}
+        {headerLeft ? (
+          <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2 px-3 sm:px-4 py-3 border-b border-[var(--color-border)] shrink-0">
+            <div className="justify-self-start flex items-center">{headerLeft}</div>
+            <div className="min-w-0 text-center">
+              <h2 className="text-[1.0625rem] font-semibold tracking-[-0.01em] text-[var(--color-ink-primary)] truncate">
+                {title}
+              </h2>
+              {subtitle && (
+                <p className="text-[0.75rem] text-[var(--color-ink-secondary)] truncate mt-0.5 tabular-nums">{subtitle}</p>
+              )}
+            </div>
+            <div className="justify-self-end flex items-center gap-1.5">
+              {headerRight}
+              {!hideCloseIcon && (
+                <button
+                  type="button"
+                  onClick={onClose}
+                  aria-label="Đóng"
+                  className="min-h-10 min-w-10 inline-flex items-center justify-center rounded-[10px] text-[var(--color-ink-secondary)] hover:text-[var(--color-ink-primary)] hover:bg-[var(--color-surface-muted)] il-transition cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              )}
+            </div>
           </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            {headerRight}
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Đóng"
-              className="min-h-10 min-w-10 inline-flex items-center justify-center rounded-[10px] text-[var(--color-ink-secondary)] hover:text-[var(--color-ink-primary)] hover:bg-[var(--color-surface-muted)] il-transition cursor-pointer"
-            >
-              <X className="w-5 h-5" />
-            </button>
+        ) : (
+          <div className="flex items-center justify-between gap-3 px-4 py-3.5 border-b border-[var(--color-border)] shrink-0">
+            <div className="min-w-0">
+              <h2 className="text-[1.0625rem] font-semibold tracking-[-0.01em] text-[var(--color-ink-primary)] truncate">
+                {title}
+              </h2>
+              {subtitle && (
+                <p className="text-[0.8125rem] text-[var(--color-ink-secondary)] truncate mt-0.5">{subtitle}</p>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {headerRight}
+              {!hideCloseIcon && (
+                <button
+                  type="button"
+                  onClick={onClose}
+                  aria-label="Đóng"
+                  className="min-h-10 min-w-10 inline-flex items-center justify-center rounded-[10px] text-[var(--color-ink-secondary)] hover:text-[var(--color-ink-primary)] hover:bg-[var(--color-surface-muted)] il-transition cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              )}
+            </div>
           </div>
-        </div>
+        )}
 
         {stickySubheader && <div className="shrink-0">{stickySubheader}</div>}
 

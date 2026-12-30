@@ -92,6 +92,85 @@ export function compareEquipment(a: Equipment, b: Equipment): number {
   return compareEquipmentCodes(a.code, b.code);
 }
 
+export type CheckOutSortOption = 'name' | 'equipment';
+
+export const CHECKOUT_SORT_STORAGE_KEY = 'il_bulk_checkout_sort_v1';
+
+export function loadCheckOutSortOption(storage?: Pick<Storage, 'getItem'> | null): CheckOutSortOption {
+  try {
+    const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : null);
+    const raw = store?.getItem(CHECKOUT_SORT_STORAGE_KEY);
+    return raw === 'equipment' ? 'equipment' : 'name';
+  } catch {
+    return 'name';
+  }
+}
+
+export function saveCheckOutSortOption(option: CheckOutSortOption, storage?: Pick<Storage, 'setItem'> | null): void {
+  try {
+    const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : null);
+    store?.setItem(CHECKOUT_SORT_STORAGE_KEY, option);
+  } catch {
+    // Best-effort local preference; never block checkout UI or mark draft dirty
+  }
+}
+
+function compareWorkerLabels(a: string, b: string): number {
+  const ap = vietnameseNameParts(a);
+  const bp = vietnameseNameParts(b);
+  for (const [x, y] of [
+    [ap.given, bp.given],
+    [ap.middle, bp.middle],
+    [ap.family, bp.family],
+    [a, b]
+  ]) {
+    const cmp = viCollator.compare(x, y);
+    if (cmp !== 0) return cmp;
+  }
+  return 0;
+}
+
+export interface CheckOutSortableItem {
+  sessionId: string;
+  worker: Worker | null;
+  label: string;
+  equipmentCode: string | null;
+}
+
+/**
+ * Deterministic display-only sorting for bulk checkout (`Ra ca`, v2.11.4).
+ * - `'name'`: established Vietnamese personal-name order (`Tên -> Tên đệm -> Họ`) + `sessionId`.
+ * - `'equipment'`: natural equipment-code order (`EX02 < EX09 < EX12 < IL02 < IL09 < IL10 < IL36`),
+ *   sessions without equipment placed last, worker name + `sessionId` as deterministic tie-breakers.
+ */
+export function sortCheckOutItems<T extends CheckOutSortableItem>(items: T[], sortBy: CheckOutSortOption): T[] {
+  if (items.length <= 1) return [...items];
+
+  const compareByName = (a: T, b: T): number => {
+    if (a.worker && b.worker) {
+      if (a.worker.id !== b.worker.id) return compareWorkers(a.worker, b.worker);
+      return a.sessionId.localeCompare(b.sessionId);
+    }
+    const cmp = compareWorkerLabels(a.worker?.fullName || a.label, b.worker?.fullName || b.label);
+    if (cmp !== 0) return cmp;
+    return a.sessionId.localeCompare(b.sessionId);
+  };
+
+  return [...items].sort((a, b) => {
+    if (sortBy === 'name') return compareByName(a, b);
+    const ac = (a.equipmentCode || '').trim();
+    const bc = (b.equipmentCode || '').trim();
+    const aHas = ac.length > 0;
+    const bHas = bc.length > 0;
+    if (aHas !== bHas) return aHas ? -1 : 1;
+    if (aHas && bHas) {
+      const eqCmp = compareEquipmentCodes(ac, bc);
+      if (eqCmp !== 0) return eqCmp;
+    }
+    return compareByName(a, b);
+  });
+}
+
 export function compareSites(a: WorkSite, b: WorkSite): number {
   return viCollator.compare(a.name, b.name);
 }

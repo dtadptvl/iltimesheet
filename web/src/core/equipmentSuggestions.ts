@@ -165,3 +165,75 @@ export function evaluateSmartEquipmentPicker(input: {
     customCodePrefill: normalizedQuery
   };
 }
+
+export interface EquipmentPickerAttendanceContext {
+  workDate: string;
+  today: string;
+  effectiveStartMinute: number;
+  effectiveEndMinute: number | null;
+  isToday: boolean;
+  isEffectiveActive: boolean;
+  isEffectiveScheduledFuture: boolean;
+  requiresLiveCustody: boolean;
+  allowTransferOccupied: boolean;
+  allowSelectingOccupied: boolean;
+}
+
+/**
+ * Resolves effective equipment-picker eligibility & transfer permission for a specific attendance entry
+ * (v2.11.4). Accounts for workDate, individual vs shared hours (distinguishing absent override vs
+ * explicit null active override), and same-day future scheduled checkout semantics.
+ */
+export function resolveEquipmentPickerContext(input: {
+  workDate: string;
+  today: string;
+  effectiveStartMinute: number;
+  effectiveEndMinute: number | null;
+  nowMinute: number;
+  supportsActiveTransfer?: boolean;
+}): EquipmentPickerAttendanceContext {
+  const supportsActiveTransfer = input.supportsActiveTransfer ?? true;
+  const isToday = input.workDate === input.today;
+  const isEffectiveActive = isToday && input.effectiveEndMinute === null;
+  const isEffectiveScheduledFuture =
+    isToday && input.effectiveEndMinute !== null && input.effectiveEndMinute > input.nowMinute;
+  const requiresLiveCustody = isEffectiveActive || isEffectiveScheduledFuture;
+
+  return {
+    workDate: input.workDate,
+    today: input.today,
+    effectiveStartMinute: input.effectiveStartMinute,
+    effectiveEndMinute: input.effectiveEndMinute,
+    isToday,
+    isEffectiveActive,
+    isEffectiveScheduledFuture,
+    requiresLiveCustody,
+    allowTransferOccupied: supportsActiveTransfer && isEffectiveActive,
+    allowSelectingOccupied: !requiresLiveCustody
+  };
+}
+
+export function resolveDraftWorkerEquipmentPickerContext(input: {
+  workerId: string;
+  workDate: string;
+  today: string;
+  sharedStartMinute: number;
+  sharedEndMinute: number | null;
+  customStartMap: Record<string, number>;
+  customEndMap: Record<string, number | null>;
+  nowMinute: number;
+  supportsActiveTransfer?: boolean;
+}): EquipmentPickerAttendanceContext {
+  const effectiveStartMinute =
+    input.workerId in input.customStartMap ? input.customStartMap[input.workerId] : input.sharedStartMinute;
+  const effectiveEndMinute =
+    input.workerId in input.customEndMap ? input.customEndMap[input.workerId] : input.sharedEndMinute;
+  return resolveEquipmentPickerContext({
+    workDate: input.workDate,
+    today: input.today,
+    effectiveStartMinute,
+    effectiveEndMinute,
+    nowMinute: input.nowMinute,
+    supportsActiveTransfer: input.supportsActiveTransfer
+  });
+}

@@ -255,4 +255,104 @@ public enum VietnameseSearch {
             return lhs.normalizedName < rhs.normalizedName
         }
     }
+
+    /// Compares two fallback display labels using Vietnamese personal-name order (`Tên -> Tên đệm -> Họ -> full label`).
+    public static func compareWorkerLabels(_ lhs: String, _ rhs: String) -> ComparisonResult {
+        let lp = vietnameseNameParts(lhs)
+        let rp = vietnameseNameParts(rhs)
+        for (a, b) in [(lp.given, rp.given), (lp.middle, rp.middle), (lp.family, rp.family), (lhs, rhs)] {
+            let cmp = a.compare(b, options: [.caseInsensitive, .numeric], range: nil, locale: vietnameseLocale)
+            if cmp != .orderedSame {
+                return cmp
+            }
+        }
+        return .orderedSame
+    }
+
+    /// Sorts bulk-checkout rows strictly for display using the owner-approved 2-option sort (`Theo tên` / `Theo mã máy`).
+    /// Never mutates session identities, selections, or overrides.
+    public static func sortCheckOutRows<Payload>(
+        _ rows: [CheckOutSortableRow<Payload>],
+        by option: CheckOutSortOption
+    ) -> [Payload] {
+        guard rows.count > 1 else { return rows.map(\.payload) }
+
+        func compareByName(_ lhs: CheckOutSortableRow<Payload>, _ rhs: CheckOutSortableRow<Payload>) -> Bool {
+            if let lw = lhs.worker, let rw = rhs.worker {
+                if lw.id != rw.id {
+                    return compareWorkers(lw, rw)
+                }
+                return lhs.sessionId.uuidString < rhs.sessionId.uuidString
+            }
+            let lName = lhs.worker?.fullName ?? lhs.label
+            let rName = rhs.worker?.fullName ?? rhs.label
+            let cmp = compareWorkerLabels(lName, rName)
+            if cmp != .orderedSame {
+                return cmp == .orderedAscending
+            }
+            return lhs.sessionId.uuidString < rhs.sessionId.uuidString
+        }
+
+        return rows.sorted { lhs, rhs in
+            switch option {
+            case .name:
+                return compareByName(lhs, rhs)
+            case .equipmentCode:
+                let lCode = lhs.equipmentCode?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let rCode = rhs.equipmentCode?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let lHas = !(lCode?.isEmpty ?? true)
+                let rHas = !(rCode?.isEmpty ?? true)
+                if lHas != rHas {
+                    return lHas // Valid equipment codes always appear BEFORE missing equipment codes
+                }
+                if let lc = lCode, let rc = rCode, lHas && rHas {
+                    let cmp = lc.compare(rc, options: [.numeric, .caseInsensitive], range: nil, locale: vietnameseLocale)
+                    if cmp != .orderedSame {
+                        return cmp == .orderedAscending
+                    }
+                    if lc != rc {
+                        return lc < rc
+                    }
+                }
+                return compareByName(lhs, rhs)
+            }
+        }.map(\.payload)
+    }
+}
+
+/// Two owner-approved sorting choices inside bulk checkout (`Ra ca`, v2.11.4).
+public enum CheckOutSortOption: String, CaseIterable, Sendable, Equatable {
+    case name = "name"
+    case equipmentCode = "equipment"
+
+    public static let userDefaultsKey = "il_bulk_checkout_sort_option_v1"
+
+    public var displayTitle: String {
+        switch self {
+        case .name: return "Theo tên"
+        case .equipmentCode: return "Theo mã máy"
+        }
+    }
+}
+
+public struct CheckOutSortableRow<Payload> {
+    public let sessionId: UUID
+    public let worker: Worker?
+    public let label: String
+    public let equipmentCode: String?
+    public let payload: Payload
+
+    public init(
+        sessionId: UUID,
+        worker: Worker?,
+        label: String,
+        equipmentCode: String?,
+        payload: Payload
+    ) {
+        self.sessionId = sessionId
+        self.worker = worker
+        self.label = label
+        self.equipmentCode = equipmentCode
+        self.payload = payload
+    }
 }

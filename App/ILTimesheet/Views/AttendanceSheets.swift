@@ -489,10 +489,22 @@ struct BulkShiftCheckInSheet: View {
         Set(genuineActiveSessionByWorker.keys)
     }
 
+    private func effectivePickerContext(for workerId: UUID) -> EquipmentPickerAttendanceContext {
+        EquipmentPickerAttendanceContext.resolveForDraftWorker(
+            workerId: workerId,
+            workDate: selectedDate,
+            sharedStartMinute: sharedStartMinute,
+            useCurrentTimeForStart: useCurrentTimeForStart,
+            sharedEndMinute: sharedEndMinute,
+            customStartOverrides: customStartOverrides,
+            customEndOverrides: customEndOverrides,
+            supportsActiveTransfer: true
+        )
+    }
+
     private var missingEquipmentCount: Int {
         selectedIds.filter { wid in
-            let wEnd: Int? = customEndOverrides.keys.contains(wid) ? (customEndOverrides[wid] ?? nil) : sharedEndMinute
-            return wEnd == nil && equipmentByWorker[wid] == nil
+            effectivePickerContext(for: wid).requiresLiveCustody && equipmentByWorker[wid] == nil
         }.count
     }
 
@@ -676,9 +688,14 @@ struct BulkShiftCheckInSheet: View {
         )
     }
 
-    private func draftSelectedMapForPicker(excludingWorkerId: UUID?) -> [UUID: (workerId: UUID, workerName: String)] {
+    private func draftSelectedMapForPicker(
+        excludingWorkerId: UUID?,
+        targetRequiresLiveCustody: Bool = true
+    ) -> [UUID: (workerId: UUID, workerName: String)] {
+        guard targetRequiresLiveCustody else { return [:] }
         var map: [UUID: (workerId: UUID, workerName: String)] = [:]
         for (wid, eqId) in equipmentByWorker where wid != excludingWorkerId {
+            guard effectivePickerContext(for: wid).requiresLiveCustody else { continue }
             let name = store.worker(by: wid)?.fullName ?? "Nhân công khác"
             map[eqId] = (wid, name)
         }
@@ -1092,15 +1109,19 @@ struct BulkShiftCheckInSheet: View {
 
     @ViewBuilder
     private func equipmentPickerSheetContent(targetWorker: Worker, render: BulkCheckInRenderData) -> some View {
+        let pickerCtx = effectivePickerContext(for: targetWorker.id)
         DSEquipmentQuickPickerSheet(
             workerName: targetWorker.fullName,
             currentWorkerId: targetWorker.id,
             currentEquipmentId: equipmentByWorker[targetWorker.id],
             siteEquipment: render.siteEquipmentAll,
             occupiedTodayByEquipmentId: render.occupiedTodayByEqId,
-            draftSelectedByEquipmentId: draftSelectedMapForPicker(excludingWorkerId: targetWorker.id),
-            allowTransferOccupied: isActiveEntry && isToday,
-            allowSelectingOccupied: !isActiveEntry,
+            draftSelectedByEquipmentId: draftSelectedMapForPicker(
+                excludingWorkerId: targetWorker.id,
+                targetRequiresLiveCustody: pickerCtx.requiresLiveCustody
+            ),
+            allowTransferOccupied: pickerCtx.allowTransferOccupied,
+            allowSelectingOccupied: pickerCtx.allowSelectingOccupied,
             initialSearchText: nestedEquipmentDraft.targetWorkerId == targetWorker.id ? nestedEquipmentDraft.searchText : "",
             initialCustomCodeInput: nestedEquipmentDraft.targetWorkerId == targetWorker.id ? nestedEquipmentDraft.customCodeInput : "",
             initialCustomExpanded: nestedEquipmentDraft.targetWorkerId == targetWorker.id ? nestedEquipmentDraft.isCustomCodeExpanded : false,
@@ -1582,6 +1603,16 @@ struct BulkShiftCheckInSheet: View {
     private func performEquipmentTransfer(_ info: (equipmentId: UUID, code: String, holder: String, targetWorkerId: UUID, targetWorkerName: String)) {
         localErrorMessage = nil
         draftStorageError = nil
+        // Execution-path guard (v2.11.4): re-verify target worker's CURRENT effective attendance context
+        // right before transfer so a stale picker or edited individual hours never convert a completed/historical
+        // session into an active transfer.
+        let currentCtx = effectivePickerContext(for: info.targetWorkerId)
+        guard currentCtx.isEffectiveActive else {
+            localErrorMessage = currentCtx.isToday
+                ? "Không thể chuyển máy \(info.code) cho \(info.targetWorkerName) vì phiên này đã có giờ ra cụ thể. Hãy chọn mã máy trực tiếp cho phiên đã hoàn tất."
+                : "Không thể chuyển máy \(info.code) cho ngày cũ (\(selectedDate.displayDDMMYYYY)). Hãy chọn mã máy trực tiếp cho phiên đã hoàn tất."
+            return
+        }
         let wStart = customStartOverrides[info.targetWorkerId] ?? ((isToday && useCurrentTimeForStart) ? nowMinute : sharedStartMinute)
         let isFuture = isToday && wStart > nowMinute
         let startDate: Date? = (isToday && useCurrentTimeForStart && customStartOverrides[info.targetWorkerId] == nil)
@@ -1957,15 +1988,21 @@ private struct CheckInNewWorkerSheet: View {
             }
             .sheet(isPresented: $showEquipmentPicker) {
                 let latestSiteEq = store.db.equipment.filter { siteId == nil || $0.siteId == siteId }
+                let nestedCtx = EquipmentPickerAttendanceContext.resolve(
+                    workDate: workDate,
+                    effectiveStartMinute: customStartMinute,
+                    effectiveEndMinute: customEndMinute,
+                    supportsActiveTransfer: false
+                )
                 DSEquipmentQuickPickerSheet(
                     workerName: fullName.trimmingCharacters(in: .whitespaces).isEmpty ? "Nhân công mới" : fullName,
                     currentWorkerId: nil,
                     currentEquipmentId: selectedEquipmentId,
                     siteEquipment: latestSiteEq,
                     occupiedTodayByEquipmentId: occupiedTodayByEqId,
-                    draftSelectedByEquipmentId: draftSelectedByEqId,
+                    draftSelectedByEquipmentId: nestedCtx.requiresLiveCustody ? draftSelectedByEqId : [:],
                     allowTransferOccupied: false,
-                    allowSelectingOccupied: customEndMinute != nil,
+                    allowSelectingOccupied: nestedCtx.allowSelectingOccupied,
                     onSelect: { chosenId in
                         selectedEquipmentId = chosenId
                         emitDraft()
@@ -2098,6 +2135,11 @@ struct BulkShiftCheckOutSheet: View {
     @State private var draftStorageError: String? = nil
     @State private var expandedCustomSessionId: UUID? = nil
     @State private var searchQuery = ""
+    @State private var sortOption: CheckOutSortOption = {
+        let raw = UserDefaults.standard.string(forKey: CheckOutSortOption.userDefaultsKey) ?? ""
+        return CheckOutSortOption(rawValue: raw) ?? .name
+    }()
+    @State private var isSubmitting = false
     @State private var showCancelConfirmSheet = false
     @State private var hasInitialized = false
     @State private var finishedOrDiscarded = false
@@ -2180,19 +2222,35 @@ struct BulkShiftCheckOutSheet: View {
 
     private var filteredDisplayRows: [DisplaySessionRow] {
         let q = trimmedSearchQuery
-        guard !q.isEmpty else { return displayRows }
-        return displayRows.filter { row in
-            if let worker = row.worker, VietnameseSearch.matches(query: q, target: worker.searchableText) {
-                return true
+        let matching: [DisplaySessionRow]
+        if q.isEmpty {
+            matching = displayRows
+        } else {
+            matching = displayRows.filter { row in
+                if let worker = row.worker, VietnameseSearch.matches(query: q, target: worker.searchableText) {
+                    return true
+                }
+                if VietnameseSearch.matches(query: q, target: row.label) {
+                    return true
+                }
+                if let eq = row.equipmentCode, !eq.isEmpty, VietnameseSearch.matches(query: q, target: eq) {
+                    return true
+                }
+                return false
             }
-            if VietnameseSearch.matches(query: q, target: row.label) {
-                return true
-            }
-            if let eq = row.equipmentCode, !eq.isEmpty, VietnameseSearch.matches(query: q, target: eq) {
-                return true
-            }
-            return false
         }
+        return VietnameseSearch.sortCheckOutRows(
+            matching.map {
+                CheckOutSortableRow(
+                    sessionId: $0.sessionId,
+                    worker: $0.worker,
+                    label: $0.label,
+                    equipmentCode: $0.equipmentCode,
+                    payload: $0
+                )
+            },
+            by: sortOption
+        )
     }
 
     private var hiddenSelectedCount: Int {
@@ -2236,19 +2294,12 @@ struct BulkShiftCheckOutSheet: View {
         max(0, selectedSessionIds.count - scheduledSelectionCount)
     }
 
-    private var bulkCheckoutPrimaryButtonTitle: String {
-        if hasUnresolvedSubmissions {
-            return "Thử lại / Đối chiếu (\(selectedSessionIds.count) phiên)"
-        }
-        let sched = scheduledSelectionCount
-        let imm = immediateSelectionCount
-        if sched > 0 && imm > 0 {
-            return "Ra ca ngay \(imm) · Hẹn tự ra ca \(sched)"
-        }
-        if sched > 0 {
-            return "Đặt lịch tự ra ca (\(sched) nhân công)"
-        }
-        return "Ra ca & trả máy (\(selectedSessionIds.count) nhân công)"
+    private var confirmButtonTitle: String {
+        selectedSessionIds.isEmpty ? "Xong" : "Xong (\(selectedSessionIds.count))"
+    }
+
+    private var canSubmit: Bool {
+        !selectedSessionIds.isEmpty && !isPreviousDayRestoredDraft && !isSubmitting && !isReconcilingRemote
     }
 
     private var draftSignature: String {
@@ -2374,6 +2425,50 @@ struct BulkShiftCheckOutSheet: View {
             _ = store.clearCheckOutDraft(forSiteId: activeSiteId)
             dismiss()
         }
+    }
+
+    private var checkoutSortBar: some View {
+        HStack(spacing: 4) {
+            ForEach(CheckOutSortOption.allCases, id: \.self) { option in
+                checkoutSortOptionButton(option)
+            }
+        }
+        .padding(3)
+        .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(DSColor.border, lineWidth: 0.5)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Sắp xếp danh sách ra ca")
+    }
+
+    private func checkoutSortOptionButton(_ option: CheckOutSortOption) -> some View {
+        let isActive = sortOption == option
+        return Button {
+            DSHaptics.selection()
+            sortOption = option
+            UserDefaults.standard.set(option.rawValue, forKey: CheckOutSortOption.userDefaultsKey)
+        } label: {
+            Text(option.displayTitle)
+                .font(.caption.weight(isActive ? .semibold : .medium))
+                .foregroundStyle(isActive ? DSColor.primaryText : DSColor.inkSecondary)
+                .frame(maxWidth: .infinity)
+                .frame(minHeight: 34)
+                .background(
+                    isActive ? DSColor.surface : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(isActive ? DSColor.primaryBorder : Color.clear, lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
+        .frame(minHeight: 38)
+        .contentShape(Rectangle())
+        .accessibilityAddTraits(isActive ? [.isSelected] : [])
+        .accessibilityIdentifier(option == .name ? "bulk-checkout-sort-name" : "bulk-checkout-sort-equipment")
     }
 
     var body: some View {
@@ -2515,6 +2610,8 @@ struct BulkShiftCheckOutSheet: View {
                             text: $searchQuery
                         )
                         .accessibilityIdentifier("bulk-checkout-search")
+
+                        checkoutSortBar
                     }
 
                     if hiddenUnresolvedCount > 0 {
@@ -2600,15 +2697,6 @@ struct BulkShiftCheckOutSheet: View {
                             }
                         }
                     }
-
-                    Button {
-                        submit()
-                    } label: {
-                        Text(bulkCheckoutPrimaryButtonTitle)
-                    }
-                    .buttonStyle(DSActionButtonStyle(variant: (scheduledSelectionCount > 0 && !hasUnresolvedSubmissions) ? .primary : .destructive))
-                    .disabled(selectedSessionIds.isEmpty || isPreviousDayRestoredDraft)
-                    .padding(.top, DSSpacing.sm)
                 }
                 .padding(DSSpacing.lg)
             }
@@ -2619,6 +2707,13 @@ struct BulkShiftCheckOutSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Hủy") { requestClose() }
+                        .accessibilityIdentifier("bulk-checkout-cancel-btn")
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(confirmButtonTitle) { submit() }
+                        .fontWeight(.semibold)
+                        .disabled(!canSubmit)
+                        .accessibilityIdentifier("bulk-checkout-confirm-btn")
                 }
             }
             .sheet(isPresented: $showCancelConfirmSheet) {
@@ -2888,6 +2983,11 @@ struct BulkShiftCheckOutSheet: View {
     }
 
     private func submit() {
+        guard !isSubmitting && !isReconcilingRemote && !selectedSessionIds.isEmpty && !isPreviousDayRestoredDraft else {
+            return
+        }
+        isSubmitting = true
+        defer { isSubmitting = false }
         let draft = buildCurrentDraft()
         let outcome = store.submitCheckOutDraft(
             draft,
@@ -3399,6 +3499,10 @@ struct QuickAddWorkerSessionSheet: View {
 
     private func performTransfer(equipmentId: UUID, allowFutureStartToday: Bool = false) {
         localErrorMessage = nil
+        guard isToday && isActiveEntry else {
+            localErrorMessage = "Không thể chuyển máy đang sử dụng khi phiên đã có giờ ra hoặc thuộc ngày cũ. Hãy chọn mã máy trực tiếp."
+            return
+        }
         let startDate: Date? = (isToday && useCurrentTimeForStart)
             ? nil
             : workDate.toStartOfDayDate().addingTimeInterval(TimeInterval(startMinute * 60))
@@ -4259,6 +4363,10 @@ struct EditDayAttendanceSheet: View {
 
     private func performAddSessionTransfer(equipmentId: UUID, allowFutureStartToday: Bool) {
         addErrorMessage = nil
+        guard isToday && structIsActive else {
+            addErrorMessage = "Không thể chuyển máy đang sử dụng khi phiên đã có giờ ra hoặc thuộc ngày cũ. Hãy chọn mã máy trực tiếp."
+            return
+        }
         let startDate = workDate.toStartOfDayDate().addingTimeInterval(TimeInterval(structStartMinute * 60))
         switch store.transferActiveEquipmentResult(
             equipmentId: equipmentId,

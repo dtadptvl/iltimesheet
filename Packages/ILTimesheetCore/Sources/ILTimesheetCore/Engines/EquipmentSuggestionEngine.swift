@@ -212,3 +212,75 @@ public enum EquipmentSuggestionEngine {
         )
     }
 }
+
+/// Authoritative per-worker effective attendance context for the Universal Smart Equipment Picker
+/// and transfer execution guards (v2.11.4).
+/// Evaluates the target worker's actual effective work date, start/end times (explicit individual
+/// override taking precedence over shared hours, accurately distinguishing an absent override key
+/// from an explicit `nil` active override), and current clock for same-day scheduled checkouts.
+public struct EquipmentPickerAttendanceContext: Sendable, Equatable {
+    public let workDate: WorkDate
+    public let today: WorkDate
+    public let effectiveStartMinute: Int
+    public let effectiveEndMinute: Int?
+    public let isToday: Bool
+    public let isEffectiveActive: Bool
+    public let isEffectiveScheduledFuture: Bool
+    public let requiresLiveCustody: Bool
+    public let allowTransferOccupied: Bool
+    public let allowSelectingOccupied: Bool
+
+    public static func resolve(
+        workDate: WorkDate,
+        effectiveStartMinute: Int,
+        effectiveEndMinute: Int?,
+        supportsActiveTransfer: Bool = true,
+        now: Date = Date()
+    ) -> EquipmentPickerAttendanceContext {
+        let today = WorkDate(date: now)
+        let nowMin = MinuteFormatter.minuteOfDay(from: now)
+        let isToday = (workDate == today)
+        let isEffectiveActive = isToday && (effectiveEndMinute == nil)
+        let isEffectiveScheduledFuture = isToday && (effectiveEndMinute.map { $0 > nowMin } ?? false)
+        let requiresLiveCustody = isEffectiveActive || isEffectiveScheduledFuture
+        return EquipmentPickerAttendanceContext(
+            workDate: workDate,
+            today: today,
+            effectiveStartMinute: effectiveStartMinute,
+            effectiveEndMinute: effectiveEndMinute,
+            isToday: isToday,
+            isEffectiveActive: isEffectiveActive,
+            isEffectiveScheduledFuture: isEffectiveScheduledFuture,
+            requiresLiveCustody: requiresLiveCustody,
+            allowTransferOccupied: supportsActiveTransfer && isEffectiveActive,
+            allowSelectingOccupied: !requiresLiveCustody
+        )
+    }
+
+    public static func resolveForDraftWorker(
+        workerId: UUID,
+        workDate: WorkDate,
+        sharedStartMinute: Int,
+        useCurrentTimeForStart: Bool,
+        sharedEndMinute: Int?,
+        customStartOverrides: [UUID: Int],
+        customEndOverrides: [UUID: Int?],
+        supportsActiveTransfer: Bool = true,
+        now: Date = Date()
+    ) -> EquipmentPickerAttendanceContext {
+        let today = WorkDate(date: now)
+        let nowMin = MinuteFormatter.minuteOfDay(from: now)
+        let effSharedStart = (workDate == today && useCurrentTimeForStart) ? nowMin : sharedStartMinute
+        let effStart = customStartOverrides[workerId] ?? effSharedStart
+        let effEnd: Int? = customEndOverrides.keys.contains(workerId)
+            ? (customEndOverrides[workerId] ?? nil)
+            : sharedEndMinute
+        return resolve(
+            workDate: workDate,
+            effectiveStartMinute: effStart,
+            effectiveEndMinute: effEnd,
+            supportsActiveTransfer: supportsActiveTransfer,
+            now: now
+        )
+    }
+}
