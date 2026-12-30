@@ -460,6 +460,15 @@
       "gitCommit": "cc9e8055a96dea1259b7812de79c07aeaf2eb1b8",
       "ipaSha256": "826a4f28609c13abe1ee0b2b96b2a592c16ac1f3f9750e82d3ccb6a8ded84a99",
       "notes": "v2.11.5 (Build 51, Telegram #160): Reconciled Dec 20-26 +40,000 VND payroll difference (legitimate operator Web edit on Dec 27 10:50-10:51 VN moving 4h across days to reach the 8h daily tier, zero software defect); removed Gio rieng activation controls universally in favor of directly visible/editable 1-tap individual start/end & checkout pills; removed Gio goi y & Hien tai shortcuts universally; updated automatic checkout suggestions to 15-minute intervals with 4-minute forward tolerance."
+    },
+    {
+      "marketingVersion": "2.11.6",
+      "buildNumber": 52,
+      "releaseType": "patch",
+      "date": "2026-12-31",
+      "gitCommit": "268539f2195c8ac4ae0efd2a493316fde567c5a8",
+      "ipaSha256": "fbb37dc2941412386e50b06c9cb3ec4373b76fa2f2b0eead76fbfa64c48a858c",
+      "notes": "v2.11.6 (Build 52, Telegram #161): Unified 15-minute automatic time suggestion rule (4-min forward tolerance, capped at 23:55 for same-day start) across both check-in and checkout on iOS, Web, and Backend (fixing 23:28 -> 23:30); replaced intermediate Web DirectTimePickerModal with genuine compact one-tap 2-row inline selectors (zero overflow on 390px mobile Safari & desktop); fixed P1 silent end-time mutation across iOS & Web and guarded invalid intermediate intervals in equipment-picker context."
     }
   ]
 }
