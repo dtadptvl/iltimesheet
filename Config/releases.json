@@ -442,6 +442,15 @@
       "gitCommit": "89fdf2be243f15116301cd4920fdee69cc83deed",
       "ipaSha256": "cd9f3f30027fafa29ae2a619c498142ca28f8b95cf67f2d1ad8a09c818b7d3c7",
       "notes": "v2.11.3 Build 49: Fix stale native attendance status on morning-to-afternoon transitions (P1-1), fix intermittent unresponsive equipment picker button in bulk check-in (P1-2), add bulk checkout search across iOS & Web, remove custom-hours activation toggle in integrated worker registration, and unify Smart Equipment Picker across all attendance detail/edit/add workflows."
+    },
+    {
+      "marketingVersion": "2.11.4",
+      "buildNumber": 50,
+      "releaseType": "patch",
+      "date": "2026-12-30",
+      "gitCommit": "8dc9874afd25c6a95702b5dc04854531f5a456b2",
+      "ipaSha256": "bc0ced5952d33c126442c6b32567c522a5884b3a28d5eea068648c123df9cb57",
+      "notes": "v2.11.4 Build 50: P1 per-worker effective equipment picker context & transfer execution guards, bulk checkout Theo tên / Theo mã máy natural sorting, and top-bar Hủy / Ra ca / Xong (N) confirmation removing bottom submit button (iOS & Web, Telegram #159)."
     }
   ]
 }
