@@ -180,10 +180,10 @@ export const QuickAddSessionModal: React.FC<{
     isToday && !hasActiveAlready ? null : Math.min(defaultStart + 240, 23 * 60 + 55)
   );
   const [equipmentId, setEquipmentId] = useState<string>('');
-  const [newEqCode, setNewEqCode] = useState('');
+  const [eqPickerOpen, setEqPickerOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [transferConfirm, setTransferConfirm] = useState<{ code: string; holder: string; allowFutureStartToday: boolean } | null>(null);
+  const [transferConfirm, setTransferConfirm] = useState<{ equipmentId: string; code: string; holder: string; allowFutureStartToday: boolean } | null>(null);
 
   const effectiveSiteId = selectedSiteId || worker.siteId || daySessions[0]?.siteId || findDefaultSiteId(dataset) || null;
   const isFutureStartWarning = isToday && endMinute === null && startMinute > nowMin;
@@ -196,24 +196,41 @@ export const QuickAddSessionModal: React.FC<{
           ? 'Vui lòng chọn mã máy.'
           : null;
 
-  const sortedEquipment = useMemo(
-    () =>
-      dataset.equipment
-        .filter((e) => !e.deletedAt && e.isActive && (!effectiveSiteId || e.siteId === effectiveSiteId))
-        .sort(compareEquipment),
+  const siteEquipmentAll = useMemo(
+    () => dataset.equipment.filter((e) => !effectiveSiteId || e.siteId === effectiveSiteId),
     [dataset.equipment, effectiveSiteId]
   );
 
-  const handleSave = async (allowTransfer = false, allowFutureStartToday = false) => {
+  const occupiedTodayByEqId = useMemo(() => {
+    const map = new Map<string, { holderName: string; sessionId: string }>();
+    const workerById = new Map(dataset.workers.map((w) => [w.id, w]));
+    for (const eq of siteEquipmentAll) {
+      if (eq.deletedAt || !eq.isActive) continue;
+      const active = activeSessionForEquipment(dataset, eq.id);
+      if (active) {
+        const holder = workerById.get(active.workerId);
+        map.set(eq.id, { holderName: holder?.fullName || 'Nhân công khác', sessionId: active.id });
+      }
+    }
+    return map;
+  }, [dataset, siteEquipmentAll]);
+
+  const selectedEquipmentCode = useMemo(
+    () => (equipmentId ? dataset.equipment.find((e) => e.id === equipmentId)?.code || null : null),
+    [dataset.equipment, equipmentId]
+  );
+
+  const handleSave = async (allowTransfer = false, allowFutureStartToday = false, overrideEqId?: string) => {
     setError(null);
     setTransferConfirm(null);
+    const targetEqId = overrideEqId ?? equipmentId;
     try {
       const ops = buildRecordSessionOps(dataset, {
         workerId: worker.id,
         workDate,
         startMinute,
         endMinute,
-        equipmentId: equipmentId || null,
+        equipmentId: targetEqId || null,
         siteId: effectiveSiteId,
         transferOccupiedEquipment: allowTransfer,
         allowFutureStartToday
@@ -224,6 +241,7 @@ export const QuickAddSessionModal: React.FC<{
     } catch (e) {
       if (e instanceof DomainValidationError && e.code === 'equipment_occupied' && e.meta) {
         setTransferConfirm({
+          equipmentId: targetEqId,
           code: String(e.meta.equipmentCode || ''),
           holder: String(e.meta.holderName || ''),
           allowFutureStartToday
@@ -283,52 +301,23 @@ export const QuickAddSessionModal: React.FC<{
       />
 
       <div className="space-y-1.5">
-        <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+        <label className="text-xs font-semibold text-[var(--color-ink-secondary)]">
           {endMinute === null ? 'Mã máy (bắt buộc)' : 'Mã máy'}
         </label>
-        <select
-          value={equipmentId}
-          onChange={(e) => setEquipmentId(e.target.value)}
-          className="w-full min-h-11 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+        <button
+          type="button"
+          data-testid="quick-add-pick-equipment"
+          onClick={() => setEqPickerOpen(true)}
+          className="w-full min-h-11 px-3 rounded-[10px] border border-[var(--color-border-strong)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-subtle)] flex items-center justify-between gap-2 text-sm il-transition cursor-pointer"
         >
-          <option value="">{endMinute === null ? '— Chọn mã máy —' : 'Không chọn'}</option>
-          {sortedEquipment.map((eq) => {
-            const holder = activeSessionForEquipment(dataset, eq.id);
-            const hName = holder ? dataset.workers.find((w) => w.id === holder.workerId)?.fullName : null;
-            return (
-              <option key={eq.id} value={eq.id}>
-                {eq.code}
-                {hName ? ` (Đang bận · ${hName})` : ''}
-              </option>
-            );
-          })}
-        </select>
-        <div className="flex gap-2">
-          <input
-            type="text"
-            placeholder="Thêm mã máy mới (VD: IL20)"
-            value={newEqCode}
-            onChange={(e) => setNewEqCode(normalizeEquipmentCode(e.target.value))}
-            className="flex-1 min-h-10 px-3 il-input text-xs"
-          />
-          <button
-            type="button"
-            disabled={saving || !newEqCode.trim()}
-            onClick={async () => {
-              try {
-                const { equipment, ops } = buildFindOrCreateEquipmentOps(dataset, newEqCode, effectiveSiteId);
-                if (ops.length > 0) await onCommit(ops);
-                setEquipmentId(equipment.id);
-                setNewEqCode('');
-              } catch (e) {
-                setError(e instanceof Error ? e.message : 'Lỗi thêm mã máy.');
-              }
-            }}
-            className="min-h-10 px-3 rounded-xl bg-slate-200 dark:bg-slate-800 text-xs font-semibold cursor-pointer"
-          >
-            Thêm
-          </button>
-        </div>
+          <span className="inline-flex items-center gap-2 font-semibold tabular-nums">
+            <Camera className={`w-4 h-4 ${selectedEquipmentCode ? 'text-[var(--color-primary-text)]' : 'text-[var(--color-ink-muted)]'}`} />
+            <span className={selectedEquipmentCode ? 'text-[var(--color-primary-text)]' : 'text-[var(--color-ink-secondary)]'}>
+              {selectedEquipmentCode || (endMinute === null ? 'Chọn hoặc tạo mã máy' : 'Không chọn')}
+            </span>
+          </span>
+          <ChevronDown className="w-4 h-4 text-[var(--color-ink-muted)]" />
+        </button>
       </div>
 
       {isFutureStartWarning && (
@@ -348,7 +337,7 @@ export const QuickAddSessionModal: React.FC<{
           <div className="flex gap-2">
             <button
               type="button"
-              onClick={() => handleSave(true, transferConfirm.allowFutureStartToday)}
+              onClick={() => handleSave(true, transferConfirm.allowFutureStartToday, transferConfirm.equipmentId)}
               className="px-3 py-1.5 rounded-lg bg-amber-600 text-white font-semibold cursor-pointer"
             >
               Chuyển máy
@@ -365,6 +354,47 @@ export const QuickAddSessionModal: React.FC<{
       )}
 
       {error && <p className="text-xs text-red-600 dark:text-red-400 font-medium">{error}</p>}
+
+      {eqPickerOpen && (
+        <SmartEquipmentPickerModal
+          open={eqPickerOpen}
+          workerName={worker.fullName}
+          currentWorkerId={worker.id}
+          currentEquipmentId={equipmentId || null}
+          siteEquipment={siteEquipmentAll}
+          occupiedTodayByEqId={occupiedTodayByEqId}
+          draftSelectedByEqId={new Map()}
+          allowTransferOccupied={isToday && endMinute === null}
+          allowSelectingOccupied={!(isToday && (endMinute === null || endMinute > nowMin))}
+          onSelect={(chosenId) => {
+            setEquipmentId(chosenId || '');
+            setTransferConfirm(null);
+            setError(null);
+          }}
+          onCreateOrRestoreCode={async (canonicalCode) => {
+            try {
+              const { equipment, ops } = buildFindOrCreateEquipmentOps(dataset, canonicalCode, effectiveSiteId);
+              if (ops.length > 0) {
+                const ok = await onCommit(ops);
+                if (!ok) return { ok: false, error: 'Không thể lưu mã máy lên máy chủ.' };
+              }
+              return { ok: true, equipment };
+            } catch (e) {
+              return { ok: false, error: e instanceof Error ? e.message : 'Lỗi thêm mã máy.' };
+            }
+          }}
+          onRequestTransfer={(eq, holderName) => {
+            setEquipmentId(eq.id);
+            setTransferConfirm({
+              equipmentId: eq.id,
+              code: eq.code,
+              holder: holderName,
+              allowFutureStartToday: isFutureStartWarning
+            });
+          }}
+          onClose={() => setEqPickerOpen(false)}
+        />
+      )}
     </Modal>
   );
 };
@@ -591,19 +621,29 @@ export const DayDetailModal: React.FC<{
 
   const [generalError, setGeneralError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [dayEqPickerMode, setDayEqPickerMode] = useState<'edit' | 'add' | null>(null);
+  const [addTransferConfirm, setAddTransferConfirm] = useState<{ equipmentId: string; code: string; holder: string; allowFutureStartToday: boolean } | null>(null);
 
   const workerSiteId = worker.siteId || findDefaultSiteId(dataset) || null;
-  const sortedEquipment = useMemo(
-    () =>
-      dataset.equipment
-        .filter((e) => !e.deletedAt && e.isActive && (!workerSiteId || e.siteId === workerSiteId))
-        .sort(compareEquipment),
-    [dataset.equipment, workerSiteId]
-  );
   const sortedSites = useMemo(
     () => dataset.sites.filter((s) => !s.deletedAt && s.isActive).sort(compareSites),
     [dataset.sites]
   );
+
+  const buildOccupiedMapForSite = (siteScopeId: string | null, excludeSessionId: string | null) => {
+    const map = new Map<string, { holderName: string; sessionId: string }>();
+    const workerById = new Map(dataset.workers.map((w) => [w.id, w]));
+    for (const eq of dataset.equipment) {
+      if (eq.deletedAt || !eq.isActive) continue;
+      if (siteScopeId && eq.siteId !== siteScopeId) continue;
+      const active = activeSessionForEquipment(dataset, eq.id);
+      if (active && active.id !== excludeSessionId) {
+        const holder = workerById.get(active.workerId);
+        map.set(eq.id, { holderName: holder?.fullName || 'Nhân công khác', sessionId: active.id });
+      }
+    }
+    return map;
+  };
 
   const isQuickBaselineStale = useMemo(() => {
     if (!showQuick) return false;
@@ -697,23 +737,35 @@ export const DayDetailModal: React.FC<{
     }
   };
 
-  const handleSaveNewSession = async (allowFutureStartToday = false) => {
+  const handleSaveNewSession = async (allowFutureStartToday = false, allowTransfer = false, overrideEqId?: string) => {
     setAddError(null);
+    setAddTransferConfirm(null);
+    const targetEqId = overrideEqId ?? addEqId;
     try {
       const ops = buildRecordSessionOps(dataset, {
         workerId: worker.id,
         workDate,
         startMinute: addStart,
         endMinute: addEnd,
-        equipmentId: addEqId || null,
+        equipmentId: targetEqId || null,
         siteId: addSiteId || null,
+        transferOccupiedEquipment: allowTransfer,
         allowFutureStartToday
       });
       setSaving(true);
       const ok = await onCommit(ops, 'Đã thêm phiên mới');
       if (ok) setShowAdd(false);
     } catch (e) {
-      setAddError(e instanceof Error ? e.message : 'Không thể lưu phiên mới.');
+      if (e instanceof DomainValidationError && e.code === 'equipment_occupied' && e.meta) {
+        setAddTransferConfirm({
+          equipmentId: targetEqId,
+          code: String(e.meta.equipmentCode || ''),
+          holder: String(e.meta.holderName || ''),
+          allowFutureStartToday
+        });
+      } else {
+        setAddError(e instanceof Error ? e.message : 'Không thể lưu phiên mới.');
+      }
     } finally {
       setSaving(false);
     }
@@ -872,18 +924,20 @@ export const DayDetailModal: React.FC<{
                         />
                       )}
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        <select
-                          value={editEqId}
-                          onChange={(e) => setEditEqId(e.target.value)}
-                          className="min-h-10 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+                        <button
+                          type="button"
+                          data-testid="day-detail-edit-pick-equipment"
+                          onClick={() => setDayEqPickerMode('edit')}
+                          className="min-h-10 px-2.5 rounded-[8px] border border-[var(--color-border-strong)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-subtle)] flex items-center justify-between gap-2 text-sm il-transition cursor-pointer"
                         >
-                          <option value="">Không gắn mã máy</option>
-                          {sortedEquipment.map((eq) => (
-                            <option key={eq.id} value={eq.id}>
-                              {eq.code}
-                            </option>
-                          ))}
-                        </select>
+                          <span className="inline-flex items-center gap-1.5 font-semibold tabular-nums truncate">
+                            <Camera className={`w-3.5 h-3.5 shrink-0 ${editEqId ? 'text-[var(--color-primary-text)]' : 'text-[var(--color-ink-muted)]'}`} />
+                            <span className={editEqId ? 'text-[var(--color-primary-text)]' : 'text-[var(--color-ink-secondary)]'}>
+                              {(editEqId && eqMap.get(editEqId)) || 'Chọn hoặc tạo mã máy'}
+                            </span>
+                          </span>
+                          <ChevronDown className="w-3.5 h-3.5 text-[var(--color-ink-muted)] shrink-0" />
+                        </button>
                         <select
                           value={editSiteId}
                           onChange={(e) => setEditSiteId(e.target.value)}
@@ -1022,18 +1076,20 @@ export const DayDetailModal: React.FC<{
               quickCurrentMinute={isToday ? nowMin : null}
             />
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <select
-                value={addEqId}
-                onChange={(e) => setAddEqId(e.target.value)}
-                className="min-h-10 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
+              <button
+                type="button"
+                data-testid="day-detail-add-pick-equipment"
+                onClick={() => setDayEqPickerMode('add')}
+                className="min-h-10 px-2.5 rounded-[8px] border border-[var(--color-border-strong)] bg-[var(--color-surface)] hover:bg-[var(--color-surface-subtle)] flex items-center justify-between gap-2 text-sm il-transition cursor-pointer"
               >
-                <option value="">{addEnd === null ? '— Chọn mã máy —' : 'Không chọn mã máy'}</option>
-                {sortedEquipment.map((eq) => (
-                  <option key={eq.id} value={eq.id}>
-                    {eq.code}
-                  </option>
-                ))}
-              </select>
+                <span className="inline-flex items-center gap-1.5 font-semibold tabular-nums truncate">
+                  <Camera className={`w-3.5 h-3.5 shrink-0 ${addEqId ? 'text-[var(--color-primary-text)]' : 'text-[var(--color-ink-muted)]'}`} />
+                  <span className={addEqId ? 'text-[var(--color-primary-text)]' : 'text-[var(--color-ink-secondary)]'}>
+                    {(addEqId && eqMap.get(addEqId)) || (addEnd === null ? 'Chọn hoặc tạo mã máy' : 'Không chọn mã máy')}
+                  </span>
+                </span>
+                <ChevronDown className="w-3.5 h-3.5 text-[var(--color-ink-muted)] shrink-0" />
+              </button>
               <select
                 value={addSiteId}
                 onChange={(e) => setAddSiteId(e.target.value)}
@@ -1047,6 +1103,30 @@ export const DayDetailModal: React.FC<{
                 ))}
               </select>
             </div>
+            {addTransferConfirm && (
+              <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-300 text-xs space-y-2">
+                <p>
+                  Mã máy <strong>{addTransferConfirm.code}</strong> đang được <strong>{addTransferConfirm.holder}</strong> giữ. Xác nhận chuyển máy?
+                </p>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => handleSaveNewSession(addTransferConfirm.allowFutureStartToday, true, addTransferConfirm.equipmentId)}
+                    className="px-3 py-1.5 rounded-lg bg-amber-600 text-white font-semibold cursor-pointer"
+                  >
+                    Chuyển máy
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAddTransferConfirm(null)}
+                    className="px-3 py-1.5 rounded-lg border border-amber-300 bg-white dark:bg-slate-800 cursor-pointer"
+                  >
+                    Hủy
+                  </button>
+                </div>
+              </div>
+            )}
             {addIsFutureStartWarning && (
               <FutureStartWarningCard
                 message={`Giờ vào: ${formatClockColon(addStart)} — Hiện tại: ${formatClockColon(nowMin)}.`}
@@ -1198,6 +1278,69 @@ export const DayDetailModal: React.FC<{
           </button>
         )}
       </div>
+
+      {dayEqPickerMode && (() => {
+        const editingSess = dayEqPickerMode === 'edit' ? sessions.find((s) => s.id === editingSessionId) || null : null;
+        const targetSiteScopeId =
+          dayEqPickerMode === 'edit'
+            ? (editSiteId || editingSess?.siteId || workerSiteId)
+            : (addSiteId || workerSiteId);
+        const targetSiteEq = dataset.equipment.filter((e) => !targetSiteScopeId || e.siteId === targetSiteScopeId);
+        const occupiedMap = buildOccupiedMapForSite(targetSiteScopeId, editingSess?.id ?? null);
+        const isEditActiveOrScheduled =
+          dayEqPickerMode === 'edit'
+            ? (isToday && (editEnd === null || (editingSess?.state === 'active' && editEnd > nowMin)))
+            : (isToday && (addEnd === null || addEnd > nowMin));
+        return (
+          <SmartEquipmentPickerModal
+            open={true}
+            workerName={worker.fullName}
+            currentWorkerId={worker.id}
+            currentEquipmentId={(dayEqPickerMode === 'edit' ? editEqId : addEqId) || null}
+            siteEquipment={targetSiteEq}
+            occupiedTodayByEqId={occupiedMap}
+            draftSelectedByEqId={new Map()}
+            allowTransferOccupied={dayEqPickerMode === 'add' && isToday && addEnd === null}
+            allowSelectingOccupied={!isEditActiveOrScheduled}
+            onSelect={(chosenId) => {
+              if (dayEqPickerMode === 'edit') {
+                setEditEqId(chosenId || '');
+                setGeneralError(null);
+              } else {
+                setAddEqId(chosenId || '');
+                setAddTransferConfirm(null);
+                setAddError(null);
+              }
+            }}
+            onCreateOrRestoreCode={async (canonicalCode) => {
+              try {
+                const { equipment, ops } = buildFindOrCreateEquipmentOps(dataset, canonicalCode, targetSiteScopeId);
+                if (ops.length > 0) {
+                  const ok = await onCommit(ops);
+                  if (!ok) return { ok: false, error: 'Không thể lưu mã máy lên máy chủ.' };
+                }
+                return { ok: true, equipment };
+              } catch (e) {
+                return { ok: false, error: e instanceof Error ? e.message : 'Lỗi thêm mã máy.' };
+              }
+            }}
+            onRequestTransfer={
+              dayEqPickerMode === 'add'
+                ? (eq, holderName) => {
+                    setAddEqId(eq.id);
+                    setAddTransferConfirm({
+                      equipmentId: eq.id,
+                      code: eq.code,
+                      holder: holderName,
+                      allowFutureStartToday: addIsFutureStartWarning
+                    });
+                  }
+                : undefined
+            }
+            onClose={() => setDayEqPickerMode(null)}
+          />
+        );
+      })()}
     </Modal>
   );
 };
@@ -3011,45 +3154,81 @@ export const BulkCheckInModal: React.FC<{
                     : 'Chọn mã máy'}
                 </span>
               </button>
-              <label className="h-9 px-2.5 rounded-[8px] border border-[var(--color-border)] bg-[var(--color-surface)] inline-flex items-center gap-1.5 text-[0.75rem] font-semibold text-[var(--color-ink-primary)] cursor-pointer shrink-0">
-                <input
-                  type="checkbox"
-                  data-testid="nested-worker-custom-time-toggle"
-                  checked={nestedNewWorker.useCustomTime}
-                  onChange={(e) => {
-                    const enabled = e.target.checked;
-                    setNestedNewWorker((p) => ({
-                      ...p,
-                      useCustomTime: enabled,
-                      customStartMinute: enabled ? (p.customStartMinute ?? startMinute) : null,
-                      customEndMinute: enabled ? endMinute : null
-                    }));
-                  }}
-                  className="w-3.5 h-3.5 accent-[var(--color-primary)]"
-                />
-                <span>Giờ riêng</span>
-              </label>
             </div>
 
-            {nestedNewWorker.useCustomTime && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-0.5">
-                <TimePickerControl
-                  label="Giờ vào riêng"
-                  value={nestedNewWorker.customStartMinute ?? startMinute}
-                  onChange={(m) => m !== null && setNestedNewWorker((p) => ({ ...p, customStartMinute: m }))}
-                  quickSuggestedMinute={isToday ? suggestedRoundedStartMinute(nowMin) : null}
-                  quickCurrentMinute={isToday ? nowMin : null}
-                />
-                <TimePickerControl
-                  label="Giờ ra riêng"
-                  value={nestedNewWorker.customEndMinute}
-                  onChange={(m) => setNestedNewWorker((p) => ({ ...p, customEndMinute: m }))}
-                  allowActive={isToday}
-                  quickSuggestedMinute={isToday ? safeSuggestedCheckoutMinute(nowMin, nestedNewWorker.customStartMinute ?? startMinute) : null}
-                  quickCurrentMinute={isToday ? nowMin : null}
-                />
-              </div>
-            )}
+            {(() => {
+              const effectiveNestedStart = nestedNewWorker.useCustomTime
+                ? (nestedNewWorker.customStartMinute ?? startMinute)
+                : startMinute;
+              const effectiveNestedEnd = nestedNewWorker.useCustomTime
+                ? nestedNewWorker.customEndMinute
+                : endMinute;
+              return (
+                <div className="space-y-2 pt-0.5" data-testid="nested-worker-direct-time-controls">
+                  <div className="space-y-2">
+                    <TimePickerControl
+                      label="Giờ vào"
+                      value={effectiveNestedStart}
+                      onChange={(m) => {
+                        if (m === null) return;
+                        setNestedNewWorker((p) => {
+                          const curEnd = p.useCustomTime ? p.customEndMinute : endMinute;
+                          const nextEnd = curEnd !== null && curEnd <= m ? null : curEnd;
+                          const isCustom = m !== startMinute || nextEnd !== endMinute;
+                          return {
+                            ...p,
+                            useCustomTime: isCustom,
+                            customStartMinute: isCustom ? m : null,
+                            customEndMinute: isCustom ? nextEnd : null
+                          };
+                        });
+                      }}
+                      quickSuggestedMinute={isToday ? suggestedRoundedStartMinute(nowMin) : null}
+                      quickCurrentMinute={isToday ? nowMin : null}
+                    />
+                    <TimePickerControl
+                      label="Giờ ra"
+                      value={effectiveNestedEnd}
+                      onChange={(m) => {
+                        setNestedNewWorker((p) => {
+                          const curStart = p.useCustomTime ? (p.customStartMinute ?? startMinute) : startMinute;
+                          const isCustom = curStart !== startMinute || m !== endMinute;
+                          return {
+                            ...p,
+                            useCustomTime: isCustom,
+                            customStartMinute: isCustom ? curStart : null,
+                            customEndMinute: isCustom ? m : null
+                          };
+                        });
+                      }}
+                      allowActive={isToday}
+                      quickSuggestedMinute={isToday ? safeSuggestedCheckoutMinute(nowMin, effectiveNestedStart) : null}
+                      quickCurrentMinute={isToday ? nowMin : null}
+                    />
+                  </div>
+                  {nestedNewWorker.useCustomTime && (
+                    <div className="flex items-center justify-between text-[0.75rem]">
+                      <span className="font-medium text-[var(--color-primary-text)]">Đang dùng giờ riêng cho người này</span>
+                      <button
+                        type="button"
+                        data-testid="nested-worker-reset-shared-time"
+                        onClick={() =>
+                          setNestedNewWorker((p) => ({
+                            ...p,
+                            useCustomTime: false,
+                            customStartMinute: null,
+                            customEndMinute: null
+                          }))
+                        }
+                        className="font-semibold text-[var(--color-ink-secondary)] hover:underline cursor-pointer"
+                      >
+                        Về giờ chung
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             {dupWorkerConfirm && (
               <div className="p-2 rounded-[8px] bg-[var(--color-warning-bg)] border border-[var(--color-warning-border)] space-y-1.5 text-xs">
@@ -3212,14 +3391,13 @@ export const BulkCheckInModal: React.FC<{
         currentWorkerId={pickerTargetWorker.id}
         currentEquipmentId={selectedMap[pickerTargetWorker.id] || null}
         siteEquipment={siteEquipmentAll}
-        occupiedTodayByEqId={
-          isToday && (pickerTargetWorker.id in customEndMap ? customEndMap[pickerTargetWorker.id] : endMinute) === null
-            ? occupiedTodayByEqId
-            : new Map()
-        }
+        occupiedTodayByEqId={occupiedTodayByEqId}
         draftSelectedByEqId={buildDraftSelectedByEqId(pickerTargetWorker.id)}
         allowTransferOccupied={
           isToday && (pickerTargetWorker.id in customEndMap ? customEndMap[pickerTargetWorker.id] : endMinute) === null
+        }
+        allowSelectingOccupied={
+          !(isToday && (pickerTargetWorker.id in customEndMap ? customEndMap[pickerTargetWorker.id] : endMinute) === null)
         }
         initialSearchText={nestedEquipment.targetWorkerId === pickerTargetWorker.id ? nestedEquipment.searchText : ''}
         initialCustomCodeInput={nestedEquipment.targetWorkerId === pickerTargetWorker.id ? nestedEquipment.customCodeInput : ''}
@@ -3261,13 +3439,12 @@ export const BulkCheckInModal: React.FC<{
         currentWorkerId={null}
         currentEquipmentId={nestedNewWorker.equipmentId || null}
         siteEquipment={siteEquipmentAll}
-        occupiedTodayByEqId={
-          isToday && (nestedNewWorker.useCustomTime ? nestedNewWorker.customEndMinute === null : endMinute === null)
-            ? occupiedTodayByEqId
-            : new Map()
-        }
+        occupiedTodayByEqId={occupiedTodayByEqId}
         draftSelectedByEqId={buildDraftSelectedByEqId(null)}
         allowTransferOccupied={false}
+        allowSelectingOccupied={
+          !(isToday && (nestedNewWorker.useCustomTime ? nestedNewWorker.customEndMinute === null : endMinute === null))
+        }
         onSelect={(chosenEqId) => {
           setNestedNewWorker((p) => ({ ...p, equipmentId: chosenEqId || '' }));
         }}
@@ -3343,6 +3520,7 @@ export const BulkCheckoutModal: React.FC<{
     initialHasDraft && initialSavedDraft ? { ...initialSavedDraft.customEndMap } : {}
   );
   const [expandedCustomId, setExpandedCustomId] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [draftStorageError, setDraftStorageError] = useState<string | null>(null);
   const [revalidationConflicts, setRevalidationConflicts] = useState<WebCheckOutDraftConflict[]>([]);
@@ -3580,9 +3758,34 @@ export const BulkCheckoutModal: React.FC<{
     return extras;
   }, [activeItems, selectedIds, unresolvedMap, failedMessagesBySessionId, dataset.workers, dataset.equipment]);
 
+  const trimmedQuery = searchQuery.trim();
+  const filteredDisplayItems = useMemo(() => {
+    if (!trimmedQuery) return displayItems;
+    return displayItems.filter((item) => {
+      if (item.worker && matchesSearch(trimmedQuery, workerSearchableText(item.worker))) return true;
+      if (matchesSearch(trimmedQuery, item.label)) return true;
+      if (item.equipmentCode && matchesSearch(trimmedQuery, item.equipmentCode)) return true;
+      return false;
+    });
+  }, [displayItems, trimmedQuery]);
+
+  const hiddenSelectedCount = useMemo(() => {
+    if (!trimmedQuery) return 0;
+    const visibleSet = new Set(filteredDisplayItems.map((x) => x.sessionId));
+    return selectedIds.filter((sid) => !visibleSet.has(sid)).length;
+  }, [trimmedQuery, filteredDisplayItems, selectedIds]);
+
+  const hiddenUnresolvedCount = useMemo(() => {
+    if (!trimmedQuery) return 0;
+    const visibleSet = new Set(filteredDisplayItems.map((x) => x.sessionId));
+    return Object.keys(unresolvedMap).filter((sid) => !visibleSet.has(sid)).length;
+  }, [trimmedQuery, filteredDisplayItems, unresolvedMap]);
+
   const hasUnresolved = Object.keys(unresolvedMap).length > 0;
   const hasMeaningfulChanges = hasMeaningfulWebCheckOutDraftChanges(currentDraftSnapshot);
-  const allSelected = displayItems.length > 0 && selectedIds.length === displayItems.length;
+  const isFiltering = trimmedQuery.length > 0;
+  const allVisibleSelected =
+    filteredDisplayItems.length > 0 && filteredDisplayItems.every((item) => selectedIds.includes(item.sessionId));
 
   const requestClose = () => {
     if (hasMeaningfulChanges) {
@@ -4080,42 +4283,135 @@ export const BulkCheckoutModal: React.FC<{
       )}
 
       {displayItems.length > 0 && (
-        <div className="flex items-center justify-between text-xs">
-          <span className="font-semibold text-[var(--color-ink-secondary)] tabular-nums">
-            Đã chọn {selectedIds.length}/{displayItems.length}
-          </span>
-          <button
-            type="button"
-            onClick={() => {
-              if (allSelected) {
-                const keptUnres = selectedIds.filter((sid) => sid in unresolvedRef.current);
-                setSelectedIds(keptUnres);
-                setCustomEndMap((prev) => {
-                  const next: Record<string, number> = {};
-                  for (const sid of keptUnres) {
-                    if (sid in prev) next[sid] = prev[sid];
+        <div className="space-y-2">
+          <div className="relative">
+            <Search className="w-4 h-4 text-[var(--color-ink-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              data-testid="bulk-checkout-search"
+              placeholder="Tìm tên, năm sinh, CCCD, mã máy…"
+              value={searchQuery}
+              onChange={(e) => {
+                const next = e.target.value;
+                setSearchQuery(next);
+                if (expandedCustomId) {
+                  const nextTrim = next.trim();
+                  if (nextTrim) {
+                    const expandedRow = displayItems.find((x) => x.sessionId === expandedCustomId);
+                    const stillMatches =
+                      expandedRow &&
+                      ((expandedRow.worker && matchesSearch(nextTrim, workerSearchableText(expandedRow.worker))) ||
+                        matchesSearch(nextTrim, expandedRow.label) ||
+                        (expandedRow.equipmentCode && matchesSearch(nextTrim, expandedRow.equipmentCode)));
+                    if (!stillMatches) setExpandedCustomId(null);
                   }
-                  return next;
-                });
-                setExpandedCustomId(null);
-              } else {
-                const allIds = displayItems.map((x) => x.sessionId);
-                for (const sid of allIds) captureBaselineContextIfMissing(sid);
-                setSelectedIds(allIds);
-              }
-            }}
-            className="font-semibold text-[var(--color-primary-text)] hover:underline cursor-pointer"
-          >
-            {allSelected ? 'Bỏ chọn hết' : 'Chọn tất cả'}
-          </button>
+                }
+              }}
+              className="w-full min-h-10 pl-9 pr-8 rounded-[10px] border border-[var(--color-border-strong)] bg-[var(--color-surface-subtle)] text-[0.875rem] text-[var(--color-ink-primary)]"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                data-testid="bulk-checkout-search-clear"
+                onClick={() => setSearchQuery('')}
+                aria-label="Xóa từ khóa tìm kiếm"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--color-ink-muted)] hover:text-[var(--color-ink-primary)] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+
+          {hiddenUnresolvedCount > 0 && (
+            <div
+              data-testid="checkout-hidden-unresolved-banner"
+              className="px-2.5 py-2 rounded-[9px] bg-[var(--color-warning-bg)] border border-[var(--color-warning-border)] flex items-center justify-between gap-2 text-xs"
+            >
+              <span className="font-medium text-[var(--color-warning)]">
+                Còn {hiddenUnresolvedCount} thao tác chờ đối chiếu đang ẩn bởi bộ lọc
+              </span>
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="font-semibold text-[var(--color-primary-text)] hover:underline shrink-0 cursor-pointer"
+              >
+                Xem tất cả
+              </button>
+            </div>
+          )}
+
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-semibold text-[var(--color-ink-secondary)] tabular-nums" data-testid="bulk-checkout-selected-summary">
+              {isFiltering
+                ? `Khớp ${filteredDisplayItems.length}/${displayItems.length} · Đã chọn ${selectedIds.length}${hiddenSelectedCount > 0 ? ` (${hiddenSelectedCount} đang ẩn)` : ''}`
+                : `Đã chọn ${selectedIds.length}/${displayItems.length}`}
+            </span>
+            {filteredDisplayItems.length > 0 && (
+              <button
+                type="button"
+                data-testid="bulk-checkout-select-all-btn"
+                onClick={() => {
+                  if (allVisibleSelected) {
+                    if (isFiltering) {
+                      const visibleRemovable = new Set(
+                        filteredDisplayItems
+                          .map((x) => x.sessionId)
+                          .filter((sid) => !(sid in unresolvedRef.current))
+                      );
+                      setSelectedIds((prev) => prev.filter((sid) => !visibleRemovable.has(sid)));
+                      setCustomEndMap((prev) => {
+                        const next = { ...prev };
+                        for (const sid of visibleRemovable) {
+                          delete next[sid];
+                          delete retainedMetaRef.current[sid];
+                        }
+                        return next;
+                      });
+                      if (expandedCustomId && visibleRemovable.has(expandedCustomId)) {
+                        setExpandedCustomId(null);
+                      }
+                    } else {
+                      const keptUnres = selectedIds.filter((sid) => sid in unresolvedRef.current);
+                      setSelectedIds(keptUnres);
+                      setCustomEndMap((prev) => {
+                        const next: Record<string, number> = {};
+                        for (const sid of keptUnres) {
+                          if (sid in prev) next[sid] = prev[sid];
+                        }
+                        return next;
+                      });
+                      setExpandedCustomId(null);
+                    }
+                  } else {
+                    const visibleIds = filteredDisplayItems.map((x) => x.sessionId);
+                    for (const sid of visibleIds) captureBaselineContextIfMissing(sid);
+                    setSelectedIds((prev) => Array.from(new Set([...prev, ...visibleIds])));
+                  }
+                }}
+                className="font-semibold text-[var(--color-primary-text)] hover:underline cursor-pointer"
+              >
+                {isFiltering
+                  ? allVisibleSelected
+                    ? 'Bỏ chọn kết quả'
+                    : `Chọn kết quả (${filteredDisplayItems.length})`
+                  : allVisibleSelected
+                    ? 'Bỏ chọn hết'
+                    : 'Chọn tất cả'}
+              </button>
+            )}
+          </div>
         </div>
       )}
 
       <div className="max-h-64 overflow-y-auto rounded-[10px] border border-[var(--color-border)] bg-[var(--color-surface)] divide-y divide-[var(--color-hairline)]">
         {displayItems.length === 0 ? (
           <p className="text-xs text-[var(--color-ink-muted)] p-4 text-center">Không có nhân công nào đang làm trong ngày này.</p>
+        ) : filteredDisplayItems.length === 0 ? (
+          <p className="text-xs text-[var(--color-ink-muted)] p-4 text-center">
+            Không tìm thấy phiên đang làm nào khớp &ldquo;{trimmedQuery}&rdquo;. Các phiên đã chọn trước đó vẫn được giữ nguyên.
+          </p>
         ) : (
-          displayItems.map((item) => {
+          filteredDisplayItems.map((item) => {
             const sid = item.sessionId;
             const checked = selectedIds.includes(sid);
             const customMin = customEndMap[sid];

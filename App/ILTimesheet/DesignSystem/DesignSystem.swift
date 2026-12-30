@@ -2060,6 +2060,7 @@ struct DSEquipmentQuickPickerSheet: View {
     let occupiedTodayByEquipmentId: [UUID: (holderName: String, sessionId: UUID)]
     let draftSelectedByEquipmentId: [UUID: (workerId: UUID, workerName: String)]
     let allowTransferOccupied: Bool
+    let allowSelectingOccupied: Bool
     let initialSearchText: String
     let initialCustomCodeInput: String
     let initialCustomExpanded: Bool
@@ -2081,6 +2082,7 @@ struct DSEquipmentQuickPickerSheet: View {
         occupiedTodayByEquipmentId: [UUID: (holderName: String, sessionId: UUID)] = [:],
         draftSelectedByEquipmentId: [UUID: (workerId: UUID, workerName: String)] = [:],
         allowTransferOccupied: Bool = true,
+        allowSelectingOccupied: Bool = false,
         initialSearchText: String = "",
         initialCustomCodeInput: String = "",
         initialCustomExpanded: Bool = false,
@@ -2096,6 +2098,7 @@ struct DSEquipmentQuickPickerSheet: View {
         self.occupiedTodayByEquipmentId = occupiedTodayByEquipmentId
         self.draftSelectedByEquipmentId = draftSelectedByEquipmentId
         self.allowTransferOccupied = allowTransferOccupied
+        self.allowSelectingOccupied = allowSelectingOccupied
         self.initialSearchText = initialSearchText
         self.initialCustomCodeInput = initialCustomCodeInput
         self.initialCustomExpanded = initialCustomExpanded
@@ -2332,32 +2335,62 @@ struct DSEquipmentQuickPickerSheet: View {
                                 .frame(minHeight: 40)
 
                             case .occupiedToday(let holderName, _):
-                                HStack(spacing: 10) {
-                                    Image(systemName: "camera.fill")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(DSColor.warning)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(item.equipment.code)
-                                            .font(.subheadline.weight(.semibold).monospacedDigit())
-                                            .foregroundStyle(DSColor.inkPrimary)
-                                        Text("Đang bận · \(holderName) giữ hôm nay")
-                                            .font(.caption)
-                                            .foregroundStyle(DSColor.warning)
-                                    }
-                                    Spacer()
-                                    if allowTransferOccupied, let onRequestTransfer {
-                                        Button("Chuyển máy") {
-                                            DSHaptics.selection()
-                                            dismiss()
-                                            onRequestTransfer(item.equipment, holderName)
+                                if allowSelectingOccupied {
+                                    Button {
+                                        DSHaptics.selection()
+                                        onDraftInputChange?("", "", false)
+                                        onSelect(item.equipment.id)
+                                        dismiss()
+                                    } label: {
+                                        HStack(spacing: 10) {
+                                            Image(systemName: "camera.fill")
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(DSColor.warning)
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(item.equipment.code)
+                                                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                                                    .foregroundStyle(DSColor.inkPrimary)
+                                                Text("Đang do \(holderName) giữ hôm nay · Vẫn chọn cho phiên đã hoàn tất")
+                                                    .font(.caption)
+                                                    .foregroundStyle(DSColor.inkSecondary)
+                                            }
+                                            Spacer()
+                                            Text("Chọn")
+                                                .font(.caption.weight(.semibold))
+                                                .foregroundStyle(DSColor.primaryText)
                                         }
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(DSColor.warning)
-                                        .buttonStyle(.bordered)
-                                        .tint(DSColor.warning)
+                                        .frame(minHeight: 42)
+                                        .contentShape(Rectangle())
                                     }
+                                    .buttonStyle(.plain)
+                                } else {
+                                    HStack(spacing: 10) {
+                                        Image(systemName: "camera.fill")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(DSColor.warning)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(item.equipment.code)
+                                                .font(.subheadline.weight(.semibold).monospacedDigit())
+                                                .foregroundStyle(DSColor.inkPrimary)
+                                            Text("Đang bận · \(holderName) giữ hôm nay")
+                                                .font(.caption)
+                                                .foregroundStyle(DSColor.warning)
+                                        }
+                                        Spacer()
+                                        if allowTransferOccupied, let onRequestTransfer {
+                                            Button("Chuyển máy") {
+                                                DSHaptics.selection()
+                                                dismiss()
+                                                onRequestTransfer(item.equipment, holderName)
+                                            }
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(DSColor.warning)
+                                            .buttonStyle(.bordered)
+                                            .tint(DSColor.warning)
+                                        }
+                                    }
+                                    .frame(minHeight: 42)
                                 }
-                                .frame(minHeight: 42)
 
                             case .archivedRestorable:
                                 HStack(spacing: 10) {

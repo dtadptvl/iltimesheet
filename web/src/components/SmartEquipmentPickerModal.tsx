@@ -16,6 +16,7 @@ export interface SmartEquipmentPickerModalProps {
   occupiedTodayByEqId: Map<string, { holderName: string; sessionId: string }>;
   draftSelectedByEqId: Map<string, { workerId: string; workerName: string }>;
   allowTransferOccupied: boolean;
+  allowSelectingOccupied?: boolean;
   initialSearchText?: string;
   initialCustomCodeInput?: string;
   initialCustomExpanded?: boolean;
@@ -35,6 +36,7 @@ export const SmartEquipmentPickerModal: React.FC<SmartEquipmentPickerModalProps>
   occupiedTodayByEqId,
   draftSelectedByEqId,
   allowTransferOccupied,
+  allowSelectingOccupied = false,
   initialSearchText = '',
   initialCustomCodeInput = '',
   initialCustomExpanded = false,
@@ -325,6 +327,29 @@ export const SmartEquipmentPickerModal: React.FC<SmartEquipmentPickerModalProps>
               }
               if (item.state.kind === 'occupied_today') {
                 const holderName = item.state.holderName;
+                if (allowSelectingOccupied) {
+                  return (
+                    <button
+                      key={item.equipment.id}
+                      type="button"
+                      data-testid={`equip-occupied-selectable-${item.equipment.code}`}
+                      onClick={() => {
+                        onDraftInputChange?.('', '', false);
+                        onSelect(item.equipment.id);
+                        onClose();
+                      }}
+                      className="w-full px-3 py-2 flex items-center justify-between gap-2 text-[0.8125rem] hover:bg-[var(--color-surface-subtle)] text-left cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-semibold tabular-nums text-[var(--color-ink-primary)]">{item.equipment.code}</p>
+                        <p className="text-[0.75rem] text-[var(--color-ink-secondary)] truncate">
+                          Đang do {holderName} giữ hôm nay · Vẫn chọn cho phiên đã hoàn tất
+                        </p>
+                      </div>
+                      <span className="text-[0.75rem] font-semibold text-[var(--color-primary-text)] shrink-0">Chọn</span>
+                    </button>
+                  );
+                }
                 return (
                   <div
                     key={item.equipment.id}

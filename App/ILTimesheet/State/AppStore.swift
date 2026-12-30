@@ -68,7 +68,9 @@ final class AppStore: ObservableObject {
         let mergedDuplicateEquipment = SelfHostedSyncEngine.reconcileCanonicalEquipment(in: &loaded) > 0
         let reconciledStaleOnLaunch = AttendanceService.reconcileStalePreviousDaySessions(in: &loaded, now: Date(), source: .iosApp).didMutate
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("--perf-scale-200") {
+        if ProcessInfo.processInfo.arguments.contains("--v2113-empty-30") {
+            loaded = Self.makeV2113EmptyThirtyWorkersSnapshot()
+        } else if ProcessInfo.processInfo.arguments.contains("--perf-scale-200") {
             loaded = Self.makePerfScale200Snapshot()
         } else if ProcessInfo.processInfo.arguments.contains("--v282-demo") {
             let zeroActive = ProcessInfo.processInfo.arguments.contains("--zero-active")
@@ -1860,6 +1862,33 @@ final class AppStore: ObservableObject {
     }
 
     #if DEBUG
+    private static func makeV2113EmptyThirtyWorkersSnapshot() -> DatabaseSnapshot {
+        var db = DatabaseSnapshot()
+        let now = Date()
+        let site = AttendanceService.ensureDefaultSite(in: &db, now: now)
+        let givenNames = [
+            "An", "Bình", "Cúc", "Dũng", "Em", "Giang", "Hằng", "Hải", "Hiến", "Hoa",
+            "Hùng", "Khang", "Lan", "Linh", "Long", "Mai", "Minh", "Nga", "Ngọc", "Oanh",
+            "Phúc", "Quân", "Sơn", "Thảo", "Thành", "Thúy", "Trang", "Tuấn", "Vân", "Yến"
+        ]
+        let familyNames = ["Nguyễn", "Trần", "Lê", "Phạm", "Hoàng", "Dương"]
+        let middleNames = ["Văn", "Thị"]
+        for i in 0..<30 {
+            let full = "\(familyNames[i % familyNames.count]) \(middleNames[i % 2]) \(givenNames[i])"
+            _ = try? AttendanceService.createWorker(
+                in: &db,
+                fullName: full,
+                birthYear: 1975 + (i % 25),
+                siteId: site.id,
+                now: now
+            )
+            let code = String(format: "IL%02d", i + 1)
+            _ = try? AttendanceService.findOrCreateEquipment(in: &db, code: code, siteId: site.id, now: now)
+        }
+        db.pendingMutations = []
+        return db
+    }
+
     private static func makeSyntheticDemoSnapshot() -> DatabaseSnapshot {
         var demo = DatabaseSnapshot()
         let today = WorkDate.today()

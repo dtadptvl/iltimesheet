@@ -210,6 +210,191 @@ final class ILTimesheetUITests: XCTestCase {
         usleep(600_000)
     }
 
+    @MainActor
+    func testV2113AttendanceReliabilityAndUX() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["--v2113-empty-30"]
+        app.launch()
+
+        // 1. Verify empty daily attendance list with 30 workers ready
+        let checkInBtn = app.buttons["Vào ca"]
+        XCTAssertTrue(checkInBtn.waitForExistence(timeout: 12), "Top-bar Vào ca button must exist")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Chưa có chấm công'")).firstMatch.waitForExistence(timeout: 5))
+
+        // 2. Open Vào ca and verify Objective 4 (Direct time editing inside Thêm người — NO custom-hours toggle!)
+        checkInBtn.tap()
+        let addWorkerBtn = app.buttons["Thêm nhân công mới"]
+        XCTAssertTrue(addWorkerBtn.waitForExistence(timeout: 6), "Thêm người button must exist")
+        addWorkerBtn.tap()
+        XCTAssertTrue(app.navigationBars["Thêm người vào ca"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.switches["Giờ riêng cho người này"].exists, "Custom-hours activation toggle MUST be removed")
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Giờ vào'")).firstMatch.waitForExistence(timeout: 4), "Giờ vào must be immediately visible")
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Giờ ra'")).firstMatch.waitForExistence(timeout: 4), "Giờ ra must be immediately visible")
+        app.buttons["Đóng"].tap()
+        usleep(400_000)
+
+        // 3. Set Morning Giờ vào chung to 08:00 so morning shift completes cleanly before afternoon return
+        let sharedStartBtn = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Giờ vào chung'")).firstMatch
+        XCTAssertTrue(sharedStartBtn.waitForExistence(timeout: 5))
+        sharedStartBtn.tap()
+        let hourWheel = app.pickerWheels.element(boundBy: 0)
+        XCTAssertTrue(hourWheel.waitForExistence(timeout: 5))
+        hourWheel.adjust(toPickerWheelValue: "08 giờ")
+        usleep(250_000)
+        let minWheel = app.pickerWheels.element(boundBy: 1)
+        if minWheel.exists {
+            minWheel.adjust(toPickerWheelValue: "00 phút")
+            usleep(200_000)
+        }
+        app.buttons["Chọn giờ"].firstMatch.tap()
+        usleep(350_000)
+
+        // Helper: Select worker by name and tap Chọn máy immediately (Case B: zero scroll-to-unstick!)
+        func selectWorkerAndAssignEquipment(workerName: String, eqCode: String) {
+            let workerBtn = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", workerName)).firstMatch
+            if !workerBtn.exists || !workerBtn.isHittable {
+                scrollToElement(workerBtn, in: app, maxSwipes: 12)
+            }
+            XCTAssertTrue(workerBtn.waitForExistence(timeout: 5), "Worker \(workerName) must exist")
+            workerBtn.tap()
+            usleep(250_000)
+
+            let eqBtn = app.buttons["Chọn mã máy cho \(workerName)"]
+            XCTAssertTrue(eqBtn.waitForExistence(timeout: 4), "Chọn máy button for \(workerName) must appear immediately")
+            if !eqBtn.isHittable {
+                app.swipeUp()
+                usleep(250_000)
+            }
+            eqBtn.tap()
+            let pickerNav = app.navigationBars.matching(NSPredicate(format: "identifier CONTAINS 'Chọn máy'")).firstMatch
+            XCTAssertTrue(pickerNav.waitForExistence(timeout: 5), "Single tap on Chọn máy for \(workerName) MUST open equipment picker immediately!")
+
+            let eqOption = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", eqCode)).firstMatch
+            XCTAssertTrue(eqOption.waitForExistence(timeout: 5), "Equipment \(eqCode) must appear in picker")
+            eqOption.tap()
+            usleep(350_000)
+        }
+
+        // 4. Morning Bulk Check-In: 5 consecutive workers (testing repeated equipment picker reliability!)
+        let morningWorkers: [(String, String)] = [
+            ("Nguyễn Văn An", "IL01"),
+            ("Trần Thị Bình", "IL02"),
+            ("Lê Văn Cúc", "IL03"),
+            ("Phạm Thị Dũng", "IL04"),
+            ("Hoàng Văn Em", "IL05")
+        ]
+        for (name, eq) in morningWorkers {
+            selectWorkerAndAssignEquipment(workerName: name, eqCode: eq)
+        }
+        let doneMorning = app.buttons["Xong (5)"]
+        XCTAssertTrue(doneMorning.waitForExistence(timeout: 4))
+        doneMorning.tap()
+
+        // 5. Verify all 5 immediately appear in Đang làm
+        XCTAssertTrue(app.staticTexts["Đang làm · 5"].waitForExistence(timeout: 8), "All 5 morning workers must appear active")
+        XCTAssertTrue(app.buttons["Ra ca (5 người đang làm)"].waitForExistence(timeout: 5))
+        usleep(450_000)
+
+        // 6. Morning Checkout via Ra ca + Case C (Bulk Checkout Search preserving hidden selections!)
+        app.buttons["Ra ca (5 người đang làm)"].tap()
+        let searchField = app.textFields["bulk-checkout-search"]
+        XCTAssertTrue(searchField.waitForExistence(timeout: 5), "Bulk checkout search field must exist")
+        searchField.tap()
+        searchField.typeText("IL02")
+        usleep(300_000)
+        let selectFiltered = app.buttons["Chọn kết quả (1)"]
+        XCTAssertTrue(selectFiltered.waitForExistence(timeout: 4), "Filtered select button must appear")
+        selectFiltered.tap()
+        usleep(250_000)
+        let clearBtns = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Xóa'"))
+        if let clearBtn = clearBtns.allElementsBoundByIndex.last(where: { $0.isHittable }) {
+            clearBtn.tap()
+        } else {
+            searchField.tap()
+            searchField.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 6))
+        }
+        usleep(300_000)
+        // Dismiss keyboard if visible so controls below are cleanly tappable
+        if app.keyboards.count > 0 {
+            app.navigationBars["Ra ca"].tap()
+            usleep(250_000)
+        }
+        // Set Giờ ra chung to 12:00 so morning shift completes cleanly (08:00-12:00 = 4:00)
+        let sharedEndBtn = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Giờ ra chung'")).firstMatch
+        XCTAssertTrue(sharedEndBtn.waitForExistence(timeout: 4))
+        sharedEndBtn.tap()
+        let endHourWheel = app.pickerWheels.element(boundBy: 0)
+        XCTAssertTrue(endHourWheel.waitForExistence(timeout: 5))
+        endHourWheel.adjust(toPickerWheelValue: "12 giờ")
+        usleep(200_000)
+        let endMinWheel = app.pickerWheels.element(boundBy: 1)
+        if endMinWheel.exists {
+            endMinWheel.adjust(toPickerWheelValue: "00 phút")
+            usleep(200_000)
+        }
+        app.buttons["Chọn giờ"].firstMatch.tap()
+        usleep(300_000)
+
+        let selectAllBtn = app.buttons["Chọn tất cả"]
+        XCTAssertTrue(selectAllBtn.waitForExistence(timeout: 4))
+        selectAllBtn.tap()
+        usleep(300_000)
+        let checkoutConfirm = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Ra ca' AND label CONTAINS '5 nhân công'")).firstMatch
+        scrollToElement(checkoutConfirm, in: app, maxSwipes: 6)
+        XCTAssertTrue(checkoutConfirm.waitForExistence(timeout: 5))
+        checkoutConfirm.tap()
+
+        // 7. Verify all 5 immediately transition to Đã hoàn tất · 5
+        XCTAssertTrue(app.staticTexts["Đã hoàn tất · 5"].waitForExistence(timeout: 8), "All 5 morning workers must appear completed")
+        usleep(450_000)
+
+        // 8. CRITICAL CASE A: Afternoon Bulk Check-In for 3 of the SAME completed workers WITHOUT restarting!
+        checkInBtn.tap()
+        XCTAssertTrue(addWorkerBtn.waitForExistence(timeout: 6))
+        let afternoonWorkers: [(String, String)] = [
+            ("Nguyễn Văn An", "IL01"),
+            ("Trần Thị Bình", "IL02"),
+            ("Lê Văn Cúc", "IL03")
+        ]
+        for (name, eq) in afternoonWorkers {
+            selectWorkerAndAssignEquipment(workerName: name, eqCode: eq)
+        }
+        let doneAfternoon = app.buttons["Xong (3)"]
+        XCTAssertTrue(doneAfternoon.waitForExistence(timeout: 4))
+        doneAfternoon.tap()
+
+        // 9. ASSERT IMMEDIATE CONSISTENCY WITHOUT RESTART: Đang làm · 3 AND Đã hoàn tất · 2 AND Ra ca (3)!
+        XCTAssertTrue(app.staticTexts["Đang làm · 3"].waitForExistence(timeout: 8), "All 3 returning afternoon workers MUST immediately appear in Đang làm without restart!")
+        XCTAssertTrue(app.staticTexts["Đã hoàn tất · 2"].waitForExistence(timeout: 5), "Remaining 2 completed workers MUST stay in Đã hoàn tất!")
+        XCTAssertTrue(app.buttons["Ra ca (3 người đang làm)"].waitForExistence(timeout: 5), "Top-bar checkout badge MUST show 3 active workers!")
+        usleep(500_000)
+
+        // 10. Open & dismiss attendance details + verify Case E (Universal Smart Equipment Picker in Thêm phiên mới!)
+        let anCard = app.staticTexts["Nguyễn Văn An"].firstMatch
+        XCTAssertTrue(anCard.waitForExistence(timeout: 4))
+        anCard.tap()
+        XCTAssertTrue(app.navigationBars["Chi tiết chấm công"].waitForExistence(timeout: 5))
+        let addSessBtn = app.buttons["Thêm phiên mới"]
+        scrollToElement(addSessBtn, in: app, maxSwipes: 5)
+        if addSessBtn.waitForExistence(timeout: 3) {
+            addSessBtn.tap()
+            usleep(300_000)
+            XCTAssertFalse(app.textFields["Thêm mã máy mới (VD: IL20)"].exists, "Legacy inline equipment text field MUST be removed")
+            let smartEqBtn = app.buttons["Chọn mã máy cho phiên mới"]
+            scrollToElement(smartEqBtn, in: app, maxSwipes: 4)
+            XCTAssertTrue(smartEqBtn.waitForExistence(timeout: 4), "Universal smart equipment picker button must exist in Thêm phiên mới")
+            smartEqBtn.tap()
+            XCTAssertTrue(app.navigationBars.matching(NSPredicate(format: "identifier CONTAINS 'Chọn máy'")).firstMatch.waitForExistence(timeout: 5))
+            app.navigationBars["Chọn máy · Nguyễn Văn An"].buttons["Đóng"].tap()
+            usleep(300_000)
+        }
+        app.navigationBars["Chi tiết chấm công"].buttons["Đóng"].tap()
+        usleep(400_000)
+
+        XCTAssertTrue(app.staticTexts["Đang làm · 3"].waitForExistence(timeout: 5), "Đang làm · 3 must remain intact after closing detail sheet")
+        XCTAssertTrue(app.staticTexts["Đã hoàn tất · 2"].waitForExistence(timeout: 4), "Đã hoàn tất · 2 must remain intact after closing detail sheet")
+    }
+
     private func scrollToElement(_ element: XCUIElement, in app: XCUIApplication, maxSwipes: Int = 6) {
         var swipes = 0
         while (!element.exists || !element.isHittable) && swipes < maxSwipes {
