@@ -259,7 +259,9 @@ export function computePaidAttribution({
 
   for (const p of workerPayments) {
     const pStart = String(p.weekStart || '');
-    const pEnd = String(p.cycleEnd || cycleEndISO(pStart));
+    // Legacy payments lacking an explicit `cycleEnd` represent the original 7-day period (start + 6).
+    // New 8-day transitional payments always persist explicit `cycleEnd = '2027-01-03'`.
+    const pEnd = String(p.cycleEnd || addDaysISO(pStart, 6));
     const periodOverlaps = pStart <= endDate && pEnd >= startDate;
     const allocs = Array.isArray(p.allocations) && p.allocations.length > 0 ? p.allocations : null;
 

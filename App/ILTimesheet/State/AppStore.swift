@@ -1291,6 +1291,7 @@ final class AppStore: ObservableObject {
         toWorkerId: UUID,
         siteId: UUID? = nil,
         shift: WorkShift? = nil,
+        scheduledEndMinute: Int? = nil,
         notes: String = "",
         startTime: Date? = nil,
         allowEquipmentTimeOverlap: Bool = true,
@@ -1304,6 +1305,7 @@ final class AppStore: ObservableObject {
                     toWorkerId: toWorkerId,
                     siteId: siteId,
                     shift: shift,
+                    scheduledEndMinute: scheduledEndMinute,
                     notes: notes,
                     startTime: startTime,
                     allowEquipmentTimeOverlap: allowEquipmentTimeOverlap,
@@ -1558,6 +1560,7 @@ final class AppStore: ObservableObject {
                     allowIncomplete: allowIncomplete,
                     allowEquipmentTimeOverlap: allowEquipmentTimeOverlap,
                     allowFutureStartToday: allowFutureStartToday,
+                    enforceFixedShiftForNewSessions: true,
                     expectedBaselineRevisions: expectedBaselineRevisions
                 )
             }
@@ -1630,7 +1633,8 @@ final class AppStore: ObservableObject {
                     notes: notes,
                     requireEquipmentForNewActive: requireEquipmentForNewActive,
                     allowEquipmentTimeOverlap: allowEquipmentTimeOverlap,
-                    allowFutureStartToday: allowFutureStartToday
+                    allowFutureStartToday: allowFutureStartToday,
+                    enforceFixedShiftForNewSessions: sessionId == nil
                 )
             }
             scheduleAutoSync()

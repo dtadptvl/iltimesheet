@@ -79,6 +79,9 @@ public struct UnresolvedCheckInSubmission: Codable, Sendable, Equatable, Identif
     public let sessionOperationId: UUID
     public let assignmentOperationId: UUID?
     public let workDate: WorkDate
+    public let shift: WorkShift?
+    public let shiftWindowStartMinute: Int?
+    public let shiftWindowEndMinute: Int?
     public let startMinute: Int
     public let endMinute: Int?
     public let equipmentId: UUID?
@@ -88,6 +91,32 @@ public struct UnresolvedCheckInSubmission: Codable, Sendable, Equatable, Identif
 
     public var id: UUID { workerId }
 
+    private enum CodingKeys: String, CodingKey {
+        case workerId, workerLabel, sessionId, assignmentId, sessionOperationId, assignmentOperationId
+        case workDate, shift, shiftWindowStartMinute, shiftWindowEndMinute
+        case startMinute, endMinute, equipmentId, siteId, approvedFutureStartToday, submittedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.workerId = try c.decode(UUID.self, forKey: .workerId)
+        self.workerLabel = try c.decode(String.self, forKey: .workerLabel)
+        self.sessionId = try c.decode(UUID.self, forKey: .sessionId)
+        self.assignmentId = try c.decodeIfPresent(UUID.self, forKey: .assignmentId)
+        self.sessionOperationId = try c.decode(UUID.self, forKey: .sessionOperationId)
+        self.assignmentOperationId = try c.decodeIfPresent(UUID.self, forKey: .assignmentOperationId)
+        self.workDate = try c.decode(WorkDate.self, forKey: .workDate)
+        self.shift = try c.decodeIfPresent(WorkShift.self, forKey: .shift)
+        self.shiftWindowStartMinute = try c.decodeIfPresent(Int.self, forKey: .shiftWindowStartMinute)
+        self.shiftWindowEndMinute = try c.decodeIfPresent(Int.self, forKey: .shiftWindowEndMinute)
+        self.startMinute = try c.decode(Int.self, forKey: .startMinute)
+        self.endMinute = try c.decodeIfPresent(Int.self, forKey: .endMinute)
+        self.equipmentId = try c.decodeIfPresent(UUID.self, forKey: .equipmentId)
+        self.siteId = try c.decodeIfPresent(UUID.self, forKey: .siteId)
+        self.approvedFutureStartToday = try c.decodeIfPresent(Bool.self, forKey: .approvedFutureStartToday) ?? false
+        self.submittedAt = try c.decode(Date.self, forKey: .submittedAt)
+    }
+
     public init(
         workerId: UUID,
         workerLabel: String,
@@ -96,6 +125,9 @@ public struct UnresolvedCheckInSubmission: Codable, Sendable, Equatable, Identif
         sessionOperationId: UUID,
         assignmentOperationId: UUID?,
         workDate: WorkDate,
+        shift: WorkShift? = nil,
+        shiftWindowStartMinute: Int? = nil,
+        shiftWindowEndMinute: Int? = nil,
         startMinute: Int,
         endMinute: Int?,
         equipmentId: UUID?,
@@ -110,6 +142,9 @@ public struct UnresolvedCheckInSubmission: Codable, Sendable, Equatable, Identif
         self.sessionOperationId = sessionOperationId
         self.assignmentOperationId = assignmentOperationId
         self.workDate = workDate
+        self.shift = shift
+        self.shiftWindowStartMinute = shiftWindowStartMinute
+        self.shiftWindowEndMinute = shiftWindowEndMinute
         self.startMinute = startMinute
         self.endMinute = endMinute
         self.equipmentId = equipmentId

@@ -227,6 +227,7 @@ struct FixedShiftAndMondayPayrollTests {
         let eq138 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL138", siteId: site.id)
 
         // Worker 1 initially picks IL128, then switches to IL138 -> IL128 MUST be immediately free for Worker 2!
+        let morningNow = today.toStartOfDayDate().addingTimeInterval(TimeInterval(8 * 60 * 60))
         var eqByWorker: [UUID: UUID] = [w1.id: eq128.id]
         let mapBeforeSwitch = EquipmentSuggestionEngine.buildEffectiveDraftEquipmentMap(
             excludingWorkerId: w2.id,
@@ -238,7 +239,8 @@ struct FixedShiftAndMondayPayrollTests {
             equipmentByWorker: eqByWorker,
             customStartOverrides: [:],
             customEndOverrides: [:],
-            workerNameById: { _ in w1.fullName }
+            workerNameById: { _ in w1.fullName },
+            now: morningNow
         )
         #expect(mapBeforeSwitch.reservations[eq128.id]?.workerId == w1.id)
 
@@ -253,7 +255,8 @@ struct FixedShiftAndMondayPayrollTests {
             equipmentByWorker: eqByWorker,
             customStartOverrides: [:],
             customEndOverrides: [:],
-            workerNameById: { _ in w1.fullName }
+            workerNameById: { _ in w1.fullName },
+            now: morningNow
         )
         #expect(mapAfterSwitch.reservations[eq128.id] == nil)
         #expect(mapAfterSwitch.reservations[eq138.id]?.workerId == w1.id)
@@ -264,5 +267,369 @@ struct FixedShiftAndMondayPayrollTests {
         #expect(sug0928 == 9 * 60 + 30)
         let sug1200 = ShiftEngine.clampedSuggestedCheckoutMinute(nowMinute: 12 * 60, startMinute: 7 * 60, shiftEndMinute: 11 * 60)
         #expect(sug1200 == 11 * 60)
+    }
+
+    @Test("v2.12.1 Case A & E: Universal fixed-shift enforcement, Quick Text enclosing shift & legacy Dec 27 7-day payment fallback")
+    func v2121UniversalFixedShiftAndLegacyPaymentCompat() throws {
+        var db = DatabaseSnapshot()
+        let today = WorkDate(year: 2027, month: 1, day: 2)
+        let t0830 = today.toStartOfDayDate().addingTimeInterval(TimeInterval((8 * 60 + 30) * 60))
+        let site = AttendanceService.ensureDefaultSite(in: &db, preferredName: "Trịnh Xá")
+        let w = try AttendanceService.createWorker(in: &db, fullName: "Nguyễn Văn Minh", birthYear: 1990, siteId: site.id).worker
+        let eq1 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL01", siteId: site.id)
+        let eq2 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL02", siteId: site.id)
+
+        // 1. New ordinary session with enforceFixedShiftForNewSessions=true MUST specify a fixed shift
+        #expect(throws: Error.self) {
+            _ = try AttendanceService.upsertStructuredSession(
+                in: &db,
+                sessionId: nil,
+                workerId: w.id,
+                workDate: today,
+                startMinute: 420,
+                endMinute: 660,
+                shift: nil,
+                updateShift: true,
+                equipmentId: eq1.id,
+                siteId: site.id,
+                enforceFixedShiftForNewSessions: true,
+                now: t0830
+            )
+        }
+
+        // 2. Fixed-shift active session cannot be created open-ended (endMinute == nil)
+        #expect(throws: Error.self) {
+            _ = try AttendanceService.upsertStructuredSession(
+                in: &db,
+                sessionId: nil,
+                workerId: w.id,
+                workDate: today,
+                startMinute: 420,
+                endMinute: nil,
+                shift: .morning,
+                updateShift: true,
+                equipmentId: eq1.id,
+                siteId: site.id,
+                enforceFixedShiftForNewSessions: true,
+                now: t0830
+            )
+        }
+
+        // 3. Valid fixed-shift Morning check-in (07:00-11:00 at 08:30) creates active + scheduledEnd=660 + snapshotted bounds
+        let created = try AttendanceService.upsertStructuredSession(
+            in: &db,
+            sessionId: nil,
+            workerId: w.id,
+            workDate: today,
+            startMinute: 420,
+            endMinute: 660,
+            shift: .morning,
+            updateShift: true,
+            equipmentId: eq1.id,
+            siteId: site.id,
+            enforceFixedShiftForNewSessions: true,
+            now: t0830
+        )
+        let session = try #require(created.first)
+        #expect(session.state == .active)
+        #expect(session.shift == .morning)
+        #expect(session.shiftWindowStartMinute == 420)
+        #expect(session.shiftWindowEndMinute == 660)
+        #expect(session.scheduledEndMinute == 660)
+
+        // 4. Cancelling scheduled checkout on fixed-shift session MUST be rejected
+        #expect(throws: Error.self) {
+            _ = try AttendanceService.cancelScheduledCheckout(in: &db, sessionId: session.id, now: t0830)
+        }
+
+        // 5. Stripping shift or clearing scheduledEndMinute via structured edit MUST be rejected
+        #expect(throws: Error.self) {
+            _ = try AttendanceService.upsertStructuredSession(
+                in: &db,
+                sessionId: session.id,
+                workerId: w.id,
+                workDate: today,
+                startMinute: 420,
+                endMinute: 660,
+                shift: nil,
+                updateShift: true,
+                equipmentId: eq1.id,
+                siteId: site.id,
+                now: t0830
+            )
+        }
+        #expect(throws: Error.self) {
+            _ = try AttendanceService.upsertStructuredSession(
+                in: &db,
+                sessionId: session.id,
+                workerId: w.id,
+                workDate: today,
+                startMinute: 420,
+                endMinute: nil,
+                shift: .morning,
+                updateShift: false,
+                equipmentId: eq1.id,
+                siteId: site.id,
+                now: t0830
+            )
+        }
+
+        // 6. Quick Text editing on existing fixed-shift session cannot strip scheduledEndMinute (`7h-`) or exceed bounds (`7h-11h30`)
+        #expect(throws: Error.self) {
+            _ = try AttendanceService.saveDaySessionsFromText(
+                in: &db,
+                workerId: w.id,
+                workDate: today,
+                text: "7h-",
+                equipmentId: eq1.id,
+                siteId: site.id,
+                enforceFixedShiftForNewSessions: true,
+                now: t0830
+            )
+        }
+        #expect(throws: Error.self) {
+            _ = try AttendanceService.saveDaySessionsFromText(
+                in: &db,
+                workerId: w.id,
+                workDate: today,
+                text: "7h-11h30",
+                equipmentId: eq1.id,
+                siteId: site.id,
+                enforceFixedShiftForNewSessions: true,
+                now: t0830
+            )
+        }
+
+        // 7. Quick Text new entry on another worker requires enclosing fixed shift (rejects 10h-14h, accepts 13h-16h -> afternoon)
+        let w2 = try AttendanceService.createWorker(in: &db, fullName: "Trần Thị Lan", birthYear: 1991, siteId: site.id).worker
+        let yesterday = WorkDate(year: 2027, month: 1, day: 1)
+        #expect(throws: Error.self) {
+            _ = try AttendanceService.saveDaySessionsFromText(
+                in: &db,
+                workerId: w2.id,
+                workDate: yesterday,
+                text: "10h-14h",
+                equipmentId: eq2.id,
+                siteId: site.id,
+                enforceFixedShiftForNewSessions: true,
+                now: t0830
+            )
+        }
+        let quickCreated = try AttendanceService.saveDaySessionsFromText(
+            in: &db,
+            workerId: w2.id,
+            workDate: yesterday,
+            text: "13h-16h",
+            equipmentId: eq2.id,
+            siteId: site.id,
+            enforceFixedShiftForNewSessions: true,
+            now: t0830
+        )
+        #expect(quickCreated.count == 1)
+        #expect(quickCreated[0].shift == .afternoon)
+        #expect(quickCreated[0].shiftWindowStartMinute == 780)
+        #expect(quickCreated[0].shiftWindowEndMinute == 1020)
+
+        // 8. Legacy classified session without restrictive bounds (e.g. Jan 2 morning 07:00-11:30) remains editable without clamping
+        let legacyMorning = AttendanceSession(
+            workerId: w2.id,
+            workDate: today,
+            startMinute: 420,
+            endMinute: 690,
+            state: .completed,
+            shift: .morning,
+            shiftDate: today,
+            shiftWindowStartMinute: nil,
+            shiftWindowEndMinute: nil,
+            equipmentId: eq2.id,
+            siteId: site.id
+        )
+        db.sessions.append(legacyMorning)
+        let editedLegacy = try AttendanceService.upsertStructuredSession(
+            in: &db,
+            sessionId: legacyMorning.id,
+            workerId: w2.id,
+            workDate: today,
+            startMinute: 425,
+            endMinute: 690,
+            shift: .morning,
+            updateShift: false,
+            equipmentId: eq2.id,
+            siteId: site.id,
+            now: today.toStartOfDayDate().addingTimeInterval(TimeInterval(12 * 60 * 60))
+        )
+        #expect(editedLegacy[0].startMinute == 425)
+        #expect(editedLegacy[0].endMinute == 690)
+        #expect(editedLegacy[0].shiftWindowStartMinute == nil)
+
+        // 9. Case E: Legacy payment record without cycleEnd for 2026-12-27 preserves original 7-day cycleEnd (2027-01-02),
+        // while new transitional payment explicitly stores cycleEnd = 2027-01-03.
+        let dec27 = WorkDate(year: 2026, month: 12, day: 27)
+        let jan02 = WorkDate(year: 2027, month: 1, day: 2)
+        let jan03 = WorkDate(year: 2027, month: 1, day: 3)
+        let legacyPayment = PaymentRecord(workerId: w.id, weekStart: dec27, cycleEnd: nil, amountVND: 100_000)
+        #expect(legacyPayment.effectiveCycleEnd == jan02)
+        let newTransitionalPayment = PaymentRecord(workerId: w.id, weekStart: dec27, cycleEnd: jan03, amountVND: 100_000)
+        #expect(newTransitionalPayment.effectiveCycleEnd == jan03)
+    }
+
+    @Test("v2.12.1 Case D: Immutable shift context in crash-safe CheckInDraft recovery & fixed-shift equipment transfer")
+    func v2121ShiftAwareDraftRecoveryAndTransfer() throws {
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("il-v2121-draft-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let store = LocalDatabaseStore(directoryURL: tmpDir, filename: "db.json")
+        let persistence = DurableSnapshotCoordinator(store: store)
+        let draftStore = CheckInDraftStore(directoryURL: tmpDir.appendingPathComponent("drafts"))
+
+        var db = DatabaseSnapshot()
+        let today = WorkDate(year: 2027, month: 1, day: 2)
+        let t0800 = today.toStartOfDayDate().addingTimeInterval(TimeInterval(8 * 60 * 60))
+        let site = AttendanceService.ensureDefaultSite(in: &db, preferredName: "Trịnh Xá")
+        let w1 = try AttendanceService.createWorker(in: &db, fullName: "Nguyễn Văn Một", birthYear: 1988, siteId: site.id).worker
+        let w2 = try AttendanceService.createWorker(in: &db, fullName: "Trần Văn Hai", birthYear: 1989, siteId: site.id).worker
+        let eq1 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL21", siteId: site.id)
+        try store.save(db)
+
+        // 1. Pre-commit crash on Morning shift draft persists shift + shiftWindowStart/End in UnresolvedCheckInSubmission
+        var morningDraft = CheckInDraft(
+            siteId: site.id,
+            workDate: today,
+            shift: .morning,
+            shiftWindowStartMinute: 420,
+            shiftWindowEndMinute: 660,
+            selectedWorkerIds: [w1.id],
+            equipmentByWorkerId: [w1.id: eq1.id],
+            sharedStartMinute: 420,
+            useCurrentTimeForStart: false,
+            sharedEndMinute: 660
+        )
+        struct SimulatedCrash: Error {}
+        #expect(throws: SimulatedCrash.self) {
+            _ = try CheckInSubmissionCoordinator.submitDraft(
+                morningDraft,
+                currentSnapshot: db,
+                persistence: persistence,
+                draftStore: draftStore,
+                now: t0800,
+                faultHook: { point in
+                    if point == .afterPreCommitDraftSaveBeforeAttendanceCommit { throw SimulatedCrash() }
+                }
+            )
+        }
+        let reloaded = try #require(draftStore.load(forSiteId: site.id))
+        #expect(reloaded.unresolvedSubmissions.count == 1)
+        let firstPlannedId = reloaded.unresolvedSubmissions[0].sessionId
+        #expect(reloaded.unresolvedSubmissions[0].shift == .morning)
+        #expect(reloaded.unresolvedSubmissions[0].shiftWindowStartMinute == 420)
+        #expect(reloaded.unresolvedSubmissions[0].shiftWindowEndMinute == 660)
+
+        // 2. Retry with identical shift & window reuses exact planned sessionId
+        let submitOutcome = try CheckInSubmissionCoordinator.submitDraft(
+            reloaded,
+            currentSnapshot: db,
+            persistence: persistence,
+            draftStore: draftStore,
+            now: t0800
+        )
+        db = submitOutcome.committedSnapshot
+        #expect(submitOutcome.bulkResult.succeededWorkerIds == [w1.id])
+        let committedSession = try #require(db.sessions.first(where: { $0.id == firstPlannedId }))
+        #expect(committedSession.shift == .morning)
+        #expect(committedSession.scheduledEndMinute == 660)
+        #expect(committedSession.shiftWindowStartMinute == 420)
+        #expect(committedSession.shiftWindowEndMinute == 660)
+
+        // 3. Fixed-shift equipment transfer of occupied IL21 to w2 preserves shift + scheduledEndMinute=660 + bounds
+        morningDraft = CheckInDraft(
+            siteId: site.id,
+            workDate: today,
+            shift: .morning,
+            shiftWindowStartMinute: 420,
+            shiftWindowEndMinute: 660,
+            selectedWorkerIds: [w2.id],
+            equipmentByWorkerId: [:],
+            sharedStartMinute: 480,
+            useCurrentTimeForStart: false,
+            sharedEndMinute: 660
+        )
+        let transferOutcome = try CheckInSubmissionCoordinator.transferEquipmentInDraft(
+            morningDraft,
+            equipmentId: eq1.id,
+            targetWorkerId: w2.id,
+            startTime: t0800,
+            currentSnapshot: db,
+            persistence: persistence,
+            draftStore: draftStore,
+            now: t0800
+        )
+        #expect(transferOutcome.session.workerId == w2.id)
+        #expect(transferOutcome.session.shift == WorkShift.morning)
+        #expect(transferOutcome.session.scheduledEndMinute == 660)
+        #expect(transferOutcome.session.shiftWindowStartMinute == 420)
+        #expect(transferOutcome.session.shiftWindowEndMinute == 660)
+    }
+
+    @Test("v2.12.1 Case D Live: Real Swift SelfHostedSyncEngine offline fixed-shift push against isolated Fastify/SQLite server")
+    func v2121LiveSwiftToFastifyOfflineSync() async throws {
+        guard let urlString = ProcessInfo.processInfo.environment["IL_LIVE_V2121_SYNC_URL"],
+              let token = ProcessInfo.processInfo.environment["IL_LIVE_V2121_SYNC_TOKEN"],
+              let baseURL = URL(string: urlString) else {
+            return // Skipped in ordinary unit-test runs; executed explicitly in v2.12.1 live Case D verification!
+        }
+
+        struct StaticBearerToken: BearerTokenProvider {
+            let token: String
+            func currentBearerToken() async throws -> String { token }
+        }
+        let client = SelfHostedAPIClient(baseURL: baseURL, tokenProvider: StaticBearerToken(token: token))
+        let engine = SelfHostedSyncEngine(api: client)
+        let today = WorkDate.today()
+        let now = Date()
+        let nowMin = MinuteFormatter.minuteOfDay(from: now)
+
+        // 1. Initial pull to hydrate server Site & shiftConfig (or create default Site offline if fresh DB)
+        var db = DatabaseSnapshot()
+        _ = try await engine.synchronize(db: &db, deviceId: "swift-case-d-1", now: now)
+        let site = db.sites.first(where: { !$0.isDeleted }) ?? AttendanceService.ensureDefaultSite(in: &db, preferredName: "Trịnh Xá", now: now)
+
+        // 2. Create worker + equipment + fixed-shift session OFFLINE
+        let w = try AttendanceService.createWorker(in: &db, fullName: "Offline Swift Shift Test", birthYear: 1992, siteId: site.id, now: now).worker
+        let eq = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL88", siteId: site.id, now: now)
+        let shiftToUse: WorkShift = (nowMin < 11 * 60) ? .morning : ((nowMin < 17 * 60) ? .afternoon : .evening)
+        let win = AttendanceService.siteShiftConfig(in: db, siteId: site.id).range(for: shiftToUse)
+        let saved = try AttendanceService.upsertStructuredSession(
+            in: &db,
+            sessionId: nil,
+            workerId: w.id,
+            workDate: today,
+            startMinute: win.startMinute,
+            endMinute: win.endMinute,
+            shift: shiftToUse,
+            updateShift: true,
+            equipmentId: eq.id,
+            siteId: site.id,
+            allowFutureStartToday: true,
+            enforceFixedShiftForNewSessions: true,
+            now: now
+        )
+        let localSession = try #require(saved.first)
+        #expect(localSession.shift == shiftToUse)
+        #expect(localSession.shiftWindowStartMinute == win.startMinute)
+        #expect(localSession.shiftWindowEndMinute == win.endMinute)
+
+        // 3. Synchronize real Swift wire payload to isolated Fastify/SQLite server
+        let syncResult = try await engine.synchronize(db: &db, deviceId: "swift-case-d-1", now: now)
+        #expect(syncResult.conflictsDetected == 0)
+        #expect(db.pendingMutations.isEmpty)
+
+        // 4. Fresh second client pulls and verifies shift + snapshotted bounds survived round-trip
+        var freshDB = DatabaseSnapshot()
+        _ = try await engine.synchronize(db: &freshDB, deviceId: "swift-case-d-2", now: now)
+        let syncedSession = try #require(freshDB.sessions.first(where: { $0.id == localSession.id && !$0.isDeleted }))
+        #expect(syncedSession.shift == shiftToUse)
+        #expect(syncedSession.shiftWindowStartMinute == win.startMinute)
+        #expect(syncedSession.shiftWindowEndMinute == win.endMinute)
     }
 }

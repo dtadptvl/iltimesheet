@@ -124,7 +124,7 @@ import {
   type UnresolvedCheckInGroup,
   type UnresolvedCheckoutGroup
 } from './operations.ts';
-import type { AppDataset, AttendanceSession, EquipmentAssignment, Worker, WorkSite } from './types.ts';
+import type { AppDataset, AttendanceSession, EquipmentAssignment, PaymentRecord, Worker, WorkSite } from './types.ts';
 
 test('Web TypeScript payroll matches shared backend/iOS payroll_fixtures.json', () => {
   const fixturePath = path.resolve(import.meta.dirname, '../../../backend/shared/payroll_fixtures.json');
@@ -246,8 +246,9 @@ test('Quick-text parser & Build 17 stale revision guard protect against silent o
   const recOps = buildRecordSessionOps(ds, {
     workerId: 'W2',
     workDate: '2026-12-24',
-    startMinute: 450,
-    endMinute: 690,
+    startMinute: 420,
+    endMinute: 660,
+    shift: 'morning',
     equipmentId: 'EQ1',
     siteId: 'SITE1'
   });
@@ -530,7 +531,7 @@ test('v2.6.3 Build 27: Future-start override rules, 2h30p duration formatting & 
     );
     // Future range WITH approval (v2.11.7) schedules an active session (NOT completed, zero premature wages)
     if (futureStart + 5 <= 1435) {
-      const schedOps = buildRecordSessionOps(ds, { workerId: 'W1', workDate: today, startMinute: futureStart, endMinute: futureStart + 5, equipmentId: 'E1', siteId: 'S1', allowFutureStartToday: true });
+      const schedOps = buildRecordSessionOps(ds, { workerId: 'W1', workDate: today, startMinute: futureStart, endMinute: futureStart + 5, equipmentId: 'E1', siteId: 'S1', allowFutureStartToday: true, allowLegacyUnclassified: true });
       const schedWire = (schedOps[0].payload as { session: { state: string; endMinute: number | null; scheduledEndMinute?: number | null; allowFutureStartToday?: boolean } }).session;
       assert.equal(schedWire.state, 'active');
       assert.equal(schedWire.endMinute, null);
@@ -539,11 +540,11 @@ test('v2.6.3 Build 27: Future-start override rules, 2h30p duration formatting & 
     }
     // Missing equipment ALWAYS throws even with approval
     assert.throws(
-      () => buildRecordSessionOps(ds, { workerId: 'W1', workDate: today, startMinute: futureStart, endMinute: null, equipmentId: null, siteId: 'S1', allowFutureStartToday: true }),
+      () => buildRecordSessionOps(ds, { workerId: 'W1', workDate: today, startMinute: futureStart, endMinute: null, equipmentId: null, siteId: 'S1', allowFutureStartToday: true, allowLegacyUnclassified: true }),
       DomainValidationError
     );
     // Approved active future start succeeds & emits wire allowFutureStartToday: true
-    const ops = buildRecordSessionOps(ds, { workerId: 'W1', workDate: today, startMinute: futureStart, endMinute: null, equipmentId: 'E1', siteId: 'S1', allowFutureStartToday: true });
+    const ops = buildRecordSessionOps(ds, { workerId: 'W1', workDate: today, startMinute: futureStart, endMinute: null, equipmentId: 'E1', siteId: 'S1', allowFutureStartToday: true, allowLegacyUnclassified: true });
     assert.equal(ops.length, 2);
     const sessionWire = (ops[0].payload as { session: { allowFutureStartToday?: boolean; startMinute: number } }).session;
     assert.equal(sessionWire.startMinute, futureStart);
@@ -3064,7 +3065,7 @@ test('v2.11.7 Cases A & B: Complete same-day future attendance ranges (00:06 -> 
   );
 
   // 2. Approved 07:30-11:30 at 00:06 creates active+scheduled session + immediate open assignment + allowFutureStartToday: true
-  const ops = buildRecordSessionOps(ds, { workerId: 'W1', workDate: day, startMinute: 450, endMinute: 690, equipmentId: 'E1', siteId: 'S1', allowFutureStartToday: true, now: t0006 });
+  const ops = buildRecordSessionOps(ds, { workerId: 'W1', workDate: day, startMinute: 450, endMinute: 690, equipmentId: 'E1', siteId: 'S1', allowFutureStartToday: true, allowLegacyUnclassified: true, now: t0006 });
   assert.equal(ops.length, 2);
   const sWire = (ops[0].payload as { session: AttendanceSession & { allowFutureStartToday?: boolean } }).session;
   const aWire = (ops[1].payload as { equipmentAssignment: { returnedAt: string | null; equipmentId: string; sessionId: string } }).equipmentAssignment;
@@ -3869,4 +3870,76 @@ test('v2.12.0 Build 57: Three-shift config validation, shift-bounded check-in/ea
   const doneSess = earlyOps[0].payload.session as AttendanceSession;
   assert.equal(doneSess.state, 'completed');
   assert.equal(doneSess.endMinute, 630);
+});
+
+test('v2.12.1 Build 58: Universal fixed-shift enforcement, shift-aware intent fingerprints & legacy Dec 27 7-day payment compatibility', () => {
+  const now0900 = new Date('2027-01-03T09:00:00+07:00');
+  const ds: AppDataset = {
+    sites: [
+      { id: 'S1', name: 'Hưng Yên', normalizedName: 'hung yen', isActive: true, createdAt: '2026-12-20T00:00:00Z', updatedAt: '2026-12-20T00:00:00Z', revision: 1 }
+    ],
+    workers: [
+      { id: 'W1', fullName: 'Nguyễn Văn An', birthYear: 1984, cccd: null, siteId: 'S1', notes: '', isActive: true, createdAt: '2026-12-20T00:00:00Z', updatedAt: '2026-12-20T00:00:00Z', revision: 1 }
+    ],
+    equipment: [
+      { id: 'E1', code: 'IL01', normalizedCode: 'IL01', siteId: 'S1', notes: '', isActive: true, createdAt: '2026-12-20T00:00:00Z', updatedAt: '2026-12-20T00:00:00Z', revision: 1 }
+    ],
+    sessions: [],
+    equipmentAssignments: [],
+    payments: [],
+    payrollRules: [V1_PAYROLL_RULE, V2_PAYROLL_RULE],
+    latestSeq: 1
+  };
+
+  // 1. Omitting shift or passing shift: null on buildRecordSessionOps MUST throw
+  assert.throws(
+    () => buildRecordSessionOps(ds, { workerId: 'W1', workDate: '2027-01-03', startMinute: 420, endMinute: 660, equipmentId: 'E1', siteId: 'S1', now: now0900 }),
+    /ba ca cố định/
+  );
+  assert.throws(
+    () => buildRecordSessionOps(ds, { workerId: 'W1', workDate: '2027-01-03', startMinute: 420, endMinute: 660, equipmentId: 'E1', siteId: 'S1', shift: null, now: now0900 }),
+    /ba ca cố định/
+  );
+
+  // 2. Fixed-shift active session CANNOT cancel scheduledEndMinute to open-ended active
+  const createdOps = buildRecordSessionOps(ds, { workerId: 'W1', workDate: '2027-01-03', startMinute: 420, endMinute: 660, equipmentId: 'E1', siteId: 'S1', shift: 'morning', now: now0900 });
+  const createdSession = (createdOps[0].payload as { session: AttendanceSession }).session;
+  assert.throws(() => buildCancelScheduledCheckoutOps(createdSession, now0900), /giờ kết thúc dự kiến/);
+
+  // 3. Quick Text new session MUST fit inside a configured shift window (rejects 07:00-12:00, accepts 07:00-11:00 -> shift: 'morning')
+  assert.throws(
+    () => buildQuickTextSaveOps(ds, { workerId: 'W1', workDate: '2027-01-02', text: '7h-12h', defaultEquipmentId: 'E1', defaultSiteId: 'S1', expectedBaselineRevisions: {}, now: now0900 }),
+    /khung Ca sáng/
+  );
+  const qtOps = buildQuickTextSaveOps(ds, { workerId: 'W1', workDate: '2027-01-02', text: '7h-11h', defaultEquipmentId: 'E1', defaultSiteId: 'S1', expectedBaselineRevisions: {}, now: now0900 });
+  const qtSess = (qtOps.find((o) => o.entity === 'session')?.payload as { session: AttendanceSession }).session;
+  assert.equal(qtSess.shift, 'morning');
+  assert.equal(qtSess.shiftWindowStartMinute, 420);
+  assert.equal(qtSess.shiftWindowEndMinute, 660);
+
+  // 4. Intent fingerprint MUST change when shift OR shift-window snapshot changes!
+  const fp1 = buildCheckInIntentFingerprint({ workDate: '2027-01-03', startMinute: 420, endMinute: 660, equipmentId: 'E1', siteId: 'S1', shift: 'morning', shiftWindowStartMinute: 420, shiftWindowEndMinute: 660 });
+  const fpDiffShift = buildCheckInIntentFingerprint({ workDate: '2027-01-03', startMinute: 420, endMinute: 660, equipmentId: 'E1', siteId: 'S1', shift: 'afternoon', shiftWindowStartMinute: 420, shiftWindowEndMinute: 660 });
+  const fpDiffWin = buildCheckInIntentFingerprint({ workDate: '2027-01-03', startMinute: 420, endMinute: 660, equipmentId: 'E1', siteId: 'S1', shift: 'morning', shiftWindowStartMinute: 450, shiftWindowEndMinute: 690 });
+  assert.notEqual(fp1, fpDiffShift);
+  assert.notEqual(fp1, fpDiffWin);
+
+  // 5. Legacy Dec 27 payment lacking explicit cycleEnd retains 7-day period (2026-12-27..2027-01-02) without silently absorbing Jan 3!
+  const legacyDec27Pay: PaymentRecord = {
+    id: 'P-LEG-DEC27',
+    workerId: 'W1',
+    weekStart: '2026-12-27',
+    amountVND: 100000,
+    paidAt: '2027-01-02T10:00:00Z',
+    note: 'Legacy 7d',
+    idempotencyKey: 'P-LEG-DEC27',
+    isVoided: false,
+    updatedAt: '2027-01-02T10:00:00Z',
+    revision: 1
+  };
+  const sDec27: AttendanceSession = { id: 'SD27', workerId: 'W1', workDate: '2026-12-27', startMinute: 420, endMinute: 660, state: 'completed', shift: 'morning', equipmentId: 'E1', siteId: 'S1', notes: '', source: 'server', createdAt: '2026-12-27T00:00:00Z', updatedAt: '2026-12-27T04:00:00Z', revision: 1 };
+  const sJan03: AttendanceSession = { id: 'SJ03', workerId: 'W1', workDate: '2027-01-03', startMinute: 420, endMinute: 660, state: 'completed', shift: 'morning', equipmentId: 'E1', siteId: 'S1', notes: '', source: 'server', createdAt: '2027-01-03T00:00:00Z', updatedAt: '2027-01-03T04:00:00Z', revision: 1 };
+  const jan3CustomPayroll = weeklyPayrollForWorker(ds.workers[0], '2027-01-03', [sDec27, sJan03], [legacyDec27Pay], ds.payrollRules, 'S1', 'S1');
+  assert.equal(jan3CustomPayroll.totalPaidVND, 0);
+  assert.equal(jan3CustomPayroll.outstandingVND, 100000);
 });

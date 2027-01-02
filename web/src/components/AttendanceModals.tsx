@@ -91,6 +91,7 @@ import {
   formatDurationHMM,
   formatSessionRangeVietnamese,
   formatSessionsForQuickEditing,
+  formatShiftRangeCompact,
   formatShiftRangeWallClock,
   formatVND,
   formatWallClockRangeVietnamese,
@@ -244,26 +245,29 @@ export const QuickAddSessionModal: React.FC<{
   dataset: AppDataset;
   worker: Worker;
   workDate: string;
+  initialShift?: WorkShiftId;
   selectedSiteId: string | null;
   onClose: () => void;
   onCommit: CommitFn;
-}> = ({ open, dataset, worker, workDate, selectedSiteId, onClose, onCommit }) => {
+}> = ({ open, dataset, worker, workDate, initialShift, selectedSiteId, onClose, onCommit }) => {
   const today = todayVN();
   const isToday = workDate === today;
   const nowMin = nowMinuteOfDayVN();
   const daySessions = dataset.sessions.filter((s) => !s.deletedAt && s.workerId === worker.id && s.workDate === workDate);
-  const lastEnd = Math.max(0, ...daySessions.map((s) => s.endMinute ?? 0));
-  const defaultStart = isToday
-    ? Math.max(suggestedRoundedStartMinute(nowMin), lastEnd)
-    : lastEnd > 0
-      ? Math.min(lastEnd + 30, 23 * 60)
-      : 7 * 60 + 30;
-  const hasActiveAlready = daySessions.some((s) => s.state === 'active');
+  const effectiveSiteId = selectedSiteId || worker.siteId || daySessions[0]?.siteId || findDefaultSiteId(dataset) || null;
+  const siteShiftConfig = useMemo(() => {
+    const siteObj = effectiveSiteId ? dataset.sites.find((s) => s.id === effectiveSiteId && !s.deletedAt) : null;
+    return resolveSiteShiftConfig(siteObj);
+  }, [dataset.sites, effectiveSiteId]);
 
-  const [startMinute, setStartMinute] = useState(defaultStart);
-  const [endMinute, setEndMinute] = useState<number | null>(
-    isToday && !hasActiveAlready ? null : Math.min(defaultStart + 240, 23 * 60 + 55)
-  );
+  const resolvedInitShift: WorkShiftId = initialShift && isValidWorkShiftId(initialShift)
+    ? initialShift
+    : suggestedShiftForNow(siteShiftConfig);
+  const [selectedShift, setSelectedShift] = useState<WorkShiftId>(resolvedInitShift);
+  const activeShiftRange = siteShiftConfig[selectedShift];
+
+  const [startMinute, setStartMinute] = useState(siteShiftConfig[resolvedInitShift].startMinute);
+  const [endMinute, setEndMinute] = useState<number | null>(siteShiftConfig[resolvedInitShift].endMinute);
   const [equipmentId, setEquipmentId] = useState<string>('');
   const [eqPickerOpen, setEqPickerOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -272,15 +276,15 @@ export const QuickAddSessionModal: React.FC<{
   const [transferConfirm, setTransferConfirm] = useState<{ equipmentId: string; code: string; holder: string; allowFutureStartToday: boolean } | null>(null);
   const [pendingFutureConfirm, setPendingFutureConfirm] = useState<{ message: string; fingerprint: string } | null>(null);
 
-  const effectiveSiteId = selectedSiteId || worker.siteId || daySessions[0]?.siteId || findDefaultSiteId(dataset) || null;
+  const shiftBoundError = validateShiftBounds(startMinute, endMinute, selectedShift, activeShiftRange, true);
   const isScheduledFutureRange = isToday && endMinute !== null && endMinute > startMinute && endMinute > nowMin;
   const requiresLiveEquipment = isToday && (endMinute === null || isScheduledFutureRange);
   const isFutureStartWarning = isToday && startMinute > nowMin && (endMinute === null || endMinute > startMinute);
   const quickAddBlockingError =
     workDate > today
       ? 'Không thể chấm công cho ngày trong tương lai.'
-      : endMinute !== null && endMinute <= startMinute
-        ? 'Giờ ra phải sau giờ vào.'
+      : shiftBoundError
+        ? shiftBoundError
         : requiresLiveEquipment && !equipmentId
           ? 'Vui lòng chọn mã máy.'
           : null;
@@ -327,6 +331,7 @@ export const QuickAddSessionModal: React.FC<{
         endMinute,
         equipmentId: targetEqId || null,
         siteId: effectiveSiteId,
+        shift: selectedShift,
         transferOccupiedEquipment: allowTransfer,
         allowFutureStartToday
       });
@@ -350,7 +355,8 @@ export const QuickAddSessionModal: React.FC<{
     }
   };
 
-  const quickAddFingerprint = () => `${workDate}|${startMinute}|${endMinute ?? 'active'}|${equipmentId || 'none'}`;
+  const quickAddFingerprint = () =>
+    `${workDate}|${selectedShift}|${activeShiftRange.startMinute}-${activeShiftRange.endMinute}|${startMinute}|${endMinute ?? 'active'}|${equipmentId || 'none'}`;
 
   const handleQuickAddConfirmTap = () => {
     if (submittingRef.current || saving || quickAddBlockingError) return;
@@ -392,10 +398,35 @@ export const QuickAddSessionModal: React.FC<{
         </button>
       }
     >
+      <div className="grid grid-cols-3 gap-1 p-1 rounded-[10px] bg-[var(--color-surface-muted)] border border-[var(--color-border)]">
+        {WORK_SHIFT_ORDER.map((sh) => {
+          const active = sh === selectedShift;
+          return (
+            <button
+              key={sh}
+              type="button"
+              data-testid={`quick-add-shift-${sh}`}
+              onClick={() => {
+                setSelectedShift(sh);
+                setStartMinute(siteShiftConfig[sh].startMinute);
+                setEndMinute(siteShiftConfig[sh].endMinute);
+                setTransferConfirm(null);
+                setError(null);
+              }}
+              className={`py-1.5 px-1 rounded-[7px] text-xs font-semibold il-transition cursor-pointer ${
+                active ? 'il-segmented-active text-[var(--color-ink-primary)]' : 'text-[var(--color-ink-secondary)]'
+              }`}
+            >
+              {SHIFT_SHORT_LABELS_VN[sh]} ({formatShiftRangeCompact(siteShiftConfig[sh])})
+            </button>
+          );
+        })}
+      </div>
+
       <TimePickerControl
         label="Giờ vào"
         value={startMinute}
-        isInvalid={endMinute !== null && endMinute <= startMinute}
+        isInvalid={Boolean(shiftBoundError)}
         onChange={(m) => {
           if (m !== null) {
             setStartMinute(m);
@@ -408,15 +439,19 @@ export const QuickAddSessionModal: React.FC<{
       <TimePickerControl
         label="Giờ ra"
         value={endMinute}
-        isInvalid={endMinute !== null && endMinute <= startMinute}
+        isInvalid={Boolean(shiftBoundError)}
         onChange={(m) => {
-          setEndMinute(m);
-          setTransferConfirm(null);
-          setError(null);
+          if (m !== null) {
+            setEndMinute(m);
+            setTransferConfirm(null);
+            setError(null);
+          }
         }}
-        allowActive={isToday && !hasActiveAlready}
-        defaultConcreteMinute={isToday ? safeSuggestedCheckoutMinute(nowMin, startMinute) : null}
+        allowActive={false}
+        defaultConcreteMinute={activeShiftRange.endMinute}
       />
+
+      {shiftBoundError && <p className="text-xs text-[var(--color-destructive)] font-medium">{shiftBoundError}</p>}
 
       <div className="space-y-1.5">
         <label className="text-xs font-semibold text-[var(--color-ink-secondary)]">
@@ -664,15 +699,21 @@ export const CheckoutModal: React.FC<{
             <Clock className="w-3.5 h-3.5 shrink-0" />
             <span>Đang hẹn tự ra ca lúc {formatWallClockVietnamese(liveSession.scheduledEndMinute)}</span>
           </span>
-          <button
-            type="button"
-            data-testid="single-checkout-cancel-schedule-btn"
-            disabled={saving}
-            onClick={handleCancelSchedule}
-            className="px-2.5 py-1 rounded-lg bg-[var(--color-surface)] border border-[var(--color-destructive-border)] text-[var(--color-destructive)] font-semibold hover:bg-[var(--color-destructive-bg)] cursor-pointer shrink-0"
-          >
-            Hủy lịch
-          </button>
+          {!(
+            isValidWorkShiftId(liveSession.shift) &&
+            typeof liveSession.shiftWindowStartMinute === 'number' &&
+            typeof liveSession.shiftWindowEndMinute === 'number'
+          ) && (
+            <button
+              type="button"
+              data-testid="single-checkout-cancel-schedule-btn"
+              disabled={saving}
+              onClick={handleCancelSchedule}
+              className="px-2.5 py-1 rounded-lg bg-[var(--color-surface)] border border-[var(--color-destructive-border)] text-[var(--color-destructive)] font-semibold hover:bg-[var(--color-destructive-bg)] cursor-pointer shrink-0"
+            >
+              Hủy lịch
+            </button>
+          )}
         </div>
       )}
 
@@ -714,9 +755,10 @@ export const DayDetailModal: React.FC<{
   dataset: AppDataset;
   worker: Worker;
   workDate: string;
+  initialShift?: WorkShiftId;
   onClose: () => void;
   onCommit: CommitFn;
-}> = ({ open, dataset, worker, workDate, onClose, onCommit }) => {
+}> = ({ open, dataset, worker, workDate, initialShift, onClose, onCommit }) => {
   const today = todayVN();
   const isToday = workDate === today;
   const nowMin = nowMinuteOfDayVN();
@@ -737,12 +779,21 @@ export const DayDetailModal: React.FC<{
   const [editSiteId, setEditSiteId] = useState('');
   const [editNotes, setEditNotes] = useState('');
 
-  // Collapsible "Thêm phiên mới" (Local X / Checkmark)
+  // Collapsible "Thêm phiên mới" (Local X / Checkmark — fixed-shift bound v2.12.1)
   const [showAdd, setShowAdd] = useState(false);
-  const [addStart, setAddStart] = useState(7 * 60 + 30);
-  const [addEnd, setAddEnd] = useState<number | null>(11 * 60 + 30);
+  const [addSiteId, setAddSiteId] = useState(() => worker.siteId || findDefaultSiteId(dataset) || '');
+  const addSiteShiftConfig = useMemo(() => {
+    const siteObj = addSiteId ? dataset.sites.find((s) => s.id === addSiteId && !s.deletedAt) : null;
+    return resolveSiteShiftConfig(siteObj);
+  }, [dataset.sites, addSiteId]);
+  const defaultAddShift: WorkShiftId = initialShift && isValidWorkShiftId(initialShift)
+    ? initialShift
+    : suggestedShiftForNow(addSiteShiftConfig);
+  const [addShift, setAddShift] = useState<WorkShiftId>(defaultAddShift);
+  const addShiftRange = addSiteShiftConfig[addShift];
+  const [addStart, setAddStart] = useState(addSiteShiftConfig[defaultAddShift].startMinute);
+  const [addEnd, setAddEnd] = useState<number | null>(addSiteShiftConfig[defaultAddShift].endMinute);
   const [addEqId, setAddEqId] = useState('');
-  const [addSiteId, setAddSiteId] = useState(() => findDefaultSiteId(dataset) || '');
   const [addError, setAddError] = useState<string | null>(null);
 
   // Collapsible "Nhập nhanh" (Local X / Checkmark + Build 17 baseline revision guard!)
@@ -927,6 +978,7 @@ export const DayDetailModal: React.FC<{
         endMinute: addEnd,
         equipmentId: targetEqId || null,
         siteId: addSiteId || null,
+        shift: addShift,
         transferOccupiedEquipment: allowTransfer,
         allowFutureStartToday
       });
@@ -950,7 +1002,8 @@ export const DayDetailModal: React.FC<{
     }
   };
 
-  const addIntentFingerprint = () => `${workDate}|${addStart}|${addEnd ?? 'active'}|${addEqId || 'none'}|${addSiteId || 'none'}`;
+  const addIntentFingerprint = () =>
+    `${workDate}|${addShift}|${addShiftRange.startMinute}-${addShiftRange.endMinute}|${addStart}|${addEnd ?? 'active'}|${addEqId || 'none'}|${addSiteId || 'none'}`;
 
   const handleAddConfirmTap = () => {
     if (submittingDayRef.current || saving || addInvalid || (addRequiresEquipment && !addEqId)) return;
@@ -1172,13 +1225,24 @@ export const DayDetailModal: React.FC<{
                         </div>
                       </div>
                       <TimePickerControl label="Giờ vào" value={editStart} isInvalid={editInvalid} onChange={(m) => m !== null && setEditStart(m)} />
-                      <TimePickerControl label="Giờ ra" value={editEnd} isInvalid={editInvalid} onChange={setEditEnd} allowActive={isToday || s.state === 'active'} />
+                      <TimePickerControl
+                        label="Giờ ra"
+                        value={editEnd}
+                        isInvalid={editInvalid}
+                        onChange={setEditEnd}
+                        allowActive={
+                          !(isValidWorkShiftId(s.shift) && typeof s.shiftWindowStartMinute === 'number' && typeof s.shiftWindowEndMinute === 'number') &&
+                          (isToday || s.state === 'active')
+                        }
+                      />
                       {(s.state === 'active' || isToday) && editEnd != null && editEnd > editStart && isScheduledCheckoutTarget(workDate, editEnd) && (
                         <p className="text-xs text-[var(--color-primary-text)] font-medium">
                           Sẽ đặt lịch tự ra ca lúc {formatWallClockVietnamese(editEnd)} (vẫn đang làm &amp; giữ máy đến giờ hẹn).
                         </p>
                       )}
-                      {s.state === 'active' && s.scheduledEndMinute != null && (
+                      {s.state === 'active' &&
+                        s.scheduledEndMinute != null &&
+                        !(isValidWorkShiftId(s.shift) && typeof s.shiftWindowStartMinute === 'number' && typeof s.shiftWindowEndMinute === 'number') && (
                         <button
                           type="button"
                           disabled={saving}
@@ -1325,20 +1389,47 @@ export const DayDetailModal: React.FC<{
                 </button>
               </div>
             </div>
+            <div className="grid grid-cols-3 gap-1 p-1 rounded-[10px] bg-[var(--color-surface-muted)] border border-[var(--color-border)]">
+              {WORK_SHIFT_ORDER.map((sh) => {
+                const active = sh === addShift;
+                return (
+                  <button
+                    key={sh}
+                    type="button"
+                    data-testid={`day-detail-add-shift-${sh}`}
+                    onClick={() => {
+                      setAddShift(sh);
+                      setAddStart(addSiteShiftConfig[sh].startMinute);
+                      setAddEnd(addSiteShiftConfig[sh].endMinute);
+                      setAddError(null);
+                    }}
+                    className={`py-1.5 px-1 rounded-[7px] text-xs font-semibold il-transition cursor-pointer ${
+                      active ? 'il-segmented-active text-[var(--color-ink-primary)]' : 'text-[var(--color-ink-secondary)]'
+                    }`}
+                  >
+                    {SHIFT_SHORT_LABELS_VN[sh]} ({formatShiftRangeCompact(addSiteShiftConfig[sh])})
+                  </button>
+                );
+              })}
+            </div>
             <TimePickerControl
               label="Giờ vào"
               value={addStart}
-              isInvalid={addInvalid}
+              isInvalid={addInvalid || Boolean(validateShiftBounds(addStart, addEnd, addShift, addShiftRange, true))}
               onChange={(m) => m !== null && setAddStart(m)}
             />
             <TimePickerControl
               label="Giờ ra"
               value={addEnd}
-              isInvalid={addInvalid}
-              onChange={setAddEnd}
-              allowActive={isToday && !sessions.some((s) => s.state === 'active')}
-              defaultConcreteMinute={isToday ? safeSuggestedCheckoutMinute(nowMin, addStart) : null}
+              isInvalid={addInvalid || Boolean(validateShiftBounds(addStart, addEnd, addShift, addShiftRange, true))}
+              onChange={(m) => m !== null && setAddEnd(m)}
+              allowActive={false}
+              defaultConcreteMinute={addShiftRange.endMinute}
             />
+            {(() => {
+              const boundErr = validateShiftBounds(addStart, addEnd, addShift, addShiftRange, true);
+              return boundErr ? <p className="text-xs text-[var(--color-destructive)] font-medium">{boundErr}</p> : null;
+            })()}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <button
                 type="button"
@@ -1403,13 +1494,10 @@ export const DayDetailModal: React.FC<{
             type="button"
             onClick={() => {
               const lastEnd = Math.max(0, ...sessions.map((s) => s.endMinute ?? 0));
-              const suggested = isToday
-                ? Math.max(suggestedRoundedStartMinute(nowMin), lastEnd)
-                : lastEnd > 0
-                  ? Math.min(lastEnd + 30, 23 * 60)
-                  : 7 * 60 + 30;
-              setAddStart(suggested);
-              setAddEnd(isToday && !sessions.some((s) => s.state === 'active') ? null : Math.min(suggested + 240, 23 * 60 + 55));
+              const targetShift = addShift;
+              const win = addSiteShiftConfig[targetShift];
+              setAddStart(win.startMinute);
+              setAddEnd(win.endMinute);
               setAddError(null);
               setShowAdd(true);
             }}
@@ -2598,6 +2686,7 @@ export const BulkCheckInModal: React.FC<{
       return;
     }
     const wStart = targetWorkerId in customStartMap ? customStartMap[targetWorkerId] : startMinute;
+    const wEnd = targetWorkerId in customEndMap ? customEndMap[targetWorkerId] : endMinute;
     const isFuture = isToday && wStart > nowMin;
     try {
       const existingPendingTransfer = unresolvedDirectoryOpsRef.current.find(
@@ -2609,9 +2698,10 @@ export const BulkCheckInModal: React.FC<{
             workerId: targetWorkerId,
             workDate,
             startMinute: wStart,
-            endMinute: null,
+            endMinute: wEnd ?? currentShiftRange.endMinute,
             equipmentId,
             siteId: effectiveSiteId,
+            shift: selectedShift,
             transferOccupiedEquipment: true,
             allowFutureStartToday: isFuture
           });
@@ -2835,7 +2925,10 @@ export const BulkCheckInModal: React.FC<{
           startMinute: wStart,
           endMinute: wEnd,
           equipmentId: eqId,
-          siteId: effectiveSiteId
+          siteId: effectiveSiteId,
+          shift: selectedShift,
+          shiftWindowStartMinute: currentShiftRange.startMinute,
+          shiftWindowEndMinute: currentShiftRange.endMinute
         });
         if (unresolved.intentFingerprint !== intentFp) {
           needsAuthRefresh = true;
@@ -2873,7 +2966,10 @@ export const BulkCheckInModal: React.FC<{
           startMinute: wStart,
           endMinute: wEnd,
           equipmentId: eqId,
-          siteId: effectiveSiteId
+          siteId: effectiveSiteId,
+          shift: selectedShift,
+          shiftWindowStartMinute: currentShiftRange.startMinute,
+          shiftWindowEndMinute: currentShiftRange.endMinute
         });
         const plan = planBulkCheckInGroupRetry({
           workerId: wid,
@@ -2914,6 +3010,9 @@ export const BulkCheckInModal: React.FC<{
           intentFingerprint: intentFp,
           approvedFutureStartToday: allowFutureStartToday,
           workDate,
+          shift: selectedShift,
+          shiftWindowStartMinute: currentShiftRange.startMinute,
+          shiftWindowEndMinute: currentShiftRange.endMinute,
           startMinute: wStart,
           endMinute: wEnd,
           equipmentId: eqId,

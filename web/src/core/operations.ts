@@ -767,6 +767,7 @@ export function buildRecordSessionOps(
     equipmentId: string | null;
     siteId: string | null;
     shift?: WorkShiftId | null;
+    allowLegacyUnclassified?: boolean;
     notes?: string;
     transferOccupiedEquipment?: boolean;
     allowFutureStartToday?: boolean;
@@ -793,6 +794,8 @@ export function buildRecordSessionOps(
     }
     shiftWindowStartMinute = shiftRange.startMinute;
     shiftWindowEndMinute = shiftRange.endMinute;
+  } else if (!input.allowLegacyUnclassified) {
+    throw new DomainValidationError('Chấm công mới phải thuộc một trong ba ca cố định (Ca sáng, Ca chiều, Ca tối).');
   }
 
   const now = input.now ?? new Date();
@@ -1014,6 +1017,13 @@ export function buildCancelScheduledCheckoutOps(
   if (session.state !== 'active') {
     throw new DomainValidationError('Phiên này không ở trạng thái đang làm.');
   }
+  if (
+    isValidWorkShiftId(session.shift) &&
+    typeof session.shiftWindowStartMinute === 'number' &&
+    typeof session.shiftWindowEndMinute === 'number'
+  ) {
+    throw new DomainValidationError('Phiên ca cố định đang làm phải giữ giờ kết thúc dự kiến (không thể hủy sang không giới hạn).');
+  }
   if (session.scheduledEndMinute == null) {
     return [];
   }
@@ -1154,6 +1164,7 @@ export function buildUpdateSessionOps(
     equipmentId: string | null;
     siteId: string | null;
     notes: string;
+    shift?: WorkShiftId | null;
     allowFutureStartToday?: boolean;
     now?: Date;
   }
@@ -1162,6 +1173,46 @@ export function buildUpdateSessionOps(
   const today = todayVN(now);
   const isToday = session.workDate === today;
   const nowMin = nowMinuteOfDayVN(now);
+
+  // Authoritative fixed-shift boundary protection on updates (v2.12.1):
+  // - Existing shift-bound sessions retain their original shift & snapshotted bounds (unless switching to another valid shift)
+  //   and cannot cancel their concrete end/scheduled end while remaining active.
+  // - Legacy unclassified or windowless classified sessions remain editable without retroactive shift clamping.
+  const existingHasBounds =
+    isValidWorkShiftId(session.shift) &&
+    typeof session.shiftWindowStartMinute === 'number' &&
+    typeof session.shiftWindowEndMinute === 'number';
+  if (existingHasBounds && input.shift === null) {
+    throw new DomainValidationError('Không thể bỏ ca làm việc của phiên ca cố định.');
+  }
+  const targetShift: WorkShiftId | null =
+    input.shift !== undefined
+      ? (isValidWorkShiftId(input.shift) ? input.shift : null)
+      : (isValidWorkShiftId(session.shift) ? session.shift : null);
+  let targetWinStart = session.shiftWindowStartMinute ?? null;
+  let targetWinEnd = session.shiftWindowEndMinute ?? null;
+  if (targetShift !== null) {
+    const switchingShift = targetShift !== session.shift;
+    if (switchingShift) {
+      const siteObj = (input.siteId ?? session.siteId)
+        ? dataset.sites.find((s) => s.id === (input.siteId ?? session.siteId) && !s.deletedAt)
+        : null;
+      const win = resolveSiteShiftConfig(siteObj)[targetShift];
+      const boundErr = validateShiftBounds(input.startMinute, input.endMinute, targetShift, win, true);
+      if (boundErr) throw new DomainValidationError(boundErr);
+      targetWinStart = win.startMinute;
+      targetWinEnd = win.endMinute;
+    } else if (existingHasBounds) {
+      const boundErr = validateShiftBounds(
+        input.startMinute,
+        input.endMinute,
+        targetShift,
+        { startMinute: session.shiftWindowStartMinute!, endMinute: session.shiftWindowEndMinute! },
+        true
+      );
+      if (boundErr) throw new DomainValidationError(boundErr);
+    }
+  }
 
   const isScheduledFuture =
     isToday && input.endMinute !== null && input.endMinute > nowMin;
@@ -1202,22 +1253,6 @@ export function buildUpdateSessionOps(
       );
     }
   }
-  if (
-    isValidWorkShiftId(session.shift) &&
-    typeof session.shiftWindowStartMinute === 'number' &&
-    typeof session.shiftWindowEndMinute === 'number'
-  ) {
-    const boundErr = validateShiftBounds(
-      input.startMinute,
-      input.endMinute,
-      session.shift,
-      { startMinute: session.shiftWindowStartMinute, endMinute: session.shiftWindowEndMinute },
-      false
-    );
-    if (boundErr) {
-      throw new DomainValidationError(boundErr);
-    }
-  }
   validateNoWorkerTimeOverlap(dataset, session.workerId, session.workDate, input.startMinute, input.endMinute, session.id);
 
   if (isActive) {
@@ -1241,6 +1276,9 @@ export function buildUpdateSessionOps(
     startMinute: input.startMinute,
     endMinute: isActive ? null : input.endMinute,
     state: isActive ? 'active' : 'completed',
+    shift: targetShift,
+    shiftWindowStartMinute: targetWinStart,
+    shiftWindowEndMinute: targetWinEnd,
     scheduledEndMinute: isScheduledFuture ? input.endMinute! : null,
     scheduledCheckoutAt: isScheduledFuture ? nowIso : null,
     validationIssue: null,
@@ -1554,6 +1592,23 @@ export function buildQuickTextSaveOps(
     const targetSchedEnd = scheduledFuture ? tok.endMinute! : null;
 
     if (matched) {
+      const matchedHasBounds =
+        isValidWorkShiftId(matched.shift) &&
+        typeof matched.shiftWindowStartMinute === 'number' &&
+        typeof matched.shiftWindowEndMinute === 'number';
+      if (matchedHasBounds) {
+        const plannedEnd = nextState === 'completed' ? targetEndMin : targetSchedEnd;
+        const boundErr = validateShiftBounds(
+          tok.startMinute ?? -1,
+          plannedEnd,
+          matched.shift as WorkShiftId,
+          { startMinute: matched.shiftWindowStartMinute!, endMinute: matched.shiftWindowEndMinute! },
+          true
+        );
+        if (boundErr) {
+          throw new DomainValidationError(boundErr);
+        }
+      }
       if (
         matched.startMinute === tok.startMinute &&
         matched.endMinute === targetEndMin &&
@@ -1584,6 +1639,21 @@ export function buildQuickTextSaveOps(
     } else {
       const eqId = input.defaultEquipmentId;
       const siteId = input.defaultSiteId;
+      const plannedEnd = nextState === 'completed' ? targetEndMin : targetSchedEnd;
+      if (tok.startMinute == null || plannedEnd == null) {
+        throw new DomainValidationError('Phiên mới nhập nhanh phải có đủ giờ vào và giờ kết thúc cụ thể trong khung ca cố định.');
+      }
+      const siteObj = siteId ? dataset.sites.find((s) => s.id === siteId && !s.deletedAt) : null;
+      const siteCfg = resolveSiteShiftConfig(siteObj);
+      const enclosingShift = (['morning', 'afternoon', 'evening'] as WorkShiftId[]).find(
+        (sh) => tok.startMinute! >= siteCfg[sh].startMinute && plannedEnd <= siteCfg[sh].endMinute
+      );
+      if (!enclosingShift) {
+        throw new DomainValidationError(
+          'Phiên mới nhập nhanh phải nằm gọn trong khung Ca sáng, Ca chiều hoặc Ca tối của Site (hãy dùng Thêm phiên mới nếu cần chọn ca).'
+        );
+      }
+      const enclosingWin = siteCfg[enclosingShift];
       if (nextState === 'active' && !eqId) {
         throw new DomainValidationError('Phiên đang làm mới cần chọn mã máy mặc định hoặc dùng Thêm phiên mới.');
       }
@@ -1598,6 +1668,9 @@ export function buildQuickTextSaveOps(
         scheduledEndMinute: targetSchedEnd,
         scheduledCheckoutAt: scheduledFuture ? nowIso : null,
         state: nextState,
+        shift: enclosingShift,
+        shiftWindowStartMinute: enclosingWin.startMinute,
+        shiftWindowEndMinute: enclosingWin.endMinute,
         equipmentId: eqId,
         siteId,
         notes: '',
@@ -1946,10 +2019,13 @@ export interface UnresolvedCheckInGroup {
   workerId: string;
   label: string;
   sessionId: string;
-  /** Intent fingerprint excludes allowFutureStartToday and wall-clock time so retries across start time reuse original operationIds. */
+  /** Intent fingerprint includes workDate, times, equipment, site, shift & shift window snapshot so shift changes invalidate replay. */
   intentFingerprint: string;
   approvedFutureStartToday: boolean;
   workDate: string;
+  shift?: WorkShiftId | null;
+  shiftWindowStartMinute?: number | null;
+  shiftWindowEndMinute?: number | null;
   startMinute: number;
   endMinute: number | null;
   equipmentId: string | null;
@@ -1982,8 +2058,16 @@ export function buildCheckInIntentFingerprint(input: {
   endMinute: number | null;
   equipmentId: string | null;
   siteId: string | null;
+  shift?: WorkShiftId | null;
+  shiftWindowStartMinute?: number | null;
+  shiftWindowEndMinute?: number | null;
 }): string {
-  return `${input.workDate}|${input.startMinute}|${input.endMinute ?? 'active'}|${input.equipmentId ?? ''}|${input.siteId ?? ''}`;
+  const shiftPart = input.shift ?? '';
+  const winPart =
+    typeof input.shiftWindowStartMinute === 'number' && typeof input.shiftWindowEndMinute === 'number'
+      ? `${input.shiftWindowStartMinute}-${input.shiftWindowEndMinute}`
+      : '';
+  return `${input.workDate}|${input.startMinute}|${input.endMinute ?? 'active'}|${input.equipmentId ?? ''}|${input.siteId ?? ''}|${shiftPart}|${winPart}`;
 }
 
 export type CheckInRetryPlan =

@@ -1,5 +1,5 @@
 import type { AttendanceSession, PaymentDayAllocation, PaymentRecord, PayrollRule, Worker } from './types';
-import { cycleDaysISO, cycleEndISO, liveElapsedMinutes, suggestedPaydayISO, todayVN } from './time.ts';
+import { addDaysISO, cycleDaysISO, liveElapsedMinutes, suggestedPaydayISO, todayVN } from './time.ts';
 
 export const UNIVERSAL_ROUNDING_STEP_VND = 1000;
 
@@ -338,7 +338,9 @@ export function computePaidAttribution(
 
   for (const p of workerPayments) {
     const pStart = p.weekStart;
-    const pEnd = p.cycleEnd || cycleEndISO(pStart);
+    // Legacy payments without explicit `cycleEnd` represent the original 7-day period (weekStart + 6).
+    // New 8-day transitional payments always persist explicit `cycleEnd = '2027-01-03'`.
+    const pEnd = p.cycleEnd || addDaysISO(pStart, 6);
     const periodOverlaps = pStart <= endDate && pEnd >= startDate;
     const allocs = Array.isArray(p.allocations) && p.allocations.length > 0 ? p.allocations : null;
 

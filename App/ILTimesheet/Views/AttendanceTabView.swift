@@ -35,15 +35,29 @@ private struct DailyWorkerRowItem: Identifiable {
     let id: String
     let workDate: WorkDate
     let worker: Worker
+    /// Strictly scoped to the selected shift (or legacy unclassified view) so statuses, timers, and Stop buttons never leak across shifts.
     let summary: DailyAttendanceSummary
+    /// Whole-day summary across all shifts for the same worker on `workDate` (used for whole-day payroll/8h threshold visibility).
+    let wholeDaySummary: DailyAttendanceSummary
 }
 
 private struct DailyAttendanceSnapshot {
     let workDate: WorkDate
     let filter: AttendanceTabView.DailyStatusFilter
+    let selectedShift: WorkShift
+    let viewingLegacyUnclassified: Bool
     let selectedSiteId: UUID?
     let searchText: String
     let stalePreviousDaySessions: [AttendanceSession]
+    /// Whole-day unfiltered worker summaries (Hero Daily Summary — immune to shift tab switches AND search queries).
+    let wholeDayEntries: [DailyAttendanceSummary]
+    let wholeDayParticipatingCount: Int
+    let wholeDayActiveCount: Int
+    let wholeDayCompletedCount: Int
+    let wholeDayIncompleteCount: Int
+    let wholeDayTotalCompletedMinutes: Int
+    let wholeDayTotalWageVND: Int
+    /// Strictly shift-scoped (or legacy unclassified) worker rows for the selected scope.
     let allEntries: [DailyWorkerRowItem]
     let activeRows: [DailyWorkerRowItem]
     let incompleteRows: [DailyWorkerRowItem]
@@ -62,9 +76,10 @@ private struct DailyAttendanceSnapshot {
     let unclassifiedWorkerCount: Int
     let unclassifiedActiveCount: Int
 
-    /// Deterministic container identity scoped to date, filter, and Site so date switches never retain stale cards or closures.
+    /// Deterministic container identity scoped to date, shift/legacy scope, filter, and Site so switches never retain stale cards or closures.
     var listIdentity: String {
-        "\(workDate.isoString)|\(filter.rawValue)|\(selectedSiteId?.uuidString ?? "all")"
+        let scopeSegment = viewingLegacyUnclassified ? "unclassified" : selectedShift.rawValue
+        return "\(workDate.isoString)|\(scopeSegment)|\(filter.rawValue)|\(selectedSiteId?.uuidString ?? "all")"
     }
 
     var availableFilterOptions: [AttendanceTabView.DailyStatusFilter] {
@@ -109,6 +124,7 @@ struct AttendanceTabView: View {
     @State private var statusFilter: DailyStatusFilter = Self.initialFilterFromLaunchArgs()
     @State private var selectedShift: WorkShift = ShiftEngine.suggestedShift(at: Date(), config: .default)
     @State private var hasManualShiftSelection = false
+    @State private var viewLegacyUnclassified = false
     @State private var showDatePickerSheet = false
     @State private var checkInSheetTarget: CheckInSheetTarget? = nil
     @State private var checkOutSheetTarget: CheckOutSheetTarget? = nil
@@ -176,16 +192,45 @@ struct AttendanceTabView: View {
                 }
             }
         }
+
+        // 1. Whole-day unfiltered summaries (Hero Daily Summary — strictly immune to shift switches AND search!)
+        var wholeDaySummaryByWorkerId: [UUID: DailyAttendanceSummary] = [:]
+        var wholeDayEntries: [DailyAttendanceSummary] = []
+        wholeDayEntries.reserveCapacity(sessionsByWorker.count)
+        for (workerId, workerSessions) in sessionsByWorker where !workerSessions.isEmpty {
+            let summary = PayrollEngine.dailySummary(
+                workerId: workerId,
+                date: targetDate,
+                sessions: workerSessions,
+                rules: store.db.payrollRules
+            )
+            if !summary.sessions.isEmpty {
+                wholeDaySummaryByWorkerId[workerId] = summary
+                wholeDayEntries.append(summary)
+            }
+        }
+        let wholeDayActiveCount = wholeDayEntries.filter(\.hasActiveSession).count
+        let wholeDayCompletedCount = wholeDayEntries.filter { !$0.hasActiveSession && !$0.hasIncompleteSession && $0.status == .completed }.count
+        let wholeDayIncompleteCount = wholeDayEntries.filter(\.hasIncompleteSession).count
+        let wholeDayTotalCompletedMinutes = wholeDayEntries.reduce(0) { $0 + $1.totalCompletedMinutes }
+        let wholeDayTotalWageVND = wholeDayEntries.reduce(0) { $0 + $1.dailyWageVND }
+
+        // 2. Strictly shift-scoped (or legacy unclassified) sessions for the attendance list, filter counts, and Stop buttons
+        let effectiveViewingLegacy = viewLegacyUnclassified && !unclassifiedWorkers.isEmpty
+        let scopedDaySessions = siteDaySessions.filter { s in
+            effectiveViewingLegacy ? (s.shift == nil) : (s.shift == selectedShift)
+        }
+        let scopedSessionsByWorker = Dictionary(grouping: scopedDaySessions, by: \.workerId)
         let trimmedQuery = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        let candidateWorkers = store.db.workers.filter { sessionsByWorker[$0.id] != nil }
+        let candidateWorkers = store.db.workers.filter { scopedSessionsByWorker[$0.id] != nil }
         let filteredWorkers: [Worker] = trimmedQuery.isEmpty
             ? candidateWorkers
             : candidateWorkers.filter { worker in
                 if VietnameseSearch.matches(query: trimmedQuery, target: worker.searchableText) {
                     return true
                 }
-                let eqCodes = (sessionsByWorker[worker.id] ?? [])
+                let eqCodes = (scopedSessionsByWorker[worker.id] ?? [])
                     .compactMap { $0.equipmentId.flatMap { eqCodeById[$0] } }
                     .joined(separator: " ")
                 return !eqCodes.isEmpty && VietnameseSearch.matches(query: trimmedQuery, target: eqCodes)
@@ -194,32 +239,32 @@ struct AttendanceTabView: View {
         var allEntries: [DailyWorkerRowItem] = []
         allEntries.reserveCapacity(filteredWorkers.count)
         let siteSegment = activeSiteId?.uuidString ?? "all"
+        let scopeSegment = effectiveViewingLegacy ? "unclassified" : selectedShift.rawValue
         for worker in filteredWorkers {
-            let workerSessions = sessionsByWorker[worker.id] ?? []
-            guard !workerSessions.isEmpty else { continue }
-            let summary = PayrollEngine.dailySummary(
+            let scopedSessions = scopedSessionsByWorker[worker.id] ?? []
+            guard !scopedSessions.isEmpty else { continue }
+            let scopedSummary = PayrollEngine.dailySummary(
                 workerId: worker.id,
                 date: targetDate,
-                sessions: workerSessions,
+                sessions: scopedSessions,
                 rules: store.db.payrollRules
             )
-            guard !summary.sessions.isEmpty else { continue }
-            // Section-scoped stable identity: a worker transitioning from completed -> active
-            // (e.g., morning shift completed -> afternoon re-check-in) gets a distinct non-colliding
-            // LazyVStack identity, while staying in the same section preserves exact identity & scroll.
+            guard !scopedSummary.sessions.isEmpty else { continue }
+            let wholeDaySummary = wholeDaySummaryByWorkerId[worker.id] ?? scopedSummary
             let sectionSegment: String
-            if summary.hasActiveSession {
+            if scopedSummary.hasActiveSession {
                 sectionSegment = "active"
-            } else if summary.hasIncompleteSession {
+            } else if scopedSummary.hasIncompleteSession {
                 sectionSegment = "incomplete"
             } else {
                 sectionSegment = "completed"
             }
             allEntries.append(DailyWorkerRowItem(
-                id: "\(sectionSegment)|\(targetDate.isoString)|\(siteSegment)|\(worker.id.uuidString)",
+                id: "\(sectionSegment)|\(scopeSegment)|\(targetDate.isoString)|\(siteSegment)|\(worker.id.uuidString)",
                 workDate: targetDate,
                 worker: worker,
-                summary: summary
+                summary: scopedSummary,
+                wholeDaySummary: wholeDaySummary
             ))
         }
 
@@ -261,7 +306,7 @@ struct AttendanceTabView: View {
 
         let unrecordedMatches: [Worker] = {
             guard !trimmedQuery.isEmpty else { return [] }
-            let participatingIds = Set(sessionsByWorker.keys)
+            let participatingIds = Set(scopedSessionsByWorker.keys)
             return VietnameseSearch.searchWorkers(
                 query: trimmedQuery,
                 in: store.db.workers,
@@ -273,9 +318,18 @@ struct AttendanceTabView: View {
         return DailyAttendanceSnapshot(
             workDate: targetDate,
             filter: statusFilter,
+            selectedShift: selectedShift,
+            viewingLegacyUnclassified: effectiveViewingLegacy,
             selectedSiteId: activeSiteId,
             searchText: searchText,
             stalePreviousDaySessions: staleSessions,
+            wholeDayEntries: wholeDayEntries,
+            wholeDayParticipatingCount: wholeDayEntries.count,
+            wholeDayActiveCount: wholeDayActiveCount,
+            wholeDayCompletedCount: wholeDayCompletedCount,
+            wholeDayIncompleteCount: wholeDayIncompleteCount,
+            wholeDayTotalCompletedMinutes: wholeDayTotalCompletedMinutes,
+            wholeDayTotalWageVND: wholeDayTotalWageVND,
             allEntries: allEntries,
             activeRows: visibleActive,
             incompleteRows: visibleIncomplete,
@@ -303,6 +357,7 @@ struct AttendanceTabView: View {
         tx.disablesAnimations = true
         withTransaction(tx) {
             store.selectedDate = newDate
+            viewLegacyUnclassified = false
             checkoutTarget = nil
             editingTarget = nil
             returningCheckInWorker = nil
@@ -342,6 +397,7 @@ struct AttendanceTabView: View {
                 .onChange(of: store.defaultSiteId) { _, _ in
                     searchText = ""
                     statusFilter = .all
+                    viewLegacyUnclassified = false
                     if !hasManualShiftSelection {
                         selectedShift = ShiftEngine.suggestedShift(at: Date(), config: store.activeSiteShiftConfig)
                     }
@@ -371,6 +427,7 @@ struct AttendanceTabView: View {
                     QuickAddWorkerSessionSheet(
                         worker: worker,
                         workDate: store.selectedDate,
+                        initialShift: selectedShift,
                         defaultSiteId: store.resolvedDefaultSiteId
                     )
                     .environmentObject(store)
@@ -396,7 +453,8 @@ struct AttendanceTabView: View {
                 .sheet(item: $editingTarget) { target in
                     EditDayAttendanceSheet(
                         worker: target.worker,
-                        workDate: target.workDate
+                        workDate: target.workDate,
+                        initialShift: selectedShift
                     )
                     .environmentObject(store)
                 }
@@ -429,9 +487,9 @@ struct AttendanceTabView: View {
                         .padding(.bottom, 12)
                     }
 
-                    // Isolate 1-minute live clock ticks strictly to the hero summary when active workers exist
+                    // Isolate 1-minute live clock ticks strictly to the hero summary when whole-day active workers exist
                     // so ScrollView + LazyVStack never sit inside a TimelineView closure.
-                    if snapshot.activeCount > 0 {
+                    if snapshot.wholeDayActiveCount > 0 {
                         TimelineView(.periodic(from: .now, by: 60)) { timeline in
                             heroDailySummaryCard(
                                 snapshot: snapshot,
@@ -496,9 +554,12 @@ struct AttendanceTabView: View {
                                     .strokeBorder(DSColor.border, lineWidth: 1)
                             )
                         } else {
+                            let scopeTitle = snapshot.viewingLegacyUnclassified
+                                ? "Không có phiên chưa phân ca ngày \(snapshot.workDate.displayDDMMYYYY)"
+                                : "Chưa có chấm công \(snapshot.selectedShift.displayNameVietnamese.lowercased()) ngày \(snapshot.workDate.displayDDMMYYYY)"
                             DSEmptyState(
                                 icon: "clock",
-                                title: "Chưa có chấm công ngày \(snapshot.workDate.displayDDMMYYYY)",
+                                title: scopeTitle,
                                 message: "Site \(store.activeSiteName). Chạm \"+ Vào ca\" trong khung chọn ca ở trên để bắt đầu chấm công."
                             )
                         }
@@ -809,10 +870,10 @@ struct AttendanceTabView: View {
         liveNow: Date,
         dayRule: PayrollRule
     ) -> some View {
-        let liveTotals: (minutes: Int, wageVND: Int) = snapshot.allEntries.reduce(into: (0, 0)) { acc, entry in
-            if let activeSession = entry.summary.sessions.first(where: { $0.state == .active }) {
+        let liveTotals: (minutes: Int, wageVND: Int) = snapshot.wholeDayEntries.reduce(into: (0, 0)) { acc, summary in
+            if let activeSession = summary.sessions.first(where: { $0.state == .active }) {
                 let est = PayrollEngine.liveDailyEstimate(
-                    completedMinutes: entry.summary.totalCompletedMinutes,
+                    completedMinutes: summary.totalCompletedMinutes,
                     activeStartMinute: activeSession.startMinute,
                     workDate: snapshot.workDate,
                     rule: dayRule,
@@ -822,15 +883,15 @@ struct AttendanceTabView: View {
                 acc.0 += est.cumulativeMinutes
                 acc.1 += est.estimatedWageVND
             } else {
-                acc.0 += entry.summary.totalCompletedMinutes
-                acc.1 += entry.summary.dailyWageVND
+                acc.0 += summary.totalCompletedMinutes
+                acc.1 += summary.dailyWageVND
             }
         }
 
         let isToday = snapshot.workDate == .today()
-        let headlineWageVND = snapshot.activeCount > 0 ? liveTotals.wageVND : snapshot.totalWageVND
-        let headlineMinutes = snapshot.activeCount > 0 ? liveTotals.minutes : snapshot.totalCompletedMinutes
-        let headlineTitle = snapshot.activeCount > 0 ? "Lương ngày tạm tính · cả ngày" : "Tổng lương ngày · cả ngày"
+        let headlineWageVND = snapshot.wholeDayActiveCount > 0 ? liveTotals.wageVND : snapshot.wholeDayTotalWageVND
+        let headlineMinutes = snapshot.wholeDayActiveCount > 0 ? liveTotals.minutes : snapshot.wholeDayTotalCompletedMinutes
+        let headlineTitle = snapshot.wholeDayActiveCount > 0 ? "Lương ngày tạm tính · cả ngày" : "Tổng lương ngày · cả ngày"
 
         return VStack(alignment: .leading, spacing: 11) {
             // Date scrubber row
@@ -937,32 +998,32 @@ struct AttendanceTabView: View {
                 Spacer(minLength: 6)
 
                 VStack(alignment: .trailing, spacing: 4) {
-                    if snapshot.activeCount > 0 {
+                    if snapshot.wholeDayActiveCount > 0 {
                         HStack(spacing: 5) {
                             Circle()
                                 .fill(DSColor.success)
                                 .frame(width: 6.5, height: 6.5)
-                            Text("\(snapshot.activeCount) đang làm")
+                            Text("\(snapshot.wholeDayActiveCount) đang làm")
                                 .font(.system(size: 13, weight: .semibold).monospacedDigit())
                                 .foregroundStyle(DSColor.success)
                         }
-                    } else if snapshot.incompleteCount > 0 {
+                    } else if snapshot.wholeDayIncompleteCount > 0 {
                         HStack(spacing: 5) {
                             Circle()
                                 .fill(DSColor.warning)
                                 .frame(width: 6.5, height: 6.5)
-                            Text("\(snapshot.incompleteCount) thiếu giờ")
+                            Text("\(snapshot.wholeDayIncompleteCount) thiếu giờ")
                                 .font(.system(size: 13, weight: .semibold).monospacedDigit())
                                 .foregroundStyle(DSColor.warning)
                         }
                     } else {
-                        Text("\(snapshot.totalParticipatingCount) người đi làm")
+                        Text("\(snapshot.wholeDayParticipatingCount) người đi làm")
                             .font(.system(size: 13, weight: .semibold).monospacedDigit())
                             .foregroundStyle(DSColor.inkPrimary)
                     }
 
                     HStack(spacing: 4) {
-                        Text("\(snapshot.completedCount) đã xong ·")
+                        Text("\(snapshot.wholeDayCompletedCount) đã xong ·")
                             .font(.system(size: 12.5, weight: .medium).monospacedDigit())
                             .foregroundStyle(DSColor.inkSecondary)
                         Image(systemName: "stopwatch")
@@ -974,18 +1035,18 @@ struct AttendanceTabView: View {
                     }
                     .lineLimit(1)
                     .accessibilityElement(children: .combine)
-                    .accessibilityLabel("\(snapshot.completedCount) đã xong, tổng thời lượng \(MinuteFormatter.formatDurationHMM(headlineMinutes))")
+                    .accessibilityLabel("\(snapshot.wholeDayCompletedCount) đã xong, tổng thời lượng \(MinuteFormatter.formatDurationHMM(headlineMinutes))")
                 }
             }
 
             // Sleek Apple-Health real-data proportion bar
-            let total = max(1, snapshot.totalParticipatingCount)
-            let activeOnlyCount = snapshot.activeCount
-            let incompleteOnlyCount = snapshot.allEntries.filter { !$0.summary.hasActiveSession && $0.summary.hasIncompleteSession }.count
-            let completedOnlyCount = snapshot.completedCount
+            let total = max(1, snapshot.wholeDayParticipatingCount)
+            let activeOnlyCount = snapshot.wholeDayActiveCount
+            let incompleteOnlyCount = snapshot.wholeDayEntries.filter { !$0.hasActiveSession && $0.hasIncompleteSession }.count
+            let completedOnlyCount = snapshot.wholeDayCompletedCount
 
             GeometryReader { geo in
-                if snapshot.totalParticipatingCount == 0 {
+                if snapshot.wholeDayParticipatingCount == 0 {
                     Capsule()
                         .fill(DSColor.surfaceMuted)
                 } else {
@@ -1265,7 +1326,7 @@ struct AttendanceTabView: View {
             // 3-tab fixed shift selector
             HStack(spacing: 6) {
                 ForEach(WorkShift.allCases, id: \.self) { shift in
-                    let isSelected = (shift == selectedShift)
+                    let isSelected = (!snapshot.viewingLegacyUnclassified && shift == selectedShift)
                     let range = shiftConfig.range(for: shift)
                     let totalCount = snapshot.shiftWorkerCounts[shift] ?? 0
                     let activeCount = snapshot.shiftActiveCounts[shift] ?? 0
@@ -1274,6 +1335,7 @@ struct AttendanceTabView: View {
                         DSHaptics.selection()
                         selectedShift = shift
                         hasManualShiftSelection = true
+                        viewLegacyUnclassified = false
                     } label: {
                         VStack(spacing: 2.5) {
                             Text(shift.shortNameVietnamese)
@@ -1419,6 +1481,26 @@ struct AttendanceTabView: View {
                         }
                     }
                     Spacer(minLength: 4)
+                    Button {
+                        DSHaptics.selection()
+                        viewLegacyUnclassified.toggle()
+                    } label: {
+                        Text(snapshot.viewingLegacyUnclassified ? "Đang xem" : "Xem (\(snapshot.unclassifiedWorkerCount))")
+                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(snapshot.viewingLegacyUnclassified ? DSColor.primaryText : DSColor.inkSecondary)
+                            .padding(.horizontal, 9)
+                            .frame(minHeight: 34)
+                            .background(
+                                snapshot.viewingLegacyUnclassified ? DSColor.primarySoft : DSColor.surfaceMuted,
+                                in: RoundedRectangle(cornerRadius: DSRadius.xs, style: .continuous)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: DSRadius.xs, style: .continuous)
+                                    .strokeBorder(snapshot.viewingLegacyUnclassified ? DSColor.primaryBorder : DSColor.border, lineWidth: 1)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("attendance-unclassified-toggle-btn")
                     if snapshot.unclassifiedActiveCount > 0 {
                         Button {
                             DSHaptics.selection()

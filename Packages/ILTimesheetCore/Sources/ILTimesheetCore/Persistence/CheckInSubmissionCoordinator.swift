@@ -611,6 +611,9 @@ public enum CheckInSubmissionCoordinator {
             let planned: AttendanceService.PlannedSubmissionIdentities
             if let prior = existingUnresolvedByWorker[wid],
                prior.workDate == draft.workDate,
+               prior.shift == draft.shift,
+               prior.shiftWindowStartMinute == draft.shiftWindowStartMinute,
+               prior.shiftWindowEndMinute == draft.shiftWindowEndMinute,
                prior.startMinute == effStart || (!hasCustomStart && draft.useCurrentTimeForStart),
                prior.endMinute == effEnd,
                prior.equipmentId == eqId,
@@ -638,6 +641,9 @@ public enum CheckInSubmissionCoordinator {
                 sessionOperationId: planned.sessionOperationId,
                 assignmentOperationId: planned.assignmentOperationId,
                 workDate: draft.workDate,
+                shift: draft.shift,
+                shiftWindowStartMinute: draft.shiftWindowStartMinute,
+                shiftWindowEndMinute: draft.shiftWindowEndMinute,
                 startMinute: effStart,
                 endMinute: effEnd,
                 equipmentId: eqId,
@@ -797,7 +803,8 @@ public enum CheckInSubmissionCoordinator {
                 supportsActiveTransfer: true,
                 now: now
             )
-            guard effectiveCtx.isEffectiveActive else {
+            let canTransferForContext = effectiveCtx.isEffectiveActive || (draft.shift != nil && effectiveCtx.isEffectiveScheduledFuture)
+            guard canTransferForContext else {
                 if !effectiveCtx.isToday {
                     throw DomainError.invalidInput(
                         "Không thể chuyển máy đang sử dụng cho ngày cũ (\(draft.workDate.displayDDMMYYYY)). Hãy chọn mã máy trực tiếp cho phiên đã hoàn tất."
@@ -807,12 +814,19 @@ public enum CheckInSubmissionCoordinator {
                     "Không thể chuyển máy đang sử dụng khi phiên này đã có giờ ra cụ thể. Hãy chọn mã máy trực tiếp cho phiên đã hoàn tất hoặc xóa giờ ra riêng để vào ca đang làm."
                 )
             }
+            let transferScheduledEnd: Int? = (draft.shift != nil && effectiveCtx.isEffectiveScheduledFuture)
+                ? effectiveCtx.effectiveEndMinute
+                : nil
 
+            let matchedPrior = (prior?.shift == draft.shift
+                && prior?.shiftWindowStartMinute == draft.shiftWindowStartMinute
+                && prior?.shiftWindowEndMinute == draft.shiftWindowEndMinute
+                && prior?.endMinute == transferScheduledEnd) ? prior : nil
             let planned = AttendanceService.PlannedSubmissionIdentities(
-                sessionId: prior?.sessionId ?? UUID(),
-                assignmentId: prior?.assignmentId ?? UUID(),
-                sessionOperationId: prior?.sessionOperationId ?? UUID(),
-                assignmentOperationId: prior?.assignmentOperationId ?? UUID()
+                sessionId: matchedPrior?.sessionId ?? UUID(),
+                assignmentId: matchedPrior?.assignmentId ?? UUID(),
+                sessionOperationId: matchedPrior?.sessionOperationId ?? UUID(),
+                assignmentOperationId: matchedPrior?.assignmentOperationId ?? UUID()
             )
 
             workingDraft.unresolvedSubmissions.removeAll { $0.workerId == targetWorkerId }
@@ -824,8 +838,11 @@ public enum CheckInSubmissionCoordinator {
                 sessionOperationId: planned.sessionOperationId,
                 assignmentOperationId: planned.assignmentOperationId,
                 workDate: today,
+                shift: draft.shift,
+                shiftWindowStartMinute: draft.shiftWindowStartMinute,
+                shiftWindowEndMinute: draft.shiftWindowEndMinute,
                 startMinute: startMin,
-                endMinute: nil,
+                endMinute: transferScheduledEnd,
                 equipmentId: equipmentId,
                 siteId: siteScopeId,
                 approvedFutureStartToday: allowFutureStartToday,
@@ -846,6 +863,7 @@ public enum CheckInSubmissionCoordinator {
                     toWorkerId: targetWorkerId,
                     siteId: siteScopeId,
                     shift: draft.shift,
+                    scheduledEndMinute: transferScheduledEnd,
                     notes: "",
                     startTime: startTime,
                     allowEquipmentTimeOverlap: allowEquipmentTimeOverlap,

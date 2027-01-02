@@ -12,6 +12,7 @@ import { openDatabase, SCHEMA_VERSION } from '../src/db.mjs';
 import { hashWebPasscode } from '../src/webAuth.mjs';
 import { applyPushOperations, maxAuthorizedEndMinute, pullSince, suggestedCheckoutMinute, suggestedRoundedStartMinute } from '../src/sync.mjs';
 import { dailyWageVND, hourlyRateVND, ruleForDate, weeklyWageVND } from '../src/payroll.mjs';
+import { auditJan2MorningClassification, executeJan2MorningClassification } from '../src/migrations/classifyJan2Morning.mjs';
 
 function makeTempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'il-timesheet-test-'));
@@ -111,7 +112,7 @@ test('Auth pairing, single-use code, unauthorized 401, revocation, and health ch
 test('Transactional push, idempotent retry, conflict detection, equipment handover enforcement, reinstall recovery, and online backup', async () => {
   const dir = makeTempDir();
   const dbPath = path.join(dir, 'test.db');
-  const app = buildApp({ dbPath, nowProvider: () => new Date('2026-12-21T10:00:00+07:00') });
+  const app = buildApp({ dbPath, nowProvider: () => new Date('2026-12-21T10:35:00+07:00') });
 
   try {
     const code = generatePairingCode(app.db, { ttlMinutes: 15 });
@@ -122,7 +123,7 @@ test('Transactional push, idempotent retry, conflict detection, equipment handov
     })).json();
     const authHeaders = {
       authorization: `Bearer ${pair.token}`,
-      'x-il-capabilities': 'shift_schedules,independent_sites,flexible_payroll,fixed_shifts'
+      'x-il-capabilities': 'shift_schedules,independent_sites,flexible_payroll,scheduled_checkout,fixed_shifts'
     };
 
     const now = new Date().toISOString();
@@ -170,8 +171,8 @@ test('Transactional push, idempotent retry, conflict detection, equipment handov
           baseRevision: 0,
           payload: {
             session: {
-              id: sA1, workerId: wA, workDate: '2026-12-21', startMinute: 360, endMinute: null,
-              state: 'active', equipmentId: eq1, source: 'ios_app', notes: '', createdAt: now, updatedAt: now, revision: 1
+              id: sA1, workerId: wA, workDate: '2026-12-21', startMinute: 420, endMinute: null, scheduledEndMinute: 660,
+              state: 'active', shift: 'morning', equipmentId: eq1, source: 'ios_app', notes: '', createdAt: now, updatedAt: now, revision: 1
             }
           }
         }
@@ -202,8 +203,8 @@ test('Transactional push, idempotent retry, conflict detection, equipment handov
             baseRevision: 0,
             payload: {
               session: {
-                id: sB1, workerId: wB, workDate: '2026-12-21', startMinute: 420, endMinute: null,
-                state: 'active', equipmentId: eq1, source: 'ios_app', notes: '', createdAt: now, updatedAt: now, revision: 1
+                id: sB1, workerId: wB, workDate: '2026-12-21', startMinute: 420, endMinute: null, scheduledEndMinute: 660,
+                state: 'active', shift: 'morning', equipmentId: eq1, source: 'ios_app', notes: '', createdAt: now, updatedAt: now, revision: 1
               }
             }
           }
@@ -262,8 +263,8 @@ test('Transactional push, idempotent retry, conflict detection, equipment handov
             baseRevision: 1,
             payload: {
               session: {
-                id: sA1, workerId: wA, workDate: '2026-12-21', startMinute: 360, endMinute: 570,
-                state: 'completed', equipmentId: eq1, source: 'ios_app', notes: '', createdAt: now, updatedAt: now, revision: 2
+                id: sA1, workerId: wA, workDate: '2026-12-21', startMinute: 420, endMinute: 630,
+                state: 'completed', shift: 'morning', equipmentId: eq1, source: 'ios_app', notes: '', createdAt: now, updatedAt: now, revision: 2
               }
             }
           },
@@ -274,8 +275,8 @@ test('Transactional push, idempotent retry, conflict detection, equipment handov
             baseRevision: 0,
             payload: {
               session: {
-                id: sB1, workerId: wB, workDate: '2026-12-21', startMinute: 575, endMinute: null,
-                state: 'active', equipmentId: eq1, source: 'ios_app', notes: '', createdAt: now, updatedAt: now, revision: 1
+                id: sB1, workerId: wB, workDate: '2026-12-21', startMinute: 635, endMinute: null, scheduledEndMinute: 660,
+                state: 'active', shift: 'morning', equipmentId: eq1, source: 'ios_app', notes: '', createdAt: now, updatedAt: now, revision: 1
               }
             }
           },
@@ -324,7 +325,7 @@ test('Transactional push, idempotent retry, conflict detection, equipment handov
     assert.equal(stalePush.results[0].conflictKind, 'same_record_revision');
     assert.equal(stalePush.results[0].conflictingEntityId, sA1);
     assert.equal(stalePush.results[0].serverRevision, 2);
-    assert.equal(stalePush.results[0].serverPayload.session.endMinute, 570);
+    assert.equal(stalePush.results[0].serverPayload.session.endMinute, 630);
 
     // 5b. Duplicate payment cross-record conflict (different payment ID sharing idempotencyKey 'pay-key-1')
     const dupPayId = crypto.randomUUID().toUpperCase();
@@ -404,7 +405,7 @@ test('P1 Equipment Assignment Integrity (Tests A, B, C, D & SQLite FK enforcemen
     })).json();
     const authHeaders = {
       authorization: `Bearer ${pair.token}`,
-      'x-il-capabilities': 'shift_schedules,independent_sites,flexible_payroll,fixed_shifts'
+      'x-il-capabilities': 'shift_schedules,independent_sites,flexible_payroll,scheduled_checkout,fixed_shifts'
     };
 
     const now = '2026-12-21T06:00:00.000Z';
@@ -699,7 +700,7 @@ test('Build 6 P1-2: correcting active session equipment updates assignment in-pl
     })).json();
     const authHeaders = {
       authorization: `Bearer ${pair.token}`,
-      'x-il-capabilities': 'shift_schedules,independent_sites,flexible_payroll,fixed_shifts'
+      'x-il-capabilities': 'shift_schedules,independent_sites,flexible_payroll,scheduled_checkout,fixed_shifts'
     };
 
     const wA = crypto.randomUUID().toUpperCase();
@@ -788,7 +789,7 @@ test('Build 9 P1-1 & P1-3: shift_schedules persistence, overnight schedules, con
     })).json();
     const authHeaders = {
       authorization: `Bearer ${pair.token}`,
-      'x-il-capabilities': 'shift_schedules,independent_sites,flexible_payroll,fixed_shifts'
+      'x-il-capabilities': 'shift_schedules,independent_sites,flexible_payroll,scheduled_checkout,fixed_shifts'
     };
 
     const now = '2026-12-24T09:00:00.000Z';
@@ -1008,7 +1009,7 @@ test('Build 10: Build 8->10 shiftSchedule backfill, stale previous-day transitio
     })).json();
     const authHeaders = {
       authorization: `Bearer ${pair.token}`,
-      'x-il-capabilities': 'shift_schedules,independent_sites,flexible_payroll,fixed_shifts'
+      'x-il-capabilities': 'shift_schedules,independent_sites,flexible_payroll,scheduled_checkout,fixed_shifts'
     };
 
     const tDay1 = '2026-12-24T11:00:00.000Z';
@@ -1123,7 +1124,7 @@ test('Build 17: canonical equipment uniqueness across case/whitespace, leading z
   const pair = (await app.inject({ method: 'POST', url: '/api/v1/auth/pair', payload: { pairingCode, deviceName: 'iPhone B17' } })).json();
   const authHeaders = {
       authorization: `Bearer ${pair.token}`,
-      'x-il-capabilities': 'shift_schedules,independent_sites,flexible_payroll,fixed_shifts'
+      'x-il-capabilities': 'shift_schedules,independent_sites,flexible_payroll,scheduled_checkout,fixed_shifts'
     };
   try {
     const t0 = '2026-12-25T02:00:00.000Z';
@@ -1339,7 +1340,7 @@ test('Build 18: Web auth, cookies, CSRF, per-IP + global rate limit, CCCD backwa
     })).json();
     const iosHeaders = {
       authorization: `Bearer ${pair.token}`,
-      'x-il-capabilities': 'shift_schedules,independent_sites,flexible_payroll,fixed_shifts'
+      'x-il-capabilities': 'shift_schedules,independent_sites,flexible_payroll,scheduled_checkout,fixed_shifts'
     };
     const webPostHeaders = { cookie: cookiePair, 'x-csrf-token': csrfToken };
 
@@ -1870,7 +1871,7 @@ test('Build 21 (v2.5.0): Independent Sites, Site-local SQLite uniqueness, legacy
     })).json();
     const iosHeaders = {
       authorization: `Bearer ${paired.token}`,
-      'x-il-capabilities': 'shift_schedules,independent_sites,flexible_payroll,fixed_shifts'
+      'x-il-capabilities': 'shift_schedules,independent_sites,flexible_payroll,scheduled_checkout,fixed_shifts'
     };
 
     const loginRes = await app.inject({
@@ -2028,7 +2029,7 @@ test('v2.5.1 Build 22: Legacy client 426 capability gate & server-side Site-owne
     };
     const modernHeaders = {
       authorization: `Bearer ${pair.token}`,
-      'x-il-capabilities': 'shift_schedules,independent_sites,flexible_payroll,fixed_shifts'
+      'x-il-capabilities': 'shift_schedules,independent_sites,flexible_payroll,scheduled_checkout,fixed_shifts'
     };
 
     const t0 = '2026-12-26T00:00:00.000Z';
@@ -2201,7 +2202,7 @@ test('v2.6.0 Build 24: 1,000 VND parity, flexible_payroll 426 gate, server overl
     };
     const b24Headers = {
       authorization: `Bearer ${pair.token}`,
-      'x-il-capabilities': 'shift_schedules,independent_sites,flexible_payroll,fixed_shifts'
+      'x-il-capabilities': 'shift_schedules,independent_sites,flexible_payroll,scheduled_checkout,fixed_shifts'
     };
 
     const blockedPull = await app.inject({ method: 'GET', url: '/api/v1/sync/pull?since=0', headers: b23Headers });
@@ -2368,7 +2369,7 @@ test('v2.6.1 Build 25: Authoritative daily payment allocations (exact 50k+100k r
     })).json();
     const iosHeaders = {
       authorization: `Bearer ${pair.token}`,
-      'x-il-capabilities': 'shift_schedules,independent_sites,flexible_payroll,fixed_shifts'
+      'x-il-capabilities': 'shift_schedules,independent_sites,flexible_payroll,scheduled_checkout,fixed_shifts'
     };
 
     const loginRes = await app.inject({ method: 'POST', url: '/api/web/auth/login', payload: { passcode } });
@@ -2590,7 +2591,7 @@ test('v2.6.3 Build 27: Authoritative same-day future-start override, strict bool
   });
   try {
     const health = (await app.inject({ method: 'GET', url: '/health/ready' })).json();
-    assert.equal(health.version, '2.12.0');
+    assert.equal(health.version, '2.12.1');
 
     const loginRes = await app.inject({ method: 'POST', url: '/api/web/auth/login', payload: { passcode: '272727' } });
     const cookiePair = String(loginRes.headers['set-cookie']).split(';')[0];
@@ -2601,7 +2602,7 @@ test('v2.6.3 Build 27: Authoritative same-day future-start override, strict bool
     const pair = (await app.inject({ method: 'POST', url: '/api/v1/auth/pair', payload: { pairingCode, deviceName: 'iPhone B27' } })).json();
     const iosHeaders = {
       authorization: `Bearer ${pair.token}`,
-      'x-il-capabilities': 'shift_schedules,independent_sites,flexible_payroll,fixed_shifts'
+      'x-il-capabilities': 'shift_schedules,independent_sites,flexible_payroll,scheduled_checkout,fixed_shifts'
     };
 
     // Determine current Vietnam local date & minute so future-start assertions are exact at any test run time
@@ -2684,6 +2685,26 @@ test('v2.6.3 Build 27: Authoritative same-day future-start override, strict bool
       assert.equal(completedFutureRes.results[0].status, 'conflict');
 
       // 4. Approved same-day future active start WITH allowFutureStartToday: true SUCCEEDS, strips flag, and starts custody immediately
+      const shiftStartForTest = Math.max(420, Math.floor(futureStartMin / 5) * 5);
+      const shiftEndForTest = Math.min(23 * 60 + 55, Math.max(shiftStartForTest + 60, 22 * 60));
+      const useShift = futureStartMin < 11 * 60 ? 'morning' : futureStartMin < 17 * 60 ? 'afternoon' : 'evening';
+      const testShiftStart = useShift === 'morning' ? 420 : useShift === 'afternoon' ? 780 : 1080;
+      const testShiftEnd = useShift === 'morning' ? 660 : useShift === 'afternoon' ? 1020 : 1320;
+      const effFutureStart = futureStartMin >= testShiftStart && futureStartMin < testShiftEnd ? futureStartMin : Math.max(nowMin + 5, testShiftStart);
+      const effFutureSchedEnd = effFutureStart < testShiftEnd ? testShiftEnd : shiftEndForTest;
+      const effShift = effFutureStart >= testShiftStart && effFutureStart < testShiftEnd ? useShift : 'evening';
+      if (effFutureStart >= 1320) {
+        await app.inject({
+          method: 'POST', url: '/api/v1/sync/push', headers: iosHeaders,
+          payload: {
+            deviceId: pair.deviceId,
+            operations: [{
+              operationId: crypto.randomUUID().toUpperCase(), entity: 'workSite', entityId: siteId, baseRevision: 1,
+              payload: { workSite: { id: siteId, name: 'Trịnh Xá', normalizedName: 'trinh xa', isActive: true, shiftConfig: { morning: { startMinute: 420, endMinute: 660 }, afternoon: { startMinute: 780, endMinute: 1020 }, evening: { startMinute: 1080, endMinute: 1435 } }, createdAt: nowIso, updatedAt: nowIso, revision: 2 } }
+            }]
+          }
+        });
+      }
       const sApproved = crypto.randomUUID().toUpperCase();
       const aApproved = crypto.randomUUID().toUpperCase();
       const opIdApproved = crypto.randomUUID().toUpperCase();
@@ -2694,7 +2715,7 @@ test('v2.6.3 Build 27: Authoritative same-day future-start override, strict bool
           operations: [
             {
               operationId: opIdApproved, entity: 'session', entityId: sApproved, baseRevision: 0,
-              payload: { session: { id: sApproved, workerId: wA, workDate: todayISO, startMinute: futureStartMin, endMinute: null, state: 'active', equipmentId: eq1, siteId, notes: '', source: 'ios_app', allowFutureStartToday: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } }
+              payload: { session: { id: sApproved, workerId: wA, workDate: todayISO, startMinute: effFutureStart, endMinute: null, scheduledEndMinute: effFutureSchedEnd, scheduledCheckoutAt: nowIso, state: 'active', shift: effShift, equipmentId: eq1, siteId, notes: '', source: 'ios_app', allowFutureStartToday: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } }
             },
             {
               operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: aApproved, baseRevision: 0,
@@ -2706,7 +2727,7 @@ test('v2.6.3 Build 27: Authoritative same-day future-start override, strict bool
       assert.ok(approvedRes.results.every((r) => r.status === 'applied'), JSON.stringify(approvedRes.results));
 
       const stored = JSON.parse(app.db.prepare('SELECT payload_json FROM attendance_sessions WHERE id = ?').get(sApproved).payload_json);
-      assert.equal(stored.startMinute, futureStartMin);
+      assert.equal(stored.startMinute, effFutureStart);
       assert.equal(Object.prototype.hasOwnProperty.call(stored, 'allowFutureStartToday'), false, 'allowFutureStartToday MUST be stripped before persistence');
 
       // Idempotent retry succeeds cleanly
@@ -2716,7 +2737,7 @@ test('v2.6.3 Build 27: Authoritative same-day future-start override, strict bool
           deviceId: pair.deviceId,
           operations: [{
             operationId: opIdApproved, entity: 'session', entityId: sApproved, baseRevision: 0,
-            payload: { session: { id: sApproved, workerId: wA, workDate: todayISO, startMinute: futureStartMin, endMinute: null, state: 'active', equipmentId: eq1, siteId, notes: '', source: 'ios_app', allowFutureStartToday: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } }
+            payload: { session: { id: sApproved, workerId: wA, workDate: todayISO, startMinute: effFutureStart, endMinute: null, scheduledEndMinute: effFutureSchedEnd, scheduledCheckoutAt: nowIso, state: 'active', shift: effShift, equipmentId: eq1, siteId, notes: '', source: 'ios_app', allowFutureStartToday: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } }
           }]
         }
       })).json();
@@ -2895,7 +2916,7 @@ test('v2.7.0 Build 29: Authoritative Site management (create, rename, empty-only
     assert.equal(health.statusCode, 200);
     assert.equal(health.json().ok, true);
     assert.equal(health.json().db, 'ok');
-    assert.equal(health.json().version, '2.12.0');
+    assert.equal(health.json().version, '2.12.1');
 
     const badAuth = await app.inject({ method: 'GET', url: '/api/v1/auth/me', headers: { authorization: 'Bearer invalid-token' } });
     assert.equal(badAuth.statusCode, 401);
@@ -2904,7 +2925,7 @@ test('v2.7.0 Build 29: Authoritative Site management (create, rename, empty-only
     const pair = (await app.inject({ method: 'POST', url: '/api/v1/auth/pair', payload: { pairingCode, deviceName: 'iPhone B29' } })).json();
     const iosHeaders = {
       authorization: `Bearer ${pair.token}`,
-      'x-il-capabilities': 'shift_schedules,independent_sites,flexible_payroll,fixed_shifts'
+      'x-il-capabilities': 'shift_schedules,independent_sites,flexible_payroll,scheduled_checkout,fixed_shifts'
     };
     const me = await app.inject({ method: 'GET', url: '/api/v1/auth/me', headers: iosHeaders });
     assert.equal(me.statusCode, 200);
@@ -3388,7 +3409,7 @@ test('v2.7.2 Build 31 P1: Persist authoritative Site ownership across SQLite col
     const pair = (await app.inject({ method: 'POST', url: '/api/v1/auth/pair', payload: { pairingCode, deviceName: 'iPhone B31' } })).json();
     const iosHeaders = {
       authorization: `Bearer ${pair.token}`,
-      'x-il-capabilities': 'shift_schedules,independent_sites,flexible_payroll,fixed_shifts'
+      'x-il-capabilities': 'shift_schedules,independent_sites,flexible_payroll,scheduled_checkout,fixed_shifts'
     };
 
     const id = () => crypto.randomUUID().toUpperCase();
@@ -4094,7 +4115,7 @@ test('v2.9.2 Build 42: Web auth returns operatorScopeId & recoveryKey ONLY when 
   try {
     const ready = await app1.inject({ method: 'GET', url: '/health/ready' });
     assert.equal(ready.statusCode, 200);
-    assert.equal(ready.json().version, '2.12.0');
+    assert.equal(ready.json().version, '2.12.1');
 
     // Unauthenticated session MUST NOT leak operatorScopeId or recoveryKey
     const unauth = await app1.inject({ method: 'GET', url: '/api/web/auth/session' });
@@ -4191,7 +4212,7 @@ test('v2.11.0 Build 47: Scheduled Checkout (Cases A–F: future custody retentio
 
   try {
     const health = (await app.inject({ method: 'GET', url: '/health/ready' })).json();
-    assert.equal(health.version, '2.12.0');
+    assert.equal(health.version, '2.12.1');
     assert.equal(health.schemaVersion, 4);
 
     // Pair modern Build 47 iOS device AND legacy Build 46 iOS device
@@ -5133,7 +5154,7 @@ test('v2.11.7 Build 53: Complete same-day future attendance ranges (00:06 -> 07:
 
   try {
     const health = (await app.inject({ method: 'GET', url: '/health/ready' })).json();
-    assert.equal(health.version, '2.12.0');
+    assert.equal(health.version, '2.12.1');
     assert.equal(health.schemaVersion, 4);
 
     const { pairingCode } = generatePairingCode(app.db, { label: 'iPhone B53', ttlMinutes: 10 });
@@ -5524,7 +5545,7 @@ test('v2.12.0 Build 57: Three-shift config validation & historical preservation,
         deviceId: pair.deviceId,
         operations: [{
           operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: sDec27, type: 'upsert', baseRevision: 0,
-          payload: { session: { id: sDec27, workerId: wA, workDate: '2026-12-27', startMinute: 420, endMinute: 660, state: 'completed', shift: null, equipmentId: eq04, siteId, notes: '', source: 'ios_app', createdAt: nowIso, updatedAt: nowIso, revision: 0 } }
+          payload: { session: { id: sDec27, workerId: wA, workDate: '2026-12-27', startMinute: 450, endMinute: 690, state: 'completed', shift: 'morning', equipmentId: eq04, siteId, notes: '', source: 'ios_app', createdAt: nowIso, updatedAt: nowIso, revision: 0 } }
         }]
       }
     })).json();
@@ -5584,6 +5605,198 @@ test('v2.12.0 Build 57: Three-shift config validation & historical preservation,
     const regSheet = buildCashPaymentSheetData(app.db, { cycleStart: '2027-01-04', siteId });
     assert.equal(regSheet.days.length, 7);
     assert.equal(regSheet.totalWageVND, 0);
+  } finally {
+    await app.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('v2.12.1 Build 58: Universal fixed-shift enforcement (Case A), Jan 2 morning classification (Case B) & legacy Dec 27 payment compatibility (Case E)', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'il-v2121-'));
+  const dbPath = path.join(dir, 'test.db');
+  let currentNow = new Date('2027-01-02T04:15:00.000Z'); // 11:15 VN
+  const app = buildApp({ dbPath, nowProvider: () => currentNow, enableScheduledCheckoutTimer: false });
+  await app.ready();
+
+  try {
+    const { pairingCode } = generatePairingCode(app.db, { label: 'iPhone Build 58', ttlMinutes: 10 });
+    const pair = (await app.inject({
+      method: 'POST', url: '/api/v1/auth/pair',
+      payload: { pairingCode, deviceName: 'iPhone 16 Pro Max', deviceModel: 'iPhone17,2', osVersion: 'iOS 27.0', appVersion: '2.12.1' }
+    })).json();
+    const headers = {
+      authorization: `Bearer ${pair.token}`,
+      'x-il-capabilities': 'independent_sites,flexible_payroll,scheduled_checkout,fixed_shifts'
+    };
+
+    const siteA = crypto.randomUUID().toUpperCase();
+    const siteB = crypto.randomUUID().toUpperCase();
+    const w1 = crypto.randomUUID().toUpperCase();
+    const w2 = crypto.randomUUID().toUpperCase();
+    const wOtherSite = crypto.randomUUID().toUpperCase();
+    const eq1 = crypto.randomUUID().toUpperCase();
+    const eq2 = crypto.randomUUID().toUpperCase();
+    const eqOther = crypto.randomUUID().toUpperCase();
+    const nowIso = currentNow.toISOString();
+
+    const seed = (await app.inject({
+      method: 'POST', url: '/api/v1/sync/push', headers,
+      payload: {
+        deviceId: pair.deviceId,
+        operations: [
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'workSite', entityId: siteA, baseRevision: 0, payload: { workSite: { id: siteA, name: 'Hưng Yên', normalizedName: 'hung yen', isActive: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'workSite', entityId: siteB, baseRevision: 0, payload: { workSite: { id: siteB, name: 'Site Phụ', normalizedName: 'site phu', isActive: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'worker', entityId: w1, baseRevision: 0, payload: { worker: { id: w1, fullName: 'Nguyễn Văn A', birthYear: 1984, siteId: siteA, notes: '', isActive: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'worker', entityId: w2, baseRevision: 0, payload: { worker: { id: w2, fullName: 'Trần Thị B', birthYear: 1988, siteId: siteA, notes: '', isActive: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'worker', entityId: wOtherSite, baseRevision: 0, payload: { worker: { id: wOtherSite, fullName: 'Lê Văn C', birthYear: 1990, siteId: siteB, notes: '', isActive: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipment', entityId: eq1, baseRevision: 0, payload: { equipment: { id: eq1, code: 'IL01', normalizedCode: 'IL01', siteId: siteA, notes: '', isActive: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipment', entityId: eq2, baseRevision: 0, payload: { equipment: { id: eq2, code: 'IL02', normalizedCode: 'IL02', siteId: siteA, notes: '', isActive: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipment', entityId: eqOther, baseRevision: 0, payload: { equipment: { id: eqOther, code: 'IL99', normalizedCode: 'IL99', siteId: siteB, notes: '', isActive: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } } }
+        ]
+      }
+    })).json();
+    assert.ok(seed.results.every((r) => r.status === 'applied'));
+
+    // --- CASE A: Universal fixed-shift bypass attempts MUST be rejected ---
+    const sNoShift = crypto.randomUUID().toUpperCase();
+    const noShiftRes = (await app.inject({
+      method: 'POST', url: '/api/v1/sync/push', headers,
+      payload: {
+        deviceId: pair.deviceId,
+        operations: [{
+          operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: sNoShift, baseRevision: 0,
+          payload: { session: { id: sNoShift, workerId: w1, workDate: '2027-01-02', startMinute: 780, endMinute: 1020, state: 'completed', shift: null, equipmentId: eq1, siteId: siteA, notes: '', source: 'ios_app', createdAt: nowIso, updatedAt: nowIso, revision: 1 } }
+        }]
+      }
+    })).json();
+    assert.equal(noShiftRes.results[0].status, 'conflict');
+    assert.match(noShiftRes.results[0].reason, /ba ca cố định/);
+
+    const sAfternoon = crypto.randomUUID().toUpperCase();
+    const aAfternoon = crypto.randomUUID().toUpperCase();
+    const okShiftRes = (await app.inject({
+      method: 'POST', url: '/api/v1/sync/push', headers,
+      payload: {
+        deviceId: pair.deviceId,
+        operations: [
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: sAfternoon, baseRevision: 0, payload: { session: { id: sAfternoon, workerId: w1, workDate: '2027-01-02', startMinute: 780, endMinute: null, scheduledEndMinute: 1020, scheduledCheckoutAt: nowIso, state: 'active', shift: 'afternoon', equipmentId: eq1, siteId: siteA, notes: '', source: 'ios_app', allowFutureStartToday: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+          { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: aAfternoon, baseRevision: 0, payload: { equipmentAssignment: { id: aAfternoon, equipmentId: eq1, workerId: w1, workDate: '2027-01-02', sessionId: sAfternoon, assignedAt: nowIso, returnedAt: null, siteId: siteA, notes: '', updatedAt: nowIso, revision: 1 } } }
+        ]
+      }
+    })).json();
+    assert.ok(okShiftRes.results.every((r) => r.status === 'applied'));
+
+    const stripShift = (await app.inject({
+      method: 'POST', url: '/api/v1/sync/push', headers,
+      payload: {
+        deviceId: pair.deviceId,
+        operations: [{
+          operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: sAfternoon, baseRevision: 1,
+          payload: { session: { id: sAfternoon, workerId: w1, workDate: '2027-01-02', startMinute: 780, endMinute: null, scheduledEndMinute: 1020, state: 'active', shift: null, equipmentId: eq1, siteId: siteA, notes: '', source: 'ios_app', createdAt: nowIso, updatedAt: nowIso, revision: 2 } }
+        }]
+      }
+    })).json();
+    assert.equal(stripShift.results[0].status, 'conflict');
+
+    const cancelSched = (await app.inject({
+      method: 'POST', url: '/api/v1/sync/push', headers,
+      payload: {
+        deviceId: pair.deviceId,
+        operations: [{
+          operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: sAfternoon, baseRevision: 1,
+          payload: { session: { id: sAfternoon, workerId: w1, workDate: '2027-01-02', startMinute: 780, endMinute: null, scheduledEndMinute: null, state: 'active', shift: 'afternoon', equipmentId: eq1, siteId: siteA, notes: '', source: 'ios_app', createdAt: nowIso, updatedAt: nowIso, revision: 2 } }
+        }]
+      }
+    })).json();
+    assert.equal(cancelSched.results[0].status, 'conflict');
+    assert.match(cancelSched.results[0].reason, /giờ kết thúc dự kiến/);
+
+    // --- CASE B: Isolated Jan 2 Morning Classification ---
+    const preIso = '2027-01-02T00:50:00.000Z';
+    const sLegDone = crypto.randomUUID().toUpperCase();
+    const sLegSched1130 = crypto.randomUUID().toUpperCase();
+    const aLegSched1130 = crypto.randomUUID().toUpperCase();
+    const sOtherSite = crypto.randomUUID().toUpperCase();
+    const sHistDec27 = crypto.randomUUID().toUpperCase();
+
+    const insertSess = app.db.prepare('INSERT INTO attendance_sessions (id, worker_id, work_date, state, equipment_id, site_id, scheduled_end_minute, updated_at, deleted_at, revision, payload_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 1, ?)');
+    const insertAssign = app.db.prepare('INSERT INTO equipment_assignments (id, equipment_id, worker_id, session_id, work_date, returned_at, revision, deleted_at, updated_at, payload_json) VALUES (?, ?, ?, ?, ?, ?, 1, NULL, ?, ?)');
+
+    const pLegDone = { id: sLegDone, workerId: w1, workDate: '2027-01-02', startMinute: 420, endMinute: 660, state: 'completed', shift: null, equipmentId: eq1, siteId: siteA, notes: '', source: 'ios_app', createdAt: preIso, updatedAt: preIso, revision: 1 };
+    const pLegSched = { id: sLegSched1130, workerId: w2, workDate: '2027-01-02', startMinute: 420, endMinute: null, scheduledEndMinute: 690, scheduledCheckoutAt: preIso, state: 'active', shift: null, equipmentId: eq2, siteId: siteA, notes: '', source: 'ios_app', createdAt: preIso, updatedAt: preIso, revision: 1 };
+    const pOther = { id: sOtherSite, workerId: wOtherSite, workDate: '2027-01-02', startMinute: 420, endMinute: 660, state: 'completed', shift: null, equipmentId: eqOther, siteId: siteB, notes: '', source: 'ios_app', createdAt: preIso, updatedAt: preIso, revision: 1 };
+    const pHist = { id: sHistDec27, workerId: w1, workDate: '2026-12-27', startMinute: 420, endMinute: 660, state: 'completed', shift: null, equipmentId: eq1, siteId: siteA, notes: '', source: 'ios_app', createdAt: '2026-12-27T01:00:00.000Z', updatedAt: '2026-12-27T04:00:00.000Z', revision: 1 };
+
+    insertSess.run(sLegDone, w1, '2027-01-02', 'completed', eq1, siteA, null, preIso, JSON.stringify(pLegDone));
+    insertSess.run(sLegSched1130, w2, '2027-01-02', 'active', eq2, siteA, 690, preIso, JSON.stringify(pLegSched));
+    insertAssign.run(aLegSched1130, eq2, w2, sLegSched1130, '2027-01-02', null, preIso, JSON.stringify({ id: aLegSched1130, equipmentId: eq2, workerId: w2, workDate: '2027-01-02', sessionId: sLegSched1130, assignedAt: preIso, returnedAt: null, siteId: siteA, notes: '', updatedAt: preIso, revision: 1 }));
+    insertSess.run(sOtherSite, wOtherSite, '2027-01-02', 'completed', eqOther, siteB, null, preIso, JSON.stringify(pOther));
+    insertSess.run(sHistDec27, w1, '2026-12-27', 'completed', eq1, siteA, null, '2026-12-27T04:00:00.000Z', JSON.stringify(pHist));
+
+    const dry = auditJan2MorningClassification(app.db, { targetSiteId: siteA });
+    assert.equal(dry.eligibleCount, 2);
+    assert.deepEqual(new Set(dry.eligibleIds), new Set([sLegDone, sLegSched1130]));
+    assert.equal(dry.otherSiteCount, 1);
+    assert.equal(dry.alreadyClassifiedCount, 1);
+
+    const mig = executeJan2MorningClassification(app.db, { targetSiteId: siteA, nowIso: currentNow.toISOString() });
+    assert.equal(mig.executed, true);
+    assert.equal(mig.updatedCount, 2);
+    assert.equal(mig.financialParityOk, true);
+
+    const mig2 = executeJan2MorningClassification(app.db, { targetSiteId: siteA, nowIso: currentNow.toISOString() });
+    assert.equal(mig2.updatedCount, 0);
+
+    const stored1130 = JSON.parse(app.db.prepare('SELECT payload_json FROM attendance_sessions WHERE id = ?').get(sLegSched1130).payload_json);
+    assert.equal(stored1130.shift, 'morning');
+    assert.equal(stored1130.scheduledEndMinute, 690);
+    assert.equal(stored1130.shiftWindowEndMinute, undefined);
+
+    assert.equal(JSON.parse(app.db.prepare('SELECT payload_json FROM attendance_sessions WHERE id = ?').get(sOtherSite).payload_json).shift, null);
+    assert.equal(JSON.parse(app.db.prepare('SELECT payload_json FROM attendance_sessions WHERE id = ?').get(sHistDec27).payload_json).shift, null);
+
+    // Scheduled checkout at 11:30 VN executes cleanly without violating morning 11:00 default!
+    currentNow = new Date('2027-01-02T04:31:00.000Z'); // 11:31 VN
+    const pullAfter = (await app.inject({ method: 'GET', url: '/api/v1/sync/pull?since=0', headers })).json();
+    const synced1130 = pullAfter.snapshot.sessions.find((s) => s.id === sLegSched1130);
+    assert.equal(synced1130.shift, 'morning');
+    assert.equal(synced1130.state, 'completed');
+    assert.equal(synced1130.endMinute, 690);
+
+    // Legitimate historical correction of legacy classified 07:00-11:30 -> 07:05-11:30 succeeds
+    const legEditRes = (await app.inject({
+      method: 'POST', url: '/api/v1/sync/push', headers,
+      payload: {
+        deviceId: pair.deviceId,
+        operations: [{
+          operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: sLegSched1130, baseRevision: synced1130.revision,
+          payload: { session: { ...synced1130, startMinute: 425, endMinute: 690, updatedAt: currentNow.toISOString(), revision: synced1130.revision + 1 } }
+        }]
+      }
+    })).json();
+    assert.equal(legEditRes.results[0].status, 'applied');
+
+    // --- CASE E: Legacy Dec 27 payment lacking explicit cycleEnd preserves original 7-day period ---
+    const legPayId = crypto.randomUUID().toUpperCase();
+    const legPayPayload = {
+      id: legPayId, workerId: w1, weekStart: '2026-12-27',
+      amountVND: 100000, paidAt: '2027-01-01T10:00:00.000Z', note: 'Legacy 7d', idempotencyKey: legPayId,
+      allocations: null, isVoided: false, updatedAt: '2027-01-01T10:00:00.000Z', revision: 1
+    };
+    app.db.prepare('INSERT INTO payments (id, worker_id, week_start, idempotency_key, is_voided, revision, updated_at, payload_json) VALUES (?, ?, ?, ?, 0, 1, ?, ?)').run(
+      legPayId, w1, '2026-12-27', legPayId, '2027-01-01T10:00:00.000Z', JSON.stringify(legPayPayload)
+    );
+    const voidLegPay = (await app.inject({
+      method: 'POST', url: '/api/v1/sync/push', headers,
+      payload: {
+        deviceId: pair.deviceId,
+        operations: [{
+          operationId: crypto.randomUUID().toUpperCase(), entity: 'payment', entityId: legPayId, baseRevision: 1,
+          payload: { payment: { ...legPayPayload, isVoided: true, voidedAt: currentNow.toISOString(), voidReason: 'Hủy đối soát', updatedAt: currentNow.toISOString(), revision: 2 } }
+        }]
+      }
+    })).json();
+    assert.equal(voidLegPay.results[0].status, 'applied', JSON.stringify(voidLegPay.results));
   } finally {
     await app.close();
     fs.rmSync(dir, { recursive: true, force: true });

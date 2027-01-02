@@ -243,7 +243,12 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   const [quickAddWorker, setQuickAddWorker] = useState<Worker | null>(null);
   const [checkoutTarget, setCheckoutTarget] = useState<{ worker: Worker; session: AttendanceSession } | null>(null);
   const [detailWorker, setDetailWorker] = useState<Worker | null>(null);
+  const [viewLegacyUnclassified, setViewLegacyUnclassified] = useState<boolean>(false);
   const [liveNow, setLiveNow] = useState<Date>(() => new Date());
+
+  useEffect(() => {
+    setViewLegacyUnclassified(false);
+  }, [selectedDate, selectedSiteId]);
 
   // Local-only 1-minute timer + foreground resume refresh (zero API/DB/sync calls)
   useEffect(() => {
@@ -267,16 +272,16 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   const eqById = useMemo(() => new Map(dataset.equipment.map((e) => [e.id, e.code])), [dataset.equipment]);
   const legacyDefaultSiteId = useMemo(() => canonicalLegacyDefaultSiteId(dataset), [dataset]);
 
-  const dayRows = useMemo(() => {
+  // 1. Authoritative Whole-Day Snapshot (unfiltered by search OR shift) for Hero Daily Summary & Shift Tab Badges
+  const { wholeDayRows, wholeDayByWorkerId, scopedSiteSessions } = useMemo(() => {
     const allDaySessions = dataset.sessions.filter((s) => !s.deletedAt && s.workDate === selectedDate);
     const scopedSessions = selectedSiteId
       ? allDaySessions.filter((s) => sessionMatchesSite(s, selectedSiteId, legacyDefaultSiteId))
       : allDaySessions;
     const workerIds = new Set(scopedSessions.map((s) => s.workerId));
     const workers = dataset.workers.filter((w) => workerIds.has(w.id)).sort(compareWorkers);
-    const q = search.trim();
 
-    return workers
+    const rows = workers
       .map((worker) => {
         const summary = selectedSiteId
           ? dailySiteSummaryForWorker(worker.id, selectedDate, selectedSiteId, legacyDefaultSiteId, allDaySessions, dataset.payrollRules)
@@ -284,18 +289,13 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
         const activeSession = summary.sessions.find((s) => s.state === 'active') || null;
         return { worker, summary, activeSession };
       })
-      .filter((row) => {
-        if (row.summary.sessions.length === 0) return false;
-        if (!q) return true;
-        if (matchesSearch(q, workerSearchableText(row.worker))) return true;
-        const eqCodes = row.summary.sessions
-          .map((s) => (s.equipmentId ? eqById.get(s.equipmentId) : ''))
-          .filter(Boolean)
-          .join(' ');
-        return Boolean(eqCodes && matchesSearch(q, eqCodes));
-      });
-  }, [dataset, selectedDate, selectedSiteId, legacyDefaultSiteId, search, eqById]);
+      .filter((row) => row.summary.sessions.length > 0);
 
+    const byId = new Map(rows.map((r) => [r.worker.id, r]));
+    return { wholeDayRows: rows, wholeDayByWorkerId: byId, scopedSiteSessions: scopedSessions };
+  }, [dataset, selectedDate, selectedSiteId, legacyDefaultSiteId]);
+
+  // Hero Daily Summary totals: strictly whole-day & active-Site scope, NEVER altered by search or shift tabs!
   const counts = useMemo(() => {
     let active = 0;
     let completed = 0;
@@ -307,7 +307,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     let liveEstimatedMinutes = 0;
     let liveEstimatedWage = 0;
 
-    for (const r of dayRows) {
+    for (const r of wholeDayRows) {
       if (r.summary.hasActiveSession) active++;
       if (r.summary.hasIncompleteSession) incomplete++;
       if (!r.summary.hasActiveSession && r.summary.hasIncompleteSession) incompleteOnly++;
@@ -337,7 +337,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     }
 
     return {
-      total: dayRows.length,
+      total: wholeDayRows.length,
       active,
       completed,
       incomplete,
@@ -348,9 +348,9 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       liveEstimatedMinutes,
       liveEstimatedWage
     };
-  }, [dayRows, dayRule, liveNow]);
+  }, [wholeDayRows, dayRule, liveNow]);
 
-  // Partition dayRows by shift for Layout A (selected shift + legacy unclassified preservation)
+  // Per-shift operational counts (unfiltered by search so tab badges & legacy bar stay accurate)
   const shiftMetrics = useMemo(() => {
     const countsByShift: Record<WorkShiftId, { total: number; active: number }> = {
       morning: { total: 0, active: 0 },
@@ -360,7 +360,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     let unclassifiedTotal = 0;
     let unclassifiedActive = 0;
 
-    for (const row of dayRows) {
+    for (const row of wholeDayRows) {
       const seenShifts = new Set<WorkShiftId>();
       const activeShifts = new Set<WorkShiftId>();
       let hasUnclassified = false;
@@ -380,33 +380,79 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       if (hasUnclassifiedActive) unclassifiedActive += 1;
     }
     return { countsByShift, unclassifiedTotal, unclassifiedActive };
-  }, [dayRows]);
+  }, [wholeDayRows]);
 
-  // Visible rows for the selected shift; when legacy unclassified sessions exist on this date
-  // (historical days or pre-v2.12.0 active sessions), include them in the visible list when viewing
-  // so no existing attendance is ever hidden, while keeping shift-scoped counts & Ra ca strict.
-  const selectedShiftRows = useMemo(
-    () => dayRows.filter((row) => row.summary.sessions.some((s) => s.shift === selectedShift)),
-    [dayRows, selectedShift]
-  );
+  const effectiveViewUnclassified = viewLegacyUnclassified && shiftMetrics.unclassifiedTotal > 0;
 
-  const unclassifiedRows = useMemo(
-    () => dayRows.filter((row) => row.summary.sessions.some((s) => !isValidWorkShiftId(s.shift))),
-    [dayRows]
-  );
+  // 2. Strictly Shift-Scoped Operational Rows (v2.12.1 P1):
+  //    Each row's sessions, status (active/completed/incomplete), timer, and Stop checkout target
+  //    derive EXCLUSIVELY from sessions belonging to the selected shift (or legacy unclassified view),
+  //    while carrying `wholeDaySummary` so daily cumulative wages never break the 8h daily threshold.
+  const { scopedBaseRows, scopedCounts } = useMemo(() => {
+    const targetSessions = scopedSiteSessions.filter((s) =>
+      effectiveViewUnclassified ? !isValidWorkShiftId(s.shift) : s.shift === selectedShift
+    );
+    const sessionsByWorker = new Map<string, AttendanceSession[]>();
+    for (const s of targetSessions) {
+      const list = sessionsByWorker.get(s.workerId) || [];
+      list.push(s);
+      sessionsByWorker.set(s.workerId, list);
+    }
+
+    const q = search.trim();
+    const workers = dataset.workers
+      .filter((w) => sessionsByWorker.has(w.id))
+      .sort(compareWorkers);
+
+    const rows = workers
+      .map((worker) => {
+        const shiftSessions = sessionsByWorker.get(worker.id) || [];
+        const summary = dailySummaryForWorker(worker.id, selectedDate, shiftSessions, dataset.payrollRules);
+        const activeSession = summary.sessions.find((s) => s.state === 'active') || null;
+        const wholeDay = wholeDayByWorkerId.get(worker.id);
+        return {
+          worker,
+          summary,
+          activeSession,
+          wholeDaySummary: wholeDay?.summary ?? summary,
+          wholeDayActiveSession: wholeDay?.activeSession ?? activeSession
+        };
+      })
+      .filter((row) => {
+        if (row.summary.sessions.length === 0) return false;
+        if (!q) return true;
+        if (matchesSearch(q, workerSearchableText(row.worker))) return true;
+        const eqCodes = row.summary.sessions
+          .map((s) => (s.equipmentId ? eqById.get(s.equipmentId) : ''))
+          .filter(Boolean)
+          .join(' ');
+        return Boolean(eqCodes && matchesSearch(q, eqCodes));
+      });
+
+    let active = 0;
+    let completed = 0;
+    let incomplete = 0;
+    let completedOnlyWage = 0;
+    for (const r of rows) {
+      if (r.summary.hasActiveSession) active++;
+      if (r.summary.hasIncompleteSession) incomplete++;
+      if (!r.summary.hasActiveSession && !r.summary.hasIncompleteSession && r.summary.status === 'completed') {
+        completed++;
+        completedOnlyWage += r.wholeDaySummary.dailyWageVND;
+      }
+    }
+
+    return {
+      scopedBaseRows: rows,
+      scopedCounts: { total: rows.length, active, completed, incomplete, completedOnlyWage }
+    };
+  }, [scopedSiteSessions, effectiveViewUnclassified, selectedShift, dataset.workers, dataset.payrollRules, selectedDate, wholeDayByWorkerId, search, eqById]);
 
   const activeShiftMetrics = shiftMetrics.countsByShift[selectedShift];
-  const visibleBaseRows = useMemo(() => {
-    if (unclassifiedRows.length === 0) return selectedShiftRows;
-    // Combine selectedShift rows + legacy unclassified rows (deduplicated by workerId) so legacy
-    // pre-v2.12.0 active and historical sessions remain immediately accessible without bulk reclassification.
-    const seen = new Set(selectedShiftRows.map((r) => r.worker.id));
-    return [...selectedShiftRows, ...unclassifiedRows.filter((r) => !seen.has(r.worker.id))];
-  }, [selectedShiftRows, unclassifiedRows]);
 
   const groupedVisible = useMemo(
-    () => partitionAttendanceRows(visibleBaseRows, statusFilter),
-    [visibleBaseRows, statusFilter]
+    () => partitionAttendanceRows(scopedBaseRows, statusFilter),
+    [scopedBaseRows, statusFilter]
   );
 
   const hasAnyVisible =
@@ -756,7 +802,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           className="grid grid-cols-3 gap-1 p-1 rounded-[10px] bg-[var(--color-surface-muted)] border border-[var(--color-border)]"
         >
           {WORK_SHIFT_ORDER.map((shiftKey) => {
-            const active = selectedShift === shiftKey;
+            const active = !effectiveViewUnclassified && selectedShift === shiftKey;
             const range = siteShiftConfig[shiftKey];
             const stat = shiftMetrics.countsByShift[shiftKey];
             return (
@@ -766,7 +812,10 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                 role="tab"
                 aria-selected={active}
                 data-testid={`shift-tab-${shiftKey}`}
-                onClick={() => setSelectedShift(shiftKey)}
+                onClick={() => {
+                  setViewLegacyUnclassified(false);
+                  setSelectedShift(shiftKey);
+                }}
                 className={`py-2 px-1.5 rounded-[8px] flex flex-col items-center justify-center gap-0.5 il-transition cursor-pointer ${
                   active
                     ? 'il-segmented-active text-[var(--color-ink-primary)]'
@@ -851,20 +900,34 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
               Chấm công chưa phân ca: <strong className="text-[var(--color-ink-primary)]">{shiftMetrics.unclassifiedTotal}</strong>
               {shiftMetrics.unclassifiedActive > 0 ? ` (${shiftMetrics.unclassifiedActive} đang làm)` : ''}
             </span>
-            {shiftMetrics.unclassifiedActive > 0 && (
+            <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
-                data-testid="unclassified-checkout-btn"
-                onClick={() => {
-                  setCheckOutFilterShift('unclassified');
-                  setShowBulkOut(true);
-                }}
-                className="h-8 px-2.5 rounded-[8px] il-btn-destructive-soft border text-[0.75rem] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                data-testid="unclassified-view-toggle-btn"
+                onClick={() => setViewLegacyUnclassified((v) => !v)}
+                className={`h-8 px-2.5 rounded-[8px] border text-[0.75rem] font-semibold inline-flex items-center gap-1 cursor-pointer ${
+                  effectiveViewUnclassified
+                    ? 'il-btn-primary'
+                    : 'bg-[var(--color-surface-muted)] border-[var(--color-border-strong)] text-[var(--color-ink-primary)]'
+                }`}
               >
-                <Square className="w-2.5 h-2.5 fill-current" />
-                <span>Ra ca ({shiftMetrics.unclassifiedActive})</span>
+                {effectiveViewUnclassified ? 'Đang xem' : `Xem (${shiftMetrics.unclassifiedTotal})`}
               </button>
-            )}
+              {shiftMetrics.unclassifiedActive > 0 && (
+                <button
+                  type="button"
+                  data-testid="unclassified-checkout-btn"
+                  onClick={() => {
+                    setCheckOutFilterShift('unclassified');
+                    setShowBulkOut(true);
+                  }}
+                  className="h-8 px-2.5 rounded-[8px] il-btn-destructive-soft border text-[0.75rem] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                >
+                  <Square className="w-2.5 h-2.5 fill-current" />
+                  <span>Ra ca ({shiftMetrics.unclassifiedActive})</span>
+                </button>
+              )}
+            </div>
           </div>
         )}
       </section>
@@ -885,10 +948,10 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
         <div className="il-segmented w-full sm:w-auto overflow-x-auto">
           {(
             [
-              ['all', `Tất cả · ${counts.total}`],
-              ['active', `Đang làm · ${counts.active}`],
-              ['completed', `Đã xong · ${counts.completed}`],
-              ...(counts.incomplete > 0 ? ([['incomplete', `Thiếu giờ · ${counts.incomplete}`]] as const) : [])
+              ['all', `Tất cả · ${scopedCounts.total}`],
+              ['active', `Đang làm · ${scopedCounts.active}`],
+              ['completed', `Đã xong · ${scopedCounts.completed}`],
+              ...(scopedCounts.incomplete > 0 ? ([['incomplete', `Thiếu giờ · ${scopedCounts.incomplete}`]] as const) : [])
             ] as ReadonlyArray<readonly [StatusFilter, string]>
           ).map(([key, label]) => (
             <button
@@ -911,7 +974,9 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       {!hasAnyVisible ? (
         <div className="il-card p-6 text-center space-y-1.5">
           <p className="text-[0.9375rem] font-semibold text-[var(--color-ink-primary)]">
-            Chưa có chấm công hoàn tất ngày {displayDDMMYYYY(selectedDate)}
+            {effectiveViewUnclassified
+              ? `Không có chấm công chưa phân ca ngày ${displayDDMMYYYY(selectedDate)}`
+              : `Chưa có chấm công ${SHIFT_LABELS_VN[selectedShift]} ngày ${displayDDMMYYYY(selectedDate)}`}
           </p>
           <p className="text-[0.8125rem] text-[var(--color-ink-secondary)]">
             {savedDraft
@@ -936,19 +1001,21 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                {groupedVisible.activeRows.map(({ worker, summary, activeSession }) => {
+                {groupedVisible.activeRows.map(({ worker, summary, activeSession, wholeDaySummary, wholeDayActiveSession }) => {
                   const liveEst = computeLiveDailyEstimate(
-                    summary.totalCompletedMinutes,
-                    activeSession?.startMinute,
-                    summary.workDate,
+                    wholeDaySummary.totalCompletedMinutes,
+                    (wholeDayActiveSession ?? activeSession)?.startMinute,
+                    wholeDaySummary.workDate,
                     dayRule,
                     liveNow,
-                    activeSession?.scheduledEndMinute
+                    (wholeDayActiveSession ?? activeSession)?.scheduledEndMinute
                   );
+                  const isMultiShiftDay = wholeDaySummary.sessions.length > summary.sessions.length;
                   const idText = compactWorkerIdentity(worker);
                   return (
                     <div
-                      key={`${selectedDate}-${worker.id}`}
+                      key={`${selectedDate}-${effectiveViewUnclassified ? 'unclass' : selectedShift}-${worker.id}`}
+                      data-testid={`active-worker-card-${worker.id}`}
                       onClick={() => setDetailWorker(worker)}
                       className="il-card flex items-stretch cursor-pointer hover:border-[var(--color-border-strong)] il-transition"
                     >
@@ -1224,17 +1291,29 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                   Đã hoàn tất · {groupedVisible.completedRows.length}
                 </h2>
                 <span className="il-font-rounded text-[0.8125rem] font-semibold text-[var(--color-ink-secondary)]">
-                  {formatVND(counts.completedOnlyWage)}
+                  {formatVND(scopedCounts.completedOnlyWage)}
                 </span>
               </div>
 
               <div className="il-grouped-card divide-y divide-[var(--color-hairline)]">
-                {groupedVisible.completedRows.map(({ worker, summary }) => {
+                {groupedVisible.completedRows.map(({ worker, summary, wholeDaySummary, wholeDayActiveSession }) => {
                   const idText = compactWorkerIdentity(worker);
-                  const reachedEight = summary.totalCompletedMinutes >= 480;
+                  const isMultiShiftDay = wholeDaySummary.sessions.length > summary.sessions.length;
+                  const dayWageDisplay = wholeDayActiveSession
+                    ? computeLiveDailyEstimate(
+                        wholeDaySummary.totalCompletedMinutes,
+                        wholeDayActiveSession.startMinute,
+                        wholeDaySummary.workDate,
+                        dayRule,
+                        liveNow,
+                        wholeDayActiveSession.scheduledEndMinute
+                      ).estimatedWageVND
+                    : wholeDaySummary.dailyWageVND;
+                  const reachedEight = wholeDaySummary.totalCompletedMinutes >= 480;
                   return (
                     <div
-                      key={`${selectedDate}-${worker.id}`}
+                      key={`${selectedDate}-${effectiveViewUnclassified ? 'unclass' : selectedShift}-${worker.id}`}
+                      data-testid={`completed-worker-row-${worker.id}`}
                       onClick={() => setDetailWorker(worker)}
                       className="px-4 py-3 hover:bg-[var(--color-surface-subtle)] il-transition cursor-pointer flex items-center gap-3"
                     >
@@ -1271,14 +1350,17 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                         </div>
                       </div>
 
-                      {/* 2. Right: Official daily wage paired with Timer icon + total duration & 8h indicator */}
+                      {/* 2. Right: Official whole-day wage paired with shift duration & clear multi-shift label */}
                       <div className="shrink-0 text-right space-y-0.5">
                         <div className="il-font-rounded text-[0.9375rem] font-bold text-[var(--color-primary-text)] leading-tight">
-                          {formatVND(summary.dailyWageVND)}
+                          {wholeDayActiveSession ? '~' : ''}{formatVND(dayWageDisplay)}
                         </div>
                         <div className="inline-flex items-center justify-end gap-1 il-font-rounded text-[0.8125rem] font-semibold text-[var(--color-ink-secondary)]">
                           <Timer className="w-3 h-3 text-[var(--color-ink-muted)] shrink-0" aria-hidden="true" />
                           <span>{formatDurationHMM(summary.totalCompletedMinutes)}</span>
+                          {isMultiShiftDay && (
+                            <span className="text-[0.6875rem] font-medium text-[var(--color-ink-muted)]">· cả ngày</span>
+                          )}
                           {reachedEight && (
                             <Zap className="w-3 h-3 text-[var(--color-warning)] fill-[var(--color-warning)] shrink-0" aria-label="Đã đạt 8 giờ" />
                           )}
@@ -1348,6 +1430,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           dataset={dataset}
           worker={quickAddWorker}
           workDate={selectedDate}
+          initialShift={selectedShift}
           selectedSiteId={selectedSiteId}
           onClose={() => setQuickAddWorker(null)}
           onCommit={onCommit}
@@ -1369,6 +1452,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           dataset={dataset}
           worker={detailWorker}
           workDate={selectedDate}
+          initialShift={selectedShift}
           onClose={() => setDetailWorker(null)}
           onCommit={onCommit}
         />

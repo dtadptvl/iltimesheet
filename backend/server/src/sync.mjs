@@ -2023,36 +2023,64 @@ export function applyPushOperations(
           : (existingSessionSiteId !== null ? existingSessionSiteId : rawExplicitSite);
         effectiveRecord.siteId = persistedSessionSiteId;
 
-        // Authoritative fixed-shift boundary validation (v2.12.0):
-        // - Brand-new shift-based sessions (`!existingPayload && rawShift !== null`) MUST fit within the Site's
-        //   authoritative shiftConfig[rawShift] and carry a concrete end (endMinute for completed, scheduledEndMinute for active).
-        // - Existing shift-based sessions preserve their original shiftWindowStartMinute..shiftWindowEndMinute so
-        //   later settings edits NEVER break already-recorded attendance or early checkouts.
-        // - Historical / legacy unclassified sessions (`rawShift === null` or pre-v2.12.0 without shiftWindow bounds)
-        //   remain editable via legacy correction workflows without retroactively imposing new shift boundaries.
+        // Authoritative fixed-shift boundary validation (v2.12.0 / v2.12.1):
+        // - Brand-new ordinary sessions (`!existingPayload || existingPayload.deletedAt`) MUST belong to one of
+        //   the three fixed shifts (`morning`, `afternoon`, `evening`) and carry a concrete end within the Site's
+        //   authoritative shiftConfig[shift], except genuine xlsx_import or pre-Build-57 offline records created
+        //   before deployment (`createdAt < 2027-01-02T03:45:00.000Z`).
+        // - Existing shift-bound sessions (`existingHasBounds`) cannot strip `shift`, cannot strip shift-window
+        //   snapshots, and cannot cancel `scheduledEndMinute` while remaining `active`.
+        // - Existing legacy unclassified (`shift == null`) and legacy classified-without-bounds sessions (such as
+        //   the owner-authorized Jan 2 morning cohort) remain editable without retroactively imposing new bounds,
+        //   and omitting `shift` on an update preserves `existingPayload.shift` rather than reverting it to `null`.
+        const isBrandNewSession = !existingPayload || Boolean(existingPayload.deletedAt);
+        const existingShiftValid =
+          existingPayload && !existingPayload.deletedAt && VALID_WORK_SHIFTS.has(existingPayload.shift)
+            ? existingPayload.shift
+            : null;
+        const existingHasBounds =
+          Boolean(existingShiftValid) &&
+          typeof existingPayload.shiftWindowStartMinute === 'number' &&
+          typeof existingPayload.shiftWindowEndMinute === 'number';
+
+        if (!isBrandNewSession && existingHasBounds && record.shift === null && !record.deletedAt) {
+          return rejectSession('Không thể bỏ ca làm việc của phiên ca cố định');
+        }
+
         const effectiveShift = rawShift !== null
           ? rawShift
-          : (existingPayload?.shift && VALID_WORK_SHIFTS.has(existingPayload.shift) && record.shift === undefined
-              ? existingPayload.shift
-              : null);
+          : (existingShiftValid && record.shift === undefined ? existingShiftValid : null);
         effectiveRecord.shift = effectiveShift;
+
+        const isPreFixedShiftLegacyImportOrPending =
+          record.source === 'xlsx_import' ||
+          (typeof record.createdAt === 'string' &&
+            record.createdAt < '2027-01-02T03:45:00.000Z' &&
+            workDate < '2027-01-02');
+
+        if (
+          isBrandNewSession &&
+          !record.deletedAt &&
+          (record.state === 'active' || record.state === 'completed') &&
+          effectiveShift === null &&
+          !isPreFixedShiftLegacyImportOrPending
+        ) {
+          return rejectSession('Chấm công mới phải thuộc một trong ba ca cố định (Ca sáng, Ca chiều, Ca tối)');
+        }
 
         if (effectiveShift !== null) {
           const siteShiftCfg = resolveSiteShiftConfig(db, effectiveSessionSiteId);
           const currentRange = siteShiftCfg[effectiveShift];
-          const existingHasBounds =
-            existingPayload &&
-            !existingPayload.deletedAt &&
-            existingPayload.shift === effectiveShift &&
-            typeof existingPayload.shiftWindowStartMinute === 'number' &&
-            typeof existingPayload.shiftWindowEndMinute === 'number';
-
-          const isNewShiftBound = !existingPayload || Boolean(existingPayload.deletedAt) || existingPayload.shift !== effectiveShift;
+          const isNewShiftBound = isBrandNewSession || existingShiftValid !== effectiveShift;
           const enforceBounds = isNewShiftBound || existingHasBounds;
 
           if (enforceBounds) {
-            const boundStart = existingHasBounds ? existingPayload.shiftWindowStartMinute : currentRange.startMinute;
-            const boundEnd = existingHasBounds ? existingPayload.shiftWindowEndMinute : currentRange.endMinute;
+            const boundStart = existingHasBounds && !isNewShiftBound
+              ? existingPayload.shiftWindowStartMinute
+              : currentRange.startMinute;
+            const boundEnd = existingHasBounds && !isNewShiftBound
+              ? existingPayload.shiftWindowEndMinute
+              : currentRange.endMinute;
             const shiftLabel = SHIFT_DISPLAY_VN[effectiveShift];
             const rangeText = `${formatClockColon(boundStart)}–${formatClockColon(boundEnd)}`;
             const clientStaleWindow =
@@ -2065,39 +2093,39 @@ export function applyPushOperations(
               isNewShiftBound ||
               existingPayload.startMinute !== startMin ||
               existingPayload.endMinute !== endMin ||
-              existingPayload.scheduledEndMinute !== incomingScheduledEnd ||
+              (existingPayload.scheduledEndMinute ?? null) !== incomingScheduledEnd ||
               existingPayload.state !== record.state;
 
-            if (timingOrShiftChanged && (record.state === 'active' || record.state === 'completed')) {
+            if (!record.deletedAt && (record.state === 'active' || record.state === 'completed')) {
               const plannedEnd = record.state === 'completed' ? endMin : incomingScheduledEnd;
-              if (record.state === 'active' && isNewShiftBound && plannedEnd === null) {
-                return rejectSession(`Phiên ${shiftLabel} mới phải có giờ kết thúc dự kiến trong khung ${rangeText}`);
+              if (record.state === 'active' && plannedEnd === null) {
+                return rejectSession(`Phiên ${shiftLabel} đang làm phải có giờ kết thúc dự kiến trong khung ${rangeText}`);
               }
-              if (startMin === null || startMin < boundStart || startMin >= boundEnd) {
-                return rejectSession(
-                  clientStaleWindow
-                    ? `Khung giờ ${shiftLabel} trên máy chủ đã đổi sang ${rangeText}. Vui lòng kiểm tra lại giờ vào.`
-                    : `Giờ vào ${shiftLabel} phải nằm trong khung ${rangeText}`
-                );
-              }
-              if (plannedEnd !== null && (plannedEnd > boundEnd || plannedEnd <= startMin)) {
-                return rejectSession(
-                  clientStaleWindow
-                    ? `Khung giờ ${shiftLabel} trên máy chủ đã đổi sang ${rangeText}. Vui lòng kiểm tra lại giờ ra.`
-                    : `Giờ ra ${shiftLabel} phải nằm trong khung ${rangeText} và lớn hơn giờ vào`
-                );
+              if (timingOrShiftChanged) {
+                if (startMin === null || startMin < boundStart || startMin >= boundEnd) {
+                  return rejectSession(
+                    clientStaleWindow
+                      ? `Khung giờ ${shiftLabel} trên máy chủ đã đổi sang ${rangeText}. Vui lòng kiểm tra lại giờ vào.`
+                      : `Giờ vào ${shiftLabel} phải nằm trong khung ${rangeText}`
+                  );
+                }
+                if (plannedEnd !== null && (plannedEnd > boundEnd || plannedEnd <= startMin)) {
+                  return rejectSession(
+                    clientStaleWindow
+                      ? `Khung giờ ${shiftLabel} trên máy chủ đã đổi sang ${rangeText}. Vui lòng kiểm tra lại giờ ra.`
+                      : `Giờ ra ${shiftLabel} phải nằm trong khung ${rangeText} và lớn hơn giờ vào`
+                  );
+                }
               }
             }
 
             effectiveRecord.shiftWindowStartMinute = boundStart;
             effectiveRecord.shiftWindowEndMinute = boundEnd;
           } else {
-            if (existingPayload?.shiftWindowStartMinute != null) {
-              effectiveRecord.shiftWindowStartMinute = existingPayload.shiftWindowStartMinute;
-            }
-            if (existingPayload?.shiftWindowEndMinute != null) {
-              effectiveRecord.shiftWindowEndMinute = existingPayload.shiftWindowEndMinute;
-            }
+            // Existing legacy classified session without restrictive shift-window bounds:
+            // preserve legacy timing semantics without attaching restrictive shiftWindowStartMinute/EndMinute.
+            delete effectiveRecord.shiftWindowStartMinute;
+            delete effectiveRecord.shiftWindowEndMinute;
           }
         } else {
           delete effectiveRecord.shiftWindowStartMinute;
@@ -2749,7 +2777,14 @@ export function applyPushOperations(
         return rejectPayment('Ngày bắt đầu kỳ lương không hợp lệ');
       }
       const expectedCycleEnd = cycleEndISO(cycleStart);
-      const rawCycleEnd = record.cycleEnd != null ? parseStrictWorkDate(record.cycleEnd) : expectedCycleEnd;
+      const existingLegacyCycleEnd =
+        existing && existingPayload
+          ? (existingPayload.cycleEnd || addDaysISO(existingPayload.weekStart, 6))
+          : null;
+      const rawCycleEnd =
+        record.cycleEnd != null
+          ? parseStrictWorkDate(record.cycleEnd)
+          : (existingLegacyCycleEnd || expectedCycleEnd);
       if (!rawCycleEnd || (!existing && rawCycleEnd !== expectedCycleEnd)) {
         return rejectPayment(
           cycleStart === '2026-12-27'
@@ -2781,7 +2816,8 @@ export function applyPushOperations(
 
       if (existing && existingPayload) {
         // Protect immutable accounting fields on existing payments while preserving legitimate void / note workflows.
-        const existingCycleEnd = existingPayload.cycleEnd || cycleEndISO(existingPayload.weekStart);
+        // Legacy payments lacking explicit `cycleEnd` retain their original 7-day period (`weekStart + 6`).
+        const existingCycleEnd = existingPayload.cycleEnd || addDaysISO(existingPayload.weekStart, 6);
         if (record.workerId !== existingPayload.workerId) {
           return rejectPayment('Không được thay đổi nhân công của khoản thanh toán đã ghi nhận', 'same_record_revision');
         }

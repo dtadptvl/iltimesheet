@@ -198,6 +198,11 @@ export const App: React.FC = () => {
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
     window.localStorage.setItem('il_theme', darkMode ? 'dark' : 'light');
+    // Keep Safari Liquid Glass chrome edge-tinting synchronized with the opaque mobile bottom bar surface
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) {
+      meta.setAttribute('content', darkMode ? '#121C20' : '#FFFFFF');
+    }
   }, [darkMode]);
 
   const showToast = useCallback((msg: string) => {
@@ -682,7 +687,7 @@ export const App: React.FC = () => {
           </div>
         </header>
 
-        <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-5 pt-2 md:py-5 pb-[calc(3.75rem+env(safe-area-inset-bottom,0px))] md:pb-6 space-y-3.5">
+        <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-5 pt-2 md:py-5 pb-[calc(3.5rem+env(safe-area-inset-bottom,0px))] md:pb-6 space-y-3.5">
           {bannerError && (
             <div className="p-3 rounded-[10px] bg-[var(--color-destructive-bg)] border border-[var(--color-destructive-border)] text-[0.8125rem] text-[var(--color-destructive)] flex items-center justify-between gap-2">
               <span>{bannerError}</span>
@@ -747,14 +752,14 @@ export const App: React.FC = () => {
         </main>
       </div>
 
-      {/* Compact Aligned Mobile Bottom Tab Bar (v2.12.0) */}
+      {/* Compact Aligned Opaque Mobile Bottom Tab Bar (v2.12.1 — seamless Safari Liquid Glass edge tinting) */}
       <nav
         aria-label="Điều hướng chính"
         data-testid="mobile-bottom-nav"
         style={{ paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}
-        className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-[var(--color-surface)]/95 backdrop-blur border-t border-[var(--color-border)]"
+        className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-[var(--color-surface)] border-t border-[var(--color-border)]"
       >
-        <div className="grid grid-cols-4 h-[50px]">
+        <div className="grid grid-cols-4 h-[48px]">
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
@@ -767,7 +772,7 @@ export const App: React.FC = () => {
                   if (item.id === 'workers') setWorkersInitialSubTab('workers');
                   setActiveTab(item.id);
                 }}
-                className={`relative h-full px-1 flex flex-col items-center justify-center gap-[3px] il-transition cursor-pointer ${
+                className={`relative h-full px-1 pt-[5px] pb-[4px] flex flex-col items-center justify-center gap-[3px] il-transition cursor-pointer ${
                   active ? 'text-[var(--color-primary-text)]' : 'text-[var(--color-ink-secondary)]'
                 }`}
               >
@@ -953,7 +958,7 @@ export const App: React.FC = () => {
           </div>
 
           <div className="pt-3 border-t border-[var(--color-border)] flex items-center justify-between">
-            <span className="text-[0.8125rem] text-[var(--color-ink-muted)]">IL Timesheet v2.12.0 Web</span>
+            <span className="text-[0.8125rem] text-[var(--color-ink-muted)]">IL Timesheet v2.12.1 Web</span>
             <button
               type="button"
               onClick={handleLogout}

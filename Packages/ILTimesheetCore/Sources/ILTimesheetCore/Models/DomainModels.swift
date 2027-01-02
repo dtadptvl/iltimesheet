@@ -960,7 +960,9 @@ public struct PaymentRecord: Identifiable, Codable, Sendable, Equatable {
     public var revision: Int
 
     public var effectiveCycleEnd: WorkDate {
-        cycleEnd ?? weekStart.cycleEnd
+        // Preserve legacy 7-day semantics for pre-v2.12.0 payment records that omitted explicit `cycleEnd`
+        // (e.g. a legacy Dec 27 payment covered Dec 27..Jan 2 = +6 days, NOT the 8-day Dec 27..Jan 3 transitional cycle).
+        cycleEnd ?? weekStart.addingDays(6)
     }
 
     public init(

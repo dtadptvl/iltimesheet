@@ -82,6 +82,19 @@ struct ShiftCheckOutSheet: View {
         store.db.sessions.first(where: { $0.id == session.id && !$0.isDeleted }) ?? session
     }
 
+    private var isFixedShiftBound: Bool {
+        liveSession.shift != nil
+            && liveSession.shiftWindowStartMinute != nil
+            && liveSession.shiftWindowEndMinute != nil
+    }
+
+    private var maxShiftEndMinute: Int {
+        if isFixedShiftBound, let wEnd = liveSession.shiftWindowEndMinute {
+            return wEnd
+        }
+        return 23 * 60 + 55
+    }
+
     private var effectiveTargetEndMinute: Int {
         (isToday && useCurrentTime) ? nowMinute : endMinute
     }
@@ -152,12 +165,14 @@ struct ShiftCheckOutSheet: View {
                                     .font(.caption.weight(.semibold).monospacedDigit())
                                     .foregroundStyle(DSColor.primaryText)
                                     Spacer()
-                                    Button("Hủy lịch") {
-                                        cancelSchedule()
+                                    if !isFixedShiftBound {
+                                        Button("Hủy lịch") {
+                                            cancelSchedule()
+                                        }
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(DSColor.destructive)
+                                        .buttonStyle(.plain)
                                     }
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(DSColor.destructive)
-                                    .buttonStyle(.plain)
                                 }
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 7)
@@ -170,8 +185,8 @@ struct ShiftCheckOutSheet: View {
                         DSTimeMinuteDropdown(
                             title: "Giờ ra",
                             minute: $endMinute,
-                            minMinute: min(startMinute + 1, 23 * 60 + 55),
-                            maxMinute: 23 * 60 + 55,
+                            minMinute: min(startMinute + 1, maxShiftEndMinute),
+                            maxMinute: maxShiftEndMinute,
                             onUserChanged: {
                                 useCurrentTime = false
                                 localErrorMessage = nil
@@ -617,6 +632,7 @@ struct BulkShiftCheckInSheet: View {
 
     private func bulkSubmissionIntentFingerprint(nowMin: Int) -> String {
         let effStart = (isToday && useCurrentTimeForStart) ? nowMin : sharedStartMinute
+        let win = activeShiftWindow
         let parts = selectedIds
             .sorted { $0.uuidString < $1.uuidString }
             .map { wid -> String in
@@ -626,7 +642,7 @@ struct BulkShiftCheckInSheet: View {
                 let endStr = wEnd.map(String.init) ?? "active"
                 return "\(wid.uuidString):\(wStart):\(endStr):\(eqStr)"
             }
-        return "\(selectedDate.isoString)|\(effectiveSiteScopeId?.uuidString ?? "none")|\(parts.joined(separator: ";"))"
+        return "\(selectedDate.isoString)|\(effectiveSiteScopeId?.uuidString ?? "none")|\(selectedShift.rawValue)|\(win.startMinute)-\(win.endMinute)|\(parts.joined(separator: ";"))"
     }
 
     private func handleConfirmTap() {
@@ -677,6 +693,9 @@ struct BulkShiftCheckInSheet: View {
                 if let unres = unresolvedByWorker[wid],
                    unres.approvedFutureStartToday,
                    unres.workDate == selectedDate,
+                   unres.shift == selectedShift,
+                   unres.shiftWindowStartMinute == draftShiftWindowStart,
+                   unres.shiftWindowEndMinute == draftShiftWindowEnd,
                    unres.startMinute == wStart,
                    unres.endMinute == wEnd,
                    unres.equipmentId == equipmentByWorker[wid] {
@@ -1334,7 +1353,7 @@ struct BulkShiftCheckInSheet: View {
             occupiedTodayByEquipmentId: render.occupiedTodayByEqId,
             draftSelectedByEquipmentId: draftRes.reservations,
             unresolvedDraftEquipmentIds: draftRes.unresolvedEquipmentIds,
-            allowTransferOccupied: pickerCtx.allowTransferOccupied,
+            allowTransferOccupied: pickerCtx.allowTransferOccupied || pickerCtx.isEffectiveScheduledFuture,
             allowSelectingOccupied: pickerCtx.allowSelectingOccupied,
             initialSearchText: nestedEquipmentDraft.targetWorkerId == targetWorker.id ? nestedEquipmentDraft.searchText : "",
             initialCustomCodeInput: nestedEquipmentDraft.targetWorkerId == targetWorker.id ? nestedEquipmentDraft.customCodeInput : "",
@@ -2009,13 +2028,12 @@ struct BulkShiftCheckInSheet: View {
     private func performEquipmentTransfer(_ info: (equipmentId: UUID, code: String, holder: String, targetWorkerId: UUID, targetWorkerName: String)) {
         localErrorMessage = nil
         draftStorageError = nil
-        // Execution-path guard (v2.11.4): re-verify target worker's CURRENT effective attendance context
-        // right before transfer so a stale picker or edited individual hours never convert a completed/historical
-        // session into an active transfer.
+        // Execution-path guard (v2.11.4 / v2.12.1): re-verify target worker's CURRENT effective attendance context
+        // right before transfer — permit live active OR fixed-shift scheduled-future check-ins on today.
         let currentCtx = effectivePickerContext(for: info.targetWorkerId)
-        guard currentCtx.isEffectiveActive else {
+        guard currentCtx.isEffectiveActive || currentCtx.isEffectiveScheduledFuture else {
             localErrorMessage = currentCtx.isToday
-                ? "Không thể chuyển máy \(info.code) cho \(info.targetWorkerName) vì phiên này đã có giờ ra cụ thể. Hãy chọn mã máy trực tiếp cho phiên đã hoàn tất."
+                ? "Không thể chuyển máy \(info.code) cho \(info.targetWorkerName) vì phiên này đã kết thúc. Hãy chọn mã máy trực tiếp cho phiên đã hoàn tất."
                 : "Không thể chuyển máy \(info.code) cho ngày cũ (\(selectedDate.displayDDMMYYYY)). Hãy chọn mã máy trực tiếp cho phiên đã hoàn tất."
             return
         }
@@ -3566,11 +3584,13 @@ struct QuickAddWorkerSessionSheet: View {
 
     let worker: Worker
     let workDate: WorkDate
+    var initialShift: WorkShift? = nil
     var defaultSiteId: UUID? = nil
 
-    @State private var startMinute: Int = 7 * 60 + 30
+    @State private var selectedShift: WorkShift = .morning
+    @State private var startMinute: Int = 7 * 60
     @State private var useCurrentTimeForStart = false
-    @State private var endMinute: Int? = nil
+    @State private var endMinute: Int? = 11 * 60
     @State private var selectedEquipmentId: UUID? = nil
     @State private var showEquipmentPicker = false
     @State private var selectedSiteId: UUID? = nil
@@ -3581,10 +3601,15 @@ struct QuickAddWorkerSessionSheet: View {
 
     private var isToday: Bool { workDate == .today() }
     private var nowMinute: Int { MinuteFormatter.minuteOfDay(from: Date()) }
-    private var maxAuthorizedEndMinute: Int {
-        min(MinuteFormatter.suggestedRoundedEndMinute(from: Date()), 23 * 60 + 59)
+    private var activeShiftWindow: ShiftTimeRange {
+        store.activeSiteShiftConfig.range(for: selectedShift)
     }
     private var isActiveEntry: Bool { endMinute == nil }
+    private var requiresLiveCustody: Bool {
+        guard isToday else { return false }
+        if endMinute == nil { return true }
+        return (endMinute ?? 0) > nowMinute
+    }
 
     private var sameDaySessions: [AttendanceSession] {
         store.db.sessions.filter { !$0.isDeleted && $0.workerId == worker.id && $0.workDate == workDate }
@@ -3635,41 +3660,35 @@ struct QuickAddWorkerSessionSheet: View {
             return "Không thể chấm công cho ngày trong tương lai."
         }
         let effStart = effectiveStartMinute
-        if let end = endMinute {
-            if end <= effStart {
-                return "Giờ ra phải sau giờ vào."
-            }
-            if end > 23 * 60 + 55 {
-                return "Giờ ra muộn nhất là 23h55 trong ngày."
-            }
-            if isToday && end > nowMinute {
-                if selectedEquipmentId == nil {
-                    return "Vui lòng chọn mã máy."
-                }
-                if hasExistingActiveToday {
-                    return "Nhân công đang có phiên chạy. Hãy chọn giờ ra cụ thể không đặt lịch trùng."
-                }
-            }
-            for b in blockedIntervals where effStart < b.endMinute && end > b.startMinute {
-                return "Trùng giờ với phiên \(MinuteFormatter.formatClockColon(b.startMinute))–\(MinuteFormatter.formatClockColon(b.endMinute))."
-            }
-        } else {
+        let win = activeShiftWindow
+        guard let end = endMinute else {
+            return "Phiên \(selectedShift.displayNameVietnamese) phải có giờ ra trong khung \(win.formattedRangeVietnamese)."
+        }
+        if let boundErr = ShiftEngine.validateShiftBounds(
+            startMinute: effStart,
+            endMinute: end,
+            shift: selectedShift,
+            window: win,
+            requireConcreteEnd: true
+        ) {
+            return boundErr
+        }
+        if isToday && end > nowMinute {
             if selectedEquipmentId == nil {
                 return "Vui lòng chọn mã máy."
             }
             if hasExistingActiveToday {
-                return "Nhân công đang có phiên chạy. Hãy chọn giờ ra cụ thể."
+                return "Nhân công đang có phiên chạy. Hãy chọn giờ ra cụ thể không đặt lịch trùng."
             }
-            for b in blockedIntervals where effStart < b.endMinute {
-                return "Giờ vào trùng phiên \(MinuteFormatter.formatClockColon(b.startMinute))–\(MinuteFormatter.formatClockColon(b.endMinute))."
-            }
+        }
+        for b in blockedIntervals where effStart < b.endMinute && end > b.startMinute {
+            return "Trùng giờ với phiên \(MinuteFormatter.formatClockColon(b.startMinute))–\(MinuteFormatter.formatClockColon(b.endMinute))."
         }
         return nil
     }
 
     private var canApproveFutureStart: Bool {
-        let needsEquipment = isActiveEntry || (isToday && (endMinute.map { $0 > nowMinute } ?? false))
-        return validationError == nil && (!needsEquipment || selectedEquipmentId != nil)
+        validationError == nil && (!requiresLiveCustody || selectedEquipmentId != nil)
     }
 
     private var canSave: Bool {
@@ -3678,7 +3697,8 @@ struct QuickAddWorkerSessionSheet: View {
 
     private func quickAddIntentFingerprint() -> String {
         let effStart = effectiveStartMinute
-        return "\(workDate.isoString)|\(effStart)|\(endMinute.map(String.init) ?? "active")|\(selectedEquipmentId?.uuidString ?? "none")"
+        let win = activeShiftWindow
+        return "\(workDate.isoString)|\(selectedShift.rawValue)|\(win.startMinute)-\(win.endMinute)|\(effStart)|\(endMinute.map(String.init) ?? "active")|\(selectedEquipmentId?.uuidString ?? "none")"
     }
 
     private func handleSaveTap() {
@@ -3709,36 +3729,18 @@ struct QuickAddWorkerSessionSheet: View {
         save(allowFutureStartToday: false)
     }
 
-    private func suggestedConcreteEnd(forStart startMin: Int) -> Int? {
-        let nextBlocked = DSTimeMenuCatalog.nextBlockedStart(after: startMin, blocked: blockedIntervals)
-        let rawUpper = min(nextBlocked ?? (23 * 60 + 55), isToday ? maxAuthorizedEndMinute : (23 * 60 + 55))
-        guard rawUpper > startMin else { return nil }
-        let candidate: Int
-        if let nextB = nextBlocked, nextB == rawUpper, rawUpper - startMin >= 30 {
-            candidate = min(((rawUpper - 10) / 5) * 5, startMin + 240)
-        } else if rawUpper - startMin >= 5 {
-            candidate = min((rawUpper / 5) * 5, startMin + 240)
-        } else {
-            candidate = rawUpper
-        }
-        return (candidate > startMin && candidate <= rawUpper) ? candidate : rawUpper
+    private func applyShiftWindow(_ shift: WorkShift) {
+        selectedShift = shift
+        let win = store.activeSiteShiftConfig.range(for: shift)
+        startMinute = win.startMinute
+        endMinute = win.endMinute
+        useCurrentTimeForStart = false
+        localErrorMessage = nil
     }
 
     private func applyDefaults() {
-        let now = Date()
-        let suggested = AttendanceService.suggestedRoundedStartMinute(
-            forWorker: worker.id,
-            on: workDate,
-            in: store.db,
-            now: now
-        )
-        startMinute = suggested
-        useCurrentTimeForStart = false
-        if isToday && canBeActive(at: suggested) {
-            endMinute = nil
-        } else {
-            endMinute = suggestedConcreteEnd(forStart: suggested)
-        }
+        let targetShift = initialShift ?? ShiftEngine.suggestedShift(at: Date(), config: store.activeSiteShiftConfig)
+        applyShiftWindow(targetShift)
         if selectedSiteId == nil {
             selectedSiteId = defaultSiteId ?? sameDaySessions.last?.siteId ?? store.ensureDefaultSiteId()
         }
@@ -3761,23 +3763,54 @@ struct QuickAddWorkerSessionSheet: View {
                     }
                     .padding(.horizontal, 4)
 
+                    // Fixed 3-shift selector
+                    HStack(spacing: 6) {
+                        ForEach(WorkShift.allCases, id: \.self) { shift in
+                            let isChosen = (shift == selectedShift)
+                            let range = store.activeSiteShiftConfig.range(for: shift)
+                            Button {
+                                DSHaptics.selection()
+                                applyShiftWindow(shift)
+                            } label: {
+                                VStack(spacing: 2) {
+                                    Text(shift.shortNameVietnamese)
+                                        .font(.system(size: 13, weight: isChosen ? .bold : .semibold))
+                                        .foregroundStyle(isChosen ? DSColor.primaryText : DSColor.inkPrimary)
+                                    Text("\(MinuteFormatter.formatWallClockVietnamese(range.startMinute))–\(MinuteFormatter.formatWallClockVietnamese(range.endMinute))")
+                                        .font(.system(size: 11, weight: .medium).monospacedDigit())
+                                        .foregroundStyle(isChosen ? DSColor.primaryText.opacity(0.9) : DSColor.inkMuted)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 7)
+                                .background(
+                                    RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous)
+                                        .fill(isChosen ? DSColor.primarySoft : DSColor.surface)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous)
+                                        .strokeBorder(isChosen ? DSColor.primaryBorder : DSColor.border, lineWidth: isChosen ? 1.25 : 0.75)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
                     if let err = localErrorMessage ?? validationError {
                         DSBanner(icon: "exclamationmark.triangle.fill", title: err, tone: localErrorMessage != nil ? .destructive : .warning)
                     }
 
-                    // Giờ vào + Giờ ra (two-column pickers)
+                    // Giờ vào + Giờ ra (bounded to selected shift window)
                     DSCard(padding: DSSpacing.md) {
                         VStack(spacing: DSSpacing.sm) {
                             DSTimeMinuteDropdown(
                                 title: "Giờ vào",
                                 minute: $startMinute,
-                                minMinute: 0,
-                                maxMinute: 23 * 60 + 55,
+                                minMinute: activeShiftWindow.startMinute,
+                                maxMinute: max(activeShiftWindow.startMinute, activeShiftWindow.endMinute - 5),
                                 blockedIntervals: blockedIntervals,
                                 onUserChanged: {
                                     useCurrentTimeForStart = false
                                     localErrorMessage = nil
-                                    // Preserve any explicitly selected end time untouched (v2.11.6 P1)
                                 }
                             )
 
@@ -3786,11 +3819,11 @@ struct QuickAddWorkerSessionSheet: View {
                             DSEndTimeDropdown(
                                 title: "Giờ ra",
                                 endMinute: $endMinute,
-                                startMinute: (isToday && useCurrentTimeForStart) ? nowMinute : startMinute,
-                                maxMinute: 23 * 60 + 55,
+                                startMinute: max(activeShiftWindow.startMinute, (isToday && useCurrentTimeForStart) ? nowMinute : startMinute),
+                                maxMinute: activeShiftWindow.endMinute,
                                 blockedIntervals: blockedIntervals,
-                                allowActiveOption: canBeActive(at: (isToday && useCurrentTimeForStart) ? nowMinute : startMinute),
-                                defaultConcreteMinute: isToday ? MinuteFormatter.safeSuggestedCheckoutMinute(fromMinute: nowMinute, startMinute: (isToday && useCurrentTimeForStart) ? nowMinute : startMinute, maxAllowedMinute: 23 * 60 + 55) : nil,
+                                allowActiveOption: false,
+                                defaultConcreteMinute: activeShiftWindow.endMinute,
                                 onUserChanged: {
                                     localErrorMessage = nil
                                     if endMinute != nil && useCurrentTimeForStart {
@@ -3811,12 +3844,12 @@ struct QuickAddWorkerSessionSheet: View {
                             showEquipmentPicker = true
                         } label: {
                             HStack(spacing: 8) {
-                                Label(isActiveEntry ? "Mã máy (bắt buộc)" : "Mã máy", systemImage: "camera.fill")
+                                Label(requiresLiveCustody ? "Mã máy (bắt buộc)" : "Mã máy", systemImage: "camera.fill")
                                     .font(.subheadline.weight(.medium))
                                     .foregroundStyle(DSColor.inkPrimary)
                                 Spacer()
                                 let chosenCode = selectedEquipmentId.flatMap { store.equipment(by: $0)?.code }
-                                Text(chosenCode ?? (isActiveEntry ? "Chọn máy" : "Không chọn"))
+                                Text(chosenCode ?? (requiresLiveCustody ? "Chọn máy" : "Không chọn"))
                                     .font(.subheadline.weight(.semibold).monospacedDigit())
                                     .foregroundStyle(chosenCode != nil ? DSColor.primaryText : DSColor.inkSecondary)
                                 Image(systemName: "chevron.up.chevron.down")
@@ -3866,14 +3899,14 @@ struct QuickAddWorkerSessionSheet: View {
                 let occupiedMap = Dictionary(
                     uniqueKeysWithValues: liveAvailability.occupied.map { ($0.equipment.id, ($0.holder.fullName, $0.session.id)) }
                 )
-                let isActiveOrScheduledToday = isToday && (isActiveEntry || (endMinute.map { $0 > nowMinute } ?? false))
+                let isActiveOrScheduledToday = requiresLiveCustody
                 DSEquipmentQuickPickerSheet(
                     workerName: worker.fullName,
                     currentWorkerId: worker.id,
                     currentEquipmentId: selectedEquipmentId,
                     siteEquipment: siteEq,
                     occupiedTodayByEquipmentId: occupiedMap,
-                    allowTransferOccupied: isActiveEntry && isToday,
+                    allowTransferOccupied: isActiveOrScheduledToday,
                     allowSelectingOccupied: !isActiveOrScheduledToday,
                     onSelect: { chosenId in
                         selectedEquipmentId = chosenId
@@ -3934,59 +3967,42 @@ struct QuickAddWorkerSessionSheet: View {
         isSubmitting = true
         defer { isSubmitting = false }
         localErrorMessage = nil
-        if let concreteEnd = endMinute {
-            let effStart = (isToday && useCurrentTimeForStart) ? MinuteFormatter.minuteOfDay(from: Date()) : startMinute
-            switch store.upsertStructuredSessionResult(
-                sessionId: nil,
-                workerId: worker.id,
-                workDate: workDate,
-                startMinute: effStart,
-                endMinute: concreteEnd,
-                crossesMidnight: false,
-                shift: nil,
-                updateShift: false,
-                equipmentId: selectedEquipmentId,
-                siteId: selectedSiteId,
-                requireEquipmentForNewActive: true,
-                allowEquipmentTimeOverlap: true,
-                allowFutureStartToday: allowFutureStartToday
-            ) {
-            case .success:
-                DSHaptics.success()
-                dismiss()
-            case .failure(let error):
-                localErrorMessage = error.localizedDescription
+        guard let concreteEnd = endMinute else {
+            localErrorMessage = "Phiên \(selectedShift.displayNameVietnamese) phải có giờ ra trong khung \(activeShiftWindow.formattedRangeVietnamese)."
+            return
+        }
+        let effStart = (isToday && useCurrentTimeForStart) ? MinuteFormatter.minuteOfDay(from: Date()) : startMinute
+        switch store.upsertStructuredSessionResult(
+            sessionId: nil,
+            workerId: worker.id,
+            workDate: workDate,
+            startMinute: effStart,
+            endMinute: concreteEnd,
+            crossesMidnight: false,
+            shift: selectedShift,
+            updateShift: true,
+            equipmentId: selectedEquipmentId,
+            siteId: selectedSiteId,
+            requireEquipmentForNewActive: true,
+            allowEquipmentTimeOverlap: true,
+            allowFutureStartToday: allowFutureStartToday
+        ) {
+        case .success:
+            DSHaptics.success()
+            dismiss()
+        case .failure(let error):
+            if case let DomainError.equipmentOccupied(code, holder) = error, let eqId = selectedEquipmentId, requiresLiveCustody {
+                transferAlertInfo = (eqId, code, holder, allowFutureStartToday)
+                return
             }
-        } else {
-            let startDate: Date? = (isToday && useCurrentTimeForStart)
-                ? nil
-                : workDate.toStartOfDayDate().addingTimeInterval(TimeInterval(startMinute * 60))
-            switch store.startSessionResult(
-                workerId: worker.id,
-                equipmentId: selectedEquipmentId,
-                siteId: selectedSiteId,
-                shift: nil,
-                startTime: startDate,
-                allowEquipmentTimeOverlap: true,
-                allowFutureStartToday: allowFutureStartToday
-            ) {
-            case .success:
-                DSHaptics.success()
-                dismiss()
-            case .failure(let error):
-                if case let DomainError.equipmentOccupied(code, holder) = error, let eqId = selectedEquipmentId {
-                    transferAlertInfo = (eqId, code, holder, allowFutureStartToday)
-                    return
-                }
-                localErrorMessage = error.localizedDescription
-            }
+            localErrorMessage = error.localizedDescription
         }
     }
 
     private func performTransfer(equipmentId: UUID, allowFutureStartToday: Bool = false) {
         localErrorMessage = nil
-        guard isToday && isActiveEntry else {
-            localErrorMessage = "Không thể chuyển máy đang sử dụng khi phiên đã có giờ ra hoặc thuộc ngày cũ. Hãy chọn mã máy trực tiếp."
+        guard requiresLiveCustody, let concreteEnd = endMinute else {
+            localErrorMessage = "Không thể chuyển máy đang sử dụng khi phiên đã kết thúc hoặc thuộc ngày cũ. Hãy chọn mã máy trực tiếp."
             return
         }
         let startDate: Date? = (isToday && useCurrentTimeForStart)
@@ -3996,7 +4012,8 @@ struct QuickAddWorkerSessionSheet: View {
             equipmentId: equipmentId,
             toWorkerId: worker.id,
             siteId: selectedSiteId,
-            shift: nil,
+            shift: selectedShift,
+            scheduledEndMinute: concreteEnd,
             startTime: startDate,
             allowEquipmentTimeOverlap: true,
             allowFutureStartToday: allowFutureStartToday
@@ -4018,6 +4035,7 @@ struct EditDayAttendanceSheet: View {
 
     let worker: Worker
     let workDate: WorkDate
+    var initialShift: WorkShift? = nil
 
     private enum DayDetailEquipmentPickerTarget: Identifiable {
         case addSession(UUID)
@@ -4039,8 +4057,9 @@ struct EditDayAttendanceSheet: View {
 
     // Local collapsible "Thêm phiên mới" state (X discards & collapses; Checkmark validates & saves immediately)
     @State private var showAddSession = false
-    @State private var structStartMinute: Int = 7 * 60 + 30
-    @State private var structEndMinute: Int? = nil
+    @State private var structShift: WorkShift = .morning
+    @State private var structStartMinute: Int = 7 * 60
+    @State private var structEndMinute: Int? = 11 * 60
     @State private var structEquipmentId: UUID? = nil
     @State private var structSiteId: UUID? = nil
     @State private var addErrorMessage: String? = nil
@@ -4062,6 +4081,14 @@ struct EditDayAttendanceSheet: View {
         min(MinuteFormatter.suggestedRoundedEndMinute(from: Date()), 23 * 60 + 59)
     }
     private var structIsActive: Bool { structEndMinute == nil }
+    private var structShiftWindow: ShiftTimeRange {
+        store.activeSiteShiftConfig.range(for: structShift)
+    }
+    private var structRequiresLiveCustody: Bool {
+        guard isToday else { return false }
+        if structEndMinute == nil { return true }
+        return (structEndMinute ?? 0) > nowMinute
+    }
 
     private var summary: DailyAttendanceSummary {
         PayrollEngine.dailySummary(
@@ -4134,34 +4161,29 @@ struct EditDayAttendanceSheet: View {
         if workDate > .today() {
             return "Không thể chấm công cho ngày trong tương lai."
         }
-        if let end = structEndMinute {
-            if end <= structStartMinute {
-                return "Giờ ra phải sau giờ vào."
-            }
-            if end > 23 * 60 + 55 {
-                return "Giờ ra muộn nhất là 23h55 trong ngày."
-            }
-            if isToday && end > nowMinute {
-                if structEquipmentId == nil {
-                    return "Vui lòng chọn mã máy cho phiên hẹn giờ."
-                }
-                if hasExistingActiveSession {
-                    return "Nhân công đã có phiên đang làm. Hãy chọn giờ ra cụ thể."
-                }
-            }
-            for b in blockedIntervals where structStartMinute < b.endMinute && end > b.startMinute {
-                return "Khoảng giờ bị trùng với phiên \(MinuteFormatter.formatClockColon(b.startMinute))–\(MinuteFormatter.formatClockColon(b.endMinute))."
-            }
-        } else {
+        let win = structShiftWindow
+        guard let end = structEndMinute else {
+            return "Phiên \(structShift.displayNameVietnamese) phải có giờ ra trong khung \(win.formattedRangeVietnamese)."
+        }
+        if let boundErr = ShiftEngine.validateShiftBounds(
+            startMinute: structStartMinute,
+            endMinute: end,
+            shift: structShift,
+            window: win,
+            requireConcreteEnd: true
+        ) {
+            return boundErr
+        }
+        if isToday && end > nowMinute {
             if structEquipmentId == nil {
-                return "Vui lòng chọn mã máy cho phiên đang làm."
+                return "Vui lòng chọn mã máy cho phiên hẹn giờ."
             }
             if hasExistingActiveSession {
                 return "Nhân công đã có phiên đang làm. Hãy chọn giờ ra cụ thể."
             }
-            for b in blockedIntervals where structStartMinute < b.endMinute {
-                return "Giờ vào đang trùng với phiên \(MinuteFormatter.formatClockColon(b.startMinute))–\(MinuteFormatter.formatClockColon(b.endMinute))."
-            }
+        }
+        for b in blockedIntervals where structStartMinute < b.endMinute && end > b.startMinute {
+            return "Khoảng giờ bị trùng với phiên \(MinuteFormatter.formatClockColon(b.startMinute))–\(MinuteFormatter.formatClockColon(b.endMinute))."
         }
         return nil
     }
@@ -4237,14 +4259,17 @@ struct EditDayAttendanceSheet: View {
         return 7 * 60 + 30
     }
 
+    private func applyStructShiftWindow(_ shift: WorkShift) {
+        structShift = shift
+        let win = store.activeSiteShiftConfig.range(for: shift)
+        structStartMinute = win.startMinute
+        structEndMinute = win.endMinute
+        addErrorMessage = nil
+    }
+
     private func prepareAddSessionDefaults() {
-        let suggested = suggestedStartMinute()
-        structStartMinute = suggested
-        if isToday && canNewSessionBeActive(at: suggested) {
-            structEndMinute = nil
-        } else {
-            structEndMinute = suggestedConcreteEndMinute(forStart: suggested)
-        }
+        let targetShift = initialShift ?? ShiftEngine.suggestedShift(at: Date(), config: store.activeSiteShiftConfig)
+        applyStructShiftWindow(targetShift)
         structEquipmentId = (distinctEquipmentIds.count == 1 ? distinctEquipmentIds.first ?? nil : nil)
         structSiteId = (distinctSiteIds.count == 1 ? distinctSiteIds.first ?? nil : nil) ?? worker.siteId ?? store.ensureDefaultSiteId()
         addErrorMessage = nil
@@ -4470,26 +4495,56 @@ struct EditDayAttendanceSheet: View {
                             if showAddSession {
                                 Divider()
 
+                                HStack(spacing: 6) {
+                                    ForEach(WorkShift.allCases, id: \.self) { shift in
+                                        let isChosen = (shift == structShift)
+                                        let range = store.activeSiteShiftConfig.range(for: shift)
+                                        Button {
+                                            DSHaptics.selection()
+                                            applyStructShiftWindow(shift)
+                                        } label: {
+                                            VStack(spacing: 2) {
+                                                Text(shift.shortNameVietnamese)
+                                                    .font(.system(size: 12.5, weight: isChosen ? .bold : .semibold))
+                                                    .foregroundStyle(isChosen ? DSColor.primaryText : DSColor.inkPrimary)
+                                                Text("\(MinuteFormatter.formatWallClockVietnamese(range.startMinute))–\(MinuteFormatter.formatWallClockVietnamese(range.endMinute))")
+                                                    .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                                                    .foregroundStyle(isChosen ? DSColor.primaryText.opacity(0.9) : DSColor.inkMuted)
+                                            }
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.vertical, 6)
+                                            .background(
+                                                RoundedRectangle(cornerRadius: DSRadius.xs, style: .continuous)
+                                                    .fill(isChosen ? DSColor.primarySoft : DSColor.surfaceMuted)
+                                            )
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: DSRadius.xs, style: .continuous)
+                                                    .strokeBorder(isChosen ? DSColor.primaryBorder : DSColor.border, lineWidth: isChosen ? 1.2 : 0.75)
+                                            )
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+
                                 DSTimeMinuteDropdown(
                                     title: "Giờ vào",
                                     minute: $structStartMinute,
-                                    minMinute: 0,
-                                    maxMinute: 23 * 60 + 55,
+                                    minMinute: structShiftWindow.startMinute,
+                                    maxMinute: max(structShiftWindow.startMinute, structShiftWindow.endMinute - 5),
                                     blockedIntervals: blockedIntervals,
                                     onUserChanged: {
                                         addErrorMessage = nil
-                                        // Preserve any explicitly selected end time untouched (v2.11.6 P1)
                                     }
                                 )
 
                                 DSEndTimeDropdown(
                                     title: "Giờ ra",
                                     endMinute: $structEndMinute,
-                                    startMinute: structStartMinute,
-                                    maxMinute: 23 * 60 + 55,
+                                    startMinute: max(structShiftWindow.startMinute, structStartMinute),
+                                    maxMinute: structShiftWindow.endMinute,
                                     blockedIntervals: blockedIntervals,
-                                    allowActiveOption: canNewSessionBeActive(at: structStartMinute),
-                                    defaultConcreteMinute: isToday ? MinuteFormatter.safeSuggestedCheckoutMinute(fromMinute: nowMinute, startMinute: structStartMinute, maxAllowedMinute: 23 * 60 + 55) : nil,
+                                    allowActiveOption: false,
+                                    defaultConcreteMinute: structShiftWindow.endMinute,
                                     onUserChanged: {
                                         addErrorMessage = nil
                                     }
@@ -4503,12 +4558,12 @@ struct EditDayAttendanceSheet: View {
                                     dayDetailEquipmentPicker = .addSession(UUID())
                                 } label: {
                                     HStack(spacing: 8) {
-                                        Label(structIsActive ? "Mã máy (bắt buộc)" : "Mã máy", systemImage: "camera.fill")
+                                        Label(structRequiresLiveCustody ? "Mã máy (bắt buộc)" : "Mã máy", systemImage: "camera.fill")
                                             .font(.subheadline.weight(.medium))
                                             .foregroundStyle(DSColor.inkPrimary)
                                         Spacer()
                                         let chosenCode = structEquipmentId.flatMap { store.equipment(by: $0)?.code }
-                                        Text(chosenCode ?? (structIsActive ? "Chọn máy" : "Không chọn"))
+                                        Text(chosenCode ?? (structRequiresLiveCustody ? "Chọn máy" : "Không chọn"))
                                             .font(.subheadline.weight(.semibold).monospacedDigit())
                                             .foregroundStyle(chosenCode != nil ? DSColor.primaryText : DSColor.inkSecondary)
                                         Image(systemName: "chevron.up.chevron.down")
@@ -4766,14 +4821,14 @@ struct EditDayAttendanceSheet: View {
                 )
                 switch target {
                 case .addSession:
-                    let isAddActiveOrScheduledToday = isToday && (structIsActive || (structEndMinute.map { $0 > nowMinute } ?? false))
+                    let isAddActiveOrScheduledToday = structRequiresLiveCustody
                     DSEquipmentQuickPickerSheet(
                         workerName: worker.fullName,
                         currentWorkerId: worker.id,
                         currentEquipmentId: structEquipmentId,
                         siteEquipment: siteEq,
                         occupiedTodayByEquipmentId: occupiedMap,
-                        allowTransferOccupied: structIsActive && isToday,
+                        allowTransferOccupied: isAddActiveOrScheduledToday,
                         allowSelectingOccupied: !isAddActiveOrScheduledToday,
                         onSelect: { chosenId in
                             structEquipmentId = chosenId
@@ -4856,8 +4911,8 @@ struct EditDayAttendanceSheet: View {
 
     private func performAddSessionTransfer(equipmentId: UUID, allowFutureStartToday: Bool) {
         addErrorMessage = nil
-        guard isToday && structIsActive else {
-            addErrorMessage = "Không thể chuyển máy đang sử dụng khi phiên đã có giờ ra hoặc thuộc ngày cũ. Hãy chọn mã máy trực tiếp."
+        guard structRequiresLiveCustody, let concreteEnd = structEndMinute else {
+            addErrorMessage = "Không thể chuyển máy đang sử dụng khi phiên đã kết thúc hoặc thuộc ngày cũ. Hãy chọn mã máy trực tiếp."
             return
         }
         let startDate = workDate.toStartOfDayDate().addingTimeInterval(TimeInterval(structStartMinute * 60))
@@ -4865,7 +4920,8 @@ struct EditDayAttendanceSheet: View {
             equipmentId: equipmentId,
             toWorkerId: worker.id,
             siteId: structSiteId ?? effectiveSiteScopeId,
-            shift: nil,
+            shift: structShift,
+            scheduledEndMinute: concreteEnd,
             startTime: startDate,
             allowEquipmentTimeOverlap: true,
             allowFutureStartToday: allowFutureStartToday
@@ -4880,7 +4936,8 @@ struct EditDayAttendanceSheet: View {
     }
 
     private func addSessionIntentFingerprint() -> String {
-        "\(workDate.isoString)|\(structStartMinute)|\(structEndMinute.map(String.init) ?? "active")|\(structEquipmentId?.uuidString ?? "none")"
+        let win = structShiftWindow
+        return "\(workDate.isoString)|\(structShift.rawValue)|\(win.startMinute)-\(win.endMinute)|\(structStartMinute)|\(structEndMinute.map(String.init) ?? "active")|\(structEquipmentId?.uuidString ?? "none")"
     }
 
     private func quickTextIntentFingerprint() -> String {
@@ -4960,40 +5017,33 @@ struct EditDayAttendanceSheet: View {
             addErrorMessage = err
             return
         }
+        guard let concreteEnd = structEndMinute else {
+            addErrorMessage = "Phiên \(structShift.displayNameVietnamese) phải có giờ ra trong khung \(structShiftWindow.formattedRangeVietnamese)."
+            return
+        }
         let result: Result<Void, Error>
-        if let concreteEnd = structEndMinute {
-            switch store.upsertStructuredSessionResult(
-                sessionId: nil,
-                workerId: worker.id,
-                workDate: workDate,
-                startMinute: structStartMinute,
-                endMinute: concreteEnd,
-                crossesMidnight: false,
-                shift: nil,
-                updateShift: false,
-                equipmentId: structEquipmentId,
-                siteId: structSiteId,
-                requireEquipmentForNewActive: true,
-                allowEquipmentTimeOverlap: true,
-                allowFutureStartToday: allowFutureStartToday
-            ) {
-            case .success: result = .success(())
-            case .failure(let err): result = .failure(err)
+        switch store.upsertStructuredSessionResult(
+            sessionId: nil,
+            workerId: worker.id,
+            workDate: workDate,
+            startMinute: structStartMinute,
+            endMinute: concreteEnd,
+            crossesMidnight: false,
+            shift: structShift,
+            updateShift: true,
+            equipmentId: structEquipmentId,
+            siteId: structSiteId,
+            requireEquipmentForNewActive: true,
+            allowEquipmentTimeOverlap: true,
+            allowFutureStartToday: allowFutureStartToday
+        ) {
+        case .success: result = .success(())
+        case .failure(let err):
+            if case let DomainError.equipmentOccupied(code, holder) = err, let eqId = structEquipmentId, structRequiresLiveCustody {
+                addSessionTransferInfo = (eqId, code, holder, allowFutureStartToday)
+                return
             }
-        } else {
-            let startDate = workDate.toStartOfDayDate().addingTimeInterval(TimeInterval(structStartMinute * 60))
-            switch store.startSessionResult(
-                workerId: worker.id,
-                equipmentId: structEquipmentId,
-                siteId: structSiteId,
-                shift: nil,
-                startTime: startDate,
-                allowEquipmentTimeOverlap: true,
-                allowFutureStartToday: allowFutureStartToday
-            ) {
-            case .success: result = .success(())
-            case .failure(let err): result = .failure(err)
-            }
+            result = .failure(err)
         }
 
         switch result {
@@ -5106,9 +5156,33 @@ struct EditSingleSessionSheet: View {
         return (startMinute, nowMinute)
     }
 
+    private var isFixedShiftBound: Bool {
+        session.shift != nil
+            && session.shiftWindowStartMinute != nil
+            && session.shiftWindowEndMinute != nil
+    }
+
+    private var boundWindow: ShiftTimeRange? {
+        guard isFixedShiftBound,
+              let wStart = session.shiftWindowStartMinute,
+              let wEnd = session.shiftWindowEndMinute else { return nil }
+        return ShiftTimeRange(startMinute: wStart, endMinute: wEnd)
+    }
+
     private var editValidationError: String? {
         if session.workDate > .today() {
             return "Không thể chấm công cho ngày trong tương lai."
+        }
+        if let shift = session.shift, let win = boundWindow {
+            if let boundErr = ShiftEngine.validateShiftBounds(
+                startMinute: startMinute,
+                endMinute: endMinute,
+                shift: shift,
+                window: win,
+                requireConcreteEnd: true
+            ) {
+                return boundErr
+            }
         }
         if let end = endMinute {
             if end <= startMinute {
@@ -5144,27 +5218,32 @@ struct EditSingleSessionSheet: View {
 
                 Section("Phiên làm việc · \(worker.displayNameWithBirthYear)") {
                     LabeledContent("Ngày", value: session.workDate.displayDDMMYYYY)
+                    if let sh = session.shift {
+                        LabeledContent(
+                            "Ca làm",
+                            value: boundWindow.map { "\(sh.displayNameVietnamese) (\($0.formattedRangeVietnamese))" } ?? sh.displayNameVietnamese
+                        )
+                    }
 
                     DSTimeMinuteDropdown(
                         title: "Giờ vào",
                         minute: $startMinute,
-                        minMinute: 0,
-                        maxMinute: 23 * 60 + 55,
+                        minMinute: boundWindow?.startMinute ?? 0,
+                        maxMinute: boundWindow.map { max($0.startMinute, $0.endMinute - 5) } ?? (23 * 60 + 55),
                         blockedIntervals: effectiveBlockedIntervals,
                         onUserChanged: {
                             localErrorMessage = nil
-                            // Preserve any explicitly selected end time untouched (v2.11.6 P1)
                         }
                     )
 
                     DSEndTimeDropdown(
                         title: "Giờ ra",
                         endMinute: $endMinute,
-                        startMinute: startMinute,
-                        maxMinute: 23 * 60 + 55,
+                        startMinute: max(boundWindow?.startMinute ?? 0, startMinute),
+                        maxMinute: boundWindow?.endMinute ?? (23 * 60 + 55),
                         blockedIntervals: effectiveBlockedIntervals,
-                        allowActiveOption: !effectiveBlockedIntervals.contains(where: { $0.isActive }),
-                        defaultConcreteMinute: isToday ? MinuteFormatter.safeSuggestedCheckoutMinute(fromMinute: nowMinute, startMinute: startMinute, maxAllowedMinute: 23 * 60 + 55) : nil,
+                        allowActiveOption: !isFixedShiftBound && !effectiveBlockedIntervals.contains(where: { $0.isActive }),
+                        defaultConcreteMinute: boundWindow?.endMinute ?? (isToday ? MinuteFormatter.safeSuggestedCheckoutMinute(fromMinute: nowMinute, startMinute: startMinute, maxAllowedMinute: 23 * 60 + 55) : nil),
                         onUserChanged: {
                             localErrorMessage = nil
                         }
@@ -5181,7 +5260,7 @@ struct EditSingleSessionSheet: View {
                         }
                     }
 
-                    if session.state == .active, let existingSched = session.scheduledEndMinute, onDraftCommit == nil {
+                    if !isFixedShiftBound, session.state == .active, let existingSched = session.scheduledEndMinute, onDraftCommit == nil {
                         Button(role: .destructive) {
                             switch store.cancelScheduledCheckoutResult(sessionId: session.id) {
                             case .success:
