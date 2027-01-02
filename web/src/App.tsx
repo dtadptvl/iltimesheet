@@ -189,6 +189,7 @@ export const App: React.FC = () => {
   });
 
   const syncControllerRef = useRef<WebSyncTabController>(new WebSyncTabController());
+  const activeSyncCallsRef = useRef<number>(0);
   const datasetRef = useRef<AppDataset | null>(null);
 
   useEffect(() => {
@@ -240,6 +241,7 @@ export const App: React.FC = () => {
   }, []);
 
   const refreshData = useCallback(async (full = false): Promise<AppDataset | null> => {
+    activeSyncCallsRef.current += 1;
     setSyncing(true);
     try {
       const outcome = await syncControllerRef.current.pullAndApply(pullWebDataset, { full });
@@ -257,7 +259,8 @@ export const App: React.FC = () => {
       }
       return null;
     } finally {
-      setSyncing(false);
+      activeSyncCallsRef.current = Math.max(0, activeSyncCallsRef.current - 1);
+      setSyncing(activeSyncCallsRef.current > 0);
     }
   }, [handleSessionExpired]);
 
@@ -957,7 +960,7 @@ export const App: React.FC = () => {
           </div>
 
           <div className="pt-3 border-t border-[var(--color-border)] flex items-center justify-between">
-            <span className="text-[0.8125rem] text-[var(--color-ink-muted)]">IL Timesheet v2.12.5 Web</span>
+            <span className="text-[0.8125rem] text-[var(--color-ink-muted)]">IL Timesheet v2.12.6 Web</span>
             <button
               type="button"
               onClick={handleLogout}

@@ -2591,7 +2591,7 @@ test('v2.6.3 Build 27: Authoritative same-day future-start override, strict bool
   });
   try {
     const health = (await app.inject({ method: 'GET', url: '/health/ready' })).json();
-    assert.equal(health.version, '2.12.5');
+    assert.equal(health.version, '2.12.6');
 
     const loginRes = await app.inject({ method: 'POST', url: '/api/web/auth/login', payload: { passcode: '272727' } });
     const cookiePair = String(loginRes.headers['set-cookie']).split(';')[0];
@@ -2916,7 +2916,7 @@ test('v2.7.0 Build 29: Authoritative Site management (create, rename, empty-only
     assert.equal(health.statusCode, 200);
     assert.equal(health.json().ok, true);
     assert.equal(health.json().db, 'ok');
-    assert.equal(health.json().version, '2.12.5');
+    assert.equal(health.json().version, '2.12.6');
 
     const badAuth = await app.inject({ method: 'GET', url: '/api/v1/auth/me', headers: { authorization: 'Bearer invalid-token' } });
     assert.equal(badAuth.statusCode, 401);
@@ -4119,7 +4119,7 @@ test('v2.9.2 Build 42: Web auth returns operatorScopeId & recoveryKey ONLY when 
   try {
     const ready = await app1.inject({ method: 'GET', url: '/health/ready' });
     assert.equal(ready.statusCode, 200);
-    assert.equal(ready.json().version, '2.12.5');
+    assert.equal(ready.json().version, '2.12.6');
 
     // Unauthenticated session MUST NOT leak operatorScopeId or recoveryKey
     const unauth = await app1.inject({ method: 'GET', url: '/api/web/auth/session' });
@@ -4216,7 +4216,7 @@ test('v2.11.0 Build 47: Scheduled Checkout (Cases A–F: future custody retentio
 
   try {
     const health = (await app.inject({ method: 'GET', url: '/health/ready' })).json();
-    assert.equal(health.version, '2.12.5');
+    assert.equal(health.version, '2.12.6');
     assert.equal(health.schemaVersion, 4);
 
     // Pair modern Build 47 iOS device AND legacy Build 46 iOS device
@@ -5158,7 +5158,7 @@ test('v2.11.7 Build 53: Complete same-day future attendance ranges (00:06 -> 07:
 
   try {
     const health = (await app.inject({ method: 'GET', url: '/health/ready' })).json();
-    assert.equal(health.version, '2.12.5');
+    assert.equal(health.version, '2.12.6');
     assert.equal(health.schemaVersion, 4);
 
     const { pairingCode } = generatePairingCode(app.db, { label: 'iPhone B53', ttlMinutes: 10 });
@@ -6727,9 +6727,12 @@ test('v2.12.5 — Stateless Web Sync Recovery over real HTTP: Case A (Lost Respo
     assert.equal(preHotfixRetry2.fullSnapshot, true);
     assert.equal(preHotfixRetry2.snapshot.sessions.find((s) => s.id === sHist)?.shift, 'morning');
     assert.equal(preHotfixRetry2.snapshot.sessions.find((s) => s.id === s1581)?.shift, 'afternoon');
-    // Once applied, pre-hotfix tab advances to postRepairLatestSeq -> returns to incremental!
-    const preHotfixNext3 = await pullHttp(`since=${preHotfixRetry2.latestSeq}`);
-    assert.equal(preHotfixNext3.fullSnapshot, false);
+    // v2.12.6 P1-1 closure: legacy tab (omitting `epoch`) at `postRepairLatestSeq` (beyond reconcileThroughSeq)
+    // STILL receives authoritative fullSnapshot rather than silently operating with stale historical shifts!
+    const preHotfixBeyond3 = await pullHttp(`since=${preHotfixRetry2.latestSeq}`);
+    assert.equal(preHotfixBeyond3.fullSnapshot, true);
+    assert.equal(preHotfixBeyond3.snapshot.sessions.find((s) => s.id === sHist)?.shift, 'morning');
+    assert.equal(preHotfixBeyond3.snapshot.sessions.find((s) => s.id === s1581)?.shift, 'afternoon');
 
     // v2.12.5 tab (explicit epoch param) at cursor `postRepairLatestSeq` (EVEN BEYOND reconcileThroughSeq!):
     // Missing/stale epoch -> attempt 1 dropped -> attempt 2 STILL fullSnapshot!
@@ -6743,7 +6746,7 @@ test('v2.12.5 — Stateless Web Sync Recovery over real HTTP: Case A (Lost Respo
     const v2125Next3 = await pullHttp(`since=${v2125Retry2.latestSeq}&epoch=${encodeURIComponent(v2125Retry2.syncEpoch)}`);
     assert.equal(v2125Next3.fullSnapshot, false);
 
-    // CASE B — Two independent tabs sharing the SAME cookie (both pre-hotfix AND v2.12.5!)
+    // CASE B — Two independent tabs sharing the SAME cookie (both pre-hotfix AND modern!)
     // Tab A reconciles first; Tab B (same sharedCookie!) MUST still independently receive fullSnapshot!
     const tabA = await pullHttp(`since=${badSeq}`);
     assert.equal(tabA.fullSnapshot, true);
@@ -6751,12 +6754,18 @@ test('v2.12.5 — Stateless Web Sync Recovery over real HTTP: Case A (Lost Respo
     assert.equal(tabB.fullSnapshot, true);
     assert.equal(tabB.snapshot.sessions.find((s) => s.id === sHist)?.shift, 'morning');
     assert.equal(tabB.snapshot.sessions.find((s) => s.id === s1581)?.shift, 'afternoon');
-    // Both tabs return to incremental after applying
-    assert.equal((await pullHttp(`since=${tabA.latestSeq}`)).fullSnapshot, false);
-    assert.equal((await pullHttp(`since=${tabB.latestSeq}`)).fullSnapshot, false);
+    // Modern tabs echoing syncEpoch return immediately to incremental after applying;
+    // legacy tabs omitting epoch remain safely served authoritative snapshots beyond boundary.
+    assert.equal((await pullHttp(`since=${tabA.latestSeq}&epoch=${encodeURIComponent(tabA.syncEpoch)}`)).fullSnapshot, false);
+    assert.equal((await pullHttp(`since=${tabB.latestSeq}&epoch=${encodeURIComponent(tabB.syncEpoch)}`)).fullSnapshot, false);
+    assert.equal((await pullHttp(`since=${tabA.latestSeq}`)).fullSnapshot, true);
+    assert.equal((await pullHttp(`since=${tabB.latestSeq}`)).fullSnapshot, true);
 
-    // CASE C — Boundary conditions:
+    // CASE C — Boundary conditions (both legacy WITHOUT epoch AND modern WITH epoch):
     // 1. Cursor BEFORE malformed range (preMalformedSeq) receives canonical incremental changes (no unnecessary fullSnapshot)
+    const legacyBeforeRange = await pullHttp(`since=${preMalformedSeq}`);
+    assert.equal(legacyBeforeRange.fullSnapshot, false);
+    assert.ok(legacyBeforeRange.changes.some((c) => c.entity === 'session' && c.entityId === sHist && c.payload?.session?.shift === 'morning'));
     const beforeRange = await pullHttp(`since=${preMalformedSeq}&epoch=`);
     assert.equal(beforeRange.fullSnapshot, false);
     assert.ok(beforeRange.changes.some((c) => c.entity === 'session' && c.entityId === sHist && c.payload?.session?.shift === 'morning'));
@@ -6764,20 +6773,31 @@ test('v2.12.5 — Stateless Web Sync Recovery over real HTTP: Case A (Lost Respo
     // 2. Cursor AT previous boundary (`boundarySeq`) without epoch -> fullSnapshot
     assert.equal((await pullHttp(`since=${boundarySeq}`)).fullSnapshot, true);
     assert.equal((await pullHttp(`since=${boundarySeq}&epoch=stale-epoch`)).fullSnapshot, true);
-    // 3. Subsequent legitimate production change AFTER recovery arrives incrementally!
+    // 3. Subsequent legitimate production change AFTER recovery:
     const postLegit = applyPushOperations(app.db, 'web-operator', [{
       operationId: id(), entity: 'worker', entityId: wId, baseRevision: 2,
       payload: { worker: { id: wId, fullName: 'Nguyễn Văn HTTP Updated', birthYear: 1984, cccd: '001084001234', siteId, notes: '', isActive: true, revision: 2, createdAt: nowIso, updatedAt: nowIso } }
     }], { now: nowFixed });
     assert.equal(postLegit.results[0].status, 'applied');
-    // Reconciled tab receives only the new worker edit incrementally
+    // Reconciled modern tab receives only the new worker edit incrementally
     const incAfterLegit = await pullHttp(`since=${postRepairLatestSeq}&epoch=${encodeURIComponent(v2125Retry2.syncEpoch)}`);
     assert.equal(incAfterLegit.fullSnapshot, false);
     assert.equal(incAfterLegit.changes.length, 1);
     assert.equal(incAfterLegit.changes[0].entity, 'worker');
-    // Unreconciled v2.12.5 tab even at the NEW HIGHER cursor (`postLegit.latestSeq`) STILL cannot bypass reconciliation!
-    const bypassedCursorCheck = await pullHttp(`since=${postLegit.latestSeq}&epoch=`);
-    assert.equal(bypassedCursorCheck.fullSnapshot, true);
+    // Unreconciled modern tab AND legacy tab (NO epoch param!) at the NEW HIGHER cursor (`postLegit.latestSeq`)
+    // BOTH receive full authoritative corrected dataset (repaired sHist + 1581B9B3 + updated worker)!
+    const modernBeyondCheck = await pullHttp(`since=${postLegit.latestSeq}&epoch=`);
+    assert.equal(modernBeyondCheck.fullSnapshot, true);
+    assert.equal(modernBeyondCheck.snapshot.sessions.find((s) => s.id === sHist)?.shift, 'morning');
+    const legacyBeyondAfterLegit = await pullHttp(`since=${postLegit.latestSeq}`);
+    assert.equal(legacyBeyondAfterLegit.fullSnapshot, true);
+    assert.equal(legacyBeyondAfterLegit.snapshot.sessions.find((s) => s.id === sHist)?.shift, 'morning');
+    assert.equal(legacyBeyondAfterLegit.snapshot.sessions.find((s) => s.id === s1581)?.shift, 'afternoon');
+    assert.equal(legacyBeyondAfterLegit.snapshot.workers.find((w) => w.id === wId)?.fullName, 'Nguyễn Văn HTTP Updated');
+    // Interrupted retry & second shared-cookie legacy tab beyond boundary BOTH recover independently!
+    const legacyBeyondRetry = await pullHttp(`since=${postLegit.latestSeq}`);
+    assert.equal(legacyBeyondRetry.fullSnapshot, true);
+    assert.equal(legacyBeyondRetry.snapshot.sessions.find((s) => s.id === sHist)?.shift, 'morning');
     // 4. Legitimately new Web session (`since=0`) receives full snapshot + syncEpoch, then incremental
     const freshTab = await pullHttp('since=0&epoch=');
     assert.equal(freshTab.fullSnapshot, true);

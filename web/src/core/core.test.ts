@@ -4288,7 +4288,8 @@ test('v2.12.5 — WebSyncTabController: retryable lost/failed reconciliation, in
   });
   assert.deepEqual(observedCalls[1], { since: 3120, epoch: 'repair:2691:3106:3119:416' });
 
-  // 3. Overlapping / out-of-order responses: older slow response NEVER overwrites newer applied state!
+  // 3. Single-flight serialization + authoritative sequence monotonicity:
+  // Overlapping pull waits cleanly until in-flight pull completes, and older server responses never regress state!
   let resolveSlow!: (v: SyncPullResponse) => void;
   const slowPromise = tabA.pullAndApply(
     () =>
@@ -4296,19 +4297,30 @@ test('v2.12.5 — WebSyncTabController: retryable lost/failed reconciliation, in
         resolveSlow = resolve;
       })
   );
-  const fastResult = await tabA.pullAndApply(async () => ({
+  const queuedPromise = tabA.pullAndApply(async (since) => ({
     fullSnapshot: false,
     snapshot: null,
-    changes: [{ seq: 3121, entity: 'session', entityId: '1581B9B3-A816-4A31-9107-BF1AC9179D50', revision: 4, payload: { session: makeSession('afternoon', 4) } }],
-    latestSeq: 3121,
+    changes: [{ seq: 3122, entity: 'session', entityId: '1581B9B3-A816-4A31-9107-BF1AC9179D50', revision: 4, payload: { session: makeSession('afternoon', 4) } }],
+    latestSeq: Math.max(since, 3122),
     serverTime: '2027-01-02T09:02:00.000Z',
     syncEpoch: 'repair:2691:3106:3119:416'
   }));
-  assert.equal(fastResult.applied, true);
-  assert.equal(tabA.latestSeq, 3121);
-
-  // Now older slow response arrives with older seq 3120 & older rev 3 -> MUST be discarded as superseded!
   resolveSlow({
+    fullSnapshot: false,
+    snapshot: null,
+    changes: [{ seq: 3121, entity: 'session', entityId: '1581B9B3-A816-4A31-9107-BF1AC9179D50', revision: 3, payload: { session: makeSession('afternoon', 3) } }],
+    latestSeq: 3121,
+    serverTime: '2027-01-02T09:01:30.000Z',
+    syncEpoch: 'repair:2691:3106:3119:416'
+  });
+  const [slowResult, queuedResult] = await Promise.all([slowPromise, queuedPromise]);
+  assert.equal(slowResult.applied, true);
+  assert.equal(queuedResult.applied, true);
+  assert.equal(tabA.latestSeq, 3122);
+  assert.equal(tabA.dataset?.sessions[0].revision, 4);
+
+  // Even if a subsequent response returns a strictly older latestSeq (3120 < 3122), it is rejected as superseded!
+  const staleRes = await tabA.pullAndApply(async () => ({
     fullSnapshot: true,
     snapshot: {
       workers: [],
@@ -4321,13 +4333,12 @@ test('v2.12.5 — WebSyncTabController: retryable lost/failed reconciliation, in
     },
     changes: [],
     latestSeq: 3120,
-    serverTime: '2027-01-02T09:01:30.000Z',
-    syncEpoch: 'repair:old'
-  });
-  const slowResult = await slowPromise;
-  assert.equal(slowResult.applied, false);
-  assert.equal(slowResult.superseded, true);
-  assert.equal(tabA.latestSeq, 3121);
+    serverTime: '2027-01-02T09:01:00.000Z',
+    syncEpoch: 'repair:2691:3106:3119:416'
+  }));
+  assert.equal(staleRes.applied, false);
+  assert.equal(staleRes.superseded, true);
+  assert.equal(tabA.latestSeq, 3122);
   assert.equal(tabA.syncEpoch, 'repair:2691:3106:3119:416');
   assert.equal(tabA.dataset?.sessions[0].revision, 4);
   assert.equal(tabA.dataset?.sessions[0].shift, 'afternoon');
@@ -4366,4 +4377,252 @@ test('v2.12.5 — WebSyncTabController: retryable lost/failed reconciliation, in
   assert.equal(fallbackCalls, 2);
   assert.equal(tabB.latestSeq, 3120);
   assert.equal(tabB.dataset?.sessions[0].shift, 'afternoon');
+});
+
+test('v2.12.6 — Case C (Reverse Server-Processing Order & Revision Monotonicity) & Case D (Concurrent Refresh, Post-Mutation, Failure & Logout Lifecycle)', async () => {
+  const epoch = 'repair:2691:3106:3119:416';
+  const makeSess = (rev: number, notes: string): AttendanceSession => ({
+    id: 'S-RACE',
+    workerId: 'W1',
+    workDate: '2027-01-02',
+    startMinute: 420,
+    endMinute: 660,
+    state: 'completed',
+    equipmentId: 'EQ1',
+    siteId: 'SITE1',
+    notes,
+    source: 'ios_app',
+    shift: 'morning',
+    revision: rev,
+    createdAt: '2027-01-02T09:00:00.000Z',
+    updatedAt: '2027-01-02T09:00:00.000Z'
+  });
+
+  const baseDataset: AppDataset = {
+    workers: [],
+    equipment: [],
+    equipmentAssignments: [],
+    sites: [],
+    sessions: [makeSess(2, 'initial-rev-2')],
+    payments: [],
+    payrollRules: [],
+    latestSeq: 3120
+  };
+
+  // CASE C.1 — Exact Request A / Request B reverse server-processing order on WebSyncTabController:
+  // Request A dispatched first (returns seq 3122, rev 4); Request B dispatched second while A is in flight.
+  // Single-flight serialization ensures B starts AFTER A finishes (receiving since=3122),
+  // AND even if B's response still carries older seq 3121 / rev 3, state MUST NOT regress!
+  const ctrlC = new WebSyncTabController({ dataset: baseDataset, latestSeq: 3120, syncEpoch: epoch });
+  let resolveA!: (v: SyncPullResponse) => void;
+  const observedSince: number[] = [];
+  const reqA = ctrlC.pullAndApply((since) => {
+    observedSince.push(since);
+    return new Promise<SyncPullResponse>((resolve) => {
+      resolveA = resolve;
+    });
+  });
+  const reqB = ctrlC.pullAndApply(async (since) => {
+    observedSince.push(since);
+    return {
+      fullSnapshot: false,
+      snapshot: null,
+      changes: [{ seq: 3121, entity: 'session', entityId: 'S-RACE', revision: 3, payload: { session: makeSess(3, 'older-rev-3') } }],
+      latestSeq: 3121,
+      serverTime: '2027-01-02T09:01:00.000Z',
+      syncEpoch: epoch
+    };
+  });
+
+  // Request B has NOT even hit the network yet while A is in flight!
+  assert.deepEqual(observedSince, [3120]);
+
+  resolveA({
+    fullSnapshot: false,
+    snapshot: null,
+    changes: [{ seq: 3122, entity: 'session', entityId: 'S-RACE', revision: 4, payload: { session: makeSess(4, 'newest-rev-4') } }],
+    latestSeq: 3122,
+    serverTime: '2027-01-02T09:02:00.000Z',
+    syncEpoch: epoch
+  });
+
+  const [resA, resB] = await Promise.all([reqA, reqB]);
+  assert.deepEqual(observedSince, [3120, 3122]); // Request B sent updated cursor 3122!
+  assert.equal(resA.applied, true);
+  assert.equal(resB.applied, false);
+  assert.equal(resB.superseded, true);
+  assert.equal(ctrlC.latestSeq, 3122);
+  assert.equal(ctrlC.dataset?.sessions[0].revision, 4);
+  assert.equal(ctrlC.dataset?.sessions[0].notes, 'newest-rev-4');
+
+  // CASE C.2 — Direct applyPullToDataset revision & sequence monotonicity (incremental & full snapshot, normal & reversed)
+  const afterRev4 = applyPullToDataset(baseDataset, {
+    fullSnapshot: false,
+    snapshot: null,
+    changes: [{ seq: 3122, entity: 'session', entityId: 'S-RACE', revision: 4, payload: { session: makeSess(4, 'rev-4') } }],
+    latestSeq: 3122,
+    serverTime: '2027-01-02T09:02:00.000Z',
+    syncEpoch: epoch
+  });
+  // Older incremental seq (3121 < 3122) MUST NOT regress rev 4 -> rev 3
+  const afterOlderInc = applyPullToDataset(afterRev4, {
+    fullSnapshot: false,
+    snapshot: null,
+    changes: [{ seq: 3121, entity: 'session', entityId: 'S-RACE', revision: 3, payload: { session: makeSess(3, 'rev-3') } }],
+    latestSeq: 3121,
+    serverTime: '2027-01-02T09:01:00.000Z',
+    syncEpoch: epoch
+  });
+  assert.equal(afterOlderInc.sessions[0].revision, 4);
+  assert.equal(afterOlderInc.latestSeq, 3122);
+
+  // Even same/higher latestSeq with an older record revision MUST NOT regress rev 4 -> rev 3!
+  const afterLowerRevSameSeq = applyPullToDataset(afterRev4, {
+    fullSnapshot: false,
+    snapshot: null,
+    changes: [{ seq: 3122, entity: 'session', entityId: 'S-RACE', revision: 3, payload: { session: makeSess(3, 'rev-3') } }],
+    latestSeq: 3122,
+    serverTime: '2027-01-02T09:02:00.000Z',
+    syncEpoch: epoch
+  });
+  assert.equal(afterLowerRevSameSeq.sessions[0].revision, 4);
+
+  // Older full snapshot (3121 < 3122) MUST NOT replace newer dataset!
+  const afterOlderSnap = applyPullToDataset(afterRev4, {
+    fullSnapshot: true,
+    snapshot: { workers: [], equipment: [], equipmentAssignments: [], sites: [], sessions: [makeSess(3, 'snap-rev-3')], payments: [], payrollRules: [] },
+    changes: [],
+    latestSeq: 3121,
+    serverTime: '2027-01-02T09:01:00.000Z',
+    syncEpoch: epoch
+  });
+  assert.equal(afterOlderSnap.sessions[0].revision, 4);
+  assert.equal(afterOlderSnap.latestSeq, 3122);
+
+  // Newer full snapshot (3123 > 3122) replaces cleanly!
+  const afterNewerSnap = applyPullToDataset(afterRev4, {
+    fullSnapshot: true,
+    snapshot: { workers: [], equipment: [], equipmentAssignments: [], sites: [], sessions: [makeSess(5, 'snap-rev-5')], payments: [], payrollRules: [] },
+    changes: [],
+    latestSeq: 3123,
+    serverTime: '2027-01-02T09:03:00.000Z',
+    syncEpoch: epoch
+  });
+  assert.equal(afterNewerSnap.sessions[0].revision, 5);
+  assert.equal(afterNewerSnap.latestSeq, 3123);
+
+  // CASE D.1 — Post-mutation refresh while an older pre-mutation background pull is in flight:
+  // Plus multiple overlapping visibility/scheduled refreshes coalesce into ONE fresh follow-up pull!
+  const ctrlD = new WebSyncTabController({ dataset: baseDataset, latestSeq: 3120, syncEpoch: epoch });
+  let resolveBgPoll!: (v: SyncPullResponse) => void;
+  let serverCalls = 0;
+  const bgPoll = ctrlD.pullAndApply(() => {
+    serverCalls++;
+    return new Promise<SyncPullResponse>((resolve) => {
+      resolveBgPoll = resolve;
+    });
+  });
+
+  // While bgPoll (pre-mutation!) is in flight, attendance mutation commits rev 5 at seq 3125,
+  // and BOTH post-mutation refresh AND visibility refresh fire!
+  const postMutRefresh = ctrlD.pullAndApply(async (since) => {
+    serverCalls++;
+    assert.equal(since, 3120); // bgPoll returned no changes (3120), post-mutation pull runs AFTER bgPoll
+    return {
+      fullSnapshot: false,
+      snapshot: null,
+      changes: [{ seq: 3125, entity: 'session', entityId: 'S-RACE', revision: 5, payload: { session: makeSess(5, 'post-mutation-rev-5') } }],
+      latestSeq: 3125,
+      serverTime: '2027-01-02T09:05:00.000Z',
+      syncEpoch: epoch
+    };
+  });
+  const visibilityRefresh = ctrlD.pullAndApply(async (since) => {
+    serverCalls++;
+    return {
+      fullSnapshot: false,
+      snapshot: null,
+      changes: [{ seq: 3125, entity: 'session', entityId: 'S-RACE', revision: 5, payload: { session: makeSess(5, 'post-mutation-rev-5') } }],
+      latestSeq: 3125,
+      serverTime: '2027-01-02T09:05:00.000Z',
+      syncEpoch: epoch
+    };
+  });
+
+  // Background poll finishes with stale pre-mutation state (seq 3120)
+  resolveBgPoll({
+    fullSnapshot: false,
+    snapshot: null,
+    changes: [],
+    latestSeq: 3120,
+    serverTime: '2027-01-02T09:04:00.000Z',
+    syncEpoch: epoch
+  });
+
+  const [bgRes, postMutRes, visRes] = await Promise.all([bgPoll, postMutRefresh, visibilityRefresh]);
+  assert.equal(bgRes.applied, true);
+  assert.equal(postMutRes.applied, true);
+  assert.equal(visRes.applied, true);
+  assert.equal(serverCalls, 2); // Coalesced: 1 bgPoll + 1 single fresh follow-up (NOT 3 calls, and NOT stale bgPoll!)
+  assert.equal(ctrlD.latestSeq, 3125);
+  assert.equal(ctrlD.dataset?.sessions[0].revision, 5);
+  assert.equal(ctrlD.dataset?.sessions[0].notes, 'post-mutation-rev-5');
+
+  // CASE D.2 — Failed in-flight pull does NOT deadlock queued follow-up refresh & preserves state on error
+  let rejectFail!: (e: Error) => void;
+  const failingPull = ctrlD.pullAndApply(
+    () =>
+      new Promise<SyncPullResponse>((_resolve, reject) => {
+        rejectFail = reject;
+      })
+  );
+  const recoveryPull = ctrlD.pullAndApply(async () => ({
+    fullSnapshot: false,
+    snapshot: null,
+    changes: [{ seq: 3126, entity: 'session', entityId: 'S-RACE', revision: 6, payload: { session: makeSess(6, 'after-failure-rev-6') } }],
+    latestSeq: 3126,
+    serverTime: '2027-01-02T09:06:00.000Z',
+    syncEpoch: epoch
+  }));
+  rejectFail(new Error('Transient network failure'));
+  await assert.rejects(() => failingPull, /Transient network failure/);
+  const recRes = await recoveryPull;
+  assert.equal(recRes.applied, true);
+  assert.equal(ctrlD.latestSeq, 3126);
+  assert.equal(ctrlD.dataset?.sessions[0].revision, 6);
+
+  // CASE D.3 — Logout / session expiry (`reset()`) while pull is in flight AND another is queued invalidates BOTH!
+  let resolvePreLogout!: (v: SyncPullResponse) => void;
+  let queuedCalledAfterReset = false;
+  const preLogoutPull = ctrlD.pullAndApply(
+    () =>
+      new Promise<SyncPullResponse>((resolve) => {
+        resolvePreLogout = resolve;
+      })
+  );
+  const queuedDuringLogout = ctrlD.pullAndApply(async () => {
+    queuedCalledAfterReset = true;
+    return { fullSnapshot: false, snapshot: null, changes: [], latestSeq: 3127, serverTime: '2027-01-02T09:07:00.000Z', syncEpoch: epoch };
+  });
+
+  ctrlD.reset(); // Logout / 401 expiry!
+  const queuedOut = await queuedDuringLogout;
+  assert.equal(queuedOut.applied, false);
+  assert.equal(queuedOut.superseded, true);
+  assert.equal(queuedCalledAfterReset, false);
+
+  resolvePreLogout({
+    fullSnapshot: true,
+    snapshot: { workers: [], equipment: [], equipmentAssignments: [], sites: [], sessions: [makeSess(7, 'resurrected-stale')], payments: [], payrollRules: [] },
+    changes: [],
+    latestSeq: 3127,
+    serverTime: '2027-01-02T09:07:00.000Z',
+    syncEpoch: epoch
+  });
+  const preLogoutOut = await preLogoutPull;
+  assert.equal(preLogoutOut.applied, false);
+  assert.equal(preLogoutOut.superseded, true);
+  assert.equal(ctrlD.dataset, null);
+  assert.equal(ctrlD.latestSeq, 0);
+  assert.equal(ctrlD.syncEpoch, null);
 });

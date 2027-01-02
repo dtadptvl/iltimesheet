@@ -144,9 +144,15 @@ export async function pushWebOperations(
   return data as unknown as SyncPushResponse;
 }
 
-function upsertById<T extends { id: string }>(arr: T[], item: T): T[] {
+function upsertById<T extends { id: string; revision?: number }>(arr: T[], item: T): T[] {
   const idx = arr.findIndex((x) => x.id === item.id);
   if (idx >= 0) {
+    const existingRev = typeof arr[idx].revision === 'number' ? arr[idx].revision : -1;
+    const incomingRev = typeof item.revision === 'number' ? item.revision : -1;
+    // Never allow an older record revision to regress an already-applied higher revision.
+    if (existingRev >= 0 && incomingRev >= 0 && incomingRev < existingRev) {
+      return arr;
+    }
     const copy = arr.slice();
     copy[idx] = item;
     return copy;
@@ -175,25 +181,52 @@ export function hasUnrecognizedPullEntity(pull: SyncPullResponse): boolean {
   return pull.changes.some((ch) => !KNOWN_WEB_SYNC_ENTITIES.has(ch.entity));
 }
 
-export function applyPullToDataset(prev: AppDataset | null, pull: SyncPullResponse): AppDataset {
-  if (typeof pull?.latestSeq !== 'number' || !Number.isFinite(pull.latestSeq)) {
+function validateSyncPullResponse(pull: SyncPullResponse): void {
+  if (!pull || typeof pull !== 'object') {
+    throw new Error('Phản hồi đồng bộ không hợp lệ.');
+  }
+  if (typeof pull.latestSeq !== 'number' || !Number.isFinite(pull.latestSeq) || pull.latestSeq < 0) {
     throw new Error('Phản hồi đồng bộ thiếu mốc đồng bộ hợp lệ.');
   }
-
   if (pull.fullSnapshot) {
     if (!pull.snapshot || typeof pull.snapshot !== 'object') {
       throw new Error('Phản hồi đồng bộ đầy đủ bị thiếu dữ liệu.');
     }
+    const snap = pull.snapshot as Record<string, unknown>;
+    for (const key of ['workers', 'equipment', 'equipmentAssignments', 'sites', 'sessions', 'payments', 'payrollRules']) {
+      if (snap[key] !== undefined && !Array.isArray(snap[key])) {
+        throw new Error(`Phản hồi đồng bộ đầy đủ có trường ${key} không hợp lệ.`);
+      }
+    }
+  } else if (!Array.isArray(pull.changes)) {
+    throw new Error('Phản hồi đồng bộ tăng dần thiếu danh sách thay đổi hợp lệ.');
+  }
+}
+
+export function applyPullToDataset(prev: AppDataset | null, pull: SyncPullResponse): AppDataset {
+  validateSyncPullResponse(pull);
+
+  if (pull.fullSnapshot) {
+    // Never replace a newer already-applied dataset with an older full snapshot.
+    if (prev !== null && pull.latestSeq < prev.latestSeq) {
+      return prev;
+    }
+    const snap = pull.snapshot!;
     return {
-      workers: pull.snapshot.workers || [],
-      equipment: pull.snapshot.equipment || [],
-      equipmentAssignments: pull.snapshot.equipmentAssignments || [],
-      sites: pull.snapshot.sites || [],
-      sessions: pull.snapshot.sessions || [],
-      payments: pull.snapshot.payments || [],
-      payrollRules: ensuringDefaultPayrollRules(pull.snapshot.payrollRules),
+      workers: snap.workers || [],
+      equipment: snap.equipment || [],
+      equipmentAssignments: snap.equipmentAssignments || [],
+      sites: snap.sites || [],
+      sessions: snap.sessions || [],
+      payments: snap.payments || [],
+      payrollRules: ensuringDefaultPayrollRules(snap.payrollRules),
       latestSeq: pull.latestSeq
     };
+  }
+
+  // Never regress a newer dataset with a stale incremental response from an older server sequence.
+  if (prev !== null && pull.latestSeq < prev.latestSeq) {
+    return prev;
   }
 
   const base: AppDataset = prev || {
@@ -247,19 +280,38 @@ export interface WebSyncApplyResult {
   dataset: AppDataset | null;
 }
 
+type WebPullFn = (sinceSeq: number, syncEpoch: string | null) => Promise<SyncPullResponse>;
+
+interface PendingSyncFollowUp {
+  full: boolean;
+  pullFn: WebPullFn;
+  waiters: Array<{
+    lifecycle: number;
+    resolve: (res: WebSyncApplyResult) => void;
+    reject: (err: unknown) => void;
+  }>;
+}
+
 /**
  * Per-tab Web synchronization state coordinator:
- * - Advances `latestSeq` and `syncEpoch` ONLY AFTER `applyPullToDataset` succeeds.
- * - Preserves recoverable cursor/epoch state when a pull fails, is interrupted, or throws during apply.
- * - Rejects out-of-order older responses from overlapping requests so stale data never overwrites newer state.
- * - Triggers authoritative full-snapshot recovery if an incremental pull ever carries an unrecognized entity.
+ * - Single-flight serialization with one bounded coalesced follow-up slot:
+ *   prevents concurrent pulls from racing on the server (eliminating reverse server-processing
+ *   order), while ensuring a post-mutation refresh triggered during an older pull always runs
+ *   a fresh pull strictly AFTER the in-flight pull completes.
+ * - Authoritative sequence & revision monotonicity: rejects strictly older server responses
+ *   (`pull.latestSeq < this.latestSeq`) and never lets lower record revisions regress higher ones.
+ * - Advances `latestSeq` and `syncEpoch` ONLY AFTER response validation and `applyPullToDataset`
+ *   succeed; preserves recoverable state on network drops or malformed/truncated payloads.
+ * - Triggers authoritative full-snapshot recovery on unrecognized entities without advancing cursor.
+ * - Invalidates in-flight and queued pulls immediately on logout/session expiration via `reset()`.
  */
 export class WebSyncTabController {
   dataset: AppDataset | null = null;
   latestSeq = 0;
   syncEpoch: string | null = null;
-  private requestSeq = 0;
-  private lastAppliedReqSeq = 0;
+  private lifecycleEpoch = 0;
+  private inFlight = false;
+  private pendingFollowUp: PendingSyncFollowUp | null = null;
 
   constructor(initial?: { dataset?: AppDataset | null; latestSeq?: number; syncEpoch?: string | null }) {
     if (initial) {
@@ -270,45 +322,146 @@ export class WebSyncTabController {
   }
 
   reset(): void {
-    this.lastAppliedReqSeq = ++this.requestSeq;
+    this.lifecycleEpoch++;
     this.dataset = null;
     this.latestSeq = 0;
     this.syncEpoch = null;
+    const queued = this.pendingFollowUp;
+    this.pendingFollowUp = null;
+    if (queued) {
+      for (const w of queued.waiters) {
+        w.resolve({ applied: false, superseded: true, fullSnapshot: false, dataset: null });
+      }
+    }
   }
 
-  async pullAndApply(
-    pullFn: (sinceSeq: number, syncEpoch: string | null) => Promise<SyncPullResponse>,
-    options?: { full?: boolean }
-  ): Promise<WebSyncApplyResult> {
+  pullAndApply(pullFn: WebPullFn, options?: { full?: boolean }): Promise<WebSyncApplyResult> {
     const full = options?.full === true;
-    const reqId = ++this.requestSeq;
+    const startLifecycle = this.lifecycleEpoch;
+
+    if (this.inFlight) {
+      return new Promise<WebSyncApplyResult>((resolve, reject) => {
+        if (!this.pendingFollowUp) {
+          this.pendingFollowUp = {
+            full,
+            pullFn,
+            waiters: [{ lifecycle: startLifecycle, resolve, reject }]
+          };
+        } else {
+          this.pendingFollowUp.full = this.pendingFollowUp.full || full;
+          this.pendingFollowUp.pullFn = pullFn;
+          this.pendingFollowUp.waiters.push({ lifecycle: startLifecycle, resolve, reject });
+        }
+      });
+    }
+
+    return this.runSingleFlightTurn(pullFn, full, startLifecycle);
+  }
+
+  private async runSingleFlightTurn(
+    pullFn: WebPullFn,
+    full: boolean,
+    turnLifecycle: number
+  ): Promise<WebSyncApplyResult> {
+    this.inFlight = true;
+    try {
+      return await this.executePullOnce(pullFn, full, turnLifecycle);
+    } finally {
+      this.inFlight = false;
+      this.scheduleNextFollowUpIfNeeded();
+    }
+  }
+
+  private scheduleNextFollowUpIfNeeded(): void {
+    if (this.inFlight || !this.pendingFollowUp) return;
+    const batch = this.pendingFollowUp;
+    this.pendingFollowUp = null;
+
+    const activeWaiters = batch.waiters.filter((w) => w.lifecycle === this.lifecycleEpoch);
+    for (const stale of batch.waiters) {
+      if (stale.lifecycle !== this.lifecycleEpoch) {
+        stale.resolve({ applied: false, superseded: true, fullSnapshot: false, dataset: null });
+      }
+    }
+    if (activeWaiters.length === 0) return;
+
+    const turnLifecycle = this.lifecycleEpoch;
+    this.runSingleFlightTurn(batch.pullFn, batch.full, turnLifecycle).then(
+      (res) => {
+        for (const w of activeWaiters) {
+          if (w.lifecycle !== this.lifecycleEpoch) {
+            w.resolve({ applied: false, superseded: true, fullSnapshot: false, dataset: null });
+          } else {
+            w.resolve(res);
+          }
+        }
+      },
+      (err) => {
+        for (const w of activeWaiters) {
+          if (w.lifecycle !== this.lifecycleEpoch) {
+            w.resolve({ applied: false, superseded: true, fullSnapshot: false, dataset: null });
+          } else {
+            w.reject(err);
+          }
+        }
+      }
+    );
+  }
+
+  private async executePullOnce(
+    pullFn: WebPullFn,
+    full: boolean,
+    turnLifecycle: number
+  ): Promise<WebSyncApplyResult> {
+    if (turnLifecycle !== this.lifecycleEpoch) {
+      return { applied: false, superseded: true, fullSnapshot: false, dataset: null };
+    }
+
     const since = full ? 0 : this.latestSeq;
     const epochToSend = full ? null : this.syncEpoch;
 
     let pull = await pullFn(since, epochToSend);
-    if (reqId < this.lastAppliedReqSeq) {
-      return { applied: false, superseded: true, fullSnapshot: Boolean(pull.fullSnapshot), dataset: this.dataset };
+    if (turnLifecycle !== this.lifecycleEpoch) {
+      return { applied: false, superseded: true, fullSnapshot: Boolean(pull?.fullSnapshot), dataset: null };
     }
 
-    if (!full && !pull.fullSnapshot && hasUnrecognizedPullEntity(pull)) {
+    if (!full && !pull?.fullSnapshot && hasUnrecognizedPullEntity(pull)) {
       // Defensive recovery: never silently skip unrecognized sync entities while advancing cursor.
       pull = await pullFn(0, null);
-      if (reqId < this.lastAppliedReqSeq) {
-        return { applied: false, superseded: true, fullSnapshot: Boolean(pull.fullSnapshot), dataset: this.dataset };
+      if (turnLifecycle !== this.lifecycleEpoch) {
+        return { applied: false, superseded: true, fullSnapshot: Boolean(pull?.fullSnapshot), dataset: null };
       }
     }
 
-    // Apply BEFORE updating cursor or syncEpoch so failed/truncated responses leave state recoverable.
-    const next = applyPullToDataset(full || pull.fullSnapshot ? null : this.dataset, pull);
-    if (reqId < this.lastAppliedReqSeq) {
-      return { applied: false, superseded: true, fullSnapshot: Boolean(pull.fullSnapshot), dataset: this.dataset };
+    validateSyncPullResponse(pull);
+
+    const incomingEpoch =
+      typeof pull.syncEpoch === 'string' && pull.syncEpoch.trim() ? pull.syncEpoch.trim() : null;
+    const isEpochUpgradeSnapshot = Boolean(
+      pull.fullSnapshot && incomingEpoch && incomingEpoch !== this.syncEpoch
+    );
+
+    // Authoritative sequence monotonicity: never regress a newer dataset or cursor with an older server response.
+    if (this.dataset !== null && pull.latestSeq < this.latestSeq && !isEpochUpgradeSnapshot) {
+      return {
+        applied: false,
+        superseded: true,
+        fullSnapshot: Boolean(pull.fullSnapshot),
+        dataset: this.dataset
+      };
     }
 
-    this.lastAppliedReqSeq = reqId;
+    // Apply BEFORE advancing cursor or syncEpoch so validation/application errors keep state recoverable.
+    const baseForApply = isEpochUpgradeSnapshot ? null : this.dataset;
+    const next = applyPullToDataset(full || pull.fullSnapshot ? (isEpochUpgradeSnapshot ? null : baseForApply) : this.dataset, pull);
+    if (turnLifecycle !== this.lifecycleEpoch) {
+      return { applied: false, superseded: true, fullSnapshot: Boolean(pull.fullSnapshot), dataset: null };
+    }
+
     this.dataset = next;
     this.latestSeq = next.latestSeq;
-    if (typeof pull.syncEpoch === 'string' && pull.syncEpoch.trim()) {
-      this.syncEpoch = pull.syncEpoch.trim();
+    if (incomingEpoch) {
+      this.syncEpoch = incomingEpoch;
     }
     return {
       applied: true,

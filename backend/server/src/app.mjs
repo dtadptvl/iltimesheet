@@ -259,7 +259,7 @@ export function buildApp({
   app.get('/health/live', async () => ({
     ok: true,
     service: 'il-timesheet',
-    version: '2.12.5'
+    version: '2.12.6'
   }));
 
   app.get('/health/ready', async (_request, reply) => {
@@ -272,7 +272,7 @@ export function buildApp({
         ok: true,
         db: 'ok',
         service: 'il-timesheet',
-        version: '2.12.5',
+        version: '2.12.6',
         schemaVersion: SCHEMA_VERSION
       };
     } catch {
@@ -501,23 +501,15 @@ export function buildApp({
     // Strictly stateless, read-only reconciliation check (zero mutation to shared `web_sessions`):
     // - Lost responses never consume recovery eligibility.
     // - Multiple browser tabs sharing the same auth cookie recover independently.
-    // - v2.12.5+ tabs pass `epoch=<appliedEpoch>`; any cursor >= minRepairedSeq without the
-    //   matching `serverEpoch` receives an authoritative full snapshot (even when
-    //   `since > reconcileThroughSeq` or `latestSeq === reconcileThroughSeq`), and returns to
-    //   incremental sync as soon as the tab echoes `serverEpoch` after applying the snapshot.
-    // - Pre-hotfix tabs (no `epoch` query param) recover statelessly whenever
-    //   `minRepairedSeq <= since <= reconcileThroughSeq`, returning to incremental sync once
-    //   they apply the snapshot and advance `since` beyond `reconcileThroughSeq`.
+    // - Any client at or beyond `minRepairedSeq` MUST echo the matching `serverEpoch`
+    //   to receive incremental deltas. Both unreconciled modern tabs (missing/stale `epoch`)
+    //   and pre-hotfix legacy tabs (which omit `epoch`, including cursors beyond
+    //   `reconcileThroughSeq`) statelessly receive an authoritative full snapshot — preventing
+    //   legacy tabs from staying permanently stale after advancing past `reconcileThroughSeq`,
+    //   while reconciled modern tabs return immediately to efficient incremental polling.
     let effectiveSince = parsedSince;
-    if (reconcileWin && parsedSince > 0) {
-      if (hasEpochParam) {
-        if (parsedSince >= reconcileWin.minRepairedSeq && rawEpoch !== serverEpoch) {
-          effectiveSince = 0;
-        }
-      } else if (
-        parsedSince >= reconcileWin.minRepairedSeq &&
-        parsedSince <= reconcileWin.reconcileThroughSeq
-      ) {
+    if (reconcileWin && parsedSince >= reconcileWin.minRepairedSeq) {
+      if (!hasEpochParam || rawEpoch !== serverEpoch) {
         effectiveSince = 0;
       }
     }
