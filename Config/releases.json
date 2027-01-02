@@ -487,6 +487,15 @@
       "gitCommit": "035d5e92006fce5ff71777fb007ac8b011ff2d8e",
       "ipaSha256": "f6b1e3e255752ffa5c28527f5375f4d70bbf7fcd8b89f5c3d791e9d9f0dd84cc",
       "notes": "v2.11.8 Build 54: Quick Text scheduled checkout preservation, confirm-on-submit future-start dialog (removing persistent inline warning cards across iOS & Web), and live Swift-to-SQLite offline future-shift first-sync E2E verification (Telegram #163)."
+    },
+    {
+      "marketingVersion": "2.11.10",
+      "buildNumber": 55,
+      "releaseType": "patch",
+      "date": "2027-01-02",
+      "gitCommit": "91f686b9ec8d29db11a921d0ebd06f20e9659f25",
+      "ipaSha256": "67fada35e65d301f442f9177f99ee38dacc17c4382a7ca6c0b4ca26867c6b1df",
+      "notes": "v2.11.10 Build 55: Bulk check-in equipment availability & scheduled-entry parity, universal Mobile Web >=16px input anti-zoom & modal keyboard stability, and Vào ca compact footer layout ([+ Thêm người mới] | [Hủy] [Xong (N)]) with full-width search across Web & Native iOS."
     }
   ]
 }
