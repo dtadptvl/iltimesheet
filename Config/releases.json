@@ -496,6 +496,15 @@
       "gitCommit": "91f686b9ec8d29db11a921d0ebd06f20e9659f25",
       "ipaSha256": "67fada35e65d301f442f9177f99ee38dacc17c4382a7ca6c0b4ca26867c6b1df",
       "notes": "v2.11.10 Build 55: Bulk check-in equipment availability & scheduled-entry parity, universal Mobile Web >=16px input anti-zoom & modal keyboard stability, and Vào ca compact footer layout ([+ Thêm người mới] | [Hủy] [Xong (N)]) with full-width search across Web & Native iOS."
+    },
+    {
+      "marketingVersion": "2.11.11",
+      "buildNumber": 56,
+      "releaseType": "patch",
+      "date": "2027-01-02",
+      "gitCommit": "26760d55798a6ad292e4675c4b19e3e0dddac87d",
+      "ipaSha256": "4485fce6a54639dc6fbd668df9707f863167402652ecdd70cb3d6e2a18b32076",
+      "notes": "v2.11.11 Build 56: Native Option A Vao ca top bar (Huy | Them nguoi moi | Xong), contextual Them <name> on genuine empty search (iOS & Web), full-screen Mobile Web operational modals with visualViewport keyboard stability, compact Web headers."
     }
   ]
 }
