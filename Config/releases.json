@@ -505,6 +505,15 @@
       "gitCommit": "26760d55798a6ad292e4675c4b19e3e0dddac87d",
       "ipaSha256": "4485fce6a54639dc6fbd668df9707f863167402652ecdd70cb3d6e2a18b32076",
       "notes": "v2.11.11 Build 56: Native Option A Vao ca top bar (Huy | Them nguoi moi | Xong), contextual Them <name> on genuine empty search (iOS & Web), full-screen Mobile Web operational modals with visualViewport keyboard stability, compact Web headers."
+    },
+    {
+      "marketingVersion": "2.12.0",
+      "buildNumber": 57,
+      "releaseType": "minor",
+      "date": "2027-01-02",
+      "gitCommit": "360d4dbecc33c87f6c296dbc0292c03ae8777e11",
+      "ipaSha256": "276c2c0913b9762593cc30d51dead8e81a31c21f28b558f74a437f66dd614f4d",
+      "notes": "v2.12.0 Build 57: Fixed three-shift attendance, Layout A, mobile UX & Monday payroll with 8-day transitional cycle"
     }
   ]
 }
