@@ -48,6 +48,14 @@ public enum WorkShift: String, Codable, Sendable, Equatable, CaseIterable, Hasha
         }
     }
 
+    public var compactIconName: String {
+        switch self {
+        case .morning: return "sunrise"
+        case .afternoon: return "sun.max"
+        case .evening: return "moon"
+        }
+    }
+
     public var standardDurationMinutes: Int { 240 }
 }
 
@@ -192,10 +200,10 @@ public struct Worker: Identifiable, Codable, Sendable, Equatable {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(id, forKey: .id)
         try c.encode(fullName, forKey: .fullName)
-        try c.encodeIfPresent(birthYear, forKey: .birthYear)
-        // Always encode `cccd` and `siteId` explicitly (including JSON `null` when absent) so the server
-        // can distinguish older Build <=17 / <=19 clients (key omitted -> preserve stored server field)
-        // from newer clients intentionally clearing or updating the field.
+        // Always encode `birthYear`, `cccd`, and `siteId` explicitly (including JSON `null` when absent)
+        // so the server can distinguish older clients (key omitted -> preserve stored server field)
+        // from newer clients intentionally clearing or updating each field independently.
+        try c.encode(birthYear, forKey: .birthYear)
         try c.encode(cccd, forKey: .cccd)
         try c.encode(siteId, forKey: .siteId)
         try c.encode(notes, forKey: .notes)
@@ -215,6 +223,31 @@ public struct Worker: Identifiable, Codable, Sendable, Equatable {
 
     public static func isValidCCCD(_ value: String) -> Bool {
         value.count == 12 && value.allSatisfy(\.isASCII) && value.allSatisfy(\.isNumber)
+    }
+
+    public static func parseBirthYear(_ raw: String) -> Result<Int?, DomainError> {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            return .success(nil)
+        }
+        guard trimmed.count == 4, trimmed.allSatisfy({ $0.isASCII && $0.isNumber }), let year = Int(trimmed) else {
+            return .failure(.invalidInput("Năm sinh phải gồm đúng 4 chữ số (ví dụ: 1968), hoặc để trống."))
+        }
+        guard (1920...2026).contains(year) else {
+            return .failure(.invalidInput("Năm sinh không hợp lệ (\(year))."))
+        }
+        return .success(year)
+    }
+
+    public static func parseCCCD(_ raw: String) -> Result<String?, DomainError> {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            return .success(nil)
+        }
+        guard isValidCCCD(trimmed) else {
+            return .failure(.invalidInput("Số CCCD phải gồm đúng 12 chữ số (giữ nguyên số 0 đầu), hoặc để trống."))
+        }
+        return .success(trimmed)
     }
 
     public static func parseIdentifier(_ raw: String) -> Result<ParsedWorkerIdentifier, DomainError> {

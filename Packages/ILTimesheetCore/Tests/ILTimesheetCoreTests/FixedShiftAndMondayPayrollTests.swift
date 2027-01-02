@@ -949,4 +949,128 @@ struct FixedShiftAndMondayPayrollTests {
         let openCustodyB = verifyB.equipmentAssignments.filter { $0.deletedAt == nil && $0.equipmentId == eqB.id && $0.returnedAt == nil }
         #expect(openCustodyB.isEmpty)
     }
+
+    @Test("v2.12.3 Build 60 — Case E, G & H.1: Separate birthYear/CCCD, legacy draft decoding, full-CCCD 8-day payment sheet & mixed unresolved/unsubmitted draft shift-config preservation")
+    func v2123SeparateIdentityFullCccdAndMixedDraftPreservation() throws {
+        // 1. Case E: Independent birthYear & CCCD validation + explicit JSON null encoding
+        #expect(try Worker.parseBirthYear("").get() == nil)
+        #expect(try Worker.parseBirthYear("1968").get() == 1968)
+        #expect(throws: Error.self) { _ = try Worker.parseBirthYear("68").get() }
+        #expect(throws: Error.self) { _ = try Worker.parseBirthYear("abcd").get() }
+
+        #expect(try Worker.parseCCCD("").get() == nil)
+        #expect(try Worker.parseCCCD("001068012345").get() == "001068012345") // leading zeros preserved!
+        #expect(throws: Error.self) { _ = try Worker.parseCCCD("00106801234").get() }
+        #expect(throws: Error.self) { _ = try Worker.parseCCCD("00106801234a").get() }
+
+        // Explicit JSON null encoding when birthYear or cccd is cleared
+        let clearedWorker = Worker(fullName: "Nguyễn Văn Test", birthYear: nil, cccd: nil)
+        let encodedData = try JSONEncoder().encode(clearedWorker)
+        let jsonStr = String(decoding: encodedData, as: UTF8.self)
+        #expect(jsonStr.contains("\"birthYear\":null"))
+        #expect(jsonStr.contains("\"cccd\":null"))
+
+        // Legacy NestedNewWorkerDraft JSON with combined `identifierText` decodes cleanly into separate fields
+        let legacyYearJSON = #"{"isOpen":true,"fullName":"Trần Văn Cũ","identifierText":"1975","notes":"","useCustomTime":false,"customIsActive":true}"#
+        let decodedYearDraft = try JSONDecoder().decode(NestedNewWorkerDraft.self, from: Data(legacyYearJSON.utf8))
+        #expect(decodedYearDraft.birthYearText == "1975" && decodedYearDraft.cccdText == "")
+
+        let legacyCccdJSON = #"{"isOpen":true,"fullName":"Lê Thị Cũ","identifierText":"001090012345","notes":"","useCustomTime":false,"customIsActive":true}"#
+        let decodedCccdDraft = try JSONDecoder().decode(NestedNewWorkerDraft.self, from: Data(legacyCccdJSON.utf8))
+        #expect(decodedCccdDraft.birthYearText == "" && decodedCccdDraft.cccdText == "001090012345")
+
+        // 2. Case H.1 (10.1): Mixed unresolved (Worker A) + unsubmitted (Worker B) draft under expanded & narrowed shift config!
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("il-v2123-mixed-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let store = LocalDatabaseStore(directoryURL: tmpDir, filename: "db.json")
+        let persistence = DurableSnapshotCoordinator(store: store)
+        let draftStore = CheckInDraftStore(directoryURL: tmpDir)
+        let today = WorkDate(year: 2027, month: 1, day: 2)
+        let t0830 = today.toStartOfDayDate().addingTimeInterval(TimeInterval((8 * 60 + 30) * 60))
+
+        var db = DatabaseSnapshot()
+        let site = AttendanceService.ensureDefaultSite(in: &db, preferredName: "Trịnh Xá")
+        let wA = try AttendanceService.createWorker(in: &db, fullName: "Nguyễn Văn A", birthYear: 1968, cccd: "001068012345", siteId: site.id, now: t0830).worker
+        let wB = try AttendanceService.createWorker(in: &db, fullName: "Trần Văn B", birthYear: 1972, cccd: nil, siteId: site.id, now: t0830).worker
+        let eqA = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL01", siteId: site.id, now: t0830)
+        let eqB = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL02", siteId: site.id, now: t0830)
+
+        // Site morning shift originally 07:00-11:00 (420..660), then EXPANDED to 07:00-12:00 (420..720)
+        let origSessAId = UUID()
+        let origAssignAId = UUID()
+        let origSessOpAId = UUID()
+        let origAssignOpAId = UUID()
+        let unresolvedA = UnresolvedCheckInSubmission(
+            workerId: wA.id,
+            workerLabel: wA.fullName,
+            sessionId: origSessAId,
+            assignmentId: origAssignAId,
+            sessionOperationId: origSessOpAId,
+            assignmentOperationId: origAssignOpAId,
+            workDate: today,
+            shift: .morning,
+            shiftWindowStartMinute: 420,
+            shiftWindowEndMinute: 660,
+            startMinute: 420,
+            endMinute: 660,
+            equipmentId: eqA.id,
+            siteId: site.id,
+            approvedFutureStartToday: false,
+            submittedAt: t0830
+        )
+
+        // Expand Site shift config to 07:00-12:00 (420..720)
+        if let sIdx = db.sites.firstIndex(where: { $0.id == site.id }) {
+            db.sites[sIdx].shiftConfig = SiteShiftConfig(
+                morning: ShiftTimeRange(startMinute: 420, endMinute: 720),
+                afternoon: ShiftTimeRange(startMinute: 780, endMinute: 1020),
+                evening: ShiftTimeRange(startMinute: 1080, endMinute: 1320)
+            )
+        }
+        try store.save(db)
+
+        // Mixed draft after operator acknowledged new shift config (420..720) for unsubmitted Worker B:
+        // Worker A stays unresolved with original 420..660; Worker B is unsubmitted with reviewed 420..720!
+        var mixedDraft = CheckInDraft(
+            siteId: site.id,
+            workDate: today,
+            shift: .morning,
+            shiftWindowStartMinute: 420,
+            shiftWindowEndMinute: 720,
+            selectedWorkerIds: [wA.id, wB.id],
+            equipmentByWorkerId: [wA.id: eqA.id, wB.id: eqB.id],
+            sharedStartMinute: 420,
+            useCurrentTimeForStart: false,
+            sharedEndMinute: 660,
+            unresolvedSubmissions: [unresolvedA],
+            createdAt: t0830,
+            updatedAt: t0830
+        )
+        mixedDraft.setCustomEndOverrides([wB.id: 720]) // Worker B uses expanded 12:00 end
+
+        let submitOutcome = try CheckInSubmissionCoordinator.submitDraft(
+            mixedDraft,
+            allowEquipmentTimeOverlap: true,
+            allowFutureStartToday: false,
+            currentSnapshot: db,
+            persistence: persistence,
+            draftStore: draftStore,
+            now: t0830
+        )
+        #expect(submitOutcome.bulkResult.failures.isEmpty)
+        #expect(submitOutcome.bulkResult.succeededWorkerIds.count == 2)
+
+        let committedA = try #require(submitOutcome.committedSnapshot.sessions.first(where: { $0.workerId == wA.id && !$0.isDeleted }))
+        let committedB = try #require(submitOutcome.committedSnapshot.sessions.first(where: { $0.workerId == wB.id && !$0.isDeleted }))
+        // Worker A MUST keep exact original sessionId AND original immutable 420..660 snapshot!
+        #expect(committedA.id == origSessAId)
+        #expect(committedA.shiftWindowStartMinute == 420 && committedA.shiftWindowEndMinute == 660)
+        // Worker B MUST receive the newly reviewed 420..720 snapshot!
+        #expect(committedB.shiftWindowStartMinute == 420 && committedB.shiftWindowEndMinute == 720)
+        #expect(committedB.scheduledEndMinute == 720)
+        // Pending mutation for Worker A MUST preserve exact original operationId!
+        #expect(submitOutcome.committedSnapshot.pendingMutations.contains(where: { $0.operationId == origSessOpAId && $0.entityId == origSessAId }))
+    }
 }

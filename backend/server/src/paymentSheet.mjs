@@ -17,18 +17,9 @@ function foldVietnamese(input) {
     .replace(/\s+/g, ' ');
 }
 
-function maskCCCD(cccd) {
-  if (!cccd || typeof cccd !== 'string') return '';
-  const t = cccd.trim();
-  if (t.length < 4) return '••••';
-  return `••••••••${t.slice(-4)}`;
-}
-
-function formatWorkerIdentity(worker) {
-  const year = worker.birthYear != null ? String(worker.birthYear) : '';
-  const masked = worker.cccd ? maskCCCD(worker.cccd) : '';
-  if (year && masked) return `${year} · ${masked}`;
-  return year || masked || '—';
+function formatOfficialPaymentSheetCCCD(worker) {
+  const raw = typeof worker?.cccd === 'string' ? worker.cccd.trim() : '';
+  return /^\d{12}$/.test(raw) ? raw : '';
 }
 
 function parseISO(iso) {
@@ -85,7 +76,7 @@ export function buildCashPaymentSheetData(db, { cycleStart, siteId = null }) {
     startDate: cycleStart,
     endDate: cycleEnd,
     siteId,
-    includeFullCccd: false
+    includeFullCccd: true
   });
 
   const siteName = siteId
@@ -101,12 +92,14 @@ export function buildCashPaymentSheetData(db, { cycleStart, siteId = null }) {
     });
     const totalMinutes = dailyCompletedMinutes.reduce((a, b) => a + b, 0);
     const netPayableVND = Math.max(0, r.totalWageVND - r.totalPaidVND);
+    const cccdDisplay = formatOfficialPaymentSheetCCCD(r.worker);
 
     return {
       index: idx + 1,
       workerId: r.worker.id,
       displayName: r.worker.fullName,
-      identityDisplay: formatWorkerIdentity(r.worker),
+      cccdDisplay,
+      identityDisplay: cccdDisplay,
       dailyCompletedMinutes,
       totalMinutes,
       totalWageVND: r.totalWageVND,
@@ -210,7 +203,7 @@ function buildStylesXml() {
     </border>
   </borders>
   <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-  <cellXfs count="18">
+  <cellXfs count="19">
     <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
     <xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
     <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
@@ -229,6 +222,7 @@ function buildStylesXml() {
     <xf numFmtId="0" fontId="3" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>
     <xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
     <xf numFmtId="0" fontId="4" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+    <xf numFmtId="49" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
   </cellXfs>
 </styleSheet>`;
 }
@@ -290,7 +284,7 @@ export function buildCashPaymentSheetXLSXBuffer(sheet) {
 
   rowsXml += `<row r="4" ht="8" customHeight="1"/>`;
 
-  const headers = ['STT', 'Họ và tên', 'Năm sinh / CCCD', ...sheet.days.map((d) => `${shortWeekdayVN(d)}\n${displayDDMM(d)}`), 'Tổng giờ'];
+  const headers = ['STT', 'Họ và tên', 'CCCD', ...sheet.days.map((d) => `${shortWeekdayVN(d)}\n${displayDDMM(d)}`), 'Tổng giờ'];
   if (sheet.hasPriorPayments) headers.push('Tổng lương', 'Đã trả', 'Thực nhận');
   else headers.push('Thực nhận');
   headers.push('Ký nhận');
@@ -303,12 +297,12 @@ export function buildCashPaymentSheetXLSXBuffer(sheet) {
 
   sheet.rows.forEach((row, idx) => {
     const r = dataStart + idx;
-    const idText = row.identityDisplay || '—';
-    const rowHt = row.displayName.length > 24 || idText.length > 16 ? 32 : 26;
+    const cccdText = typeof row.cccdDisplay === 'string' ? row.cccdDisplay : '';
+    const rowHt = row.displayName.length > 24 ? 32 : 26;
     rowsXml += `<row r="${r}" ht="${rowHt}" customHeight="1">`;
     rowsXml += numberCell(`A${r}`, 4, row.index);
     rowsXml += inlineStrCell(`B${r}`, 5, row.displayName);
-    rowsXml += inlineStrCell(`C${r}`, 4, idText);
+    rowsXml += cccdText ? inlineStrCell(`C${r}`, 18, cccdText) : `<c r="C${r}" s="18"/>`;
 
     for (let dIdx = 0; dIdx < dayCount; dIdx++) {
       const mins = row.dailyCompletedMinutes[dIdx] || 0;
@@ -487,8 +481,8 @@ function buildPdfColumns(sheet, contentWidth) {
     const dayW = isEightDay ? 34 : 38;
     const cols = [
       { title: 'STT', width: isEightDay ? 21 : 22 },
-      { title: 'Họ và tên', width: isEightDay ? 106 : 114 },
-      { title: 'Năm sinh /\nCCCD', width: isEightDay ? 72 : 78 }
+      { title: 'Họ và tên', width: isEightDay ? 102 : 112 },
+      { title: 'CCCD', width: isEightDay ? 76 : 80 }
     ];
     for (const d of sheet.days) {
       cols.push({ title: `${shortWeekdayVN(d)}\n${displayDDMM(d)}`, width: dayW });
@@ -507,8 +501,8 @@ function buildPdfColumns(sheet, contentWidth) {
   const dayW = isEightDay ? 40 : 44;
   const cols = [
     { title: 'STT', width: isEightDay ? 24 : 26 },
-    { title: 'Họ và tên', width: isEightDay ? 124 : 134 },
-    { title: 'Năm sinh /\nCCCD', width: isEightDay ? 80 : 88 }
+    { title: 'Họ và tên', width: isEightDay ? 122 : 134 },
+    { title: 'CCCD', width: isEightDay ? 82 : 86 }
   ];
   for (const d of sheet.days) {
     cols.push({ title: `${shortWeekdayVN(d)}\n${displayDDMM(d)}`, width: dayW });
@@ -574,7 +568,8 @@ export function buildCashPaymentSheetPDFBuffer(sheet) {
       const idInnerW = columns[2].width - 6;
       const rowHeights = sheet.rows.map((r) => {
         const nameH = doc.heightOfString(r.displayName, { width: nameInnerW });
-        const idH = doc.heightOfString(r.identityDisplay || '—', { width: idInnerW });
+        const cccdText = typeof r.cccdDisplay === 'string' ? r.cccdDisplay : '';
+        const idH = cccdText ? doc.heightOfString(cccdText, { width: idInnerW }) : 0;
         return Math.max(26, Math.ceil(Math.max(nameH, idH)) + 10);
       });
 
@@ -672,7 +667,7 @@ export function buildCashPaymentSheetPDFBuffer(sheet) {
           const cells = [
             { text: String(row.index), align: 'center', font: 'VN' },
             { text: row.displayName, align: 'left', font: 'VN' },
-            { text: row.identityDisplay || '—', align: 'center', font: 'VN' },
+            { text: typeof row.cccdDisplay === 'string' ? row.cccdDisplay : '', align: 'center', font: 'VN' },
             ...row.dailyCompletedMinutes.map((m) => ({ text: formatCompactDuration(m), align: 'center', font: 'VN' })),
             { text: formatCompactDuration(row.totalMinutes), align: 'center', font: 'VN-Bold' }
           ];

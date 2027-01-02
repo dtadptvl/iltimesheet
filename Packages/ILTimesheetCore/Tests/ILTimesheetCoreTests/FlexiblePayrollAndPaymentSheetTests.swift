@@ -251,28 +251,30 @@ struct FlexiblePayrollAndPaymentSheetTests {
         #expect(sheetClean.hasPriorPayments == false)
         #expect(sheetClean.rows.count == 5)
         // Vietnamese personal-name sort: An (1985), An (CCCD), Dũng (both), Em (none), Huyền (long)
-        // Full names MUST NEVER append conditional "(1985)" or "(CCCD ...)"
+        // Official payment sheet (v2.12.3): dedicated `CCCD` column displays complete 12-digit CCCD or blank (NEVER birth year or "—")
         #expect(sheetClean.rows[0].displayName == "Nguyễn Văn An")
-        #expect(sheetClean.rows[0].identityDisplay == "1985")
+        #expect(sheetClean.rows[0].cccdDisplay == "")
         #expect(sheetClean.rows[1].displayName == "Nguyễn Văn An")
-        #expect(sheetClean.rows[1].identityDisplay == "••••••••2345")
+        #expect(sheetClean.rows[1].cccdDisplay == "001092012345")
         #expect(sheetClean.rows[2].displayName == "Lê Văn Dũng")
-        #expect(sheetClean.rows[2].identityDisplay == "1985 · ••••••••5678")
+        #expect(sheetClean.rows[2].cccdDisplay == "001085005678")
         #expect(sheetClean.rows[3].displayName == "Phạm Văn Em")
-        #expect(sheetClean.rows[3].identityDisplay == "—")
+        #expect(sheetClean.rows[3].cccdDisplay == "")
         #expect(sheetClean.rows[4].displayName == "Nguyễn Thị Phương Thanh Huyền")
-        #expect(sheetClean.rows[4].identityDisplay == "1990")
+        #expect(sheetClean.rows[4].cccdDisplay == "")
         #expect(sheetClean.totalWageVND == 656_000)
         #expect(sheetClean.totalNetPayableVND == 656_000)
 
-        // Verify ordinary 13-col XLSX structure, shifted formulas & Print_Area
+        // Verify ordinary 13-col XLSX structure, shifted formulas, text-formatted CCCD cells & Print_Area
         let xlsxClean = CashPaymentSheetXLSXExporter.export(sheet: sheetClean)
         let cleanEntries = try SimpleZIPReader.extractAll(from: xlsxClean)
         let cleanSheetXML = String(decoding: cleanEntries["xl/worksheets/sheet1.xml"]!, as: UTF8.self)
+        let cleanStylesXML = String(decoding: cleanEntries["xl/styles.xml"]!, as: UTF8.self)
         let cleanWorkbookXML = String(decoding: cleanEntries["xl/workbook.xml"]!, as: UTF8.self)
         #expect(cleanSheetXML.contains("r=\"A5\"") && cleanSheetXML.contains(">STT<"))
         #expect(cleanSheetXML.contains("r=\"B5\"") && cleanSheetXML.contains(">Họ và tên<"))
-        #expect(cleanSheetXML.contains("r=\"C5\"") && cleanSheetXML.contains(">Năm sinh / CCCD<"))
+        #expect(cleanSheetXML.contains("r=\"C5\"") && cleanSheetXML.contains(">CCCD<"))
+        #expect(!cleanSheetXML.contains("Năm sinh / CCCD"))
         #expect(cleanSheetXML.contains("r=\"K5\"") && cleanSheetXML.contains(">Tổng giờ<"))
         #expect(cleanSheetXML.contains("r=\"L5\"") && cleanSheetXML.contains(">Thực nhận<"))
         #expect(cleanSheetXML.contains("r=\"M5\"") && cleanSheetXML.contains(">Ký nhận<"))
@@ -282,7 +284,12 @@ struct FlexiblePayrollAndPaymentSheetTests {
         #expect(cleanSheetXML.contains("ref=\"A11:J11\""))
         #expect(cleanWorkbookXML.contains("_xlnm.Print_Area") && cleanWorkbookXML.contains("$M$"))
         #expect(cleanWorkbookXML.contains("_xlnm.Print_Titles"))
-        #expect(!cleanSheetXML.contains("001092012345") && !cleanSheetXML.contains("001085005678"))
+        #expect(cleanStylesXML.contains("numFmtId=\"49\""))
+        #expect(cleanSheetXML.contains("<c r=\"C7\" s=\"18\" t=\"inlineStr\"><is><t>001092012345</t></is></c>"))
+        #expect(cleanSheetXML.contains("<c r=\"C8\" s=\"18\" t=\"inlineStr\"><is><t>001085005678</t></is></c>"))
+        #expect(cleanSheetXML.contains("<c r=\"C6\" s=\"18\"/>"))
+        #expect(cleanSheetXML.contains("<c r=\"C9\" s=\"18\"/>"))
+        #expect(!cleanSheetXML.contains(">1985<") && !cleanSheetXML.contains(">1990<"))
 
         // Add partial payment -> hasPriorPayments = true (15 columns A..O), totals reconcile
         _ = try AttendanceService.recordPayment(in: &db, workerId: wLong.id, weekStart: cycleStart, amountVND: 100_000, siteId: site.id, now: nowLate)
@@ -305,7 +312,8 @@ struct FlexiblePayrollAndPaymentSheetTests {
         let entries = try SimpleZIPReader.extractAll(from: xlsx)
         let rawText = entries.values.map { String(decoding: $0, as: UTF8.self) }.joined(separator: "\n")
         #expect(rawText.contains("BẢNG THANH TOÁN TIỀN CÔNG"))
-        #expect(rawText.contains("Năm sinh / CCCD"))
+        #expect(rawText.contains(">CCCD<"))
+        #expect(!rawText.contains("Năm sinh / CCCD"))
         #expect(rawText.contains("r=\"L5\"") && rawText.contains(">Tổng lương<"))
         #expect(rawText.contains("r=\"M5\"") && rawText.contains(">Đã trả<"))
         #expect(rawText.contains("r=\"N5\"") && rawText.contains(">Thực nhận<"))
@@ -322,8 +330,8 @@ struct FlexiblePayrollAndPaymentSheetTests {
         #expect(rawText.contains("Ký nhận"))
         #expect(rawText.contains("Người lập bảng"))
         #expect(rawText.contains("Người chi tiền"))
-        #expect(!rawText.contains("001092012345")) // Full CCCD NEVER leaked!
-        #expect(!rawText.contains("001085005678")) // Full CCCD NEVER leaked!
+        #expect(rawText.contains("001092012345")) // Official payment sheet includes full leading-zero CCCD (v2.12.3)
+        #expect(rawText.contains("001085005678"))
         #expect(!rawText.contains("IL88")) // Equipment code NEVER on cash payment sheet!
     }
 

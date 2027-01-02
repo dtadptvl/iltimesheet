@@ -1553,7 +1553,23 @@ export function applyPushOperations(
     if (entity === 'worker') {
       const existingPayload = existing ? JSON.parse(existing.payload_json) : null;
       const hasExplicitCccdKey = Object.prototype.hasOwnProperty.call(record, 'cccd');
-      // Protect against older iOS clients (Build <= 17) that omit the `cccd` key silently wiping stored CCCD!
+      if (hasExplicitCccdKey && record.cccd !== null && record.cccd !== undefined && typeof record.cccd !== 'string') {
+        return {
+          operationId,
+          entity,
+          entityId,
+          status: 'conflict',
+          conflictKind: existing ? 'same_record_revision' : 'rejected_local_creation',
+          conflictingEntityId: existing ? entityId : null,
+          serverRevision: currentRev,
+          conflictingServerRevision: existing ? currentRev : null,
+          seq: null,
+          reason: 'Số CCCD phải là chuỗi đúng 12 chữ số',
+          serverPayload: existingPayload ? wrapPayload('worker', existingPayload) : null
+        };
+      }
+      // Protect against older clients that omit the `cccd` key silently wiping stored CCCD,
+      // while allowing explicit `cccd: null` or `cccd: ""` to intentionally clear CCCD.
       const resolvedCccd = hasExplicitCccdKey
         ? normalizeWorkerCCCD(record.cccd)
         : normalizeWorkerCCCD(existingPayload?.cccd);
@@ -1574,22 +1590,44 @@ export function applyPushOperations(
         };
       }
 
-      if (record.birthYear !== null && record.birthYear !== undefined) {
-        const y = Number(record.birthYear);
-        if (!Number.isInteger(y) || y < 1920 || y > 2026) {
-          return {
-            operationId,
-            entity,
-            entityId,
-            status: 'conflict',
-            conflictKind: existing ? 'same_record_revision' : 'rejected_local_creation',
-            conflictingEntityId: existing ? entityId : null,
-            serverRevision: currentRev,
-            conflictingServerRevision: existing ? currentRev : null,
-            seq: null,
-            reason: 'Năm sinh không hợp lệ',
-            serverPayload: existingPayload ? wrapPayload('worker', existingPayload) : null
-          };
+      const hasExplicitBirthYearKey = Object.prototype.hasOwnProperty.call(record, 'birthYear');
+      let resolvedBirthYear = existingPayload?.birthYear ?? null;
+      if (hasExplicitBirthYearKey) {
+        if (record.birthYear === null || record.birthYear === undefined || record.birthYear === '') {
+          resolvedBirthYear = null;
+        } else {
+          if (typeof record.birthYear === 'boolean') {
+            return {
+              operationId,
+              entity,
+              entityId,
+              status: 'conflict',
+              conflictKind: existing ? 'same_record_revision' : 'rejected_local_creation',
+              conflictingEntityId: existing ? entityId : null,
+              serverRevision: currentRev,
+              conflictingServerRevision: existing ? currentRev : null,
+              seq: null,
+              reason: 'Năm sinh không hợp lệ',
+              serverPayload: existingPayload ? wrapPayload('worker', existingPayload) : null
+            };
+          }
+          const y = Number(record.birthYear);
+          if (!Number.isInteger(y) || y < 1920 || y > 2026) {
+            return {
+              operationId,
+              entity,
+              entityId,
+              status: 'conflict',
+              conflictKind: existing ? 'same_record_revision' : 'rejected_local_creation',
+              conflictingEntityId: existing ? entityId : null,
+              serverRevision: currentRev,
+              conflictingServerRevision: existing ? currentRev : null,
+              seq: null,
+              reason: 'Năm sinh không hợp lệ',
+              serverPayload: existingPayload ? wrapPayload('worker', existingPayload) : null
+            };
+          }
+          resolvedBirthYear = y;
         }
       }
 
@@ -1718,7 +1756,7 @@ export function applyPushOperations(
         }
       }
 
-      effectiveRecord = { ...record, cccd: resolvedCccd, siteId: resolvedSiteId };
+      effectiveRecord = { ...record, birthYear: resolvedBirthYear, cccd: resolvedCccd, siteId: resolvedSiteId };
     }
 
     if (entity === 'equipment') {
@@ -1916,9 +1954,18 @@ export function applyPushOperations(
       if (!scheduledEndParsed.ok) {
         return rejectSession('Giờ hẹn tự ra ca không hợp lệ (tối đa 23:55 trong ngày)');
       }
-      const rawShift = record.shift === undefined || record.shift === null || record.shift === ''
-        ? null
-        : String(record.shift).trim();
+      const hasExplicitShiftKey = Object.prototype.hasOwnProperty.call(record, 'shift') && record.shift !== undefined;
+      let rawShift = null;
+      if (hasExplicitShiftKey) {
+        if (record.shift === null) {
+          rawShift = null;
+        } else if (typeof record.shift === 'string') {
+          const trimmedShift = record.shift.trim();
+          rawShift = trimmedShift.length === 0 ? null : trimmedShift;
+        } else {
+          return rejectSession('Ca làm việc không hợp lệ (chỉ hỗ trợ Sáng, Chiều, Tối)');
+        }
+      }
       if (rawShift !== null && !VALID_WORK_SHIFTS.has(rawShift)) {
         return rejectSession('Ca làm việc không hợp lệ (chỉ hỗ trợ Sáng, Chiều, Tối)');
       }
@@ -2109,13 +2156,13 @@ export function applyPushOperations(
           typeof existingPayload.shiftWindowStartMinute === 'number' &&
           typeof existingPayload.shiftWindowEndMinute === 'number';
 
-        if (!isBrandNewSession && existingShiftValid !== null && record.shift === null && !record.deletedAt) {
+        if (!isBrandNewSession && existingShiftValid !== null && hasExplicitShiftKey && rawShift === null && !record.deletedAt) {
           return rejectSession('Không thể bỏ ca làm việc của phiên đã phân ca');
         }
 
         const effectiveShift = rawShift !== null
           ? rawShift
-          : (existingShiftValid && record.shift === undefined ? existingShiftValid : null);
+          : (existingShiftValid && !hasExplicitShiftKey ? existingShiftValid : null);
         effectiveRecord.shift = effectiveShift;
 
         if (isBrandNewSession && !record.deletedAt && effectiveShift === null && !trustedImport) {

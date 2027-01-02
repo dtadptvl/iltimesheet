@@ -420,8 +420,16 @@ struct BulkShiftCheckInSheet: View {
         return ws != activeShiftWindow.startMinute || we != activeShiftWindow.endMinute
     }
 
+    private var unsubmittedSelectedWorkerIds: [UUID] {
+        let unresolvedWorkerIds = Set(unresolvedSubmissions.map(\.workerId))
+        return selectedIds.filter { !unresolvedWorkerIds.contains($0) }
+    }
+
     private var requiresShiftConfigReview: Bool {
-        hasShiftConfigChangedSinceDraft && unresolvedSubmissions.isEmpty
+        // v2.12.3 Section 10.1: An unresolved submission for Worker A MUST NEVER grant implicit
+        // shift-config approval to unrelated unsubmitted Worker B! Require explicit review
+        // whenever ANY unsubmitted selected worker exists (or no unresolved submissions exist yet).
+        hasShiftConfigChangedSinceDraft && (!unsubmittedSelectedWorkerIds.isEmpty || unresolvedSubmissions.isEmpty)
     }
 
     private var isToday: Bool { selectedDate == .today() }
@@ -617,14 +625,24 @@ struct BulkShiftCheckInSheet: View {
                 return boundErr
             }
         }
+        let unresolvedByWorker = Dictionary(uniqueKeysWithValues: unresolvedSubmissions.map { ($0.workerId, $0) })
         for wid in selectedIds {
             let wStart = customStartOverrides[wid] ?? effStart
             let wEnd: Int? = customEndOverrides.keys.contains(wid) ? (customEndOverrides[wid] ?? nil) : sharedEndMinute
+            let effectiveWindow: ShiftTimeRange = {
+                if let unres = unresolvedByWorker[wid],
+                   let uws = unres.shiftWindowStartMinute,
+                   let uwe = unres.shiftWindowEndMinute,
+                   uwe > uws {
+                    return ShiftTimeRange(startMinute: uws, endMinute: uwe)
+                }
+                return shiftWin
+            }()
             if let boundErr = ShiftEngine.validateShiftBounds(
                 startMinute: wStart,
                 endMinute: wEnd,
                 shift: selectedShift,
-                window: shiftWin,
+                window: effectiveWindow,
                 requireConcreteEnd: true
             ) {
                 return boundErr
@@ -701,8 +719,6 @@ struct BulkShiftCheckInSheet: View {
                    unres.approvedFutureStartToday,
                    unres.workDate == selectedDate,
                    unres.shift == selectedShift,
-                   unres.shiftWindowStartMinute == draftShiftWindowStart,
-                   unres.shiftWindowEndMinute == draftShiftWindowEnd,
                    unres.startMinute == wStart,
                    unres.endMinute == wEnd,
                    unres.equipmentId == equipmentByWorker[wid] {
@@ -1623,6 +1639,11 @@ struct BulkShiftCheckInSheet: View {
 
                     Button {
                         DSHaptics.selection()
+                        // Preserve exact submitted hours of any unresolved workers before resetting shared defaults
+                        for unres in unresolvedSubmissions {
+                            customStartOverrides[unres.workerId] = unres.startMinute
+                            customEndOverrides[unres.workerId] = unres.endMinute
+                        }
                         applyDefaults(forceReset: true)
                         localErrorMessage = nil
                         persistDraftNow()
@@ -2238,7 +2259,8 @@ private struct CheckInNewWorkerSheet: View {
     let onRegisterWorkerForCheckIn: (String, Int?, String?, String, UUID?, Bool, Int?, Int?, Bool) -> Result<CheckInWorkerRegistrationOutcome, Error>
 
     @State private var fullName: String
-    @State private var identifierText: String
+    @State private var birthYearText: String
+    @State private var cccdText: String
     @State private var notes: String
     @State private var selectedEquipmentId: UUID?
     @State private var useCustomTime: Bool
@@ -2276,7 +2298,8 @@ private struct CheckInNewWorkerSheet: View {
         self.onRegisterEquipmentForNewWorker = onRegisterEquipmentForNewWorker
         self.onRegisterWorkerForCheckIn = onRegisterWorkerForCheckIn
         _fullName = State(initialValue: initialDraft.fullName)
-        _identifierText = State(initialValue: initialDraft.identifierText)
+        _birthYearText = State(initialValue: initialDraft.birthYearText)
+        _cccdText = State(initialValue: initialDraft.cccdText)
         _notes = State(initialValue: initialDraft.notes)
         _selectedEquipmentId = State(initialValue: initialDraft.equipmentId)
         _useCustomTime = State(initialValue: initialDraft.useCustomTime)
@@ -2296,7 +2319,8 @@ private struct CheckInNewWorkerSheet: View {
         onDraftChange(NestedNewWorkerDraft(
             isOpen: isOpen,
             fullName: fullName,
-            identifierText: identifierText,
+            birthYearText: birthYearText,
+            cccdText: cccdText,
             notes: notes,
             equipmentId: selectedEquipmentId,
             useCustomTime: useCustomTime,
@@ -2314,7 +2338,8 @@ private struct CheckInNewWorkerSheet: View {
 
     private func resetForNextWorker() {
         fullName = ""
-        identifierText = ""
+        birthYearText = ""
+        cccdText = ""
         notes = ""
         selectedEquipmentId = nil
         useCustomTime = false
@@ -2346,9 +2371,15 @@ private struct CheckInNewWorkerSheet: View {
                             validationError = nil
                             emitDraft()
                         }
-                    TextField("Năm sinh / CCCD", text: $identifierText)
+                    TextField("Năm sinh (ví dụ: 1968)", text: $birthYearText)
                         .keyboardType(.numberPad)
-                        .onChange(of: identifierText) { _, _ in
+                        .onChange(of: birthYearText) { _, _ in
+                            validationError = nil
+                            emitDraft()
+                        }
+                    TextField("Số CCCD (12 chữ số)", text: $cccdText)
+                        .keyboardType(.numberPad)
+                        .onChange(of: cccdText) { _, _ in
                             validationError = nil
                             emitDraft()
                         }
@@ -2485,7 +2516,8 @@ private struct CheckInNewWorkerSheet: View {
                         let currentNested = NestedNewWorkerDraft(
                             isOpen: true,
                             fullName: fullName,
-                            identifierText: identifierText,
+                            birthYearText: birthYearText,
+                            cccdText: cccdText,
                             notes: notes,
                             equipmentId: selectedEquipmentId,
                             useCustomTime: useCustomTime,
@@ -2509,27 +2541,22 @@ private struct CheckInNewWorkerSheet: View {
 
     private func save(forceDuplicate: Bool, keepAdding: Bool) {
         validationError = nil
-        let parsed: ParsedWorkerIdentifier
-        switch Worker.parseIdentifier(identifierText) {
-        case .success(let value):
-            parsed = value
+        let resolvedYear: Int?
+        switch Worker.parseBirthYear(birthYearText) {
+        case .success(let year):
+            resolvedYear = year
         case .failure(let err):
             validationError = err.localizedDescription
             return
         }
 
-        let resolvedYear: Int?
         let resolvedCCCD: String?
-        switch parsed {
-        case .empty:
-            resolvedYear = nil
-            resolvedCCCD = nil
-        case .birthYear(let year):
-            resolvedYear = year
-            resolvedCCCD = nil
-        case .cccd(let digits):
-            resolvedYear = nil
+        switch Worker.parseCCCD(cccdText) {
+        case .success(let digits):
             resolvedCCCD = digits
+        case .failure(let err):
+            validationError = err.localizedDescription
+            return
         }
 
         if let endMin = customEndMinute, endMin <= customStartMinute {

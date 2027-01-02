@@ -370,7 +370,8 @@ public enum CheckInSubmissionCoordinator {
         preCommitDraft.nestedNewWorker = NestedNewWorkerDraft(
             isOpen: true,
             fullName: trimmed,
-            identifierText: normalizedCccd ?? (birthYear.map(String.init) ?? ""),
+            birthYearText: birthYear.map(String.init) ?? "",
+            cccdText: normalizedCccd ?? "",
             notes: notes,
             equipmentId: intendedEquipmentId,
             useCustomTime: useCustomTime,
@@ -598,6 +599,8 @@ public enum CheckInSubmissionCoordinator {
             !alreadyCommittedWorkers.contains($0.workerId) && !targetWorkerIds.contains($0.workerId)
         }
 
+        var shiftWindowOverrideByWorker: [UUID: ShiftTimeRange] = [:]
+        var futureStartOverrideByWorker: [UUID: Bool] = [:]
         for wid in targetWorkerIds {
             let eqId = draft.equipmentByWorkerId[wid]
             let hasCustomStart = draft.customStartOverrides[wid] != nil
@@ -608,49 +611,60 @@ public enum CheckInSubmissionCoordinator {
             }()
             let effEnd: Int? = endOverrides.keys.contains(wid) ? (endOverrides[wid] ?? nil) : draft.sharedEndMinute
 
-            let planned: AttendanceService.PlannedSubmissionIdentities
+            // Mixed-draft safety (v2.12.3 Section 10.1):
+            // An already-submitted unresolved worker MUST retain its exact original operation IDs,
+            // entity IDs, shift-window snapshot, and reviewed authorization even if the operator
+            // subsequently acknowledged a new Site shift config for OTHER unsubmitted workers!
             if let prior = existingUnresolvedByWorker[wid],
                prior.workDate == draft.workDate,
                prior.shift == draft.shift,
-               prior.shiftWindowStartMinute == draft.shiftWindowStartMinute,
-               prior.shiftWindowEndMinute == draft.shiftWindowEndMinute,
                prior.startMinute == effStart || (!hasCustomStart && draft.useCurrentTimeForStart),
                prior.endMinute == effEnd,
                prior.equipmentId == eqId,
                prior.siteId == siteScopeId {
-                planned = AttendanceService.PlannedSubmissionIdentities(
+                let planned = AttendanceService.PlannedSubmissionIdentities(
                     sessionId: prior.sessionId,
                     assignmentId: prior.assignmentId ?? (eqId != nil ? UUID() : nil),
                     sessionOperationId: prior.sessionOperationId,
                     assignmentOperationId: prior.assignmentOperationId ?? (eqId != nil ? UUID() : nil)
                 )
+                plannedMap[wid] = planned
+                if let pws = prior.shiftWindowStartMinute, let pwe = prior.shiftWindowEndMinute, pwe > pws {
+                    shiftWindowOverrideByWorker[wid] = ShiftTimeRange(startMinute: pws, endMinute: pwe)
+                }
+                futureStartOverrideByWorker[wid] = prior.approvedFutureStartToday
+                nextUnresolved.append(prior)
             } else {
-                planned = AttendanceService.PlannedSubmissionIdentities(
+                let planned = AttendanceService.PlannedSubmissionIdentities(
                     sessionId: UUID(),
                     assignmentId: eqId != nil ? UUID() : nil,
                     sessionOperationId: UUID(),
                     assignmentOperationId: eqId != nil ? UUID() : nil
                 )
+                plannedMap[wid] = planned
+                if let dws = draft.shiftWindowStartMinute, let dwe = draft.shiftWindowEndMinute, dwe > dws {
+                    shiftWindowOverrideByWorker[wid] = ShiftTimeRange(startMinute: dws, endMinute: dwe)
+                }
+                futureStartOverrideByWorker[wid] = allowFutureStartToday
+                nextUnresolved.append(UnresolvedCheckInSubmission(
+                    workerId: wid,
+                    workerLabel: workersById[wid]?.fullName ?? "Nhân công",
+                    sessionId: planned.sessionId,
+                    assignmentId: planned.assignmentId,
+                    sessionOperationId: planned.sessionOperationId,
+                    assignmentOperationId: planned.assignmentOperationId,
+                    workDate: draft.workDate,
+                    shift: draft.shift,
+                    shiftWindowStartMinute: draft.shiftWindowStartMinute,
+                    shiftWindowEndMinute: draft.shiftWindowEndMinute,
+                    startMinute: effStart,
+                    endMinute: effEnd,
+                    equipmentId: eqId,
+                    siteId: siteScopeId,
+                    approvedFutureStartToday: allowFutureStartToday,
+                    submittedAt: now
+                ))
             }
-            plannedMap[wid] = planned
-            nextUnresolved.append(UnresolvedCheckInSubmission(
-                workerId: wid,
-                workerLabel: workersById[wid]?.fullName ?? "Nhân công",
-                sessionId: planned.sessionId,
-                assignmentId: planned.assignmentId,
-                sessionOperationId: planned.sessionOperationId,
-                assignmentOperationId: planned.assignmentOperationId,
-                workDate: draft.workDate,
-                shift: draft.shift,
-                shiftWindowStartMinute: draft.shiftWindowStartMinute,
-                shiftWindowEndMinute: draft.shiftWindowEndMinute,
-                startMinute: effStart,
-                endMinute: effEnd,
-                equipmentId: eqId,
-                siteId: siteScopeId,
-                approvedFutureStartToday: allowFutureStartToday,
-                submittedAt: now
-            ))
         }
 
         var preCommitDraft = draft
@@ -696,6 +710,8 @@ public enum CheckInSubmissionCoordinator {
                 endMinuteByWorker: endOverrides,
                 allowEquipmentTimeOverlap: allowEquipmentTimeOverlap,
                 allowFutureStartToday: allowFutureStartToday,
+                allowFutureStartByWorker: futureStartOverrideByWorker,
+                shiftWindowOverrideByWorker: shiftWindowOverrideByWorker,
                 plannedIdentitiesByWorker: plannedMap,
                 now: now,
                 source: source

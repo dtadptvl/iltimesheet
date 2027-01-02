@@ -2284,7 +2284,7 @@ test('v2.6.0 Build 24: 1,000 VND parity, flexible_payroll 426 gate, server overl
     assert.ok(xlsxStr.includes('BẢNG THANH TOÁN TIỀN CÔNG'));
     assert.ok(xlsxStr.includes('paperSize="9"') && xlsxStr.includes('orientation="landscape"'));
     assert.ok(xlsxStr.includes('_xlnm.Print_Titles'));
-    assert.ok(!xlsxStr.includes('001092012345'), 'Full CCCD must never appear in cash payment sheet');
+    assert.ok(xlsxStr.includes('001092012345'), 'Official payment sheet displays complete 12-digit CCCD (v2.12.3)');
     assert.ok(!xlsxStr.includes('IL77'), 'Equipment code must never appear in cash payment sheet');
     assert.equal(app.db.prepare('SELECT COUNT(*) AS c FROM payments').get().c, 0, 'Exporting must NEVER record a payment');
 
@@ -2591,7 +2591,7 @@ test('v2.6.3 Build 27: Authoritative same-day future-start override, strict bool
   });
   try {
     const health = (await app.inject({ method: 'GET', url: '/health/ready' })).json();
-    assert.equal(health.version, '2.12.2');
+    assert.equal(health.version, '2.12.3');
 
     const loginRes = await app.inject({ method: 'POST', url: '/api/web/auth/login', payload: { passcode: '272727' } });
     const cookiePair = String(loginRes.headers['set-cookie']).split(';')[0];
@@ -2916,7 +2916,7 @@ test('v2.7.0 Build 29: Authoritative Site management (create, rename, empty-only
     assert.equal(health.statusCode, 200);
     assert.equal(health.json().ok, true);
     assert.equal(health.json().db, 'ok');
-    assert.equal(health.json().version, '2.12.2');
+    assert.equal(health.json().version, '2.12.3');
 
     const badAuth = await app.inject({ method: 'GET', url: '/api/v1/auth/me', headers: { authorization: 'Bearer invalid-token' } });
     assert.equal(badAuth.statusCode, 401);
@@ -3602,20 +3602,20 @@ test('22. v2.7.3 Build 32: Payment Sheet Năm sinh / CCCD column (XLSX + PDF, or
       assert.ok(r.results.every((x) => x.status === 'applied'));
     }
 
-    // 1. Ordinary payment sheet (no prior payments -> 13 columns A..M)
+    // 1. Ordinary payment sheet (no prior payments -> 13 columns A..M; v2.12.3 dedicated full CCCD column)
     const sheetClean = buildCashPaymentSheetData(app.db, { cycleStart: '2026-12-20', siteId });
     assert.equal(sheetClean.hasPriorPayments, false);
     assert.equal(sheetClean.rows.length, 5);
     assert.equal(sheetClean.rows[0].displayName, 'Nguyễn Văn An');
-    assert.equal(sheetClean.rows[0].identityDisplay, '1958');
+    assert.equal(sheetClean.rows[0].cccdDisplay, '');
     assert.equal(sheetClean.rows[1].displayName, 'Nguyễn Văn An');
-    assert.equal(sheetClean.rows[1].identityDisplay, '••••••••1234');
+    assert.equal(sheetClean.rows[1].cccdDisplay, '001092011234');
     assert.equal(sheetClean.rows[2].displayName, 'Lê Văn Dũng');
-    assert.equal(sheetClean.rows[2].identityDisplay, '1985 · ••••••••5678');
+    assert.equal(sheetClean.rows[2].cccdDisplay, '001085005678');
     assert.equal(sheetClean.rows[3].displayName, 'Phạm Văn Em');
-    assert.equal(sheetClean.rows[3].identityDisplay, '—');
+    assert.equal(sheetClean.rows[3].cccdDisplay, '');
     assert.equal(sheetClean.rows[4].displayName, 'Nguyễn Thị Phương Thanh Huyền');
-    assert.equal(sheetClean.rows[4].identityDisplay, '1990');
+    assert.equal(sheetClean.rows[4].cccdDisplay, '');
     assert.equal(sheetClean.totalWageVND, 656000);
     assert.equal(sheetClean.totalNetPayableVND, 656000);
 
@@ -3624,7 +3624,8 @@ test('22. v2.7.3 Build 32: Payment Sheet Năm sinh / CCCD column (XLSX + PDF, or
     const cleanXlsxPath = path.join(dir, 'clean.xlsx');
     fs.writeFileSync(cleanXlsxPath, xlsxClean);
     const cleanText = execFileSync('unzip', ['-p', cleanXlsxPath], { encoding: 'utf8', maxBuffer: 5 * 1024 * 1024 });
-    assert.ok(cleanText.includes('Năm sinh / CCCD'));
+    assert.ok(cleanText.includes('<t>CCCD</t>'));
+    assert.ok(!cleanText.includes('Năm sinh / CCCD'));
     assert.ok(cleanText.includes('r="C5"'));
     assert.ok(cleanText.includes('<f>SUM(D6:J6)</f>'));
     assert.ok(cleanText.includes('<f>SUM(K6:K10)</f>'));
@@ -3633,12 +3634,15 @@ test('22. v2.7.3 Build 32: Payment Sheet Năm sinh / CCCD column (XLSX + PDF, or
     assert.ok(cleanText.includes('_xlnm.Print_Area') && cleanText.includes('$M$'));
     assert.ok(cleanText.includes('_xlnm.Print_Titles'));
     assert.ok(cleanText.includes('orientation="landscape"'));
-    assert.ok(!cleanText.includes('001092011234') && !cleanText.includes('001085005678'));
+    // Official payment sheet includes full 12-digit leading-zero CCCDs as text cells and leaves missing CCCDs blank
+    assert.ok(cleanText.includes('<c r="C7" s="18" t="inlineStr"><is><t>001092011234</t></is></c>'));
+    assert.ok(cleanText.includes('<c r="C8" s="18" t="inlineStr"><is><t>001085005678</t></is></c>'));
+    assert.ok(cleanText.includes('<c r="C6" s="18"/>'));
+    assert.ok(cleanText.includes('<c r="C9" s="18"/>'));
+    assert.ok(cleanText.includes('numFmtId="49"'));
 
     const pdfClean = await generateCashPaymentSheetPDF(app.db, { cycleStart: '2026-12-20', siteId });
     assert.equal(pdfClean.subarray(0, 5).toString('utf8'), '%PDF-');
-    assert.ok(!pdfClean.toString('latin1').includes('001092011234'));
-    assert.ok(!pdfClean.toString('latin1').includes('001085005678'));
 
     // 2. Prior-payment sheet (15 columns A..O) + read-only guarantee
     const payId = id();
@@ -3673,7 +3677,7 @@ test('22. v2.7.3 Build 32: Payment Sheet Năm sinh / CCCD column (XLSX + PDF, or
     assert.ok(partialText.includes('<f>SUM(M6:M10)</f>'));
     assert.ok(partialText.includes('<f>SUM(N6:N10)</f>'));
     assert.ok(partialText.includes('_xlnm.Print_Area') && partialText.includes('$O$'));
-    assert.ok(!partialText.includes('001092011234') && !partialText.includes('001085005678'));
+    assert.ok(partialText.includes('001092011234') && partialText.includes('001085005678'));
     assert.equal(pdfPartial.subarray(0, 5).toString('utf8'), '%PDF-');
 
     // 3. Real grouped partial-success (5 workers: 4 succeed, 1 fails with concurrent equipment conflict -> retry + idempotency)
@@ -4115,7 +4119,7 @@ test('v2.9.2 Build 42: Web auth returns operatorScopeId & recoveryKey ONLY when 
   try {
     const ready = await app1.inject({ method: 'GET', url: '/health/ready' });
     assert.equal(ready.statusCode, 200);
-    assert.equal(ready.json().version, '2.12.2');
+    assert.equal(ready.json().version, '2.12.3');
 
     // Unauthenticated session MUST NOT leak operatorScopeId or recoveryKey
     const unauth = await app1.inject({ method: 'GET', url: '/api/web/auth/session' });
@@ -4212,7 +4216,7 @@ test('v2.11.0 Build 47: Scheduled Checkout (Cases A–F: future custody retentio
 
   try {
     const health = (await app.inject({ method: 'GET', url: '/health/ready' })).json();
-    assert.equal(health.version, '2.12.2');
+    assert.equal(health.version, '2.12.3');
     assert.equal(health.schemaVersion, 4);
 
     // Pair modern Build 47 iOS device AND legacy Build 46 iOS device
@@ -5154,7 +5158,7 @@ test('v2.11.7 Build 53: Complete same-day future attendance ranges (00:06 -> 07:
 
   try {
     const health = (await app.inject({ method: 'GET', url: '/health/ready' })).json();
-    assert.equal(health.version, '2.12.2');
+    assert.equal(health.version, '2.12.3');
     assert.equal(health.schemaVersion, 4);
 
     const { pairingCode } = generatePairingCode(app.db, { label: 'iPhone B53', ttlMinutes: 10 });
@@ -6047,6 +6051,372 @@ test('v2.12.2 Build 59: Close authoritative fixed-shift bypasses & preserve immu
       }
     })).json();
     assert.equal(editExistingAfterNarrow.results[0].status, 'applied');
+  } finally {
+    await app.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+
+test('v2.12.3 Build 60 — Case D: Historical shift classification migration (multi-Site, irregular, ambiguous, idempotent, 0 VND delta)', async () => {
+  const { auditHistoricalShiftClassification, executeHistoricalShiftClassification } = await import('../src/migrations/classifyHistoricalShifts.mjs');
+  const id = () => crypto.randomUUID().toUpperCase();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'il-v2123-caseD-'));
+  const dbPath = path.join(dir, 'test.db');
+  const nowFixed = new Date('2027-01-02T07:00:00.000Z');
+  const nowIso = nowFixed.toISOString();
+  const app = buildApp({ dbPath, nowProvider: () => nowFixed });
+
+  try {
+    const siteA = id();
+    const siteB = id();
+    const wA = id();
+    const wB = id();
+    const eqA = id();
+    const eqB = id();
+
+    const setup = applyPushOperations(app.db, 'dev-setup', [
+      {
+        operationId: id(), entity: 'workSite', entityId: siteA, baseRevision: 0,
+        payload: {
+          workSite: {
+            id: siteA, name: 'Site Alpha', normalizedName: 'site alpha', isActive: true,
+            shiftConfig: { morning: { startMinute: 420, endMinute: 660 }, afternoon: { startMinute: 780, endMinute: 1020 }, evening: { startMinute: 1140, endMinute: 1320 } },
+            createdAt: nowIso, updatedAt: nowIso, revision: 1
+          }
+        }
+      },
+      {
+        operationId: id(), entity: 'workSite', entityId: siteB, baseRevision: 0,
+        payload: {
+          workSite: {
+            id: siteB, name: 'Site Beta', normalizedName: 'site beta', isActive: true,
+            // No shiftConfig -> uses documented fallback (evening 18:00-22:00)
+            createdAt: nowIso, updatedAt: nowIso, revision: 1
+          }
+        }
+      },
+      { operationId: id(), entity: 'worker', entityId: wA, baseRevision: 0, payload: { worker: { id: wA, fullName: 'Nguyễn Văn A', birthYear: 1980, cccd: null, siteId: siteA, notes: '', createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+      { operationId: id(), entity: 'worker', entityId: wB, baseRevision: 0, payload: { worker: { id: wB, fullName: 'Trần Văn B', birthYear: 1985, cccd: null, siteId: siteB, notes: '', createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+      { operationId: id(), entity: 'equipment', entityId: eqA, baseRevision: 0, payload: { equipment: { id: eqA, code: 'IL01', normalizedCode: 'IL01', siteId: siteA, notes: '', createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+      { operationId: id(), entity: 'equipment', entityId: eqB, baseRevision: 0, payload: { equipment: { id: eqB, code: 'IL02', normalizedCode: 'IL02', siteId: siteB, notes: '', createdAt: nowIso, updatedAt: nowIso, revision: 1 } } }
+    ], { trustedImport: true, now: nowFixed });
+    assert.ok(setup.results.every((r) => r.status === 'applied'));
+
+    const specs = [
+      // Site A: morning (06:30-11:30 early start + late finish), afternoon (13:00-17:30), evening (18:00-22:00),
+      // cross-shift dominant afternoon (15:45-18:30 -> 75m afternoon, 0m evening under Site A 19:00-22:00),
+      // ambiguous gap (17:15-18:15 -> 0m overlap with all configured windows),
+      // incomplete morning (start 08:00, end null),
+      // already classified Jan 2 morning (must stay untouched at revision 1!)
+      { id: id(), wid: wA, siteId: siteA, eq: eqA, date: '2026-12-28', s: 390, e: 690, state: 'completed', shift: undefined, expect: 'morning' },
+      { id: id(), wid: wA, siteId: siteA, eq: eqA, date: '2026-12-28', s: 780, e: 1050, state: 'completed', shift: undefined, expect: 'afternoon' },
+      { id: id(), wid: wA, siteId: siteA, eq: eqA, date: '2026-12-28', s: 1080, e: 1320, state: 'completed', shift: undefined, expect: 'evening' },
+      { id: id(), wid: wA, siteId: siteA, eq: eqA, date: '2026-12-29', s: 945, e: 1110, state: 'completed', shift: undefined, expect: 'afternoon' },
+      { id: id(), wid: wA, siteId: siteA, eq: eqA, date: '2026-12-31', s: 1035, e: 1095, state: 'completed', shift: undefined, expect: null },
+      { id: id(), wid: wA, siteId: siteA, eq: eqA, date: '2026-12-30', s: 480, e: null, state: 'incomplete', shift: undefined, expect: 'morning' },
+      { id: id(), wid: wA, siteId: siteA, eq: eqA, date: '2027-01-02', s: 420, e: 660, state: 'completed', shift: 'morning', expect: 'morning', preClassified: true },
+      // Site B (fallback evening 18:00-22:00): equal cross-shift overlap (09:00-15:00 -> 120m morning, 120m afternoon => ambiguous!)
+      { id: id(), wid: wB, siteId: siteB, eq: eqB, date: '2026-12-28', s: 540, e: 900, state: 'completed', shift: undefined, expect: null },
+      { id: id(), wid: wB, siteId: siteB, eq: eqB, date: '2026-12-28', s: 1080, e: 1260, state: 'completed', shift: undefined, expect: 'evening' }
+    ];
+
+    for (const sp of specs) {
+      const aid = id();
+      const sObj = {
+        id: sp.id, workerId: sp.wid, workDate: sp.date, startMinute: sp.s, endMinute: sp.e,
+        state: sp.state, equipmentId: sp.eq, siteId: sp.siteId, notes: 'giữ nguyên ghi chú',
+        source: 'ios_app', createdAt: nowIso, updatedAt: nowIso, revision: 1
+      };
+      const r = applyPushOperations(app.db, 'dev-setup', [
+        { operationId: id(), entity: 'session', entityId: sp.id, baseRevision: 0, payload: { session: sObj } },
+        { operationId: id(), entity: 'equipmentAssignment', entityId: aid, baseRevision: 0, payload: { equipmentAssignment: { id: aid, equipmentId: sp.eq, workerId: sp.wid, sessionId: sp.id, workDate: sp.date, siteId: sp.siteId, assignedAt: nowIso, returnedAt: nowIso, notes: '', createdAt: nowIso, updatedAt: nowIso, revision: 1 } } }
+      ], { trustedImport: true, now: nowFixed });
+      assert.ok(r.results.every((x) => x.status === 'applied'));
+      if (sp.preClassified) {
+        // Simulate Build 58's pre-classified Jan 2 morning cohort (classified without restrictive bounds)
+        const stored = JSON.parse(app.db.prepare('SELECT payload_json FROM attendance_sessions WHERE id = ?').get(sp.id).payload_json);
+        stored.shift = 'morning';
+        app.db.prepare('UPDATE attendance_sessions SET payload_json = ? WHERE id = ?').run(JSON.stringify(stored), sp.id);
+      }
+    }
+
+    const seqBefore = app.db.prepare('SELECT MAX(seq) AS s FROM change_log').get().s;
+    const audit = auditHistoricalShiftClassification(app.db);
+    assert.equal(audit.eligibleUnclassifiedCount, 8);
+    assert.equal(audit.willClassifyCount, 6);
+    assert.equal(audit.ambiguousCount, 2);
+    assert.deepEqual(audit.classifiedCounts, { morning: 2, afternoon: 2, evening: 2 });
+    assert.equal(audit.jan2MorningPreClassifiedCount, 1);
+
+    const execRes = executeHistoricalShiftClassification(app.db, { now: nowFixed });
+    assert.equal(execRes.updatedCount, 6);
+    assert.equal(execRes.financialDeltaVND, 0);
+    assert.equal(execRes.minutesDelta, 0);
+    assert.equal(execRes.ambiguousCount, 2);
+
+    // Verify every session preserved UUID, timing, notes, no restrictive bounds attached, and pre-classified untouched
+    for (const sp of specs) {
+      const row = app.db.prepare('SELECT revision, payload_json FROM attendance_sessions WHERE id = ?').get(sp.id);
+      const p = JSON.parse(row.payload_json);
+      assert.equal(p.startMinute, sp.s);
+      assert.equal(p.endMinute, sp.e);
+      assert.equal(p.notes, 'giữ nguyên ghi chú');
+      assert.equal(p.shiftWindowStartMinute, undefined);
+      assert.equal(p.shiftWindowEndMinute, undefined);
+      if (sp.preClassified) {
+        assert.equal(row.revision, 1);
+        assert.equal(p.shift, 'morning');
+      } else if (sp.expect === null) {
+        assert.equal(row.revision, 1);
+        assert.equal(p.shift ?? null, null);
+      } else {
+        assert.equal(row.revision, 2);
+        assert.equal(p.shift, sp.expect);
+      }
+    }
+
+    // Verify change_log wrapped payload sync
+    const pulled = pullSince(app.db, seqBefore, { now: nowFixed });
+    assert.equal(pulled.changes.length, 6);
+    assert.ok(pulled.changes.every((c) => c.entity === 'attendance_session' && c.payload?.session?.shift));
+
+    // Idempotent re-run must change 0 rows and emit 0 change_log entries
+    const seqAfterFirst = app.db.prepare('SELECT MAX(seq) AS s FROM change_log').get().s;
+    const rerun = executeHistoricalShiftClassification(app.db, { now: nowFixed });
+    assert.equal(rerun.updatedCount, 0);
+    assert.equal(app.db.prepare('SELECT MAX(seq) AS s FROM change_log').get().s, seqAfterFirst);
+  } finally {
+    await app.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('v2.12.3 Build 60 — Case F: Notes-to-CCCD migration (all edge cases, privacy redaction, idempotency, sync)', async () => {
+  const { auditNotesCccdMigration, executeNotesCccdMigration } = await import('../src/migrations/migrateNotesCccd.mjs');
+  const id = () => crypto.randomUUID().toUpperCase();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'il-v2123-caseF-'));
+  const dbPath = path.join(dir, 'test.db');
+  const nowFixed = new Date('2027-01-02T07:00:00.000Z');
+  const nowIso = nowFixed.toISOString();
+  const app = buildApp({ dbPath, nowProvider: () => nowFixed });
+
+  try {
+    const siteA = id();
+    const workersSpec = {
+      plainLeadingZero: { id: id(), name: 'Test Plain', birthYear: 1982, cccd: null, notes: '001082001111' },
+      labeledPrefix: { id: id(), name: 'Test Labeled', birthYear: 1985, cccd: null, notes: 'CCCD: 034085002222' },
+      withUnrelatedNotes: { id: id(), name: 'Test Mixed', birthYear: 1979, cccd: null, notes: 'Tổ máy 1 - CCCD: 034079003333; hay làm tối' },
+      plainWithNotes: { id: id(), name: 'Test PlainMixed', birthYear: 1990, cccd: null, notes: '034090004444 - Thợ lành nghề' },
+      existingMatching: { id: id(), name: 'Test Match', birthYear: 1988, cccd: '034088005555', notes: 'CCCD 034088005555 - Ghi chú giữ lại' },
+      existingDiffering: { id: id(), name: 'Test Diff', birthYear: 1987, cccd: '034087006666', notes: '034087009999' },
+      dupExistingOwner: { id: id(), name: 'Test Owner', birthYear: 1981, cccd: '034081007777', notes: '' },
+      dupConflictTarget: { id: id(), name: 'Test DupTarget', birthYear: 1983, cccd: null, notes: '034081007777' },
+      dupCand1: { id: id(), name: 'Test DupCand1', birthYear: 1984, cccd: null, notes: '034084008888' },
+      dupCand2: { id: id(), name: 'Test DupCand2', birthYear: 1986, cccd: null, notes: '034084008888' },
+      multiAmbiguous: { id: id(), name: 'Test Multi', birthYear: 1975, cccd: null, notes: '034075001001 / 034075001002' },
+      bankNotCccd: { id: id(), name: 'Test Bank', birthYear: 1991, cccd: null, notes: 'STK: 190345678901 - VCB' },
+      invalidShort: { id: id(), name: 'Test Short', birthYear: 1992, cccd: null, notes: 'CCCD: 12345678' },
+      noCccdNote: { id: id(), name: 'Test NoteOnly', birthYear: 1993, cccd: null, notes: 'Ưu tiên ca sáng' }
+    };
+
+    const ops = [
+      { operationId: id(), entity: 'workSite', entityId: siteA, baseRevision: 0, payload: { workSite: { id: siteA, name: 'Site CCCD', normalizedName: 'site cccd', isActive: true, createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+      ...Object.values(workersSpec).map((w) => ({
+        operationId: id(), entity: 'worker', entityId: w.id, baseRevision: 0,
+        payload: { worker: { id: w.id, fullName: w.name, birthYear: w.birthYear, cccd: w.cccd, siteId: siteA, notes: w.notes, createdAt: nowIso, updatedAt: nowIso, revision: 1 } }
+      }))
+    ];
+    const setupRes = applyPushOperations(app.db, 'dev-cccd', ops, { trustedImport: true, now: nowFixed });
+    assert.ok(setupRes.results.every((r) => r.status === 'applied'));
+
+    const seqBefore = app.db.prepare('SELECT MAX(seq) AS s FROM change_log').get().s;
+    const audit = auditNotesCccdMigration(app.db);
+    assert.equal(audit.summary.eligibleMigrateCount, 4);
+    assert.equal(audit.summary.eligibleCleanRedundantCount, 1);
+    assert.equal(audit.summary.conflictExistingDifferingCount, 1);
+    assert.equal(audit.summary.conflictDuplicateInSiteCount, 3); // dupConflictTarget + dupCand1 + dupCand2
+    assert.equal(audit.summary.ambiguousMultipleCount, 1);
+    assert.equal(audit.summary.skippedNoValidCccdCount, 3); // bankNotCccd + invalidShort + noCccdNote
+
+    const execRes = executeNotesCccdMigration(app.db, { now: nowFixed });
+    assert.equal(execRes.updatedCount, 5);
+    assert.equal(execRes.migratedCount, 4);
+    assert.equal(execRes.cleanedRedundantCount, 1);
+    assert.equal(execRes.clearedNotesCount, 2);
+    assert.equal(execRes.preservedNotesCount, 3);
+    assert.equal(execRes.financialDeltaVND, 0);
+
+    // Privacy check: raw synthetic CCCDs and names MUST NEVER appear in serialized audit/exec reports!
+    const reportJson = JSON.stringify({ auditSummary: audit.summary, execRes });
+    for (const secret of ['001082001111', '034085002222', '034079003333', '034088005555', '034087009999', '034081007777', 'Test Plain']) {
+      assert.ok(!reportJson.includes(secret), `Report must not expose ${secret}`);
+    }
+
+    const getW = (wid) => JSON.parse(app.db.prepare('SELECT payload_json FROM workers WHERE id = ?').get(wid).payload_json);
+
+    // Verify migrated rows preserve birthYear + leading zeros and clean/preserve notes appropriately
+    const p1 = getW(workersSpec.plainLeadingZero.id);
+    assert.equal(p1.cccd, '001082001111');
+    assert.equal(p1.birthYear, 1982);
+    assert.equal(p1.notes, '');
+
+    const p2 = getW(workersSpec.labeledPrefix.id);
+    assert.equal(p2.cccd, '034085002222');
+    assert.equal(p2.notes, '');
+
+    const p3 = getW(workersSpec.withUnrelatedNotes.id);
+    assert.equal(p3.cccd, '034079003333');
+    assert.equal(p3.birthYear, 1979);
+    assert.ok(p3.notes.includes('Tổ máy 1') && p3.notes.includes('hay làm tối') && !p3.notes.includes('034079003333'));
+
+    const p4 = getW(workersSpec.plainWithNotes.id);
+    assert.equal(p4.cccd, '034090004444');
+    assert.equal(p4.notes, 'Thợ lành nghề');
+
+    const p5 = getW(workersSpec.existingMatching.id);
+    assert.equal(p5.cccd, '034088005555');
+    assert.equal(p5.notes, 'Ghi chú giữ lại');
+
+    // Verify conflicts, ambiguities, and non-CCCD notes are completely untouched
+    assert.equal(getW(workersSpec.existingDiffering.id).cccd, '034087006666');
+    assert.equal(getW(workersSpec.existingDiffering.id).notes, '034087009999');
+    assert.equal(getW(workersSpec.dupConflictTarget.id).cccd, null);
+    assert.equal(getW(workersSpec.dupConflictTarget.id).notes, '034081007777');
+    assert.equal(getW(workersSpec.dupCand1.id).cccd, null);
+    assert.equal(getW(workersSpec.dupCand2.id).cccd, null);
+    assert.equal(getW(workersSpec.multiAmbiguous.id).cccd, null);
+    assert.equal(getW(workersSpec.bankNotCccd.id).cccd, null);
+    assert.equal(getW(workersSpec.bankNotCccd.id).notes, 'STK: 190345678901 - VCB');
+    assert.equal(getW(workersSpec.invalidShort.id).cccd, null);
+    assert.equal(getW(workersSpec.noCccdNote.id).notes, 'Ưu tiên ca sáng');
+
+    // Change-log sync check
+    const pulled = pullSince(app.db, seqBefore, { now: nowFixed });
+    assert.equal(pulled.changes.length, 5);
+    assert.ok(pulled.changes.every((c) => c.entity === 'worker' && c.payload?.worker?.cccd));
+
+    // Idempotent re-run
+    const seqAfter = app.db.prepare('SELECT MAX(seq) AS s FROM change_log').get().s;
+    const rerun = executeNotesCccdMigration(app.db, { now: nowFixed });
+    assert.equal(rerun.updatedCount, 0);
+    assert.equal(app.db.prepare('SELECT MAX(seq) AS s FROM change_log').get().s, seqAfter);
+  } finally {
+    await app.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('v2.12.3 Build 60 — Case G & Case H.2: 8-day full-CCCD payment sheet, ordinary masking, empty-string shift-strip rejection & independent worker identity sync', async () => {
+  const { generateCSV } = await import('../src/export.mjs');
+  const { buildCashPaymentSheetData, generateCashPaymentSheetXLSX, generateCashPaymentSheetPDF } = await import('../src/paymentSheet.mjs');
+  const id = () => crypto.randomUUID().toUpperCase();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'il-v2123-caseGH-'));
+  const dbPath = path.join(dir, 'test.db');
+  const nowFixed = new Date('2027-01-04T07:00:00.000Z');
+  const nowIso = nowFixed.toISOString();
+  const app = buildApp({ dbPath, nowProvider: () => nowFixed });
+
+  try {
+    const siteId = id();
+    const wWithCccd = id();
+    const wBirthOnly = id();
+    const eqId = id();
+    const sessLegacyClassified = id();
+
+    const setup = applyPushOperations(app.db, 'dev-gh', [
+      { operationId: id(), entity: 'workSite', entityId: siteId, baseRevision: 0, payload: { workSite: { id: siteId, name: 'Site GH', normalizedName: 'site gh', isActive: true, shiftConfig: { morning: { startMinute: 420, endMinute: 660 }, afternoon: { startMinute: 780, endMinute: 1020 }, evening: { startMinute: 1080, endMinute: 1320 } }, createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+      { operationId: id(), entity: 'worker', entityId: wWithCccd, baseRevision: 0, payload: { worker: { id: wWithCccd, fullName: 'Nguyễn Văn A', birthYear: 1968, cccd: '001068012345', siteId, notes: '', createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+      { operationId: id(), entity: 'worker', entityId: wBirthOnly, baseRevision: 0, payload: { worker: { id: wBirthOnly, fullName: 'Lê Thị C', birthYear: 1995, cccd: null, siteId, notes: '', createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+      { operationId: id(), entity: 'equipment', entityId: eqId, baseRevision: 0, payload: { equipment: { id: eqId, code: 'IL10', normalizedCode: 'IL10', siteId, notes: '', createdAt: nowIso, updatedAt: nowIso, revision: 1 } } },
+      // Legacy historical session imported unclassified, then classified by Migration #1 (without restrictive shiftWindow bounds)
+      { operationId: id(), entity: 'session', entityId: sessLegacyClassified, baseRevision: 0, payload: { session: { id: sessLegacyClassified, workerId: wWithCccd, workDate: '2026-12-27', startMinute: 420, endMinute: 690, state: 'completed', equipmentId: eqId, siteId, notes: '', source: 'ios_app', createdAt: nowIso, updatedAt: nowIso, revision: 1 } } }
+    ], { trustedImport: true, now: nowFixed });
+    assert.ok(setup.results.every((r) => r.status === 'applied'));
+    const { executeHistoricalShiftClassification } = await import('../src/migrations/classifyHistoricalShifts.mjs');
+    const migRes = executeHistoricalShiftClassification(app.db, { now: nowFixed });
+    assert.equal(migRes.updatedCount, 1); // sessLegacyClassified is now revision 2, shift='morning', no restrictive bounds!
+    const sess2Id = id();
+    const s2 = applyPushOperations(app.db, 'dev-gh', [
+      { operationId: id(), entity: 'session', entityId: sess2Id, baseRevision: 0, payload: { session: { id: sess2Id, workerId: wBirthOnly, workDate: '2027-01-03', startMinute: 780, endMinute: 1020, state: 'completed', shift: 'afternoon', shiftWindowStartMinute: 780, shiftWindowEndMinute: 1020, equipmentId: eqId, siteId, notes: '', source: 'ios_app', createdAt: nowIso, updatedAt: nowIso, revision: 1 } } }
+    ], { now: nowFixed });
+    assert.equal(s2.results[0].status, 'applied');
+
+    // Case G: 8-day transitional official payment sheet (2026-12-27..2027-01-03)
+    const sheet8 = buildCashPaymentSheetData(app.db, { cycleStart: '2026-12-27', siteId });
+    assert.equal(sheet8.days.length, 8);
+    const rowA = sheet8.rows.find((r) => r.workerId === wWithCccd);
+    const rowC = sheet8.rows.find((r) => r.workerId === wBirthOnly);
+    assert.equal(rowA.cccdDisplay, '001068012345');
+    assert.equal(rowC.cccdDisplay, ''); // Blank — NEVER birth year '1995' or '—'
+
+    const { execFileSync } = await import('node:child_process');
+    const xlsx8 = generateCashPaymentSheetXLSX(app.db, { cycleStart: '2026-12-27', siteId });
+    const xlsx8Path = path.join(dir, 'sheet8.xlsx');
+    fs.writeFileSync(xlsx8Path, xlsx8);
+    const xlsx8Text = execFileSync('unzip', ['-p', xlsx8Path], { encoding: 'utf8', maxBuffer: 5 * 1024 * 1024 });
+    assert.ok(xlsx8Text.includes('<t>CCCD</t>'));
+    assert.ok(!xlsx8Text.includes('Năm sinh / CCCD'));
+    assert.ok(xlsx8Text.includes('<t>001068012345</t>'));
+    assert.ok(!xlsx8Text.includes('<t>1995</t>')); // birth year must NOT be substituted into CCCD column
+    assert.ok(xlsx8Text.includes('numFmtId="49"'));
+
+    const pdf8 = await generateCashPaymentSheetPDF(app.db, { cycleStart: '2026-12-27', siteId });
+    assert.equal(pdf8.subarray(0, 5).toString('utf8'), '%PDF-');
+
+    // Ordinary CSV export default MUST remain masked (includeFullCccd: false)
+    const csvDefault = generateCSV(app.db, { startDate: '2026-12-27', endDate: '2027-01-03', siteId }).toString('utf8');
+    assert.ok(!csvDefault.includes('001068012345'));
+    assert.ok(csvDefault.includes('••••••••2345'));
+
+    // Case H.2 (10.2): Close empty-string, whitespace, null, and malformed shift-stripping bypasses
+    const stripPayloads = [null, '', '   ', 123, false, {}, 'invalid_shift'];
+    for (const badShift of stripPayloads) {
+      const res = applyPushOperations(app.db, 'dev-gh', [{
+        operationId: id(), entity: 'session', entityId: sessLegacyClassified, baseRevision: 2,
+        payload: { session: { id: sessLegacyClassified, workerId: wWithCccd, workDate: '2026-12-27', startMinute: 420, endMinute: 690, state: 'completed', shift: badShift, equipmentId: eqId, siteId, notes: '', source: 'ios_app', createdAt: nowIso, updatedAt: nowIso, revision: 2 } }
+      }], { now: nowFixed });
+      assert.equal(res.results[0].status, 'conflict', `Expected conflict for shift=${JSON.stringify(badShift)}`);
+    }
+
+    // Omitted shift (`undefined`) preserves existing classification AND allows editing legacy classified session without restrictive bounds!
+    const omitRes = applyPushOperations(app.db, 'dev-gh', [{
+      operationId: id(), entity: 'session', entityId: sessLegacyClassified, baseRevision: 2,
+      payload: { session: { id: sessLegacyClassified, workerId: wWithCccd, workDate: '2026-12-27', startMinute: 420, endMinute: 705, state: 'completed', equipmentId: eqId, siteId, notes: 'edited', source: 'ios_app', createdAt: nowIso, updatedAt: nowIso, revision: 2 } }
+    }], { now: nowFixed });
+    assert.equal(omitRes.results[0].status, 'applied');
+    const savedSess = JSON.parse(app.db.prepare('SELECT payload_json FROM attendance_sessions WHERE id = ?').get(sessLegacyClassified).payload_json);
+    assert.equal(savedSess.shift, 'morning');
+    assert.equal(savedSess.endMinute, 705); // 11:45 allowed on legacy classified-without-bounds session!
+    assert.equal(savedSess.shiftWindowStartMinute, undefined);
+
+    // Independent worker identity updates: editing birthYear preserves cccd; clearing cccd preserves birthYear; omitting birthYear preserves birthYear
+    const wEdit1 = applyPushOperations(app.db, 'dev-gh', [{
+      operationId: id(), entity: 'worker', entityId: wWithCccd, baseRevision: 1,
+      payload: { worker: { id: wWithCccd, fullName: 'Nguyễn Văn A', birthYear: 1969, siteId, notes: '', createdAt: nowIso, updatedAt: nowIso, revision: 1 } }
+    }], { now: nowFixed });
+    assert.equal(wEdit1.results[0].status, 'applied');
+    let savedW = JSON.parse(app.db.prepare('SELECT payload_json FROM workers WHERE id = ?').get(wWithCccd).payload_json);
+    assert.equal(savedW.birthYear, 1969);
+    assert.equal(savedW.cccd, '001068012345'); // preserved when omitted!
+
+    const wEdit2 = applyPushOperations(app.db, 'dev-gh', [{
+      operationId: id(), entity: 'worker', entityId: wWithCccd, baseRevision: 2,
+      payload: { worker: { id: wWithCccd, fullName: 'Nguyễn Văn A', cccd: null, siteId, notes: '', createdAt: nowIso, updatedAt: nowIso, revision: 2 } }
+    }], { now: nowFixed });
+    assert.equal(wEdit2.results[0].status, 'applied');
+    savedW = JSON.parse(app.db.prepare('SELECT payload_json FROM workers WHERE id = ?').get(wWithCccd).payload_json);
+    assert.equal(savedW.birthYear, 1969); // preserved when omitted!
+    assert.equal(savedW.cccd, null); // explicitly cleared!
+
+    const wEdit3 = applyPushOperations(app.db, 'dev-gh', [{
+      operationId: id(), entity: 'worker', entityId: wWithCccd, baseRevision: 3,
+      payload: { worker: { id: wWithCccd, fullName: 'Nguyễn Văn A', birthYear: null, cccd: '001068012345', siteId, notes: '', createdAt: nowIso, updatedAt: nowIso, revision: 3 } }
+    }], { now: nowFixed });
+    assert.equal(wEdit3.results[0].status, 'applied');
+    savedW = JSON.parse(app.db.prepare('SELECT payload_json FROM workers WHERE id = ?').get(wWithCccd).payload_json);
+    assert.equal(savedW.birthYear, null); // explicitly cleared!
+    assert.equal(savedW.cccd, '001068012345'); // restored with leading zero!
   } finally {
     await app.close();
     fs.rmSync(dir, { recursive: true, force: true });

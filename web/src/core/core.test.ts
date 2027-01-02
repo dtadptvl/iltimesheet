@@ -104,6 +104,7 @@ import {
   buildCheckoutSessionOps,
   buildCreateSiteOps,
   buildCreateWorkerOps,
+  buildUpdateWorkerOps,
   canonicalLegacyDefaultSiteId,
   findDefaultSiteId,
   isScheduledCheckoutTarget,
@@ -3942,4 +3943,166 @@ test('v2.12.1 Build 58: Universal fixed-shift enforcement, shift-aware intent fi
   const jan3CustomPayroll = weeklyPayrollForWorker(ds.workers[0], '2027-01-03', [sDec27, sJan03], [legacyDec27Pay], ds.payrollRules, 'S1', 'S1');
   assert.equal(jan3CustomPayroll.totalPaidVND, 0);
   assert.equal(jan3CustomPayroll.outstandingVND, 100000);
+});
+
+
+test('v2.12.3 Build 60 — Case E & Case H.1: Separate birthYear/CCCD, legacy nested draft migration & mixed unresolved/unsubmitted shift-window consistency', async () => {
+  const { parseBirthYear, parseCCCD } = await import('./vietnamese.ts');
+  const { normalizeNestedNewWorkerDraft } = await import('./checkInDraft.ts');
+
+  // Case E: Separate validation & independent updates
+  assert.deepEqual(parseBirthYear(''), { ok: true, value: null });
+  assert.deepEqual(parseBirthYear('1968'), { ok: true, value: 1968 });
+  assert.equal(parseBirthYear('68').ok, false);
+  assert.equal(parseBirthYear('19a8').ok, false);
+
+  assert.deepEqual(parseCCCD(''), { ok: true, value: null });
+  assert.deepEqual(parseCCCD('001068012345'), { ok: true, value: '001068012345' });
+  assert.equal(parseCCCD('00106801234').ok, false);
+  assert.equal(parseCCCD('00106801234a').ok, false);
+
+  const site: WorkSite = {
+    id: 'SITE-E',
+    name: 'Site E',
+    normalizedName: 'site e',
+    isActive: true,
+    shiftConfig: {
+      morning: { startMinute: 420, endMinute: 720 }, // expanded 07:00-12:00
+      afternoon: { startMinute: 780, endMinute: 1020 },
+      evening: { startMinute: 1080, endMinute: 1320 }
+    },
+    createdAt: '2027-01-01T00:00:00.000Z',
+    updatedAt: '2027-01-01T00:00:00.000Z',
+    revision: 1
+  };
+  const ds: AppDataset = {
+    workers: [],
+    equipment: [
+      { id: 'EQ-A', code: 'IL01', normalizedCode: 'IL01', siteId: 'SITE-E', notes: '', isActive: true, createdAt: '2027-01-01T00:00:00.000Z', updatedAt: '2027-01-01T00:00:00.000Z', revision: 1 },
+      { id: 'EQ-B', code: 'IL02', normalizedCode: 'IL02', siteId: 'SITE-E', notes: '', isActive: true, createdAt: '2027-01-01T00:00:00.000Z', updatedAt: '2027-01-01T00:00:00.000Z', revision: 1 }
+    ],
+    sites: [site],
+    sessions: [],
+    equipmentAssignments: [],
+    payments: [],
+    payrollRules: [],
+    latestSeq: 1
+  };
+
+  // Create worker with BOTH birthYear and leading-zero CCCD simultaneously
+  const createdBoth = buildCreateWorkerOps(ds, {
+    fullName: 'Nguyễn Văn A',
+    birthYearText: '1968',
+    cccdText: '001068012345',
+    siteId: 'SITE-E'
+  });
+  assert.equal(createdBoth.worker.birthYear, 1968);
+  assert.equal(createdBoth.worker.cccd, '001068012345');
+  ds.workers.push(createdBoth.worker);
+
+  // Clear CCCD independently -> birthYear stays 1968
+  const clearedCccd = buildUpdateWorkerOps(ds, createdBoth.worker, {
+    fullName: createdBoth.worker.fullName,
+    birthYearText: '1968',
+    cccdText: '',
+    notes: '',
+    isActive: true
+  });
+  assert.equal(clearedCccd.worker.birthYear, 1968);
+  assert.equal(clearedCccd.worker.cccd, null);
+
+  // Restore CCCD & clear birthYear independently -> cccd stays 001068012345
+  const clearedYear = buildUpdateWorkerOps(ds, createdBoth.worker, {
+    fullName: createdBoth.worker.fullName,
+    birthYearText: '',
+    cccdText: '001068012345',
+    notes: '',
+    isActive: true
+  });
+  assert.equal(clearedYear.worker.birthYear, null);
+  assert.equal(clearedYear.worker.cccd, '001068012345');
+
+  // Legacy nested new-worker draft migration from combined identifierText
+  const migratedYear = normalizeNestedNewWorkerDraft({ isOpen: true, fullName: 'Trần Cũ', identifierText: '1975' });
+  assert.equal(migratedYear.birthYearText, '1975');
+  assert.equal(migratedYear.cccdText, '');
+  const migratedCccd = normalizeNestedNewWorkerDraft({ isOpen: true, fullName: 'Lê Cũ', identifierText: '001090012345' });
+  assert.equal(migratedCccd.birthYearText, '');
+  assert.equal(migratedCccd.cccdText, '001090012345');
+
+  // Case H.1 (10.1): Mixed unresolved (Worker A, 420..660) + unsubmitted (Worker B, reviewed 420..720)
+  const wB = buildCreateWorkerOps(ds, { fullName: 'Trần Văn B', birthYearText: '1972', cccdText: '', siteId: 'SITE-E' }).worker;
+  ds.workers.push(wB);
+
+  const origFpA = buildCheckInIntentFingerprint({
+    workDate: '2027-01-02',
+    startMinute: 420,
+    endMinute: 660,
+    equipmentId: 'EQ-A',
+    siteId: 'SITE-E',
+    shift: 'morning',
+    shiftWindowStartMinute: 420,
+    shiftWindowEndMinute: 660
+  });
+  const unresA: UnresolvedCheckInGroup = {
+    workerId: createdBoth.worker.id,
+    label: createdBoth.worker.fullName,
+    sessionId: 'S-UNRES-A',
+    intentFingerprint: origFpA,
+    approvedFutureStartToday: false,
+    workDate: '2027-01-02',
+    shift: 'morning',
+    shiftWindowStartMinute: 420,
+    shiftWindowEndMinute: 660,
+    startMinute: 420,
+    endMinute: 660,
+    equipmentId: 'EQ-A',
+    operations: [
+      {
+        operationId: 'OP-UNRES-A',
+        entity: 'session',
+        entityId: 'S-UNRES-A',
+        baseRevision: 0,
+        payload: { session: { id: 'S-UNRES-A', workerId: createdBoth.worker.id, workDate: '2027-01-02', startMinute: 420, endMinute: 660, shift: 'morning', shiftWindowStartMinute: 420, shiftWindowEndMinute: 660 } }
+      }
+    ]
+  };
+
+  // Replaying Worker A using Worker A's own original window MUST match exact original operation
+  const replayFpA = buildCheckInIntentFingerprint({
+    workDate: '2027-01-02',
+    startMinute: 420,
+    endMinute: 660,
+    equipmentId: 'EQ-A',
+    siteId: 'SITE-E',
+    shift: 'morning',
+    shiftWindowStartMinute: unresA.shiftWindowStartMinute,
+    shiftWindowEndMinute: unresA.shiftWindowEndMinute
+  });
+  const planA = planBulkCheckInGroupRetry({
+    workerId: createdBoth.worker.id,
+    currentIntentFingerprint: replayFpA,
+    unresolved: unresA,
+    freshDataset: ds
+  });
+  assert.equal(planA.mode, 'replay_unresolved');
+  assert.equal(planA.group.operations[0].operationId, 'OP-UNRES-A');
+
+  // Generating Worker B with reviewed window (420..720) -> fingerprint, metadata & wire payload all agree!
+  const reviewedWindow = { startMinute: 420, endMinute: 720 };
+  const opsB = buildRecordSessionOps(ds, {
+    workerId: wB.id,
+    workDate: '2027-01-02',
+    startMinute: 420,
+    endMinute: 720,
+    equipmentId: 'EQ-B',
+    siteId: 'SITE-E',
+    shift: 'morning',
+    shiftWindowOverride: reviewedWindow,
+    now: new Date('2027-01-02T01:30:00.000Z')
+  });
+  const sessPayloadB = (opsB.find((o) => o.entity === 'session')?.payload as { session: AttendanceSession }).session;
+  assert.equal(sessPayloadB.shiftWindowStartMinute, 420);
+  assert.equal(sessPayloadB.shiftWindowEndMinute, 720);
+  assert.equal(sessPayloadB.scheduledEndMinute, 720);
 });

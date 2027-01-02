@@ -1906,6 +1906,7 @@ public enum AttendanceService {
         allowEquipmentTimeOverlap: Bool = true,
         allowFutureStartToday: Bool = false,
         enforceFixedShiftBounds: Bool = false,
+        shiftWindowOverride: ShiftTimeRange? = nil,
         plannedIdentities: PlannedSubmissionIdentities? = nil,
         now: Date = Date(),
         source: RecordSource = .iosApp
@@ -2027,9 +2028,9 @@ public enum AttendanceService {
             persistedApprovals = nil
         }
 
-        // Validate and snapshot fixed-shift bounds when fixed-shift enforcement is active (v2.12.1)
+        // Validate and snapshot fixed-shift bounds when fixed-shift enforcement is active (v2.12.1 / v2.12.3)
         let resolvedShiftWindow: ShiftTimeRange? = (enforceFixedShiftBounds ? shift : nil).map { sh in
-            siteShiftConfig(in: db, siteId: siteId ?? worker.siteId).range(for: sh)
+            shiftWindowOverride ?? siteShiftConfig(in: db, siteId: siteId ?? worker.siteId).range(for: sh)
         }
         if let sh = shift, let win = resolvedShiftWindow {
             if let boundErr = ShiftEngine.validateShiftBounds(
@@ -2532,6 +2533,8 @@ public enum AttendanceService {
         requireEquipment: Bool = true,
         allowEquipmentTimeOverlap: Bool = true,
         allowFutureStartToday: Bool = false,
+        allowFutureStartByWorker: [UUID: Bool] = [:],
+        shiftWindowOverrideByWorker: [UUID: ShiftTimeRange] = [:],
         plannedIdentitiesByWorker: [UUID: PlannedSubmissionIdentities] = [:],
         now: Date = Date(),
         source: RecordSource = .iosApp
@@ -2553,6 +2556,8 @@ public enum AttendanceService {
         for workerId in workerIds {
             do {
                 let planned = plannedIdentitiesByWorker[workerId]
+                let workerFutureApproved = allowFutureStartByWorker[workerId] ?? allowFutureStartToday
+                let workerShiftWindowOverride = shiftWindowOverrideByWorker[workerId]
                 let eqId = equipmentByWorker[workerId]
                 let hasCustomStart = startMinuteByWorker[workerId] != nil
                 let effectiveStartMin = startMinuteByWorker[workerId] ?? startMinute
@@ -2582,7 +2587,8 @@ public enum AttendanceService {
                         notes: "",
                         requireEquipmentForNewActive: requireEquipment,
                         allowEquipmentTimeOverlap: allowEquipmentTimeOverlap,
-                        allowFutureStartToday: allowFutureStartToday,
+                        allowFutureStartToday: workerFutureApproved,
+                        shiftWindowOverride: workerShiftWindowOverride,
                         plannedIdentities: planned,
                         now: now,
                         source: source
@@ -2602,7 +2608,8 @@ public enum AttendanceService {
                         shift: shift,
                         startTime: startDate,
                         allowEquipmentTimeOverlap: allowEquipmentTimeOverlap,
-                        allowFutureStartToday: allowFutureStartToday,
+                        allowFutureStartToday: workerFutureApproved,
+                        shiftWindowOverride: workerShiftWindowOverride,
                         plannedIdentities: planned,
                         now: now,
                         source: source
@@ -3427,6 +3434,7 @@ public enum AttendanceService {
         allowEquipmentTimeOverlap: Bool = true,
         allowFutureStartToday: Bool = false,
         enforceFixedShiftForNewSessions: Bool = false,
+        shiftWindowOverride: ShiftTimeRange? = nil,
         plannedIdentities: PlannedSubmissionIdentities? = nil,
         now: Date = Date(),
         source: RecordSource = .iosApp
@@ -3478,7 +3486,7 @@ public enum AttendanceService {
         if let activeShift = resolvedEffectiveShift {
             let isNewShiftBound = (existingForShiftBounds == nil) || (existingForShiftBounds?.shift != activeShift)
             if isNewShiftBound {
-                let win = siteShiftConfig(in: db, siteId: effectiveSiteIdForShift).range(for: activeShift)
+                let win = shiftWindowOverride ?? siteShiftConfig(in: db, siteId: effectiveSiteIdForShift).range(for: activeShift)
                 resolvedShiftWindowStart = win.startMinute
                 resolvedShiftWindowEnd = win.endMinute
                 if let boundErr = ShiftEngine.validateShiftBounds(

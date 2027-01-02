@@ -4,22 +4,26 @@ import {
   ArrowRight,
   Calendar,
   Camera,
+  Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Clock,
   FileText,
   LogOut,
+  Moon,
   Pencil,
   Plus,
   Search,
   Square,
+  Sun,
+  Sunrise,
   Timer,
   Zap
 } from 'lucide-react';
 import type { AppDataset, AttendanceSession, CommitFn, Worker, WorkShiftId } from '../core/types';
 import {
   compareWorkers,
-  maskCCCD,
   matchesSearch,
   workerSearchableText
 } from '../core/vietnamese';
@@ -29,8 +33,6 @@ import {
   displayDDMMYYYY,
   formatDurationHMM,
   formatDurationHMMParts,
-  formatShiftRangeCompact,
-  formatShiftRangeWallClock,
   formatVND,
   formatWallClockRangeVietnamese,
   formatWallClockVietnamese,
@@ -97,13 +99,39 @@ interface AttendanceViewProps {
 
 type StatusFilter = AttendanceStatusFilter;
 
-function compactWorkerIdentity(w: Worker): string | null {
-  const masked = w.cccd ? maskCCCD(w.cccd) : null;
-  if (w.birthYear && masked) return `${w.birthYear} · ${masked}`;
-  if (w.birthYear) return String(w.birthYear);
-  if (masked) return masked;
-  return null;
+/** Attendance card identity (v2.12.3 Section 8): birth year ONLY — never substitute or display CCCD. */
+function compactWorkerBirthYear(w: Worker): string | null {
+  return w.birthYear != null ? String(w.birthYear) : null;
 }
+
+const ShiftSessionIcon: React.FC<{ shift?: string | null; className?: string }> = ({ shift, className = 'w-3.5 h-3.5' }) => {
+  if (shift === 'morning') {
+    return (
+      <span className="inline-flex items-center justify-center shrink-0 text-[var(--color-warning)]" role="img" aria-label="Ca sáng" title="Ca sáng">
+        <Sunrise className={className} aria-hidden="true" />
+      </span>
+    );
+  }
+  if (shift === 'afternoon') {
+    return (
+      <span className="inline-flex items-center justify-center shrink-0 text-[var(--color-primary-text)]" role="img" aria-label="Ca chiều" title="Ca chiều">
+        <Sun className={className} aria-hidden="true" />
+      </span>
+    );
+  }
+  if (shift === 'evening') {
+    return (
+      <span className="inline-flex items-center justify-center shrink-0 text-[var(--color-ink-secondary)]" role="img" aria-label="Ca tối" title="Ca tối">
+        <Moon className={className} aria-hidden="true" />
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center justify-center shrink-0 text-[var(--color-ink-muted)]" role="img" aria-label="Chưa phân ca" title="Chưa phân ca">
+      <Clock className={className} aria-hidden="true" />
+    </span>
+  );
+};
 
 function formatNumberNoSymbol(vnd: number): string {
   return Math.round(vnd).toLocaleString('vi-VN');
@@ -163,7 +191,14 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     [dataset.sites, selectedSiteId]
   );
   const siteShiftConfig = useMemo(() => resolveSiteShiftConfig(activeSiteObj), [activeSiteObj]);
-  const [selectedShift, setSelectedShift] = useState<WorkShiftId>(() => suggestedShiftForNow(siteShiftConfig));
+  const defaultSuggestedShift = useMemo(() => suggestedShiftForNow(siteShiftConfig), [siteShiftConfig]);
+
+  // Independent multi-select display filter (`Ca ▾`); defaults to all 3 shifts.
+  const [appliedShiftFilter, setAppliedShiftFilter] = useState<WorkShiftId[]>([...WORK_SHIFT_ORDER]);
+  const [pendingShiftFilter, setPendingShiftFilter] = useState<WorkShiftId[]>([...WORK_SHIFT_ORDER]);
+  const [caDropdownOpen, setCaDropdownOpen] = useState(false);
+  const caDropdownRef = useRef<HTMLDivElement | null>(null);
+
   const [checkInTargetShift, setCheckInTargetShift] = useState<WorkShiftId | null>(null);
   const [checkOutFilterShift, setCheckOutFilterShift] = useState<WorkShiftId | 'unclassified' | null>(null);
 
@@ -173,6 +208,34 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   const [showBulkOut, setShowBulkOut] = useState(false);
   const [checkoutDraftRev, setCheckoutDraftRev] = useState(0);
   const [showDiscardCheckoutConfirm, setShowDiscardCheckoutConfirm] = useState(false);
+
+  // Close `Ca` dropdown on outside click or Escape without applying pending changes
+  useEffect(() => {
+    if (!caDropdownOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (caDropdownRef.current && !caDropdownRef.current.contains(e.target as Node)) {
+        setCaDropdownOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setCaDropdownOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [caDropdownOpen]);
+
+  // Reset display filters when switching Site
+  useEffect(() => {
+    setSearch('');
+    setStatusFilter('all');
+    setAppliedShiftFilter([...WORK_SHIFT_ORDER]);
+    setPendingShiftFilter([...WORK_SHIFT_ORDER]);
+    setCaDropdownOpen(false);
+  }, [selectedSiteId]);
 
   const handleDraftChanged = useCallback(() => {
     setDraftRev((v) => v + 1);
@@ -243,12 +306,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   const [quickAddWorker, setQuickAddWorker] = useState<Worker | null>(null);
   const [checkoutTarget, setCheckoutTarget] = useState<{ worker: Worker; session: AttendanceSession } | null>(null);
   const [detailWorker, setDetailWorker] = useState<Worker | null>(null);
-  const [viewLegacyUnclassified, setViewLegacyUnclassified] = useState<boolean>(false);
   const [liveNow, setLiveNow] = useState<Date>(() => new Date());
-
-  useEffect(() => {
-    setViewLegacyUnclassified(false);
-  }, [selectedDate, selectedSiteId]);
 
   // Local-only 1-minute timer + foreground resume refresh (zero API/DB/sync calls)
   useEffect(() => {
@@ -272,8 +330,8 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   const eqById = useMemo(() => new Map(dataset.equipment.map((e) => [e.id, e.code])), [dataset.equipment]);
   const legacyDefaultSiteId = useMemo(() => canonicalLegacyDefaultSiteId(dataset), [dataset]);
 
-  // 1. Authoritative Whole-Day Snapshot (unfiltered by search OR shift) for Hero Daily Summary & Shift Tab Badges
-  const { wholeDayRows, wholeDayByWorkerId, scopedSiteSessions } = useMemo(() => {
+  // 1. Authoritative Whole-Day Snapshot (unfiltered by search, status, or shift filter) for Hero Daily Summary & Bulk Ra ca
+  const wholeDayRows = useMemo(() => {
     const allDaySessions = dataset.sessions.filter((s) => !s.deletedAt && s.workDate === selectedDate);
     const scopedSessions = selectedSiteId
       ? allDaySessions.filter((s) => sessionMatchesSite(s, selectedSiteId, legacyDefaultSiteId))
@@ -281,7 +339,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     const workerIds = new Set(scopedSessions.map((s) => s.workerId));
     const workers = dataset.workers.filter((w) => workerIds.has(w.id)).sort(compareWorkers);
 
-    const rows = workers
+    return workers
       .map((worker) => {
         const summary = selectedSiteId
           ? dailySiteSummaryForWorker(worker.id, selectedDate, selectedSiteId, legacyDefaultSiteId, allDaySessions, dataset.payrollRules)
@@ -290,12 +348,9 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
         return { worker, summary, activeSession };
       })
       .filter((row) => row.summary.sessions.length > 0);
-
-    const byId = new Map(rows.map((r) => [r.worker.id, r]));
-    return { wholeDayRows: rows, wholeDayByWorkerId: byId, scopedSiteSessions: scopedSessions };
   }, [dataset, selectedDate, selectedSiteId, legacyDefaultSiteId]);
 
-  // Hero Daily Summary totals: strictly whole-day & active-Site scope, NEVER altered by search or shift tabs!
+  // Hero Daily Summary totals: strictly whole-day & active-Site scope, NEVER altered by search, status, or Ca filter!
   const counts = useMemo(() => {
     let active = 0;
     let completed = 0;
@@ -350,84 +405,30 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
     };
   }, [wholeDayRows, dayRule, liveNow]);
 
-  // Per-shift operational counts (unfiltered by search so tab badges & legacy bar stay accurate)
-  const shiftMetrics = useMemo(() => {
-    const countsByShift: Record<WorkShiftId, { total: number; active: number }> = {
-      morning: { total: 0, active: 0 },
-      afternoon: { total: 0, active: 0 },
-      evening: { total: 0, active: 0 }
-    };
-    let unclassifiedTotal = 0;
-    let unclassifiedActive = 0;
+  const isShiftFilterActive = appliedShiftFilter.length < WORK_SHIFT_ORDER.length;
 
-    for (const row of wholeDayRows) {
-      const seenShifts = new Set<WorkShiftId>();
-      const activeShifts = new Set<WorkShiftId>();
-      let hasUnclassified = false;
-      let hasUnclassifiedActive = false;
-      for (const s of row.summary.sessions) {
-        if (isValidWorkShiftId(s.shift)) {
-          seenShifts.add(s.shift);
-          if (s.state === 'active') activeShifts.add(s.shift);
-        } else {
-          hasUnclassified = true;
-          if (s.state === 'active') hasUnclassifiedActive = true;
-        }
-      }
-      for (const sh of seenShifts) countsByShift[sh].total += 1;
-      for (const sh of activeShifts) countsByShift[sh].active += 1;
-      if (hasUnclassified) unclassifiedTotal += 1;
-      if (hasUnclassifiedActive) unclassifiedActive += 1;
-    }
-    return { countsByShift, unclassifiedTotal, unclassifiedActive };
-  }, [wholeDayRows]);
-
-  const effectiveViewUnclassified = viewLegacyUnclassified && shiftMetrics.unclassifiedTotal > 0;
-
-  // 2. Strictly Shift-Scoped Operational Rows (v2.12.1 P1):
-  //    Each row's sessions, status (active/completed/incomplete), timer, and Stop checkout target
-  //    derive EXCLUSIVELY from sessions belonging to the selected shift (or legacy unclassified view),
-  //    while carrying `wholeDaySummary` so daily cumulative wages never break the 8h daily threshold.
-  const { scopedBaseRows, scopedCounts } = useMemo(() => {
-    const targetSessions = scopedSiteSessions.filter((s) =>
-      effectiveViewUnclassified ? !isValidWorkShiftId(s.shift) : s.shift === selectedShift
-    );
-    const sessionsByWorker = new Map<string, AttendanceSession[]>();
-    for (const s of targetSessions) {
-      const list = sessionsByWorker.get(s.workerId) || [];
-      list.push(s);
-      sessionsByWorker.set(s.workerId, list);
-    }
-
+  // 2. Worker-level filtering with COMPLETE daily cards (v2.12.3 Sections 3 & 4):
+  // - All 3 shifts selected -> include EVERY worker with attendance that day (including unclassified historical records).
+  // - Strict subset selected -> worker qualifies if >=1 session belongs to ANY selected shift (OR semantics);
+  //   once qualified, their COMPLETE daily card (all sessions, whole-day duration, whole-day wage) remains visible.
+  const { filteredDailyRows, filteredCounts } = useMemo(() => {
+    const selectedSet = new Set<WorkShiftId>(appliedShiftFilter.length > 0 ? appliedShiftFilter : WORK_SHIFT_ORDER);
+    const allSelected = selectedSet.size === WORK_SHIFT_ORDER.length;
     const q = search.trim();
-    const workers = dataset.workers
-      .filter((w) => sessionsByWorker.has(w.id))
-      .sort(compareWorkers);
 
-    const rows = workers
-      .map((worker) => {
-        const shiftSessions = sessionsByWorker.get(worker.id) || [];
-        const summary = dailySummaryForWorker(worker.id, selectedDate, shiftSessions, dataset.payrollRules);
-        const activeSession = summary.sessions.find((s) => s.state === 'active') || null;
-        const wholeDay = wholeDayByWorkerId.get(worker.id);
-        return {
-          worker,
-          summary,
-          activeSession,
-          wholeDaySummary: wholeDay?.summary ?? summary,
-          wholeDayActiveSession: wholeDay?.activeSession ?? activeSession
-        };
-      })
-      .filter((row) => {
-        if (row.summary.sessions.length === 0) return false;
-        if (!q) return true;
-        if (matchesSearch(q, workerSearchableText(row.worker))) return true;
-        const eqCodes = row.summary.sessions
-          .map((s) => (s.equipmentId ? eqById.get(s.equipmentId) : ''))
-          .filter(Boolean)
-          .join(' ');
-        return Boolean(eqCodes && matchesSearch(q, eqCodes));
-      });
+    const rows = wholeDayRows.filter((row) => {
+      if (!allSelected) {
+        const matchesShift = row.summary.sessions.some((s) => isValidWorkShiftId(s.shift) && selectedSet.has(s.shift));
+        if (!matchesShift) return false;
+      }
+      if (!q) return true;
+      if (matchesSearch(q, workerSearchableText(row.worker))) return true;
+      const eqCodes = row.summary.sessions
+        .map((s) => (s.equipmentId ? eqById.get(s.equipmentId) : ''))
+        .filter(Boolean)
+        .join(' ');
+      return Boolean(eqCodes && matchesSearch(q, eqCodes));
+    });
 
     let active = 0;
     let completed = 0;
@@ -438,21 +439,19 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       if (r.summary.hasIncompleteSession) incomplete++;
       if (!r.summary.hasActiveSession && !r.summary.hasIncompleteSession && r.summary.status === 'completed') {
         completed++;
-        completedOnlyWage += r.wholeDaySummary.dailyWageVND;
+        completedOnlyWage += r.summary.dailyWageVND;
       }
     }
 
     return {
-      scopedBaseRows: rows,
-      scopedCounts: { total: rows.length, active, completed, incomplete, completedOnlyWage }
+      filteredDailyRows: rows,
+      filteredCounts: { total: rows.length, active, completed, incomplete, completedOnlyWage }
     };
-  }, [scopedSiteSessions, effectiveViewUnclassified, selectedShift, dataset.workers, dataset.payrollRules, selectedDate, wholeDayByWorkerId, search, eqById]);
-
-  const activeShiftMetrics = shiftMetrics.countsByShift[selectedShift];
+  }, [wholeDayRows, appliedShiftFilter, search, eqById]);
 
   const groupedVisible = useMemo(
-    () => partitionAttendanceRows(scopedBaseRows, statusFilter),
-    [scopedBaseRows, statusFilter]
+    () => partitionAttendanceRows(filteredDailyRows, statusFilter),
+    [filteredDailyRows, statusFilter]
   );
 
   const hasAnyVisible =
@@ -468,8 +467,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
   const activePct = counts.total > 0 ? (counts.active / counts.total) * 100 : 0;
   const completedPct = counts.total > 0 ? (counts.completed / counts.total) * 100 : 0;
   const incompletePct = counts.total > 0 ? (counts.incompleteOnly / counts.total) * 100 : 0;
-
-  const selectedShiftRange = siteShiftConfig[selectedShift];
+  const canOpenBulkCheckout = counts.active > 0 || Boolean(savedCheckoutDraft);
 
   return (
     <div className="space-y-3.5 pb-6 md:pb-8">
@@ -567,7 +565,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                       type="button"
                       data-testid="resume-checkin-draft-btn"
                       onClick={() => {
-                        setCheckInTargetShift(isValidWorkShiftId(savedDraft.shift) ? savedDraft.shift : selectedShift);
+                        setCheckInTargetShift(isValidWorkShiftId(savedDraft.shift) ? savedDraft.shift : defaultSuggestedShift);
                         setShowCheckIn(true);
                       }}
                       className="w-full sm:w-auto min-h-9 px-3.5 rounded-[8px] il-btn-primary text-[0.8125rem] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
@@ -743,7 +741,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
         <div className="flex items-end justify-between gap-3">
           <div className="min-w-0">
             <p className="text-[0.75rem] font-medium text-[var(--color-ink-secondary)] whitespace-nowrap">
-              {headlineLabel} · cả ngày
+              {headlineLabel}
             </p>
             <p className="il-font-rounded text-[1.5rem] sm:text-[1.75rem] leading-[1.1] font-bold tracking-[-0.03em] text-[var(--color-ink-primary)] mt-0.5 whitespace-nowrap">
               {formatNumberNoSymbol(headlineWageVND)}{' '}
@@ -789,150 +787,44 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
             <div className="h-full rounded-full bg-[var(--color-warning)]" style={{ width: `${incompletePct}%` }} />
           )}
         </div>
-      </section>
 
-      {/* 1B. Owner-Approved Layout A: Selected-Shift Control Card (Sáng / Chiều / Tối + Shift-Scoped Vào ca / Ra ca) */}
-      <section
-        data-testid="shift-control-card"
-        className="il-card p-3 sm:p-3.5 space-y-2.5"
-      >
-        <div
-          role="tablist"
-          aria-label="Chọn ca làm việc"
-          className="grid grid-cols-3 gap-1 p-1 rounded-[10px] bg-[var(--color-surface-muted)] border border-[var(--color-border)]"
-        >
-          {WORK_SHIFT_ORDER.map((shiftKey) => {
-            const active = !effectiveViewUnclassified && selectedShift === shiftKey;
-            const range = siteShiftConfig[shiftKey];
-            const stat = shiftMetrics.countsByShift[shiftKey];
-            return (
-              <button
-                key={shiftKey}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                data-testid={`shift-tab-${shiftKey}`}
-                onClick={() => {
-                  setViewLegacyUnclassified(false);
-                  setSelectedShift(shiftKey);
-                }}
-                className={`py-2 px-1.5 rounded-[8px] flex flex-col items-center justify-center gap-0.5 il-transition cursor-pointer ${
-                  active
-                    ? 'il-segmented-active text-[var(--color-ink-primary)]'
-                    : 'text-[var(--color-ink-secondary)] hover:text-[var(--color-ink-primary)]'
-                }`}
-              >
-                <span className="inline-flex items-center gap-1 text-[0.875rem] font-bold leading-tight">
-                  <span>{SHIFT_SHORT_LABELS_VN[shiftKey]}</span>
-                  {stat.active > 0 ? (
-                    <span className="text-[0.6875rem] font-bold tabular-nums text-[var(--color-active)]">
-                      · {stat.active}
-                    </span>
-                  ) : stat.total > 0 ? (
-                    <span className="text-[0.6875rem] font-semibold tabular-nums text-[var(--color-ink-muted)]">
-                      · {stat.total}
-                    </span>
-                  ) : null}
-                </span>
-                <span className="text-[0.75rem] font-medium tabular-nums text-[var(--color-ink-secondary)] leading-tight">
-                  {formatShiftRangeCompact(range)}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="flex items-center justify-between gap-2 px-0.5 text-[0.8125rem]">
-          <p className="font-semibold text-[var(--color-ink-primary)] tabular-nums truncate">
-            {SHIFT_LABELS_VN[selectedShift]} · {formatShiftRangeWallClock(selectedShiftRange)}
-          </p>
-          <span className="text-[0.75rem] font-semibold tabular-nums shrink-0 text-[var(--color-ink-secondary)]">
-            {activeShiftMetrics.active > 0 ? (
-              <span className="text-[var(--color-active)]">{activeShiftMetrics.active} đang làm</span>
-            ) : activeShiftMetrics.total > 0 ? (
-              <span>{activeShiftMetrics.total} đã xong</span>
-            ) : (
-              <span>Chưa có người</span>
-            )}
-          </span>
-        </div>
-
-        <div className="grid grid-cols-2 gap-2">
+        {/* Integrated Side-by-Side Whole-Day Attendance Actions (v2.12.3 — zero shift selector card!) */}
+        <div className="grid grid-cols-2 gap-2 pt-0.5">
           <button
             type="button"
-            data-testid="shift-checkin-btn"
+            data-testid="hero-checkin-btn"
             onClick={() => {
-              setCheckInTargetShift(selectedShift);
+              setCheckInTargetShift(defaultSuggestedShift);
               setShowCheckIn(true);
             }}
-            aria-label={`Vào ${SHIFT_LABELS_VN[selectedShift]}`}
-            className="h-10.5 px-3.5 rounded-[10px] il-btn-primary text-[0.875rem] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            aria-label="Vào ca"
+            className="h-10 px-3.5 rounded-[10px] il-btn-primary text-[0.875rem] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
           >
             <Plus className="w-4 h-4 stroke-[2.5] shrink-0" />
             <span className="truncate">Vào ca</span>
           </button>
           <button
             type="button"
-            data-testid="shift-checkout-btn"
-            disabled={activeShiftMetrics.active === 0 && !(savedCheckoutDraft && savedCheckoutDraft.shift === selectedShift)}
+            data-testid="hero-checkout-btn"
+            disabled={!canOpenBulkCheckout}
             onClick={() => {
-              setCheckOutFilterShift(selectedShift);
+              setCheckOutFilterShift(null);
               setShowBulkOut(true);
             }}
-            aria-label={`Ra ${SHIFT_LABELS_VN[selectedShift]} (${activeShiftMetrics.active} đang làm)`}
-            className={`h-10.5 px-3.5 rounded-[10px] text-[0.875rem] font-semibold inline-flex items-center justify-center gap-1.5 tabular-nums border cursor-pointer disabled:cursor-not-allowed ${
-              activeShiftMetrics.active > 0 || (savedCheckoutDraft && savedCheckoutDraft.shift === selectedShift)
+            aria-label={`Ra ca (${counts.active} người đang làm)`}
+            className={`h-10 px-3.5 rounded-[10px] text-[0.875rem] font-semibold inline-flex items-center justify-center gap-1.5 tabular-nums border cursor-pointer disabled:cursor-not-allowed ${
+              canOpenBulkCheckout
                 ? 'il-btn-destructive-soft'
                 : 'il-surface-muted border-[var(--color-border)] text-[var(--color-ink-muted)]'
             }`}
           >
             <Square className="w-3 h-3 fill-current shrink-0" />
-            <span className="truncate">Ra ca ({activeShiftMetrics.active})</span>
+            <span className="truncate">Ra ca ({counts.active})</span>
           </button>
         </div>
-
-        {shiftMetrics.unclassifiedTotal > 0 && (
-          <div
-            data-testid="unclassified-legacy-bar"
-            className="pt-2 border-t border-[var(--color-hairline)] flex items-center justify-between gap-2 text-[0.8125rem]"
-          >
-            <span className="text-[var(--color-ink-secondary)] tabular-nums truncate">
-              Chấm công chưa phân ca: <strong className="text-[var(--color-ink-primary)]">{shiftMetrics.unclassifiedTotal}</strong>
-              {shiftMetrics.unclassifiedActive > 0 ? ` (${shiftMetrics.unclassifiedActive} đang làm)` : ''}
-            </span>
-            <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                data-testid="unclassified-view-toggle-btn"
-                onClick={() => setViewLegacyUnclassified((v) => !v)}
-                className={`h-8 px-2.5 rounded-[8px] border text-[0.75rem] font-semibold inline-flex items-center gap-1 cursor-pointer ${
-                  effectiveViewUnclassified
-                    ? 'il-btn-primary'
-                    : 'bg-[var(--color-surface-muted)] border-[var(--color-border-strong)] text-[var(--color-ink-primary)]'
-                }`}
-              >
-                {effectiveViewUnclassified ? 'Đang xem' : `Xem (${shiftMetrics.unclassifiedTotal})`}
-              </button>
-              {shiftMetrics.unclassifiedActive > 0 && (
-                <button
-                  type="button"
-                  data-testid="unclassified-checkout-btn"
-                  onClick={() => {
-                    setCheckOutFilterShift('unclassified');
-                    setShowBulkOut(true);
-                  }}
-                  className="h-8 px-2.5 rounded-[8px] il-btn-destructive-soft border text-[0.75rem] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
-                >
-                  <Square className="w-2.5 h-2.5 fill-current" />
-                  <span>Ra ca ({shiftMetrics.unclassifiedActive})</span>
-                </button>
-              )}
-            </div>
-          </div>
-        )}
       </section>
 
-      {/* 2. Search & Connected Segmented Filter (Linear + Things 3) */}
+      {/* 2. Search + Connected Status Filters & Independent Multi-Select `Ca` Filter (v2.12.3) */}
       <div className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-center justify-between">
         <div className="relative flex-1 sm:max-w-sm">
           <Search className="w-4 h-4 text-[var(--color-ink-muted)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -945,28 +837,129 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           />
         </div>
 
-        <div className="il-segmented w-full sm:w-auto overflow-x-auto">
-          {(
-            [
-              ['all', `Tất cả · ${scopedCounts.total}`],
-              ['active', `Đang làm · ${scopedCounts.active}`],
-              ['completed', `Đã xong · ${scopedCounts.completed}`],
-              ...(scopedCounts.incomplete > 0 ? ([['incomplete', `Thiếu giờ · ${scopedCounts.incomplete}`]] as const) : [])
-            ] as ReadonlyArray<readonly [StatusFilter, string]>
-          ).map(([key, label]) => (
+        <div className="flex items-center gap-1.5 w-full sm:w-auto">
+          <div className="il-segmented flex-1 sm:flex-initial overflow-x-auto">
+            {(
+              [
+                ['all', `Tất cả · ${filteredCounts.total}`],
+                ['active', `Đang làm · ${filteredCounts.active}`],
+                ['completed', `Đã xong · ${filteredCounts.completed}`],
+                ...(filteredCounts.incomplete > 0 ? ([['incomplete', `Thiếu giờ · ${filteredCounts.incomplete}`]] as const) : [])
+              ] as ReadonlyArray<readonly [StatusFilter, string]>
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                data-testid={`status-filter-${key}`}
+                onClick={() => setStatusFilter(key)}
+                className={`flex-1 sm:flex-initial min-h-8.5 px-2.5 sm:px-3 rounded-[8px] text-[0.8125rem] font-semibold tabular-nums whitespace-nowrap il-transition cursor-pointer ${
+                  statusFilter === key
+                    ? 'il-segmented-active'
+                    : 'text-[var(--color-ink-secondary)] hover:text-[var(--color-ink-primary)]'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div ref={caDropdownRef} className="relative shrink-0">
             <button
-              key={key}
               type="button"
-              onClick={() => setStatusFilter(key)}
-              className={`flex-1 sm:flex-initial min-h-8.5 px-3 rounded-[8px] text-[0.8125rem] font-semibold tabular-nums whitespace-nowrap il-transition cursor-pointer ${
-                statusFilter === key
-                  ? 'il-segmented-active'
-                  : 'text-[var(--color-ink-secondary)] hover:text-[var(--color-ink-primary)]'
+              data-testid="ca-filter-btn"
+              aria-expanded={caDropdownOpen}
+              aria-haspopup="dialog"
+              onClick={() => {
+                if (!caDropdownOpen) {
+                  setPendingShiftFilter([...appliedShiftFilter]);
+                }
+                setCaDropdownOpen((v) => !v);
+              }}
+              className={`h-[39px] px-2.5 rounded-[11px] border text-[0.8125rem] font-semibold tabular-nums inline-flex items-center gap-1 whitespace-nowrap il-transition cursor-pointer ${
+                isShiftFilterActive
+                  ? 'bg-[var(--color-primary-soft)] border-[var(--color-primary-border)] text-[var(--color-primary-text)]'
+                  : 'bg-[var(--color-surface-muted)] border-[var(--color-border)] text-[var(--color-ink-secondary)] hover:text-[var(--color-ink-primary)]'
               }`}
             >
-              {label}
+              <span>{isShiftFilterActive ? `Ca (${appliedShiftFilter.length})` : 'Ca'}</span>
+              <ChevronDown className="w-3.5 h-3.5 shrink-0" />
             </button>
-          ))}
+
+            {caDropdownOpen && (
+              <div
+                role="dialog"
+                aria-label="Lọc theo ca"
+                data-testid="ca-filter-popover"
+                className="absolute right-0 mt-1.5 w-56 rounded-[12px] border border-[var(--color-border-strong)] bg-[var(--color-surface)] p-3 space-y-2.5 z-40"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[0.8125rem] font-bold text-[var(--color-ink-primary)]">Lọc theo ca</span>
+                  <button
+                    type="button"
+                    data-testid="ca-filter-select-all-btn"
+                    disabled={pendingShiftFilter.length === WORK_SHIFT_ORDER.length}
+                    onClick={() => setPendingShiftFilter([...WORK_SHIFT_ORDER])}
+                    className="text-[0.75rem] font-semibold text-[var(--color-primary-text)] disabled:text-[var(--color-ink-muted)] cursor-pointer disabled:cursor-default"
+                  >
+                    Chọn tất cả
+                  </button>
+                </div>
+
+                <div className="space-y-1">
+                  {WORK_SHIFT_ORDER.map((sh) => {
+                    const checked = pendingShiftFilter.includes(sh);
+                    const isLastRemaining = checked && pendingShiftFilter.length === 1;
+                    return (
+                      <button
+                        key={sh}
+                        type="button"
+                        data-testid={`ca-filter-option-${sh}`}
+                        aria-pressed={checked}
+                        disabled={isLastRemaining}
+                        onClick={() => {
+                          if (isLastRemaining) return;
+                          setPendingShiftFilter((prev) =>
+                            prev.includes(sh) ? prev.filter((x) => x !== sh) : [...prev, sh]
+                          );
+                        }}
+                        className={`w-full h-9 px-2.5 rounded-[8px] flex items-center gap-2.5 text-[0.875rem] font-medium il-transition cursor-pointer disabled:cursor-not-allowed ${
+                          checked
+                            ? 'bg-[var(--color-primary-soft)]/55 text-[var(--color-ink-primary)]'
+                            : 'text-[var(--color-ink-secondary)] hover:bg-[var(--color-surface-subtle)]'
+                        }`}
+                      >
+                        <span
+                          className={`w-4 h-4 rounded-[4px] border inline-flex items-center justify-center shrink-0 ${
+                            checked
+                              ? 'bg-[var(--color-primary)] border-[var(--color-primary)] text-[var(--color-primary-ink)]'
+                              : 'border-[var(--color-border-strong)] bg-[var(--color-surface)]'
+                          } ${isLastRemaining ? 'opacity-65' : ''}`}
+                        >
+                          {checked && <Check className="w-3 h-3 stroke-[3]" />}
+                        </span>
+                        <ShiftSessionIcon shift={sh} className="w-3.5 h-3.5" />
+                        <span>{SHIFT_SHORT_LABELS_VN[sh]}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <button
+                  type="button"
+                  data-testid="ca-filter-apply-btn"
+                  disabled={pendingShiftFilter.length === 0}
+                  onClick={() => {
+                    if (pendingShiftFilter.length === 0) return;
+                    setAppliedShiftFilter([...pendingShiftFilter]);
+                    setCaDropdownOpen(false);
+                  }}
+                  className="w-full h-9 rounded-[8px] il-btn-primary text-[0.8125rem] font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  Áp dụng
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
@@ -974,19 +967,21 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
       {!hasAnyVisible ? (
         <div className="il-card p-6 text-center space-y-1.5">
           <p className="text-[0.9375rem] font-semibold text-[var(--color-ink-primary)]">
-            {effectiveViewUnclassified
-              ? `Không có chấm công chưa phân ca ngày ${displayDDMMYYYY(selectedDate)}`
-              : `Chưa có chấm công ${SHIFT_LABELS_VN[selectedShift]} ngày ${displayDDMMYYYY(selectedDate)}`}
+            {isShiftFilterActive && counts.total > 0
+              ? 'Không có nhân công trong ca đang lọc'
+              : `Chưa có chấm công ngày ${displayDDMMYYYY(selectedDate)}`}
           </p>
           <p className="text-[0.8125rem] text-[var(--color-ink-secondary)]">
-            {savedDraft
-              ? 'Tiếp tục bản nháp ở trên để hoàn tất vào ca.'
-              : 'Nhấn Vào ca để bắt đầu ghi nhận chấm công.'}
+            {isShiftFilterActive && counts.total > 0
+              ? 'Đổi bộ lọc Ca hoặc chọn tất cả để xem toàn bộ chấm công trong ngày.'
+              : savedDraft
+                ? 'Tiếp tục bản nháp ở trên để hoàn tất vào ca.'
+                : 'Nhấn Vào ca để bắt đầu ghi nhận chấm công.'}
           </p>
         </div>
       ) : (
         <div className="space-y-4">
-          {/* 3A. Active Workers — Timery + Copilot Money Individual Cards (Responsive 1-col Mobile / 2-col Desktop) */}
+          {/* 3A. Active Workers — Unified Whole-Day Cards (1 card per worker, all daily sessions + shift icons) */}
           {groupedVisible.activeRows.length > 0 && (
             <section className="space-y-2">
               <div className="flex items-baseline justify-between px-1">
@@ -1001,20 +996,19 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                {groupedVisible.activeRows.map(({ worker, summary, activeSession, wholeDaySummary, wholeDayActiveSession }) => {
+                {groupedVisible.activeRows.map(({ worker, summary, activeSession }) => {
                   const liveEst = computeLiveDailyEstimate(
-                    wholeDaySummary.totalCompletedMinutes,
-                    (wholeDayActiveSession ?? activeSession)?.startMinute,
-                    wholeDaySummary.workDate,
+                    summary.totalCompletedMinutes,
+                    activeSession?.startMinute,
+                    summary.workDate,
                     dayRule,
                     liveNow,
-                    (wholeDayActiveSession ?? activeSession)?.scheduledEndMinute
+                    activeSession?.scheduledEndMinute
                   );
-                  const isMultiShiftDay = wholeDaySummary.sessions.length > summary.sessions.length;
-                  const idText = compactWorkerIdentity(worker);
+                  const birthYearText = compactWorkerBirthYear(worker);
                   return (
                     <div
-                      key={`${selectedDate}-${effectiveViewUnclassified ? 'unclass' : selectedShift}-${worker.id}`}
+                      key={`${selectedDate}-${worker.id}`}
                       data-testid={`active-worker-card-${worker.id}`}
                       onClick={() => setDetailWorker(worker)}
                       className="il-card flex items-stretch cursor-pointer hover:border-[var(--color-border-strong)] il-transition"
@@ -1025,15 +1019,15 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                       </div>
 
                       <div className="flex-1 min-w-0 pl-3 pr-3.5 py-3 space-y-2">
-                        {/* Identity + Soft Circular Stop Button */}
+                        {/* Identity (Full name + birth year ONLY) + Soft Circular Stop Button */}
                         <div className="flex items-center justify-between gap-2">
                           <div className="min-w-0 flex items-baseline gap-1.5 flex-wrap">
                             <span className="text-[0.9375rem] font-semibold text-[var(--color-ink-primary)] leading-snug">
                               {worker.fullName}
                             </span>
-                            {idText && (
+                            {birthYearText && (
                               <span className="text-[0.8125rem] font-medium tabular-nums text-[var(--color-ink-muted)]">
-                                {idText}
+                                · {birthYearText}
                               </span>
                             )}
                           </div>
@@ -1042,6 +1036,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                             {activeSession && (
                               <button
                                 type="button"
+                                data-testid={`stop-worker-btn-${worker.id}`}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   setCheckoutTarget({ worker, session: activeSession });
@@ -1068,15 +1063,15 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                           </div>
                         </div>
 
-                        {/* Clean Session Lines — Clock icon + Vietnamese wall-clock vs Timer icon + H:MM duration */}
+                        {/* Clean Session Lines — Sunrise/Sun/Moon shift icon + wall-clock + Timer H:MM */}
                         <div className="space-y-1">
                           {summary.sessions.map((s) => (
                             <div key={s.id} className="space-y-1">
                               <div className="flex items-center justify-between gap-2 text-[0.8125rem] tabular-nums">
                                 {s.state === 'active' ? (
                                   <span className="inline-flex items-center gap-2 flex-wrap">
-                                    <span className="inline-flex items-center gap-1 font-medium text-[var(--color-ink-primary)]" aria-label={`Giờ vào ${formatWallClockVietnamese(s.startMinute ?? 0)}`}>
-                                      <Clock className="w-3.5 h-3.5 text-[var(--color-ink-muted)] shrink-0" aria-hidden="true" />
+                                    <span className="inline-flex items-center gap-1.5 font-medium text-[var(--color-ink-primary)]" aria-label={`Giờ vào ${formatWallClockVietnamese(s.startMinute ?? 0)}`}>
+                                      <ShiftSessionIcon shift={s.shift} className="w-3.5 h-3.5" />
                                       {formatWallClockVietnamese(s.startMinute ?? 0)}
                                     </span>
                                     {summary.workDate === today && (s.startMinute ?? 0) > nowMinuteOfDayVN(liveNow) && (
@@ -1092,8 +1087,8 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                                   </span>
                                 ) : s.state === 'completed' ? (
                                   <span className="inline-flex items-center gap-2 flex-wrap">
-                                    <span className="inline-flex items-center gap-1 font-medium text-[var(--color-ink-primary)]" aria-label={`Khung giờ ${formatWallClockRangeVietnamese(s)}`}>
-                                      <Clock className="w-3.5 h-3.5 text-[var(--color-ink-muted)] shrink-0" aria-hidden="true" />
+                                    <span className="inline-flex items-center gap-1.5 font-medium text-[var(--color-ink-primary)]" aria-label={`Khung giờ ${formatWallClockRangeVietnamese(s)}`}>
+                                      <ShiftSessionIcon shift={s.shift} className="w-3.5 h-3.5" />
                                       {formatWallClockRangeVietnamese(s)}
                                     </span>
                                     <span className="inline-flex items-center gap-1 il-font-rounded font-semibold text-[var(--color-duration)]" aria-label={`Thời lượng ${formatDurationHMM(sessionCompletedMinutes(s))}`}>
@@ -1103,7 +1098,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                                   </span>
                                 ) : (
                                   <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--color-warning)]">
-                                    <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                    <ShiftSessionIcon shift={s.shift} className="w-3.5 h-3.5" />
                                     <span>{formatWallClockRangeVietnamese(s)}</span>
                                     <span className="text-[0.75rem] font-semibold">· Thiếu giờ</span>
                                   </span>
@@ -1135,7 +1130,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
 
                         <div className="h-[1px] bg-[var(--color-hairline)]" />
 
-                        {/* Balanced Footer: Timer icon + colon-blinking cumulative duration + continuously visible ~wage */}
+                        {/* Balanced Footer: Timer icon + colon-blinking whole-day duration + continuously visible ~wage */}
                         <div className="flex items-center justify-between gap-2">
                           <div className="inline-flex items-center gap-1.5 text-[0.8125rem]">
                             <span className="font-medium text-[var(--color-ink-secondary)]">Tổng</span>
@@ -1181,10 +1176,11 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
                 {groupedVisible.incompleteRows.map(({ worker, summary }) => {
-                  const idText = compactWorkerIdentity(worker);
+                  const birthYearText = compactWorkerBirthYear(worker);
                   return (
                     <div
                       key={`${selectedDate}-${worker.id}`}
+                      data-testid={`incomplete-worker-card-${worker.id}`}
                       onClick={() => setDetailWorker(worker)}
                       className="il-card flex items-stretch cursor-pointer border-[var(--color-warning)]/35"
                     >
@@ -1197,9 +1193,9 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                             <span className="text-[0.9375rem] font-semibold text-[var(--color-ink-primary)]">
                               {worker.fullName}
                             </span>
-                            {idText && (
+                            {birthYearText && (
                               <span className="text-[0.8125rem] font-medium tabular-nums text-[var(--color-ink-muted)]">
-                                {idText}
+                                · {birthYearText}
                               </span>
                             )}
                           </div>
@@ -1237,8 +1233,8 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                             <div key={s.id} className="flex items-center justify-between gap-2">
                               {s.state === 'completed' ? (
                                 <span className="inline-flex items-center gap-2 flex-wrap">
-                                  <span className="inline-flex items-center gap-1 font-medium text-[var(--color-ink-primary)]">
-                                    <Clock className="w-3.5 h-3.5 text-[var(--color-ink-muted)] shrink-0" aria-hidden="true" />
+                                  <span className="inline-flex items-center gap-1.5 font-medium text-[var(--color-ink-primary)]">
+                                    <ShiftSessionIcon shift={s.shift} className="w-3.5 h-3.5" />
                                     {formatWallClockRangeVietnamese(s)}
                                   </span>
                                   <span className="inline-flex items-center gap-1 il-font-rounded font-semibold text-[var(--color-duration)]">
@@ -1247,8 +1243,8 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                                   </span>
                                 </span>
                               ) : (
-                                <span className="inline-flex items-center gap-1 font-semibold text-[var(--color-warning)]">
-                                  <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                                <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--color-warning)]">
+                                  <ShiftSessionIcon shift={s.shift} className="w-3.5 h-3.5" />
                                   {formatWallClockRangeVietnamese(s)}
                                 </span>
                               )}
@@ -1283,7 +1279,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
             </section>
           )}
 
-          {/* 3C. Completed Workers — Things 3 Calm Grouped Container (v2.8.2 3-Area Hierarchy) */}
+          {/* 3C. Completed Workers — Unified Whole-Day Grouped Container (all daily sessions + shift icons) */}
           {groupedVisible.completedRows.length > 0 && (
             <section className="space-y-2">
               <div className="flex items-baseline justify-between px-1">
@@ -1291,41 +1287,30 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                   Đã hoàn tất · {groupedVisible.completedRows.length}
                 </h2>
                 <span className="il-font-rounded text-[0.8125rem] font-semibold text-[var(--color-ink-secondary)]">
-                  {formatVND(scopedCounts.completedOnlyWage)}
+                  {formatVND(filteredCounts.completedOnlyWage)}
                 </span>
               </div>
 
               <div className="il-grouped-card divide-y divide-[var(--color-hairline)]">
-                {groupedVisible.completedRows.map(({ worker, summary, wholeDaySummary, wholeDayActiveSession }) => {
-                  const idText = compactWorkerIdentity(worker);
-                  const isMultiShiftDay = wholeDaySummary.sessions.length > summary.sessions.length;
-                  const dayWageDisplay = wholeDayActiveSession
-                    ? computeLiveDailyEstimate(
-                        wholeDaySummary.totalCompletedMinutes,
-                        wholeDayActiveSession.startMinute,
-                        wholeDaySummary.workDate,
-                        dayRule,
-                        liveNow,
-                        wholeDayActiveSession.scheduledEndMinute
-                      ).estimatedWageVND
-                    : wholeDaySummary.dailyWageVND;
-                  const reachedEight = wholeDaySummary.totalCompletedMinutes >= 480;
+                {groupedVisible.completedRows.map(({ worker, summary }) => {
+                  const birthYearText = compactWorkerBirthYear(worker);
+                  const reachedEight = summary.totalCompletedMinutes >= 480;
                   return (
                     <div
-                      key={`${selectedDate}-${effectiveViewUnclassified ? 'unclass' : selectedShift}-${worker.id}`}
+                      key={`${selectedDate}-${worker.id}`}
                       data-testid={`completed-worker-row-${worker.id}`}
                       onClick={() => setDetailWorker(worker)}
                       className="px-4 py-3 hover:bg-[var(--color-surface-subtle)] il-transition cursor-pointer flex items-center gap-3"
                     >
-                      {/* 1. Left: Worker name, compact identity & session details */}
+                      {/* 1. Left: Worker name, birth year ONLY & all daily sessions chronologically */}
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex items-baseline gap-1.5 flex-wrap leading-snug">
                           <span className="text-[0.9375rem] font-semibold text-[var(--color-ink-primary)]">
                             {worker.fullName}
                           </span>
-                          {idText && (
+                          {birthYearText && (
                             <span className="text-[0.8125rem] font-medium tabular-nums text-[var(--color-ink-muted)]">
-                              {idText}
+                              · {birthYearText}
                             </span>
                           )}
                         </div>
@@ -1333,8 +1318,8 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                         <div className="space-y-0.5 text-[0.8125rem] tabular-nums">
                           {summary.sessions.map((s) => (
                             <div key={s.id} className="flex items-center gap-2 flex-wrap">
-                              <span className="inline-flex items-center gap-1 text-[var(--color-ink-secondary)]" aria-label={`Khung giờ ${formatWallClockRangeVietnamese(s)}`}>
-                                <Clock className="w-3 h-3 text-[var(--color-ink-muted)] shrink-0" aria-hidden="true" />
+                              <span className="inline-flex items-center gap-1.5 text-[var(--color-ink-secondary)]" aria-label={`Khung giờ ${formatWallClockRangeVietnamese(s)}`}>
+                                <ShiftSessionIcon shift={s.shift} className="w-3.5 h-3.5" />
                                 {formatWallClockRangeVietnamese(s)}
                               </span>
                               <span className="inline-flex items-center gap-1 il-font-rounded font-semibold text-[var(--color-duration)]" aria-label={`Thời lượng ${formatDurationHMM(sessionCompletedMinutes(s))}`}>
@@ -1350,17 +1335,14 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
                         </div>
                       </div>
 
-                      {/* 2. Right: Official whole-day wage paired with shift duration & clear multi-shift label */}
+                      {/* 2. Right: Official whole-day wage & cumulative daily duration */}
                       <div className="shrink-0 text-right space-y-0.5">
                         <div className="il-font-rounded text-[0.9375rem] font-bold text-[var(--color-primary-text)] leading-tight">
-                          {wholeDayActiveSession ? '~' : ''}{formatVND(dayWageDisplay)}
+                          {formatVND(summary.dailyWageVND)}
                         </div>
                         <div className="inline-flex items-center justify-end gap-1 il-font-rounded text-[0.8125rem] font-semibold text-[var(--color-ink-secondary)]">
                           <Timer className="w-3 h-3 text-[var(--color-ink-muted)] shrink-0" aria-hidden="true" />
                           <span>{formatDurationHMM(summary.totalCompletedMinutes)}</span>
-                          {isMultiShiftDay && (
-                            <span className="text-[0.6875rem] font-medium text-[var(--color-ink-muted)]">· cả ngày</span>
-                          )}
                           {reachedEight && (
                             <Zap className="w-3 h-3 text-[var(--color-warning)] fill-[var(--color-warning)] shrink-0" aria-label="Đã đạt 8 giờ" />
                           )}
@@ -1399,7 +1381,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           open={showCheckIn}
           dataset={dataset}
           initialDate={selectedDate}
-          initialShift={checkInTargetShift ?? selectedShift}
+          initialShift={checkInTargetShift ?? defaultSuggestedShift}
           selectedSiteId={selectedSiteId}
           operatorScopeId={operatorScopeId}
           restoredDraft={savedDraft}
@@ -1430,7 +1412,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           dataset={dataset}
           worker={quickAddWorker}
           workDate={selectedDate}
-          initialShift={selectedShift}
+          initialShift={defaultSuggestedShift}
           selectedSiteId={selectedSiteId}
           onClose={() => setQuickAddWorker(null)}
           onCommit={onCommit}
@@ -1452,7 +1434,7 @@ export const AttendanceView: React.FC<AttendanceViewProps> = ({
           dataset={dataset}
           worker={detailWorker}
           workDate={selectedDate}
-          initialShift={selectedShift}
+          initialShift={defaultSuggestedShift}
           onClose={() => setDetailWorker(null)}
           onCommit={onCommit}
         />

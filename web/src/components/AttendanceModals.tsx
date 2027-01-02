@@ -2260,8 +2260,8 @@ export const BulkCheckInModal: React.FC<{
         const intentFp = buildCheckInIntentFingerprint({
           workDate,
           shift: selectedShift,
-          shiftWindowStartMinute: draftShiftWindow.start,
-          shiftWindowEndMinute: draftShiftWindow.end,
+          shiftWindowStartMinute: unresolved?.shiftWindowStartMinute ?? draftShiftWindow.start,
+          shiftWindowEndMinute: unresolved?.shiftWindowEndMinute ?? draftShiftWindow.end,
           startMinute: wStart,
           endMinute: wEnd,
           equipmentId: selectedMap[wid] || null,
@@ -2274,7 +2274,7 @@ export const BulkCheckInModal: React.FC<{
       }
     }
     return affected;
-  }, [isToday, selectedIds, customStartMap, customEndMap, startMinute, endMinute, nowMin, unresolvedMap, workDate, selectedMap, effectiveSiteId]);
+  }, [isToday, selectedIds, customStartMap, customEndMap, startMinute, endMinute, nowMin, unresolvedMap, workDate, selectedMap, effectiveSiteId, selectedShift, draftShiftWindow]);
 
   const hasBulkFutureScheduledEnd = useMemo(() => {
     if (!isToday) return false;
@@ -2292,8 +2292,16 @@ export const BulkCheckInModal: React.FC<{
     draftShiftWindow.start !== currentShiftRange.startMinute ||
     draftShiftWindow.end !== currentShiftRange.endMinute;
 
+  // v2.12.3 Section 10.1: Unresolved submitted Worker A MUST NEVER grant implicit shift-config
+  // approval to unrelated unsubmitted Worker B. Require review whenever ANY unsubmitted worker
+  // is selected (or when no unresolved entries exist yet).
+  const unsubmittedSelectedIds = useMemo(
+    () => selectedIds.filter((wid) => !(wid in unresolvedMap)),
+    [selectedIds, unresolvedMap]
+  );
+
   const requiresShiftConfigReview =
-    shiftConfigChangedSinceDraft && Object.keys(unresolvedMap).length === 0;
+    shiftConfigChangedSinceDraft && (unsubmittedSelectedIds.length > 0 || Object.keys(unresolvedMap).length === 0);
 
   const hasBulkFutureStartWarning = bulkFutureStartStarts.length > 0;
   const bulkBlockingError = useMemo(() => {
@@ -2308,14 +2316,19 @@ export const BulkCheckInModal: React.FC<{
     for (const wid of selectedIds) {
       const wStart = wid in customStartMap ? customStartMap[wid] : startMinute;
       const wEnd = wid in customEndMap ? customEndMap[wid] : endMinute;
-      const boundErr = validateShiftBounds(wStart, wEnd, selectedShift, currentShiftRange, true);
+      const unres = unresolvedMap[wid];
+      const effectiveRange =
+        unres && typeof unres.shiftWindowStartMinute === 'number' && typeof unres.shiftWindowEndMinute === 'number'
+          ? { startMinute: unres.shiftWindowStartMinute, endMinute: unres.shiftWindowEndMinute }
+          : currentShiftRange;
+      const boundErr = validateShiftBounds(wStart, wEnd, selectedShift, effectiveRange, true);
       if (boundErr) {
         const wName = workersById.get(wid)?.fullName || 'nhân công';
         return `${wName}: ${boundErr}`;
       }
     }
     return null;
-  }, [workDate, today, requiresShiftConfigReview, endMinute, startMinute, selectedShift, currentShiftRange, selectedIds, customStartMap, customEndMap, workersById]);
+  }, [workDate, today, requiresShiftConfigReview, endMinute, startMinute, selectedShift, currentShiftRange, selectedIds, customStartMap, customEndMap, unresolvedMap, workersById]);
 
   const canSubmit = selectedIds.length > 0 && missingEquipmentCount === 0 && !bulkBlockingError && !saving;
 
@@ -2545,7 +2558,8 @@ export const BulkCheckInModal: React.FC<{
     try {
       const { worker, ops } = buildCreateWorkerOps(dataset, {
         fullName: nestedNewWorker.fullName,
-        identifierText: nestedNewWorker.identifierText,
+        birthYearText: nestedNewWorker.birthYearText,
+        cccdText: nestedNewWorker.cccdText,
         notes: nestedNewWorker.notes,
         siteId: effectiveSiteId
       });
@@ -2973,20 +2987,37 @@ export const BulkCheckInModal: React.FC<{
           usedEq.add(eqId);
         }
 
-        const intentFp = buildCheckInIntentFingerprint({
+        const existingUnres = nextUnresolved[wid];
+        // v2.12.3 Section 10.1:
+        // - For an existing unresolved Worker A, compare against Worker A's OWN immutable original shift window
+        //   so acknowledging a new Site shift config for Worker B NEVER breaks replay or mutates Worker A.
+        // - For an unsubmitted Worker B, use ONE single canonical reviewed window across fingerprint,
+        //   buildRecordSessionOps(shiftWindowOverride), and nextUnresolved metadata so all three agree 100%.
+        const reviewedWindow = {
+          startMinute: draftShiftWindow.start,
+          endMinute: draftShiftWindow.end
+        };
+        const replayCheckWindow = existingUnres
+          ? {
+              startMinute: existingUnres.shiftWindowStartMinute ?? reviewedWindow.startMinute,
+              endMinute: existingUnres.shiftWindowEndMinute ?? reviewedWindow.endMinute
+            }
+          : reviewedWindow;
+
+        const replayCheckFp = buildCheckInIntentFingerprint({
           workDate,
           startMinute: wStart,
           endMinute: wEnd,
           equipmentId: eqId,
           siteId: effectiveSiteId,
           shift: selectedShift,
-          shiftWindowStartMinute: draftShiftWindow.start,
-          shiftWindowEndMinute: draftShiftWindow.end
+          shiftWindowStartMinute: replayCheckWindow.startMinute,
+          shiftWindowEndMinute: replayCheckWindow.endMinute
         });
         const plan = planBulkCheckInGroupRetry({
           workerId: wid,
-          currentIntentFingerprint: intentFp,
-          unresolved: nextUnresolved[wid],
+          currentIntentFingerprint: replayCheckFp,
+          unresolved: existingUnres,
           freshDataset
         });
 
@@ -3002,6 +3033,16 @@ export const BulkCheckInModal: React.FC<{
         if (plan.clearUnresolved) {
           delete nextUnresolved[wid];
         }
+        const newIntentFp = buildCheckInIntentFingerprint({
+          workDate,
+          startMinute: wStart,
+          endMinute: wEnd,
+          equipmentId: eqId,
+          siteId: effectiveSiteId,
+          shift: selectedShift,
+          shiftWindowStartMinute: reviewedWindow.startMinute,
+          shiftWindowEndMinute: reviewedWindow.endMinute
+        });
         const ops = buildRecordSessionOps(activeDataset, {
           workerId: wid,
           workDate,
@@ -3010,6 +3051,7 @@ export const BulkCheckInModal: React.FC<{
           equipmentId: eqId,
           siteId: effectiveSiteId,
           shift: selectedShift,
+          shiftWindowOverride: reviewedWindow,
           allowFutureStartToday
         });
         const w = activeDataset.workers.find((x) => x.id === wid);
@@ -3019,12 +3061,12 @@ export const BulkCheckInModal: React.FC<{
           workerId: wid,
           label,
           sessionId: sessionOp?.entityId || '',
-          intentFingerprint: intentFp,
+          intentFingerprint: newIntentFp,
           approvedFutureStartToday: allowFutureStartToday,
           workDate,
           shift: selectedShift,
-          shiftWindowStartMinute: currentShiftRange.startMinute,
-          shiftWindowEndMinute: currentShiftRange.endMinute,
+          shiftWindowStartMinute: reviewedWindow.startMinute,
+          shiftWindowEndMinute: reviewedWindow.endMinute,
           startMinute: wStart,
           endMinute: wEnd,
           equipmentId: eqId,
@@ -3616,6 +3658,17 @@ export const BulkCheckInModal: React.FC<{
               type="button"
               data-testid="shift-config-apply-default-btn"
               onClick={() => {
+                // Preserve exact submitted hours of any unresolved workers before updating shared defaults
+                const preservedStarts: Record<string, number> = {};
+                const preservedEnds: Record<string, number | null> = {};
+                for (const [uWid, uGroup] of Object.entries(unresolvedMap)) {
+                  preservedStarts[uWid] = uGroup.startMinute;
+                  preservedEnds[uWid] = uGroup.endMinute;
+                }
+                if (Object.keys(preservedStarts).length > 0) {
+                  setCustomStartMap((prev) => ({ ...prev, ...preservedStarts }));
+                  setCustomEndMap((prev) => ({ ...prev, ...preservedEnds }));
+                }
                 setDraftShiftWindow({ start: currentShiftRange.startMinute, end: currentShiftRange.endMinute });
                 setStartMinute(currentShiftRange.startMinute);
                 setEndMinute(currentShiftRange.endMinute);
@@ -3820,7 +3873,7 @@ export const BulkCheckInModal: React.FC<{
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <div className="space-y-2">
               <input
                 type="text"
                 data-testid="nested-worker-name"
@@ -3829,15 +3882,26 @@ export const BulkCheckInModal: React.FC<{
                 onChange={(e) => setNestedNewWorker((p) => ({ ...p, fullName: e.target.value }))}
                 className="w-full h-9 px-2.5 rounded-[8px] border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[0.8125rem] text-[var(--color-ink-primary)]"
               />
-              <input
-                type="text"
-                data-testid="nested-worker-ident"
-                inputMode="numeric"
-                placeholder="Năm sinh (4 số) hoặc CCCD (12 số)"
-                value={nestedNewWorker.identifierText}
-                onChange={(e) => setNestedNewWorker((p) => ({ ...p, identifierText: e.target.value }))}
-                className="w-full h-9 px-2.5 rounded-[8px] border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[0.8125rem] text-[var(--color-ink-primary)] tabular-nums"
-              />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <input
+                  type="text"
+                  data-testid="nested-worker-birthyear"
+                  inputMode="numeric"
+                  placeholder="Năm sinh (VD: 1968)"
+                  value={nestedNewWorker.birthYearText}
+                  onChange={(e) => setNestedNewWorker((p) => ({ ...p, birthYearText: e.target.value }))}
+                  className="w-full h-9 px-2.5 rounded-[8px] border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[0.8125rem] text-[var(--color-ink-primary)] tabular-nums"
+                />
+                <input
+                  type="text"
+                  data-testid="nested-worker-cccd"
+                  inputMode="numeric"
+                  placeholder="Số CCCD (12 chữ số)"
+                  value={nestedNewWorker.cccdText}
+                  onChange={(e) => setNestedNewWorker((p) => ({ ...p, cccdText: e.target.value }))}
+                  className="w-full h-9 px-2.5 rounded-[8px] border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[0.8125rem] text-[var(--color-ink-primary)] tabular-nums"
+                />
+              </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">

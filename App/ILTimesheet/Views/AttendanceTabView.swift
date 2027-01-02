@@ -35,21 +35,18 @@ private struct DailyWorkerRowItem: Identifiable {
     let id: String
     let workDate: WorkDate
     let worker: Worker
-    /// Strictly scoped to the selected shift (or legacy unclassified view) so statuses, timers, and Stop buttons never leak across shifts.
+    /// Complete whole-day summary across all shifts for the worker on `workDate` (and active Site).
     let summary: DailyAttendanceSummary
-    /// Whole-day summary across all shifts for the same worker on `workDate` (used for whole-day payroll/8h threshold visibility).
-    let wholeDaySummary: DailyAttendanceSummary
 }
 
 private struct DailyAttendanceSnapshot {
     let workDate: WorkDate
     let filter: AttendanceTabView.DailyStatusFilter
-    let selectedShift: WorkShift
-    let viewingLegacyUnclassified: Bool
+    let appliedShiftFilter: Set<WorkShift>
     let selectedSiteId: UUID?
     let searchText: String
     let stalePreviousDaySessions: [AttendanceSession]
-    /// Whole-day unfiltered worker summaries (Hero Daily Summary — immune to shift tab switches AND search queries).
+    /// Whole-day unfiltered worker summaries (Hero Daily Summary — immune to search, status, and shift filters).
     let wholeDayEntries: [DailyAttendanceSummary]
     let wholeDayParticipatingCount: Int
     let wholeDayActiveCount: Int
@@ -57,7 +54,7 @@ private struct DailyAttendanceSnapshot {
     let wholeDayIncompleteCount: Int
     let wholeDayTotalCompletedMinutes: Int
     let wholeDayTotalWageVND: Int
-    /// Strictly shift-scoped (or legacy unclassified) worker rows for the selected scope.
+    /// Complete daily worker rows matching search & applied shift filter.
     let allEntries: [DailyWorkerRowItem]
     let activeRows: [DailyWorkerRowItem]
     let incompleteRows: [DailyWorkerRowItem]
@@ -71,15 +68,14 @@ private struct DailyAttendanceSnapshot {
     let totalWageVND: Int
     let completedOnlyWageVND: Int
     let activeCountForCheckoutButton: Int
-    let shiftWorkerCounts: [WorkShift: Int]
-    let shiftActiveCounts: [WorkShift: Int]
-    let unclassifiedWorkerCount: Int
-    let unclassifiedActiveCount: Int
 
-    /// Deterministic container identity scoped to date, shift/legacy scope, filter, and Site so switches never retain stale cards or closures.
+    /// Deterministic container identity scoped to date, applied shift filter, status filter, and Site.
     var listIdentity: String {
-        let scopeSegment = viewingLegacyUnclassified ? "unclassified" : selectedShift.rawValue
-        return "\(workDate.isoString)|\(scopeSegment)|\(filter.rawValue)|\(selectedSiteId?.uuidString ?? "all")"
+        let shiftSegment = WorkShift.allCases
+            .filter { appliedShiftFilter.contains($0) }
+            .map(\.rawValue)
+            .joined(separator: ",")
+        return "\(workDate.isoString)|\(shiftSegment)|\(filter.rawValue)|\(selectedSiteId?.uuidString ?? "all")"
     }
 
     var availableFilterOptions: [AttendanceTabView.DailyStatusFilter] {
@@ -103,14 +99,9 @@ private struct DailyAttendanceSnapshot {
 }
 
 private extension Worker {
-    /// Quiet compact identity beside the worker's name (`1978`, `••••••••4821`, or `1978 · ••••••••4821`).
-    var compactIdentityText: String? {
-        switch (birthYear, maskedCCCD) {
-        case (let year?, let masked?): return "\(year) · \(masked)"
-        case (let year?, nil): return String(year)
-        case (nil, let masked?): return masked
-        case (nil, nil): return nil
-        }
+    /// Attendance card identity (v2.12.3 Section 8): birth year ONLY — never substitute or display CCCD on attendance cards.
+    var compactBirthYearText: String? {
+        birthYear.map(String.init)
     }
 }
 
@@ -122,15 +113,24 @@ struct AttendanceTabView: View {
 
     @State private var searchText = ""
     @State private var statusFilter: DailyStatusFilter = Self.initialFilterFromLaunchArgs()
-    @State private var selectedShift: WorkShift = ShiftEngine.suggestedShift(at: Date(), config: .default)
-    @State private var hasManualShiftSelection = false
-    @State private var viewLegacyUnclassified = false
+    /// Independent multi-select display filter (`Ca ▾`); defaults to all 3 shifts.
+    @State private var appliedShiftFilter: Set<WorkShift> = Set(WorkShift.allCases)
+    @State private var pendingShiftFilter: Set<WorkShift> = Set(WorkShift.allCases)
+    @State private var showShiftFilterPopover = false
     @State private var showDatePickerSheet = false
     @State private var checkInSheetTarget: CheckInSheetTarget? = nil
     @State private var checkOutSheetTarget: CheckOutSheetTarget? = nil
     @State private var showDiscardDraftAlert = false
     @State private var showDiscardCheckOutDraftAlert = false
     @State private var foregroundTick = Date()
+
+    private var defaultSuggestedShift: WorkShift {
+        ShiftEngine.suggestedShift(at: Date(), config: store.activeSiteShiftConfig)
+    }
+
+    private var isShiftFilterActive: Bool {
+        appliedShiftFilter.count < WorkShift.allCases.count
+    }
 
     private static func initialFilterFromLaunchArgs() -> DailyStatusFilter {
         #if DEBUG
@@ -175,25 +175,8 @@ struct AttendanceTabView: View {
 
         let sessionsByWorker = Dictionary(grouping: siteDaySessions, by: \.workerId)
         let activeWorkerIdsOnDate = Set(siteDaySessions.filter { $0.state == .active }.map(\.workerId))
-        var shiftWorkerSets: [WorkShift: Set<UUID>] = [.morning: [], .afternoon: [], .evening: []]
-        var shiftActiveSets: [WorkShift: Set<UUID>] = [.morning: [], .afternoon: [], .evening: []]
-        var unclassifiedWorkers = Set<UUID>()
-        var unclassifiedActives = Set<UUID>()
-        for s in siteDaySessions {
-            if let sh = s.shift {
-                shiftWorkerSets[sh, default: []].insert(s.workerId)
-                if s.state == .active {
-                    shiftActiveSets[sh, default: []].insert(s.workerId)
-                }
-            } else {
-                unclassifiedWorkers.insert(s.workerId)
-                if s.state == .active {
-                    unclassifiedActives.insert(s.workerId)
-                }
-            }
-        }
 
-        // 1. Whole-day unfiltered summaries (Hero Daily Summary — strictly immune to shift switches AND search!)
+        // 1. Whole-day unfiltered summaries (Hero Daily Summary & Ra ca (N) — strictly immune to search, status, and shift filters!)
         var wholeDaySummaryByWorkerId: [UUID: DailyAttendanceSummary] = [:]
         var wholeDayEntries: [DailyAttendanceSummary] = []
         wholeDayEntries.reserveCapacity(sessionsByWorker.count)
@@ -215,22 +198,29 @@ struct AttendanceTabView: View {
         let wholeDayTotalCompletedMinutes = wholeDayEntries.reduce(0) { $0 + $1.totalCompletedMinutes }
         let wholeDayTotalWageVND = wholeDayEntries.reduce(0) { $0 + $1.dailyWageVND }
 
-        // 2. Strictly shift-scoped (or legacy unclassified) sessions for the attendance list, filter counts, and Stop buttons
-        let effectiveViewingLegacy = viewLegacyUnclassified && !unclassifiedWorkers.isEmpty
-        let scopedDaySessions = siteDaySessions.filter { s in
-            effectiveViewingLegacy ? (s.shift == nil) : (s.shift == selectedShift)
-        }
-        let scopedSessionsByWorker = Dictionary(grouping: scopedDaySessions, by: \.workerId)
+        // 2. Worker-level filtering with COMPLETE daily cards (v2.12.3 Sections 3 & 4):
+        // - When all 3 shifts are selected, include EVERY worker with attendance on targetDate (including unclassified historical records).
+        // - When a strict subset of shifts is applied, a worker qualifies if >=1 of their sessions belongs to ANY selected shift (OR semantics);
+        //   once qualified, their COMPLETE daily card (all sessions, whole-day duration, whole-day wage) remains visible.
+        let effectiveShiftFilter = appliedShiftFilter.isEmpty ? Set(WorkShift.allCases) : appliedShiftFilter
+        let allShiftsSelected = effectiveShiftFilter.count == WorkShift.allCases.count
         let trimmedQuery = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        let candidateWorkers = store.db.workers.filter { scopedSessionsByWorker[$0.id] != nil }
+        let candidateWorkers = store.db.workers.filter { worker in
+            guard let wSessions = sessionsByWorker[worker.id], !wSessions.isEmpty else { return false }
+            if allShiftsSelected { return true }
+            return wSessions.contains { session in
+                guard let sh = session.shift else { return false }
+                return effectiveShiftFilter.contains(sh)
+            }
+        }
         let filteredWorkers: [Worker] = trimmedQuery.isEmpty
             ? candidateWorkers
             : candidateWorkers.filter { worker in
                 if VietnameseSearch.matches(query: trimmedQuery, target: worker.searchableText) {
                     return true
                 }
-                let eqCodes = (scopedSessionsByWorker[worker.id] ?? [])
+                let eqCodes = (sessionsByWorker[worker.id] ?? [])
                     .compactMap { $0.equipmentId.flatMap { eqCodeById[$0] } }
                     .joined(separator: " ")
                 return !eqCodes.isEmpty && VietnameseSearch.matches(query: trimmedQuery, target: eqCodes)
@@ -239,32 +229,23 @@ struct AttendanceTabView: View {
         var allEntries: [DailyWorkerRowItem] = []
         allEntries.reserveCapacity(filteredWorkers.count)
         let siteSegment = activeSiteId?.uuidString ?? "all"
-        let scopeSegment = effectiveViewingLegacy ? "unclassified" : selectedShift.rawValue
         for worker in filteredWorkers {
-            let scopedSessions = scopedSessionsByWorker[worker.id] ?? []
-            guard !scopedSessions.isEmpty else { continue }
-            let scopedSummary = PayrollEngine.dailySummary(
-                workerId: worker.id,
-                date: targetDate,
-                sessions: scopedSessions,
-                rules: store.db.payrollRules
-            )
-            guard !scopedSummary.sessions.isEmpty else { continue }
-            let wholeDaySummary = wholeDaySummaryByWorkerId[worker.id] ?? scopedSummary
+            guard let wholeDaySummary = wholeDaySummaryByWorkerId[worker.id], !wholeDaySummary.sessions.isEmpty else {
+                continue
+            }
             let sectionSegment: String
-            if scopedSummary.hasActiveSession {
+            if wholeDaySummary.hasActiveSession {
                 sectionSegment = "active"
-            } else if scopedSummary.hasIncompleteSession {
+            } else if wholeDaySummary.hasIncompleteSession {
                 sectionSegment = "incomplete"
             } else {
                 sectionSegment = "completed"
             }
             allEntries.append(DailyWorkerRowItem(
-                id: "\(sectionSegment)|\(scopeSegment)|\(targetDate.isoString)|\(siteSegment)|\(worker.id.uuidString)",
+                id: "\(sectionSegment)|\(targetDate.isoString)|\(siteSegment)|\(worker.id.uuidString)",
                 workDate: targetDate,
                 worker: worker,
-                summary: scopedSummary,
-                wholeDaySummary: wholeDaySummary
+                summary: wholeDaySummary
             ))
         }
 
@@ -280,8 +261,6 @@ struct AttendanceTabView: View {
 
         // Canonical filter partitioning (D048 — matches Web partitionAttendanceRows):
         // Filtering changes visibility ONLY — never a worker's rendered state or available actions.
-        // Active workers who ALSO have an incomplete session remain in `activeRows` (preserving
-        // live elapsed, ~wage, and direct Stop checkout) while ALSO appearing under `Thiếu giờ`.
         let visibleActive: [DailyWorkerRowItem]
         let visibleIncomplete: [DailyWorkerRowItem]
         let visibleCompleted: [DailyWorkerRowItem]
@@ -306,7 +285,7 @@ struct AttendanceTabView: View {
 
         let unrecordedMatches: [Worker] = {
             guard !trimmedQuery.isEmpty else { return [] }
-            let participatingIds = Set(scopedSessionsByWorker.keys)
+            let participatingIds = Set(sessionsByWorker.keys)
             return VietnameseSearch.searchWorkers(
                 query: trimmedQuery,
                 in: store.db.workers,
@@ -318,8 +297,7 @@ struct AttendanceTabView: View {
         return DailyAttendanceSnapshot(
             workDate: targetDate,
             filter: statusFilter,
-            selectedShift: selectedShift,
-            viewingLegacyUnclassified: effectiveViewingLegacy,
+            appliedShiftFilter: effectiveShiftFilter,
             selectedSiteId: activeSiteId,
             searchText: searchText,
             stalePreviousDaySessions: staleSessions,
@@ -342,11 +320,7 @@ struct AttendanceTabView: View {
             totalCompletedMinutes: totalMinutes,
             totalWageVND: totalWage,
             completedOnlyWageVND: completedOnlyWage,
-            activeCountForCheckoutButton: activeWorkerIdsOnDate.count,
-            shiftWorkerCounts: shiftWorkerSets.mapValues(\.count),
-            shiftActiveCounts: shiftActiveSets.mapValues(\.count),
-            unclassifiedWorkerCount: unclassifiedWorkers.count,
-            unclassifiedActiveCount: unclassifiedActives.count
+            activeCountForCheckoutButton: activeWorkerIdsOnDate.count
         )
     }
 
@@ -357,7 +331,6 @@ struct AttendanceTabView: View {
         tx.disablesAnimations = true
         withTransaction(tx) {
             store.selectedDate = newDate
-            viewLegacyUnclassified = false
             checkoutTarget = nil
             editingTarget = nil
             returningCheckInWorker = nil
@@ -389,18 +362,11 @@ struct AttendanceTabView: View {
         NavigationStack {
             attendanceRootContent(snapshot: snapshot, eqCodeById: eqCodeById)
                 .toolbar(.hidden, for: .navigationBar)
-                .onAppear {
-                    if !hasManualShiftSelection {
-                        selectedShift = ShiftEngine.suggestedShift(at: Date(), config: store.activeSiteShiftConfig)
-                    }
-                }
                 .onChange(of: store.defaultSiteId) { _, _ in
                     searchText = ""
                     statusFilter = .all
-                    viewLegacyUnclassified = false
-                    if !hasManualShiftSelection {
-                        selectedShift = ShiftEngine.suggestedShift(at: Date(), config: store.activeSiteShiftConfig)
-                    }
+                    appliedShiftFilter = Set(WorkShift.allCases)
+                    pendingShiftFilter = Set(WorkShift.allCases)
                     checkoutTarget = nil
                     editingTarget = nil
                     returningCheckInWorker = nil
@@ -416,7 +382,7 @@ struct AttendanceTabView: View {
                 .sheet(item: $checkInSheetTarget) { target in
                     BulkShiftCheckInSheet(
                         workDate: store.selectedDate,
-                        initialShift: target.shift ?? selectedShift,
+                        initialShift: target.shift ?? defaultSuggestedShift,
                         preselectedWorker: target.preselectedWorker,
                         defaultSiteId: store.resolvedDefaultSiteId,
                         restoredDraft: target.restoredDraft ?? store.activeCheckInDraft
@@ -427,7 +393,7 @@ struct AttendanceTabView: View {
                     QuickAddWorkerSessionSheet(
                         worker: worker,
                         workDate: store.selectedDate,
-                        initialShift: selectedShift,
+                        initialShift: defaultSuggestedShift,
                         defaultSiteId: store.resolvedDefaultSiteId
                     )
                     .environmentObject(store)
@@ -454,7 +420,7 @@ struct AttendanceTabView: View {
                     EditDayAttendanceSheet(
                         worker: target.worker,
                         workDate: target.workDate,
-                        initialShift: selectedShift
+                        initialShift: defaultSuggestedShift
                     )
                     .environmentObject(store)
                 }
@@ -487,8 +453,7 @@ struct AttendanceTabView: View {
                         .padding(.bottom, 12)
                     }
 
-                    // Isolate 1-minute live clock ticks strictly to the hero summary when whole-day active workers exist
-                    // so ScrollView + LazyVStack never sit inside a TimelineView closure.
+                    // Whole-day Hero Daily Summary Card with integrated [+ Vào ca] and [■ Ra ca (N)] (v2.12.3 — zero shift selector card!)
                     if snapshot.wholeDayActiveCount > 0 {
                         TimelineView(.periodic(from: .now, by: 60)) { timeline in
                             heroDailySummaryCard(
@@ -506,10 +471,6 @@ struct AttendanceTabView: View {
                         )
                         .padding(.bottom, 12)
                     }
-
-                    // Owner-Approved Layout A (v2.12.0): Three-shift selector with integrated Vào ca / Ra ca
-                    shiftControlCard(snapshot: snapshot)
-                        .padding(.bottom, 12)
 
                     bannersStack(snapshot: snapshot)
 
@@ -553,14 +514,17 @@ struct AttendanceTabView: View {
                                 RoundedRectangle(cornerRadius: DSRadius.md, style: .continuous)
                                     .strokeBorder(DSColor.border, lineWidth: 1)
                             )
+                        } else if isShiftFilterActive && snapshot.wholeDayParticipatingCount > 0 {
+                            DSEmptyState(
+                                icon: "line.3.horizontal.decrease.circle",
+                                title: "Không có nhân công trong ca đang lọc",
+                                message: "Đổi bộ lọc Ca hoặc chọn tất cả để xem toàn bộ chấm công ngày \(snapshot.workDate.displayDDMMYYYY)."
+                            )
                         } else {
-                            let scopeTitle = snapshot.viewingLegacyUnclassified
-                                ? "Không có phiên chưa phân ca ngày \(snapshot.workDate.displayDDMMYYYY)"
-                                : "Chưa có chấm công \(snapshot.selectedShift.displayNameVietnamese.lowercased()) ngày \(snapshot.workDate.displayDDMMYYYY)"
                             DSEmptyState(
                                 icon: "clock",
-                                title: scopeTitle,
-                                message: "Site \(store.activeSiteName). Chạm \"+ Vào ca\" trong khung chọn ca ở trên để bắt đầu chấm công."
+                                title: "Chưa có chấm công ngày \(snapshot.workDate.displayDDMMYYYY)",
+                                message: "Site \(store.activeSiteName). Chạm \"+ Vào ca\" trong thẻ tổng quan ở trên để bắt đầu chấm công."
                             )
                         }
                     } else {
@@ -692,8 +656,8 @@ struct AttendanceTabView: View {
                                             Text(worker.fullName)
                                                 .font(.system(size: 15, weight: .semibold))
                                                 .foregroundStyle(DSColor.inkPrimary)
-                                            if let idText = worker.compactIdentityText {
-                                                Text(idText)
+                                            if let yearText = worker.compactBirthYearText {
+                                                Text("· \(yearText)")
                                                     .font(.system(size: 12.5, weight: .medium).monospacedDigit())
                                                     .foregroundStyle(DSColor.inkMuted)
                                             }
@@ -701,7 +665,7 @@ struct AttendanceTabView: View {
                                         Spacer()
                                         Button("Vào ca") {
                                             DSHaptics.impactLight()
-                                            checkInSheetTarget = CheckInSheetTarget(preselectedWorker: worker, shift: selectedShift)
+                                            checkInSheetTarget = CheckInSheetTarget(preselectedWorker: worker, shift: defaultSuggestedShift)
                                         }
                                         .buttonStyle(DSActionButtonStyle(variant: .compactPrimary))
                                     }
@@ -891,7 +855,9 @@ struct AttendanceTabView: View {
         let isToday = snapshot.workDate == .today()
         let headlineWageVND = snapshot.wholeDayActiveCount > 0 ? liveTotals.wageVND : snapshot.wholeDayTotalWageVND
         let headlineMinutes = snapshot.wholeDayActiveCount > 0 ? liveTotals.minutes : snapshot.wholeDayTotalCompletedMinutes
-        let headlineTitle = snapshot.wholeDayActiveCount > 0 ? "Lương ngày tạm tính · cả ngày" : "Tổng lương ngày · cả ngày"
+        let headlineTitle = snapshot.wholeDayActiveCount > 0 ? "Lương ngày tạm tính" : "Tổng lương ngày"
+        let hasCheckOutDraft = store.activeCheckOutDraft?.hasMeaningfulChanges == true || !(store.activeCheckOutDraft?.failedMessagesBySessionId.isEmpty ?? true)
+        let canOpenBulkCheckOut = snapshot.activeCountForCheckoutButton > 0 || hasCheckOutDraft
 
         return VStack(alignment: .leading, spacing: 11) {
             // Date scrubber row
@@ -1068,6 +1034,68 @@ struct AttendanceTabView: View {
                 }
             }
             .frame(height: 4.5)
+
+            // Integrated side-by-side whole-day attendance actions inside Daily Summary Card (v2.12.3)
+            HStack(spacing: 10) {
+                Button {
+                    DSHaptics.impactLight()
+                    checkInSheetTarget = CheckInSheetTarget(preselectedWorker: nil, shift: defaultSuggestedShift)
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 13.5, weight: .bold))
+                        Text("Vào ca")
+                            .font(.system(size: 14.5, weight: .semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    }
+                    .foregroundStyle(DSColor.primaryInk)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 42)
+                    .background(DSColor.primary, in: RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Vào ca")
+                .accessibilityIdentifier("attendance-hero-checkin-btn")
+
+                Button {
+                    guard canOpenBulkCheckOut else { return }
+                    DSHaptics.selection()
+                    checkOutSheetTarget = CheckOutSheetTarget(
+                        shift: nil,
+                        unclassifiedOnly: false,
+                        restoredDraft: hasCheckOutDraft ? store.activeCheckOutDraft : nil
+                    )
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "stop.fill")
+                            .font(.system(size: 10.5, weight: .bold))
+                        Text("Ra ca (\(snapshot.activeCountForCheckoutButton))")
+                            .font(.system(size: 14.5, weight: .semibold).monospacedDigit())
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    }
+                    .foregroundStyle(canOpenBulkCheckOut ? DSColor.destructive : DSColor.inkMuted)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 42)
+                    .background(
+                        RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous)
+                            .fill(canOpenBulkCheckOut ? DSColor.destructiveBg : DSColor.surfaceMuted)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous)
+                            .strokeBorder(
+                                canOpenBulkCheckOut ? DSColor.destructiveBorder : DSColor.borderStrong,
+                                lineWidth: 1
+                            )
+                    )
+                }
+                .buttonStyle(.plain)
+                .disabled(!canOpenBulkCheckOut)
+                .accessibilityLabel("Ra ca (\(snapshot.activeCountForCheckoutButton) người đang làm)")
+                .accessibilityIdentifier("attendance-hero-checkout-btn")
+            }
+            .padding(.top, 2)
         }
         .padding(.horizontal, 15)
         .padding(.vertical, 13)
@@ -1307,235 +1335,6 @@ struct AttendanceTabView: View {
         }
     }
 
-    // MARK: - 1b. Layout A Three-Shift Selector & Integrated Actions (v2.12.0)
-
-    private func shiftControlCard(snapshot: DailyAttendanceSnapshot) -> some View {
-        let shiftConfig = store.activeSiteShiftConfig
-        let activeWindow = shiftConfig.range(for: selectedShift)
-        let selectedShiftActive = snapshot.shiftActiveCounts[selectedShift] ?? 0
-        let checkoutDraftMatchesShift: Bool = {
-            guard let draft = store.activeCheckOutDraft,
-                  draft.hasMeaningfulChanges || !draft.failedMessagesBySessionId.isEmpty else {
-                return false
-            }
-            return draft.shift == selectedShift
-        }()
-        let canOpenShiftCheckOut = selectedShiftActive > 0 || checkoutDraftMatchesShift
-
-        return VStack(alignment: .leading, spacing: 10) {
-            // 3-tab fixed shift selector
-            HStack(spacing: 6) {
-                ForEach(WorkShift.allCases, id: \.self) { shift in
-                    let isSelected = (!snapshot.viewingLegacyUnclassified && shift == selectedShift)
-                    let range = shiftConfig.range(for: shift)
-                    let totalCount = snapshot.shiftWorkerCounts[shift] ?? 0
-                    let activeCount = snapshot.shiftActiveCounts[shift] ?? 0
-
-                    Button {
-                        DSHaptics.selection()
-                        selectedShift = shift
-                        hasManualShiftSelection = true
-                        viewLegacyUnclassified = false
-                    } label: {
-                        VStack(spacing: 2.5) {
-                            Text(shift.shortNameVietnamese)
-                                .font(.system(size: 13.5, weight: isSelected ? .bold : .semibold))
-                                .foregroundStyle(isSelected ? DSColor.primaryText : DSColor.inkPrimary)
-                                .lineLimit(1)
-                            Text("\(MinuteFormatter.formatWallClockVietnamese(range.startMinute))–\(MinuteFormatter.formatWallClockVietnamese(range.endMinute))")
-                                .font(.system(size: 11, weight: .medium).monospacedDigit())
-                                .foregroundStyle(isSelected ? DSColor.primaryText.opacity(0.9) : DSColor.inkMuted)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.8)
-                            if activeCount > 0 {
-                                HStack(spacing: 3) {
-                                    Circle()
-                                        .fill(DSColor.success)
-                                        .frame(width: 5.5, height: 5.5)
-                                    Text("\(activeCount) đang làm")
-                                        .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
-                                        .foregroundStyle(DSColor.success)
-                                        .lineLimit(1)
-                                        .minimumScaleFactor(0.8)
-                                }
-                            } else if totalCount > 0 {
-                                Text("\(totalCount) người")
-                                    .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                                    .foregroundStyle(DSColor.inkSecondary)
-                                    .lineLimit(1)
-                            } else {
-                                Text("Chưa có")
-                                    .font(.system(size: 10.5, weight: .regular))
-                                    .foregroundStyle(DSColor.inkMuted)
-                                    .lineLimit(1)
-                            }
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                        .padding(.horizontal, 4)
-                        .background(
-                            RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous)
-                                .fill(isSelected ? DSColor.primarySoft : DSColor.surfaceMuted.opacity(0.6))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous)
-                                .strokeBorder(isSelected ? DSColor.primaryBorder : DSColor.border, lineWidth: isSelected ? 1.25 : 0.75)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(isSelected ? [.isSelected] : [])
-                    .accessibilityIdentifier("attendance-shift-tab-\(shift.rawValue)")
-                }
-            }
-
-            // Contextual selected-shift status + integrated Vào ca / Ra ca actions
-            HStack(spacing: 6) {
-                Image(systemName: "clock")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(DSColor.primaryText)
-                Text("\(selectedShift.displayNameVietnamese) · \(activeWindow.formattedRangeVietnamese)")
-                    .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(DSColor.inkSecondary)
-                Spacer(minLength: 4)
-                Text("Tự ra ca \(MinuteFormatter.formatWallClockVietnamese(activeWindow.endMinute))")
-                    .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                    .foregroundStyle(DSColor.inkMuted)
-                    .lineLimit(1)
-            }
-
-            HStack(spacing: 10) {
-                Button {
-                    DSHaptics.impactLight()
-                    checkInSheetTarget = CheckInSheetTarget(preselectedWorker: nil, shift: selectedShift)
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 13.5, weight: .bold))
-                        Text("Vào ca")
-                            .font(.system(size: 14.5, weight: .semibold))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                    }
-                    .foregroundStyle(DSColor.primaryInk)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 44)
-                    .background(DSColor.primary, in: RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Vào ca \(selectedShift.displayNameVietnamese)")
-                .accessibilityIdentifier("attendance-shift-checkin-btn")
-
-                Button {
-                    guard canOpenShiftCheckOut else { return }
-                    DSHaptics.selection()
-                    checkOutSheetTarget = CheckOutSheetTarget(
-                        shift: selectedShift,
-                        restoredDraft: checkoutDraftMatchesShift ? store.activeCheckOutDraft : nil
-                    )
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "stop.fill")
-                            .font(.system(size: 10.5, weight: .bold))
-                        Text("Ra ca (\(selectedShiftActive))")
-                            .font(.system(size: 14.5, weight: .semibold).monospacedDigit())
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                    }
-                    .foregroundStyle(canOpenShiftCheckOut ? DSColor.destructive : DSColor.inkMuted)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 44)
-                    .background(
-                        RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous)
-                            .fill(canOpenShiftCheckOut ? DSColor.destructiveBg : DSColor.surfaceMuted)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous)
-                            .strokeBorder(
-                                canOpenShiftCheckOut ? DSColor.destructiveBorder : DSColor.borderStrong,
-                                lineWidth: 1
-                            )
-                    )
-                }
-                .buttonStyle(.plain)
-                .disabled(!canOpenShiftCheckOut)
-                .accessibilityLabel("Ra ca \(selectedShift.displayNameVietnamese) (\(selectedShiftActive) người đang làm)")
-                .accessibilityIdentifier("attendance-shift-checkout-btn")
-            }
-
-            // Legacy / pre-upgrade unclassified sessions visibility & direct checkout
-            if snapshot.unclassifiedWorkerCount > 0 {
-                Rectangle()
-                    .fill(DSColor.hairline)
-                    .frame(height: 1)
-                    .padding(.top, 2)
-
-                HStack(spacing: 8) {
-                    VStack(alignment: .leading, spacing: 1.5) {
-                        Text("Chưa phân ca · \(snapshot.unclassifiedWorkerCount) người")
-                            .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(DSColor.inkSecondary)
-                        if snapshot.unclassifiedActiveCount > 0 {
-                            Text("\(snapshot.unclassifiedActiveCount) người đang làm từ phiên trước")
-                                .font(.system(size: 11.5, weight: .medium).monospacedDigit())
-                                .foregroundStyle(DSColor.success)
-                        }
-                    }
-                    Spacer(minLength: 4)
-                    Button {
-                        DSHaptics.selection()
-                        viewLegacyUnclassified.toggle()
-                    } label: {
-                        Text(snapshot.viewingLegacyUnclassified ? "Đang xem" : "Xem (\(snapshot.unclassifiedWorkerCount))")
-                            .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(snapshot.viewingLegacyUnclassified ? DSColor.primaryText : DSColor.inkSecondary)
-                            .padding(.horizontal, 9)
-                            .frame(minHeight: 34)
-                            .background(
-                                snapshot.viewingLegacyUnclassified ? DSColor.primarySoft : DSColor.surfaceMuted,
-                                in: RoundedRectangle(cornerRadius: DSRadius.xs, style: .continuous)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: DSRadius.xs, style: .continuous)
-                                    .strokeBorder(snapshot.viewingLegacyUnclassified ? DSColor.primaryBorder : DSColor.border, lineWidth: 1)
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("attendance-unclassified-toggle-btn")
-                    if snapshot.unclassifiedActiveCount > 0 {
-                        Button {
-                            DSHaptics.selection()
-                            checkOutSheetTarget = CheckOutSheetTarget(shift: nil, unclassifiedOnly: true)
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: "stop.fill")
-                                    .font(.system(size: 9.5, weight: .bold))
-                                Text("Ra ca (\(snapshot.unclassifiedActiveCount))")
-                                    .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
-                            }
-                            .foregroundStyle(DSColor.destructive)
-                            .padding(.horizontal, 10)
-                            .frame(minHeight: 34)
-                            .background(DSColor.destructiveBg, in: RoundedRectangle(cornerRadius: DSRadius.xs, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: DSRadius.xs, style: .continuous)
-                                    .strokeBorder(DSColor.destructiveBorder, lineWidth: 1)
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("attendance-unclassified-checkout-btn")
-                    }
-                }
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .background(DSColor.surface, in: RoundedRectangle(cornerRadius: DSRadius.hero, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: DSRadius.hero, style: .continuous)
-                .strokeBorder(DSColor.border, lineWidth: 1)
-        )
-    }
-
     // MARK: - 2. Operational Banners (Non-Blocking)
 
     @ViewBuilder
@@ -1578,42 +1377,188 @@ struct AttendanceTabView: View {
         }
     }
 
-    // MARK: - 3. Connected Segmented Filter (Linear + Things 3)
+    // MARK: - 3. Connected Status Filter + Independent Multi-Select `Ca` Popover (v2.12.3)
 
     private func filterStrip(snapshot: DailyAttendanceSnapshot) -> some View {
-        HStack(spacing: 3) {
-            ForEach(snapshot.availableFilterOptions) { option in
-                let isSelected = snapshot.filter == option
-                let count = snapshot.badgeCount(for: option)
-                Button {
-                    DSHaptics.selection()
-                    statusFilter = option
-                } label: {
-                    Text("\(option.rawValue) · \(count)")
-                        .font(.system(size: 13, weight: isSelected ? .semibold : .medium).monospacedDigit())
-                        .foregroundStyle(isSelected ? DSColor.inkPrimary : DSColor.inkSecondary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                        .frame(maxWidth: .infinity)
-                        .frame(minHeight: 33)
-                        .background(
-                            Group {
-                                if isSelected {
-                                    RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous)
-                                        .fill(DSColor.surfaceElevated)
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous)
-                                                .strokeBorder(DSColor.border, lineWidth: 0.75)
-                                        )
+        let caActive = isShiftFilterActive
+        let caLabel = caActive ? "Ca (\(appliedShiftFilter.count))" : "Ca"
+
+        return HStack(spacing: 6) {
+            HStack(spacing: 2) {
+                ForEach(snapshot.availableFilterOptions) { option in
+                    let isSelected = snapshot.filter == option
+                    let count = snapshot.badgeCount(for: option)
+                    Button {
+                        DSHaptics.selection()
+                        statusFilter = option
+                    } label: {
+                        Text("\(option.rawValue) · \(count)")
+                            .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium).monospacedDigit())
+                            .foregroundStyle(isSelected ? DSColor.inkPrimary : DSColor.inkSecondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                            .frame(maxWidth: .infinity)
+                            .frame(minHeight: 33)
+                            .background(
+                                Group {
+                                    if isSelected {
+                                        RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous)
+                                            .fill(DSColor.surfaceElevated)
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous)
+                                                    .strokeBorder(DSColor.border, lineWidth: 0.75)
+                                            )
+                                    }
                                 }
-                            }
-                        )
+                            )
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
+            }
+            .padding(3)
+            .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+
+            Button {
+                DSHaptics.selection()
+                pendingShiftFilter = appliedShiftFilter
+                showShiftFilterPopover = true
+            } label: {
+                HStack(spacing: 4) {
+                    Text(caLabel)
+                        .font(.system(size: 12.5, weight: .semibold).monospacedDigit())
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 9.5, weight: .bold))
+                }
+                .foregroundStyle(caActive ? DSColor.primaryText : DSColor.inkSecondary)
+                .padding(.horizontal, 10)
+                .frame(minHeight: 39)
+                .background(
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .fill(caActive ? DSColor.primarySoft : DSColor.surfaceMuted)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .strokeBorder(caActive ? DSColor.primaryBorder : DSColor.border, lineWidth: 1)
+                )
+            }
+            .buttonStyle(.plain)
+            .fixedSize(horizontal: true, vertical: false)
+            .accessibilityLabel(caActive ? "Lọc theo ca, đang chọn \(appliedShiftFilter.count) ca" : "Lọc theo ca")
+            .accessibilityIdentifier("attendance-ca-filter-btn")
+            .popover(isPresented: $showShiftFilterPopover, arrowEdge: .top) {
+                shiftFilterPopoverContent
+                    .presentationCompactAdaptation(.popover)
             }
         }
-        .padding(3)
-        .background(DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+    }
+
+    private var shiftFilterPopoverContent: some View {
+        let allSelected = pendingShiftFilter.count == WorkShift.allCases.count
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Lọc theo ca")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(DSColor.inkPrimary)
+                Spacer(minLength: 12)
+                Button("Chọn tất cả") {
+                    DSHaptics.selection()
+                    pendingShiftFilter = Set(WorkShift.allCases)
+                }
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(allSelected ? DSColor.inkMuted : DSColor.primaryText)
+                .disabled(allSelected)
+                .buttonStyle(.plain)
+            }
+
+            VStack(spacing: 4) {
+                ForEach(WorkShift.allCases, id: \.self) { shift in
+                    let isChecked = pendingShiftFilter.contains(shift)
+                    let isLastRemaining = isChecked && pendingShiftFilter.count == 1
+                    Button {
+                        guard !isLastRemaining else { return }
+                        DSHaptics.selection()
+                        if isChecked {
+                            pendingShiftFilter.remove(shift)
+                        } else {
+                            pendingShiftFilter.insert(shift)
+                        }
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: isChecked ? "checkmark.square.fill" : "square")
+                                .font(.system(size: 17, weight: .semibold))
+                                .foregroundStyle(isChecked ? DSColor.primaryText : DSColor.inkMuted)
+                                .opacity(isLastRemaining ? 0.65 : 1.0)
+                            SessionShiftIcon(shift: shift, size: 13.5)
+                            Text(shift.shortNameVietnamese)
+                                .font(.system(size: 14.5, weight: .medium))
+                                .foregroundStyle(DSColor.inkPrimary)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 8)
+                        .frame(minHeight: 38)
+                        .contentShape(Rectangle())
+                        .background(
+                            RoundedRectangle(cornerRadius: DSRadius.xs, style: .continuous)
+                                .fill(isChecked ? DSColor.primarySoft.opacity(0.55) : Color.clear)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(shift.displayNameVietnamese), \(isChecked ? "đã chọn" : "chưa chọn")")
+                }
+            }
+
+            Button {
+                guard !pendingShiftFilter.isEmpty else { return }
+                DSHaptics.selection()
+                appliedShiftFilter = pendingShiftFilter
+                showShiftFilterPopover = false
+            } label: {
+                Text("Áp dụng")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(DSColor.primaryInk)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 38)
+                    .background(DSColor.primary, in: RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .disabled(pendingShiftFilter.isEmpty)
+            .accessibilityIdentifier("attendance-ca-filter-apply-btn")
+        }
+        .padding(14)
+        .frame(minWidth: 230)
+        .background(DSColor.surface)
+    }
+}
+
+/// Compact visual shift identifier (`sunrise` = Ca sáng, `sun.max` = Ca chiều, `moon` = Ca tối)
+/// with accessible Vietnamese shift label and zero repetitive text badges.
+private struct SessionShiftIcon: View {
+    let shift: WorkShift?
+    var size: CGFloat = 12
+
+    var body: some View {
+        if let shift {
+            Image(systemName: shift.compactIconName)
+                .font(.system(size: size, weight: .semibold))
+                .foregroundStyle(iconColor(for: shift))
+                .frame(width: size + 4, alignment: .center)
+                .accessibilityLabel(shift.displayNameVietnamese)
+        } else {
+            Image(systemName: "clock")
+                .font(.system(size: size - 1, weight: .medium))
+                .foregroundStyle(DSColor.inkMuted)
+                .frame(width: size + 4, alignment: .center)
+                .accessibilityLabel("Chưa phân ca")
+        }
+    }
+
+    private func iconColor(for shift: WorkShift) -> Color {
+        switch shift {
+        case .morning: return DSColor.warning
+        case .afternoon: return DSColor.primaryText
+        case .evening: return DSColor.inkSecondary
+        }
     }
 }
 
@@ -1726,8 +1671,8 @@ private struct ActiveWorkerAttendanceCard: View {
                             .font(.system(size: 15.5, weight: .semibold))
                             .foregroundStyle(DSColor.inkPrimary)
                             .fixedSize(horizontal: false, vertical: true)
-                        if let idText = worker.compactIdentityText {
-                            Text(idText)
+                        if let yearText = worker.compactBirthYearText {
+                            Text("· \(yearText)")
                                 .font(.system(size: 13, weight: .medium).monospacedDigit())
                                 .foregroundStyle(DSColor.inkMuted)
                                 .lineLimit(1)
@@ -1750,24 +1695,18 @@ private struct ActiveWorkerAttendanceCard: View {
                     }
                 }
 
-                // Clean session lines — Clock icon + Vietnamese wall-clock vs Stopwatch icon + H:MM duration
+                // Clean session lines — Shift icon (Sunrise/Sun/Moon) + Vietnamese wall-clock + Stopwatch H:MM duration
                 VStack(alignment: .leading, spacing: 5) {
                     ForEach(orderedSessions) { session in
                         HStack(alignment: .center, spacing: 6) {
+                            SessionShiftIcon(shift: session.shift, size: 12)
                             if session.state == .active {
                                 HStack(alignment: .center, spacing: 7) {
-                                    HStack(spacing: 3) {
-                                        Image(systemName: "clock")
-                                            .font(.system(size: 11, weight: .medium))
-                                            .foregroundStyle(DSColor.inkMuted)
-                                            .accessibilityHidden(true)
-                                        Text(sessionTimeText(session))
-                                            .font(.system(size: 13.5, weight: .medium).monospacedDigit())
-                                            .foregroundStyle(DSColor.inkPrimary)
-                                            .lineLimit(1)
-                                    }
-                                    .accessibilityElement(children: .combine)
-                                    .accessibilityLabel("Giờ vào \(sessionTimeText(session))")
+                                    Text(sessionTimeText(session))
+                                        .font(.system(size: 13.5, weight: .medium).monospacedDigit())
+                                        .foregroundStyle(DSColor.inkPrimary)
+                                        .lineLimit(1)
+                                        .accessibilityLabel("Giờ vào \(sessionTimeText(session))")
 
                                     if isFutureStartToday(session) {
                                         Text("Sắp vào")
@@ -1791,18 +1730,11 @@ private struct ActiveWorkerAttendanceCard: View {
                                 }
                             } else if session.state == .completed, let dur = completedDurationText(session) {
                                 HStack(alignment: .center, spacing: 7) {
-                                    HStack(spacing: 3) {
-                                        Image(systemName: "clock")
-                                            .font(.system(size: 11, weight: .medium))
-                                            .foregroundStyle(DSColor.inkMuted)
-                                            .accessibilityHidden(true)
-                                        Text(sessionTimeText(session))
-                                            .font(.system(size: 13.5, weight: .medium).monospacedDigit())
-                                            .foregroundStyle(DSColor.inkPrimary)
-                                            .lineLimit(1)
-                                    }
-                                    .accessibilityElement(children: .combine)
-                                    .accessibilityLabel("Khung giờ \(sessionTimeText(session))")
+                                    Text(sessionTimeText(session))
+                                        .font(.system(size: 13.5, weight: .medium).monospacedDigit())
+                                        .foregroundStyle(DSColor.inkPrimary)
+                                        .lineLimit(1)
+                                        .accessibilityLabel("Khung giờ \(sessionTimeText(session))")
 
                                     HStack(spacing: 3) {
                                         Image(systemName: "stopwatch")
@@ -1819,10 +1751,6 @@ private struct ActiveWorkerAttendanceCard: View {
                                 }
                             } else {
                                 HStack(alignment: .center, spacing: 4) {
-                                    Image(systemName: "clock")
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .foregroundStyle(DSColor.warning)
-                                        .accessibilityHidden(true)
                                     Text(sessionTimeText(session))
                                         .font(.system(size: 13.5, weight: .semibold).monospacedDigit())
                                         .foregroundStyle(DSColor.warning)
@@ -1956,8 +1884,8 @@ private struct IncompleteWorkerAttendanceCard: View {
                             .font(.system(size: 15.5, weight: .semibold))
                             .foregroundStyle(DSColor.inkPrimary)
                             .fixedSize(horizontal: false, vertical: true)
-                        if let idText = worker.compactIdentityText {
-                            Text(idText)
+                        if let yearText = worker.compactBirthYearText {
+                            Text("· \(yearText)")
                                 .font(.system(size: 13, weight: .medium).monospacedDigit())
                                 .foregroundStyle(DSColor.inkMuted)
                         }
@@ -1992,15 +1920,11 @@ private struct IncompleteWorkerAttendanceCard: View {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(orderedSessions) { session in
                         HStack(spacing: 6) {
+                            SessionShiftIcon(shift: session.shift, size: 12)
                             if session.state == .completed, let st = session.startMinute, let en = session.endMinute {
-                                HStack(spacing: 3) {
-                                    Image(systemName: "clock")
-                                        .font(.system(size: 11, weight: .medium))
-                                        .foregroundStyle(DSColor.inkMuted)
-                                    Text(MinuteFormatter.formatWallClockRangeVietnamese(startMinute: st, endMinute: en))
-                                        .font(.system(size: 13.5, weight: .medium).monospacedDigit())
-                                        .foregroundStyle(DSColor.inkPrimary)
-                                }
+                                Text(MinuteFormatter.formatWallClockRangeVietnamese(startMinute: st, endMinute: en))
+                                    .font(.system(size: 13.5, weight: .medium).monospacedDigit())
+                                    .foregroundStyle(DSColor.inkPrimary)
                                 HStack(spacing: 3) {
                                     Image(systemName: "stopwatch")
                                         .font(.system(size: 11, weight: .semibold))
@@ -2010,14 +1934,9 @@ private struct IncompleteWorkerAttendanceCard: View {
                                         .foregroundStyle(DSColor.durationAccent)
                                 }
                             } else {
-                                HStack(spacing: 3) {
-                                    Image(systemName: "clock")
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .foregroundStyle(DSColor.warning)
-                                    Text(MinuteFormatter.formatWallClockRangeVietnamese(startMinute: session.startMinute, endMinute: session.endMinute))
-                                        .font(.system(size: 13.5, weight: .semibold).monospacedDigit())
-                                        .foregroundStyle(DSColor.warning)
-                                }
+                                Text(MinuteFormatter.formatWallClockRangeVietnamese(startMinute: session.startMinute, endMinute: session.endMinute))
+                                    .font(.system(size: 13.5, weight: .semibold).monospacedDigit())
+                                    .foregroundStyle(DSColor.warning)
                             }
 
                             Spacer(minLength: 6)
@@ -2094,9 +2013,9 @@ private struct CompletedWorkerAttendanceRow: View {
         let nameText = Text(worker.fullName)
             .font(.system(size: 15, weight: .semibold))
             .foregroundStyle(DSColor.inkPrimary)
-        if let idText = worker.compactIdentityText {
+        if let yearText = worker.compactBirthYearText {
             return nameText
-                + Text("  \(idText)")
+                + Text(" · \(yearText)")
                     .font(.system(size: 12.5, weight: .medium).monospacedDigit())
                     .foregroundStyle(DSColor.inkMuted)
         }
@@ -2114,18 +2033,12 @@ private struct CompletedWorkerAttendanceRow: View {
                 VStack(alignment: .leading, spacing: 3) {
                     ForEach(orderedSessions) { session in
                         HStack(spacing: 6) {
+                            SessionShiftIcon(shift: session.shift, size: 11.5)
                             if let st = session.startMinute, let en = session.endMinute {
-                                HStack(spacing: 3) {
-                                    Image(systemName: "clock")
-                                        .font(.system(size: 10.5, weight: .medium))
-                                        .foregroundStyle(DSColor.inkMuted)
-                                        .accessibilityHidden(true)
-                                    Text(MinuteFormatter.formatWallClockRangeVietnamese(startMinute: st, endMinute: en))
-                                        .font(.system(size: 13, weight: .regular).monospacedDigit())
-                                        .foregroundStyle(DSColor.inkSecondary)
-                                }
-                                .accessibilityElement(children: .combine)
-                                .accessibilityLabel("Khung giờ \(MinuteFormatter.formatWallClockRangeVietnamese(startMinute: st, endMinute: en))")
+                                Text(MinuteFormatter.formatWallClockRangeVietnamese(startMinute: st, endMinute: en))
+                                    .font(.system(size: 13, weight: .regular).monospacedDigit())
+                                    .foregroundStyle(DSColor.inkSecondary)
+                                    .accessibilityLabel("Khung giờ \(MinuteFormatter.formatWallClockRangeVietnamese(startMinute: st, endMinute: en))")
 
                                 HStack(spacing: 2.5) {
                                     Image(systemName: "stopwatch")
@@ -2139,14 +2052,9 @@ private struct CompletedWorkerAttendanceRow: View {
                                 .accessibilityElement(children: .combine)
                                 .accessibilityLabel("Thời lượng \(MinuteFormatter.formatDurationHMM(max(0, en - st)))")
                             } else {
-                                HStack(spacing: 3) {
-                                    Image(systemName: "clock")
-                                        .font(.system(size: 10.5, weight: .medium))
-                                        .foregroundStyle(DSColor.inkMuted)
-                                    Text(MinuteFormatter.formatWallClockRangeVietnamese(startMinute: session.startMinute, endMinute: session.endMinute))
-                                        .font(.system(size: 13).monospacedDigit())
-                                        .foregroundStyle(DSColor.inkSecondary)
-                                }
+                                Text(MinuteFormatter.formatWallClockRangeVietnamese(startMinute: session.startMinute, endMinute: session.endMinute))
+                                    .font(.system(size: 13).monospacedDigit())
+                                    .foregroundStyle(DSColor.inkSecondary)
                             }
 
                             if let eq = equipmentLookup(session.equipmentId) {

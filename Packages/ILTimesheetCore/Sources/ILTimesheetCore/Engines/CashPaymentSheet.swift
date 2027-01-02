@@ -7,8 +7,10 @@ public struct CashPaymentSheetRow: Identifiable, Sendable, Equatable {
     public let index: Int
     public let workerId: UUID
     public let displayName: String
-    /// Dedicated `Năm sinh / CCCD` cell value (`1958`, `••••••••1234`, `1985 · ••••••••5678`, or `—`).
-    public let identityDisplay: String
+    /// Dedicated `CCCD` cell value on official payment sheets (complete 12-digit string preserving leading zeros, or `""` blank when absent).
+    public let cccdDisplay: String
+    /// Compatibility alias returning `cccdDisplay`.
+    public var identityDisplay: String { cccdDisplay }
     /// Exact completed minutes for each of the 7 cycle days (index 0...6).
     public let dailyCompletedMinutes: [Int]
     public let totalMinutes: Int
@@ -36,29 +38,26 @@ public struct CashPaymentSheetDocument: Sendable, Equatable {
 }
 
 public enum CashPaymentSheetBuilder {
-    /// Formats a worker's privacy-safe identity for the dedicated `Năm sinh / CCCD` column:
-    /// - Birth year only: `1958`
-    /// - CCCD only: `••••••••1234` (masked, never full 12-digit CCCD)
-    /// - Both: `1985 · ••••••••5678`
-    /// - Neither: `—`
-    public static func formatWorkerIdentity(_ worker: Worker) -> String {
-        switch (worker.birthYear, worker.maskedCCCD) {
-        case (let year?, let masked?):
-            return "\(year) · \(masked)"
-        case (let year?, nil):
-            return String(year)
-        case (nil, let masked?):
-            return masked
-        case (nil, nil):
-            return "—"
+    /// Formats a worker's complete 12-digit CCCD for authorized official cash payment sheets (v2.12.3):
+    /// - Valid 12-digit CCCD: complete unmasked string preserving leading zeros
+    /// - Missing CCCD: blank `""` (never substitutes birth year, dash, or placeholder)
+    public static func formatOfficialCCCD(_ worker: Worker) -> String {
+        guard let raw = Worker.normalizeCCCD(worker.cccd), Worker.isValidCCCD(raw) else {
+            return ""
         }
+        return raw
+    }
+
+    /// Legacy compatibility alias returning official payment-sheet CCCD string.
+    public static func formatWorkerIdentity(_ worker: Worker) -> String {
+        formatOfficialCCCD(worker)
     }
 
     /// Builds an authoritative Cash Payment Sheet directly from calculated `WeeklyWorkerPayroll` rows
-    /// for the selected Site & 7-day cycle.
+    /// for the selected Site & 7- or 8-day cycle.
     /// - Preserves Vietnamese worker-name sorting (`Tên -> Tên đệm -> Họ -> birthYear -> UUID`).
-    /// - Places full name cleanly in `Họ và tên` and privacy-safe identity in the dedicated `Năm sinh / CCCD` column.
-    /// - Excludes full CCCD numbers, equipment codes, and individual session intervals.
+    /// - Places full name in `Họ và tên` and complete 12-digit CCCD (or blank) in the dedicated `CCCD` column.
+    /// - Excludes equipment codes and individual session intervals.
     /// - Includes `Tổng lương` and `Đã trả` columns ONLY when at least one worker has prior/partial payments.
     public static func build(
         payrolls: [WeeklyWorkerPayroll],
@@ -86,7 +85,7 @@ public enum CashPaymentSheetBuilder {
                 index: idx + 1,
                 workerId: p.worker.id,
                 displayName: p.worker.fullName,
-                identityDisplay: formatWorkerIdentity(p.worker),
+                cccdDisplay: formatOfficialCCCD(p.worker),
                 dailyCompletedMinutes: dailyMins,
                 totalMinutes: totalMins,
                 totalWageVND: p.totalWageVND,
@@ -213,7 +212,7 @@ public enum CashPaymentSheetXLSXExporter {
         let dataEnd = dataStart + max(0, sheet.rows.count - 1)
         let totRow = sheet.rows.isEmpty ? dataStart : (dataEnd + 1)
 
-        var headers: [String] = ["STT", "Họ và tên", "Năm sinh / CCCD"]
+        var headers: [String] = ["STT", "Họ và tên", "CCCD"]
         for d in sheet.days {
             headers.append("\(d.shortWeekdayVietnamese)\n\(d.displayDDMM)")
         }
@@ -234,11 +233,15 @@ public enum CashPaymentSheetXLSXExporter {
         // Data rows
         for (i, row) in sheet.rows.enumerated() {
             let r = dataStart + i
-            let rowHeight: Double = (row.displayName.count > 24 || row.identityDisplay.count > 16) ? 32.0 : 26.0
+            let rowHeight: Double = row.displayName.count > 24 ? 32.0 : 26.0
             rowsXML += "<row r=\"\(r)\" ht=\"\(String(format: "%.0f", rowHeight))\" customHeight=\"1\">"
             rowsXML += numberCell(ref: "A\(r)", style: 4, value: "\(row.index)")
             rowsXML += inlineStrCell(ref: "B\(r)", style: 5, text: row.displayName)
-            rowsXML += inlineStrCell(ref: "C\(r)", style: 4, text: row.identityDisplay)
+            if !row.cccdDisplay.isEmpty {
+                rowsXML += inlineStrCell(ref: "C\(r)", style: 18, text: row.cccdDisplay)
+            } else {
+                rowsXML += "<c r=\"C\(r)\" s=\"18\"/>"
+            }
 
             for dIdx in 0..<dayCount {
                 let mins = dIdx < row.dailyCompletedMinutes.count ? row.dailyCompletedMinutes[dIdx] : 0
@@ -443,7 +446,7 @@ public enum CashPaymentSheetXLSXExporter {
             </border>
           </borders>
           <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-          <cellXfs count="18">
+          <cellXfs count="19">
             <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
             <xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
             <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
@@ -462,6 +465,7 @@ public enum CashPaymentSheetXLSXExporter {
             <xf numFmtId="0" fontId="3" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>
             <xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
             <xf numFmtId="0" fontId="4" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+            <xf numFmtId="49" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
           </cellXfs>
         </styleSheet>
         """

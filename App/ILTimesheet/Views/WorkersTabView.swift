@@ -742,7 +742,8 @@ struct WorkerEditorSheet: View {
     let targetSiteId: UUID?
     let onCreatedWorker: ((Worker) -> Void)?
     @State private var fullName: String
-    @State private var identifierText: String
+    @State private var birthYearText: String
+    @State private var cccdText: String
     @State private var notes: String
     @State private var isActive: Bool
     @State private var duplicateWarnings: [Worker] = []
@@ -758,7 +759,8 @@ struct WorkerEditorSheet: View {
         self.targetSiteId = siteId
         self.onCreatedWorker = onCreatedWorker
         _fullName = State(initialValue: existing?.fullName ?? "")
-        _identifierText = State(initialValue: existing?.editableIdentifierText ?? "")
+        _birthYearText = State(initialValue: existing?.birthYear.map(String.init) ?? "")
+        _cccdText = State(initialValue: existing?.cccd ?? "")
         _notes = State(initialValue: existing?.notes ?? "")
         _isActive = State(initialValue: existing?.isActive ?? true)
     }
@@ -773,14 +775,12 @@ struct WorkerEditorSheet: View {
                             let normalized = VietnameseSearch.normalizePastedWorkerName(oldValue: oldValue, newValue: newValue)
                             if normalized != newValue { fullName = normalized }
                         }
-                    TextField("Năm sinh / CCCD", text: $identifierText)
+                    TextField("Năm sinh (ví dụ: 1968)", text: $birthYearText)
                         .keyboardType(.numberPad)
-                        .onChange(of: identifierText) { _, _ in validationError = nil }
-                    if let existing, let year = existing.birthYear, existing.cccd != nil {
-                        Text("Năm sinh đang lưu: \(year)")
-                            .font(.caption)
-                            .foregroundStyle(DSColor.inkSecondary)
-                    }
+                        .onChange(of: birthYearText) { _, _ in validationError = nil }
+                    TextField("Số CCCD (12 chữ số)", text: $cccdText)
+                        .keyboardType(.numberPad)
+                        .onChange(of: cccdText) { _, _ in validationError = nil }
                     if let err = validationError {
                         Text(err)
                             .font(.caption)
@@ -812,28 +812,22 @@ struct WorkerEditorSheet: View {
 
     private func save(forceDuplicate: Bool) {
         validationError = nil
-        let parsed: ParsedWorkerIdentifier
-        switch Worker.parseIdentifier(identifierText) {
-        case .success(let value):
-            parsed = value
+        let resolvedYear: Int?
+        switch Worker.parseBirthYear(birthYearText) {
+        case .success(let year):
+            resolvedYear = year
         case .failure(let err):
             validationError = err.localizedDescription
             return
         }
 
-        let resolvedYear: Int?
         let resolvedCCCD: String?
-        switch parsed {
-        case .empty:
-            resolvedYear = nil
-            resolvedCCCD = nil
-        case .birthYear(let year):
-            resolvedYear = year
-            resolvedCCCD = nil
-        case .cccd(let digits):
-            // Preserve existing birthYear when adding/updating CCCD on an existing worker
-            resolvedYear = existing?.birthYear
+        switch Worker.parseCCCD(cccdText) {
+        case .success(let digits):
             resolvedCCCD = digits
+        case .failure(let err):
+            validationError = err.localizedDescription
+            return
         }
 
         if !forceDuplicate {

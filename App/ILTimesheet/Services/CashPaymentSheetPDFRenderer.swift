@@ -51,7 +51,7 @@ enum CashPaymentSheetPDFRenderer {
                 attributes: [.font: cellFont],
                 context: nil
             )
-            let idRect = (row.identityDisplay as NSString).boundingRect(
+            let idRect = row.cccdDisplay.isEmpty ? .zero : (row.cccdDisplay as NSString).boundingRect(
                 with: CGSize(width: idColWidth, height: 100),
                 options: [.usesLineFragmentOrigin, .usesFontLeading],
                 attributes: [.font: cellFont],
@@ -155,7 +155,7 @@ enum CashPaymentSheetPDFRenderer {
                     var values: [(String, NSTextAlignment, UIFont)] = [
                         ("\(row.index)", .center, cellFont),
                         (row.displayName, .left, cellFont),
-                        (row.identityDisplay, .center, cellFont)
+                        (row.cccdDisplay, .center, cellFont)
                     ]
                     for mins in row.dailyCompletedMinutes {
                         values.append((CashPaymentSheetBuilder.formatCompactDuration(mins), .center, cellFont))
@@ -262,8 +262,8 @@ enum CashPaymentSheetPDFRenderer {
             let dayW: CGFloat = isEightDay ? 34 : 38
             var cols: [ColumnSpec] = [
                 ColumnSpec(title: "STT", width: isEightDay ? 21 : 22),
-                ColumnSpec(title: "Họ và tên", width: isEightDay ? 106 : 114),
-                ColumnSpec(title: "Năm sinh /\nCCCD", width: isEightDay ? 72 : 78)
+                ColumnSpec(title: "Họ và tên", width: isEightDay ? 102 : 112),
+                ColumnSpec(title: "CCCD", width: isEightDay ? 76 : 80)
             ]
             for d in sheet.days {
                 cols.append(ColumnSpec(title: "\(d.shortWeekdayVietnamese)\n\(d.displayDDMM)", width: dayW))
@@ -279,8 +279,8 @@ enum CashPaymentSheetPDFRenderer {
             let dayW: CGFloat = isEightDay ? 40 : 44
             var cols: [ColumnSpec] = [
                 ColumnSpec(title: "STT", width: isEightDay ? 24 : 26),
-                ColumnSpec(title: "Họ và tên", width: isEightDay ? 124 : 134),
-                ColumnSpec(title: "Năm sinh /\nCCCD", width: isEightDay ? 80 : 88)
+                ColumnSpec(title: "Họ và tên", width: isEightDay ? 122 : 134),
+                ColumnSpec(title: "CCCD", width: isEightDay ? 82 : 86)
             ]
             for d in sheet.days {
                 cols.append(ColumnSpec(title: "\(d.shortWeekdayVietnamese)\n\(d.displayDDMM)", width: dayW))

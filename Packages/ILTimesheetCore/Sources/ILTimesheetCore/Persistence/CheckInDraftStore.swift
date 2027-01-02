@@ -1,10 +1,13 @@
 import Foundation
 
 /// Preserves an unfinished nested `Thêm người` form inside `Vào ca` across crashes/force-kills.
+/// Supports independent `birthYearText` and `cccdText` fields while transparently decoding legacy
+/// drafts that persisted a single combined `identifierText`.
 public struct NestedNewWorkerDraft: Codable, Sendable, Equatable {
     public var isOpen: Bool
     public var fullName: String
-    public var identifierText: String
+    public var birthYearText: String
+    public var cccdText: String
     public var notes: String
     public var equipmentId: UUID?
     public var useCustomTime: Bool
@@ -12,10 +15,40 @@ public struct NestedNewWorkerDraft: Codable, Sendable, Equatable {
     public var customEndMinute: Int?
     public var customIsActive: Bool
 
+    /// Legacy compatibility bridge when older callers inspect combined identity text.
+    public var identifierText: String {
+        get {
+            let trimmedCccd = cccdText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmedCccd.isEmpty { return trimmedCccd }
+            return birthYearText.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        set {
+            let (by, cc) = Self.splitLegacyIdentifierText(newValue)
+            self.birthYearText = by
+            self.cccdText = cc
+        }
+    }
+
+    public static func splitLegacyIdentifierText(_ raw: String) -> (birthYearText: String, cccdText: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return ("", "") }
+        if trimmed.count == 4, trimmed.allSatisfy({ $0.isASCII && $0.isNumber }) {
+            return (trimmed, "")
+        }
+        if trimmed.count == 12, trimmed.allSatisfy({ $0.isASCII && $0.isNumber }) {
+            return ("", trimmed)
+        }
+        if trimmed.count <= 4, trimmed.allSatisfy({ $0.isASCII && $0.isNumber }) {
+            return (trimmed, "")
+        }
+        return ("", trimmed)
+    }
+
     public init(
         isOpen: Bool = false,
         fullName: String = "",
-        identifierText: String = "",
+        birthYearText: String = "",
+        cccdText: String = "",
         notes: String = "",
         equipmentId: UUID? = nil,
         useCustomTime: Bool = false,
@@ -25,7 +58,8 @@ public struct NestedNewWorkerDraft: Codable, Sendable, Equatable {
     ) {
         self.isOpen = isOpen
         self.fullName = fullName
-        self.identifierText = identifierText
+        self.birthYearText = birthYearText
+        self.cccdText = cccdText
         self.notes = notes
         self.equipmentId = equipmentId
         self.useCustomTime = useCustomTime
@@ -34,9 +68,78 @@ public struct NestedNewWorkerDraft: Codable, Sendable, Equatable {
         self.customIsActive = customIsActive
     }
 
+    /// Legacy initializer for callers/tests constructing drafts with combined `identifierText`.
+    public init(
+        isOpen: Bool = false,
+        fullName: String = "",
+        identifierText: String,
+        notes: String = "",
+        equipmentId: UUID? = nil,
+        useCustomTime: Bool = false,
+        customStartMinute: Int? = nil,
+        customEndMinute: Int? = nil,
+        customIsActive: Bool = true
+    ) {
+        let split = Self.splitLegacyIdentifierText(identifierText)
+        self.init(
+            isOpen: isOpen,
+            fullName: fullName,
+            birthYearText: split.birthYearText,
+            cccdText: split.cccdText,
+            notes: notes,
+            equipmentId: equipmentId,
+            useCustomTime: useCustomTime,
+            customStartMinute: customStartMinute,
+            customEndMinute: customEndMinute,
+            customIsActive: customIsActive
+        )
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case isOpen, fullName, birthYearText, cccdText, identifierText, notes, equipmentId, useCustomTime, customStartMinute, customEndMinute, customIsActive
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.isOpen = try c.decodeIfPresent(Bool.self, forKey: .isOpen) ?? false
+        self.fullName = try c.decodeIfPresent(String.self, forKey: .fullName) ?? ""
+        let decodedBirthYear = try c.decodeIfPresent(String.self, forKey: .birthYearText)
+        let decodedCccd = try c.decodeIfPresent(String.self, forKey: .cccdText)
+        if decodedBirthYear != nil || decodedCccd != nil {
+            self.birthYearText = decodedBirthYear ?? ""
+            self.cccdText = decodedCccd ?? ""
+        } else {
+            let legacy = try c.decodeIfPresent(String.self, forKey: .identifierText) ?? ""
+            let split = Self.splitLegacyIdentifierText(legacy)
+            self.birthYearText = split.birthYearText
+            self.cccdText = split.cccdText
+        }
+        self.notes = try c.decodeIfPresent(String.self, forKey: .notes) ?? ""
+        self.equipmentId = try c.decodeIfPresent(UUID.self, forKey: .equipmentId)
+        self.useCustomTime = try c.decodeIfPresent(Bool.self, forKey: .useCustomTime) ?? false
+        self.customStartMinute = try c.decodeIfPresent(Int.self, forKey: .customStartMinute)
+        self.customEndMinute = try c.decodeIfPresent(Int.self, forKey: .customEndMinute)
+        self.customIsActive = try c.decodeIfPresent(Bool.self, forKey: .customIsActive) ?? true
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(isOpen, forKey: .isOpen)
+        try c.encode(fullName, forKey: .fullName)
+        try c.encode(birthYearText, forKey: .birthYearText)
+        try c.encode(cccdText, forKey: .cccdText)
+        try c.encode(notes, forKey: .notes)
+        try c.encodeIfPresent(equipmentId, forKey: .equipmentId)
+        try c.encode(useCustomTime, forKey: .useCustomTime)
+        try c.encodeIfPresent(customStartMinute, forKey: .customStartMinute)
+        try c.encodeIfPresent(customEndMinute, forKey: .customEndMinute)
+        try c.encode(customIsActive, forKey: .customIsActive)
+    }
+
     public var hasContent: Bool {
         !fullName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-        !identifierText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+        !birthYearText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+        !cccdText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
         !notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
         equipmentId != nil ||
         useCustomTime

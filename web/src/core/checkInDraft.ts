@@ -7,12 +7,43 @@ import { nowMinuteOfDayVN, todayVN } from './time.ts';
 export interface NestedNewWorkerDraft {
   isOpen: boolean;
   fullName: string;
-  identifierText: string;
+  birthYearText: string;
+  cccdText: string;
+  /** Legacy compatibility field from pre-v2.12.3 drafts (auto-migrated into birthYearText / cccdText on load). */
+  identifierText?: string;
   notes: string;
   equipmentId: string;
   useCustomTime: boolean;
   customStartMinute: number | null;
   customEndMinute: number | null;
+}
+
+export function splitLegacyIdentifierText(raw: string | null | undefined): { birthYearText: string; cccdText: string } {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return { birthYearText: '', cccdText: '' };
+  if (/^\d{1,4}$/.test(trimmed)) return { birthYearText: trimmed, cccdText: '' };
+  if (/^\d{12}$/.test(trimmed)) return { birthYearText: '', cccdText: trimmed };
+  return { birthYearText: '', cccdText: trimmed };
+}
+
+export function normalizeNestedNewWorkerDraft(raw?: Partial<NestedNewWorkerDraft> | null): NestedNewWorkerDraft {
+  const base = emptyNestedNewWorkerDraft();
+  if (!raw || typeof raw !== 'object') return base;
+  const hasSeparate = typeof raw.birthYearText === 'string' || typeof raw.cccdText === 'string';
+  const split = !hasSeparate && typeof raw.identifierText === 'string'
+    ? splitLegacyIdentifierText(raw.identifierText)
+    : { birthYearText: typeof raw.birthYearText === 'string' ? raw.birthYearText : '', cccdText: typeof raw.cccdText === 'string' ? raw.cccdText : '' };
+  return {
+    isOpen: Boolean(raw.isOpen),
+    fullName: typeof raw.fullName === 'string' ? raw.fullName : '',
+    birthYearText: split.birthYearText,
+    cccdText: split.cccdText,
+    notes: typeof raw.notes === 'string' ? raw.notes : '',
+    equipmentId: typeof raw.equipmentId === 'string' ? raw.equipmentId : '',
+    useCustomTime: Boolean(raw.useCustomTime),
+    customStartMinute: typeof raw.customStartMinute === 'number' ? raw.customStartMinute : null,
+    customEndMinute: typeof raw.customEndMinute === 'number' ? raw.customEndMinute : null
+  };
 }
 
 export interface NestedEquipmentDraft {
@@ -149,7 +180,8 @@ export function emptyNestedNewWorkerDraft(): NestedNewWorkerDraft {
   return {
     isOpen: false,
     fullName: '',
-    identifierText: '',
+    birthYearText: '',
+    cccdText: '',
     notes: '',
     equipmentId: '',
     useCustomTime: false,
@@ -170,7 +202,9 @@ export function emptyNestedEquipmentDraft(): NestedEquipmentDraft {
 export function hasNestedNewWorkerContent(nested: NestedNewWorkerDraft): boolean {
   return Boolean(
     nested.fullName.trim() ||
-    nested.identifierText.trim() ||
+    (nested.birthYearText || '').trim() ||
+    (nested.cccdText || '').trim() ||
+    (nested.identifierText || '').trim() ||
     nested.notes.trim() ||
     nested.equipmentId ||
     nested.useCustomTime
@@ -251,7 +285,7 @@ function parseNormalizedDraft(raw: string | null, fallbackSiteId: string | null)
       customEndMap: parsed.customEndMap && typeof parsed.customEndMap === 'object' ? parsed.customEndMap : {},
       recentlyCreatedIds: Array.isArray(parsed.recentlyCreatedIds) ? parsed.recentlyCreatedIds : [],
       query: typeof parsed.query === 'string' ? parsed.query : '',
-      nestedNewWorker: { ...emptyNestedNewWorkerDraft(), ...(parsed.nestedNewWorker || {}) },
+      nestedNewWorker: normalizeNestedNewWorkerDraft(parsed.nestedNewWorker),
       nestedEquipment: { ...emptyNestedEquipmentDraft(), ...(parsed.nestedEquipment || {}) },
       approvedFutureStartWorkerIds: Array.isArray(parsed.approvedFutureStartWorkerIds) ? parsed.approvedFutureStartWorkerIds : [],
       unresolvedMap: parsed.unresolvedMap && typeof parsed.unresolvedMap === 'object' ? parsed.unresolvedMap : {},

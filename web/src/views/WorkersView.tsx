@@ -143,9 +143,10 @@ export const WorkersView: React.FC<WorkersViewProps> = ({
     defaultPayrollCycleStartISO(todayVN())
   );
 
-  // Worker editor fields
+  // Worker editor fields (v2.12.3: independent Năm sinh & Số CCCD fields)
   const [formName, setFormName] = useState('');
-  const [formIdent, setFormIdent] = useState('');
+  const [formBirthYear, setFormBirthYear] = useState('');
+  const [formCccd, setFormCccd] = useState('');
   const [formNotes, setFormNotes] = useState('');
   const [formActive, setFormActive] = useState(true);
   const [formError, setFormError] = useState<string | null>(null);
@@ -168,12 +169,14 @@ export const WorkersView: React.FC<WorkersViewProps> = ({
     setDupConfirm(null);
     if (w === 'new') {
       setFormName('');
-      setFormIdent('');
+      setFormBirthYear('');
+      setFormCccd('');
       setFormNotes('');
       setFormActive(true);
     } else {
       setFormName(w.fullName);
-      setFormIdent(w.cccd || (w.birthYear != null ? String(w.birthYear) : ''));
+      setFormBirthYear(w.birthYear != null ? String(w.birthYear) : '');
+      setFormCccd(w.cccd || '');
       setFormNotes(w.notes || '');
       setFormActive(w.isActive);
     }
@@ -187,7 +190,8 @@ export const WorkersView: React.FC<WorkersViewProps> = ({
       if (editingWorker === 'new') {
         const { worker, ops } = buildCreateWorkerOps(dataset, {
           fullName: formName,
-          identifierText: formIdent,
+          birthYearText: formBirthYear,
+          cccdText: formCccd,
           notes: formNotes,
           siteId: selectedSiteId
         });
@@ -204,7 +208,8 @@ export const WorkersView: React.FC<WorkersViewProps> = ({
       } else if (editingWorker) {
         const { worker, ops } = buildUpdateWorkerOps(dataset, editingWorker, {
           fullName: formName,
-          identifierText: formIdent,
+          birthYearText: formBirthYear,
+          cccdText: formCccd,
           notes: formNotes,
           isActive: formActive
         });
@@ -1212,7 +1217,7 @@ export const WorkersView: React.FC<WorkersViewProps> = ({
         </div>
       )}
 
-      {/* Worker Add / Edit Modal ("Năm sinh / CCCD" single input) */}
+      {/* Worker Add / Edit Modal (Separate Năm sinh & Số CCCD fields — v2.12.3) */}
       <Modal
         open={editingWorker !== null}
         title={editingWorker === 'new' ? 'Thêm nhân công' : 'Sửa nhân công'}
@@ -1243,6 +1248,7 @@ export const WorkersView: React.FC<WorkersViewProps> = ({
             <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">Họ và tên</label>
             <input
               type="text"
+              data-testid="worker-fullname-input"
               value={formName}
               onChange={(e) => setFormName(e.target.value)}
               placeholder="Nguyễn Văn A"
@@ -1251,21 +1257,35 @@ export const WorkersView: React.FC<WorkersViewProps> = ({
           </div>
 
           <div className="space-y-1">
-            <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">Năm sinh / CCCD</label>
+            <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">Năm sinh</label>
             <input
               type="text"
+              data-testid="worker-birthyear-input"
               inputMode="numeric"
-              value={formIdent}
+              value={formBirthYear}
               onChange={(e) => {
-                setFormIdent(e.target.value);
+                setFormBirthYear(e.target.value);
                 if (formError) setFormError(null);
               }}
-              placeholder="4 chữ số năm sinh hoặc 12 chữ số CCCD"
+              placeholder="1968"
               className="w-full min-h-11 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm tabular-nums"
             />
-            {editingWorker !== 'new' && editingWorker?.birthYear && editingWorker?.cccd && (
-              <p className="text-[11px] text-slate-500">Năm sinh đang lưu: {editingWorker.birthYear}</p>
-            )}
+          </div>
+
+          <div className="space-y-1">
+            <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">Số CCCD</label>
+            <input
+              type="text"
+              data-testid="worker-cccd-input"
+              inputMode="numeric"
+              value={formCccd}
+              onChange={(e) => {
+                setFormCccd(e.target.value);
+                if (formError) setFormError(null);
+              }}
+              placeholder="12 chữ số"
+              className="w-full min-h-11 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm tabular-nums"
+            />
           </div>
 
           <div className="space-y-1">

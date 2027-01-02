@@ -184,6 +184,32 @@ export type ParsedWorkerIdentifier =
   | { kind: 'birthYear'; birthYear: number }
   | { kind: 'cccd'; cccd: string };
 
+export function parseBirthYear(
+  raw: string | null | undefined
+): { ok: true; value: number | null } | { ok: false; error: string } {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return { ok: true, value: null };
+  if (!/^\d{4}$/.test(trimmed)) {
+    return { ok: false, error: 'Năm sinh phải gồm đúng 4 chữ số (ví dụ: 1968), hoặc để trống.' };
+  }
+  const year = Number(trimmed);
+  if (year < 1920 || year > 2026) {
+    return { ok: false, error: `Năm sinh không hợp lệ (${year}).` };
+  }
+  return { ok: true, value: year };
+}
+
+export function parseCCCD(
+  raw: string | null | undefined
+): { ok: true; value: string | null } | { ok: false; error: string } {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return { ok: true, value: null };
+  if (!/^\d{12}$/.test(trimmed)) {
+    return { ok: false, error: 'Số CCCD phải gồm đúng 12 chữ số (giữ nguyên số 0 đầu), hoặc để trống.' };
+  }
+  return { ok: true, value: trimmed };
+}
+
 export function parseWorkerIdentifier(
   raw: string
 ): { ok: true; value: ParsedWorkerIdentifier } | { ok: false; error: string } {

@@ -18,6 +18,8 @@ import {
   maskCCCD,
   normalizeEquipmentCode,
   normalizeWorkerNameOnSave,
+  parseBirthYear,
+  parseCCCD,
   parseWorkerIdentifier,
   workerDisplayName
 } from './vietnamese.ts';
@@ -117,16 +119,33 @@ export function findDefaultSiteId(dataset: Pick<AppDataset, 'sites'>): string | 
 
 export function buildCreateWorkerOps(
   dataset: AppDataset,
-  input: { fullName: string; identifierText: string; notes?: string; siteId?: string | null }
+  input: {
+    fullName: string;
+    birthYearText?: string;
+    cccdText?: string;
+    identifierText?: string;
+    notes?: string;
+    siteId?: string | null;
+  }
 ): { worker: Worker; ops: SyncPushOperation[] } {
   const fullName = normalizeWorkerNameOnSave(input.fullName);
   if (!fullName) throw new DomainValidationError('Họ và tên không được để trống.');
 
-  const parsed = parseWorkerIdentifier(input.identifierText);
-  if (!parsed.ok) throw new DomainValidationError(parsed.error);
-
-  const birthYear = parsed.value.kind === 'birthYear' ? parsed.value.birthYear : null;
-  const cccd = parsed.value.kind === 'cccd' ? parsed.value.cccd : null;
+  let birthYear: number | null = null;
+  let cccd: string | null = null;
+  if (input.birthYearText !== undefined || input.cccdText !== undefined) {
+    const parsedYear = parseBirthYear(input.birthYearText ?? '');
+    if (!parsedYear.ok) throw new DomainValidationError(parsedYear.error);
+    const parsedCccd = parseCCCD(input.cccdText ?? '');
+    if (!parsedCccd.ok) throw new DomainValidationError(parsedCccd.error);
+    birthYear = parsedYear.value;
+    cccd = parsedCccd.value;
+  } else {
+    const parsed = parseWorkerIdentifier(input.identifierText ?? '');
+    if (!parsed.ok) throw new DomainValidationError(parsed.error);
+    birthYear = parsed.value.kind === 'birthYear' ? parsed.value.birthYear : null;
+    cccd = parsed.value.kind === 'cccd' ? parsed.value.cccd : null;
+  }
   const targetSiteId = input.siteId ?? null;
   assertOperationalSite(dataset, targetSiteId);
 
@@ -268,23 +287,38 @@ export function buildAssignUnassignedEquipmentSiteOps(
 export function buildUpdateWorkerOps(
   dataset: AppDataset,
   existing: Worker,
-  input: { fullName: string; identifierText: string; notes: string; isActive: boolean }
+  input: {
+    fullName: string;
+    birthYearText?: string;
+    cccdText?: string;
+    identifierText?: string;
+    notes: string;
+    isActive: boolean;
+  }
 ): { worker: Worker; ops: SyncPushOperation[] } {
   const fullName = normalizeWorkerNameOnSave(input.fullName);
   if (!fullName) throw new DomainValidationError('Họ và tên không được để trống.');
 
-  const parsed = parseWorkerIdentifier(input.identifierText);
-  if (!parsed.ok) throw new DomainValidationError(parsed.error);
-
   let birthYear: number | null = null;
   let cccd: string | null = null;
-  if (parsed.value.kind === 'birthYear') {
-    birthYear = parsed.value.birthYear;
-    cccd = null;
-  } else if (parsed.value.kind === 'cccd') {
-    // Preserve existing birthYear when adding/updating CCCD on an existing worker
-    birthYear = existing.birthYear ?? null;
-    cccd = parsed.value.cccd;
+  if (input.birthYearText !== undefined || input.cccdText !== undefined) {
+    const parsedYear = parseBirthYear(input.birthYearText ?? '');
+    if (!parsedYear.ok) throw new DomainValidationError(parsedYear.error);
+    const parsedCccd = parseCCCD(input.cccdText ?? '');
+    if (!parsedCccd.ok) throw new DomainValidationError(parsedCccd.error);
+    birthYear = parsedYear.value;
+    cccd = parsedCccd.value;
+  } else {
+    const parsed = parseWorkerIdentifier(input.identifierText ?? '');
+    if (!parsed.ok) throw new DomainValidationError(parsed.error);
+    if (parsed.value.kind === 'birthYear') {
+      birthYear = parsed.value.birthYear;
+      cccd = null;
+    } else if (parsed.value.kind === 'cccd') {
+      // Preserve existing birthYear when adding/updating CCCD on an existing worker
+      birthYear = existing.birthYear ?? null;
+      cccd = parsed.value.cccd;
+    }
   }
 
   if (cccd) {
@@ -767,6 +801,7 @@ export function buildRecordSessionOps(
     equipmentId: string | null;
     siteId: string | null;
     shift?: WorkShiftId | null;
+    shiftWindowOverride?: { startMinute: number; endMinute: number } | null;
     allowLegacyUnclassified?: boolean;
     notes?: string;
     transferOccupiedEquipment?: boolean;
@@ -787,7 +822,7 @@ export function buildRecordSessionOps(
     }
     resolvedShift = input.shift;
     const siteObj = effectiveSiteId ? dataset.sites.find((s) => s.id === effectiveSiteId && !s.deletedAt) : null;
-    const shiftRange = resolveSiteShiftConfig(siteObj)[resolvedShift];
+    const shiftRange = input.shiftWindowOverride ?? resolveSiteShiftConfig(siteObj)[resolvedShift];
     const boundErr = validateShiftBounds(input.startMinute, input.endMinute, resolvedShift, shiftRange, true);
     if (boundErr) {
       throw new DomainValidationError(boundErr);
