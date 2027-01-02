@@ -97,8 +97,11 @@ export async function logoutWeb(csrfToken: string): Promise<void> {
   });
 }
 
-export async function pullWebDataset(sinceSeq = 0): Promise<SyncPullResponse> {
-  const resp = await fetch(`/api/web/sync/pull?since=${Math.max(0, Math.floor(sinceSeq))}`, {
+export async function pullWebDataset(sinceSeq = 0, syncEpoch: string | null = null): Promise<SyncPullResponse> {
+  const params = new URLSearchParams();
+  params.set('since', String(Math.max(0, Math.floor(sinceSeq))));
+  params.set('epoch', syncEpoch ? syncEpoch.trim() : '');
+  const resp = await fetch(`/api/web/sync/pull?${params.toString()}`, {
     method: 'GET',
     credentials: 'same-origin',
     cache: 'no-store'
@@ -173,7 +176,14 @@ export function hasUnrecognizedPullEntity(pull: SyncPullResponse): boolean {
 }
 
 export function applyPullToDataset(prev: AppDataset | null, pull: SyncPullResponse): AppDataset {
-  if (pull.fullSnapshot && pull.snapshot) {
+  if (typeof pull?.latestSeq !== 'number' || !Number.isFinite(pull.latestSeq)) {
+    throw new Error('Phản hồi đồng bộ thiếu mốc đồng bộ hợp lệ.');
+  }
+
+  if (pull.fullSnapshot) {
+    if (!pull.snapshot || typeof pull.snapshot !== 'object') {
+      throw new Error('Phản hồi đồng bộ đầy đủ bị thiếu dữ liệu.');
+    }
     return {
       workers: pull.snapshot.workers || [],
       equipment: pull.snapshot.equipment || [],
@@ -228,6 +238,85 @@ export function applyPullToDataset(prev: AppDataset | null, pull: SyncPullRespon
     payrollRules: ensuringDefaultPayrollRules(payrollRules),
     latestSeq: Math.max(base.latestSeq, pull.latestSeq)
   };
+}
+
+export interface WebSyncApplyResult {
+  applied: boolean;
+  superseded: boolean;
+  fullSnapshot: boolean;
+  dataset: AppDataset | null;
+}
+
+/**
+ * Per-tab Web synchronization state coordinator:
+ * - Advances `latestSeq` and `syncEpoch` ONLY AFTER `applyPullToDataset` succeeds.
+ * - Preserves recoverable cursor/epoch state when a pull fails, is interrupted, or throws during apply.
+ * - Rejects out-of-order older responses from overlapping requests so stale data never overwrites newer state.
+ * - Triggers authoritative full-snapshot recovery if an incremental pull ever carries an unrecognized entity.
+ */
+export class WebSyncTabController {
+  dataset: AppDataset | null = null;
+  latestSeq = 0;
+  syncEpoch: string | null = null;
+  private requestSeq = 0;
+  private lastAppliedReqSeq = 0;
+
+  constructor(initial?: { dataset?: AppDataset | null; latestSeq?: number; syncEpoch?: string | null }) {
+    if (initial) {
+      this.dataset = initial.dataset ?? null;
+      this.latestSeq = initial.latestSeq ?? (initial.dataset?.latestSeq ?? 0);
+      this.syncEpoch = initial.syncEpoch ?? null;
+    }
+  }
+
+  reset(): void {
+    this.lastAppliedReqSeq = ++this.requestSeq;
+    this.dataset = null;
+    this.latestSeq = 0;
+    this.syncEpoch = null;
+  }
+
+  async pullAndApply(
+    pullFn: (sinceSeq: number, syncEpoch: string | null) => Promise<SyncPullResponse>,
+    options?: { full?: boolean }
+  ): Promise<WebSyncApplyResult> {
+    const full = options?.full === true;
+    const reqId = ++this.requestSeq;
+    const since = full ? 0 : this.latestSeq;
+    const epochToSend = full ? null : this.syncEpoch;
+
+    let pull = await pullFn(since, epochToSend);
+    if (reqId < this.lastAppliedReqSeq) {
+      return { applied: false, superseded: true, fullSnapshot: Boolean(pull.fullSnapshot), dataset: this.dataset };
+    }
+
+    if (!full && !pull.fullSnapshot && hasUnrecognizedPullEntity(pull)) {
+      // Defensive recovery: never silently skip unrecognized sync entities while advancing cursor.
+      pull = await pullFn(0, null);
+      if (reqId < this.lastAppliedReqSeq) {
+        return { applied: false, superseded: true, fullSnapshot: Boolean(pull.fullSnapshot), dataset: this.dataset };
+      }
+    }
+
+    // Apply BEFORE updating cursor or syncEpoch so failed/truncated responses leave state recoverable.
+    const next = applyPullToDataset(full || pull.fullSnapshot ? null : this.dataset, pull);
+    if (reqId < this.lastAppliedReqSeq) {
+      return { applied: false, superseded: true, fullSnapshot: Boolean(pull.fullSnapshot), dataset: this.dataset };
+    }
+
+    this.lastAppliedReqSeq = reqId;
+    this.dataset = next;
+    this.latestSeq = next.latestSeq;
+    if (typeof pull.syncEpoch === 'string' && pull.syncEpoch.trim()) {
+      this.syncEpoch = pull.syncEpoch.trim();
+    }
+    return {
+      applied: true,
+      superseded: false,
+      fullSnapshot: Boolean(pull.fullSnapshot),
+      dataset: next
+    };
+  }
 }
 
 export function newUUID(): string {

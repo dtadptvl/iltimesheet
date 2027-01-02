@@ -17,8 +17,7 @@ import {
 import type { AppDataset, CommitOptions, GroupedCommitOutcome, SiteShiftConfig, SyncPushOperation, WorkShiftId } from './core/types';
 import {
   ApiError,
-  applyPullToDataset,
-  hasUnrecognizedPullEntity,
+  WebSyncTabController,
   checkWebConnectionReadiness,
   checkWebSession,
   logoutWeb,
@@ -189,7 +188,7 @@ export const App: React.FC = () => {
     return window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false;
   });
 
-  const latestSeqRef = useRef<number>(0);
+  const syncControllerRef = useRef<WebSyncTabController>(new WebSyncTabController());
   const datasetRef = useRef<AppDataset | null>(null);
 
   useEffect(() => {
@@ -230,7 +229,7 @@ export const App: React.FC = () => {
     setConnReport(null);
     datasetRef.current = null;
     setDataset(null);
-    latestSeqRef.current = 0;
+    syncControllerRef.current.reset();
     if (vaultRes && !vaultRes.ok) {
       setLoginNotice(vaultRes.error);
     } else if (checkoutVaultRes && !checkoutVaultRes.ok) {
@@ -243,18 +242,13 @@ export const App: React.FC = () => {
   const refreshData = useCallback(async (full = false): Promise<AppDataset | null> => {
     setSyncing(true);
     try {
-      const since = full ? 0 : latestSeqRef.current;
-      let pull = await pullWebDataset(since);
-      if (!full && hasUnrecognizedPullEntity(pull)) {
-        // Defensive recovery: never silently skip unrecognized sync entities while advancing cursor.
-        pull = await pullWebDataset(0);
+      const outcome = await syncControllerRef.current.pullAndApply(pullWebDataset, { full });
+      if (outcome.applied && outcome.dataset) {
+        datasetRef.current = outcome.dataset;
+        setDataset(outcome.dataset);
+        setBannerError(null);
       }
-      latestSeqRef.current = pull.latestSeq;
-      const next = applyPullToDataset(full || pull.fullSnapshot ? null : datasetRef.current, pull);
-      datasetRef.current = next;
-      setDataset(next);
-      setBannerError(null);
-      return next;
+      return outcome.dataset;
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         await handleSessionExpired();
@@ -513,7 +507,7 @@ export const App: React.FC = () => {
       setConnReport(null);
       datasetRef.current = null;
       setDataset(null);
-      latestSeqRef.current = 0;
+      syncControllerRef.current.reset();
     }
   };
 
@@ -963,7 +957,7 @@ export const App: React.FC = () => {
           </div>
 
           <div className="pt-3 border-t border-[var(--color-border)] flex items-center justify-between">
-            <span className="text-[0.8125rem] text-[var(--color-ink-muted)]">IL Timesheet v2.12.4 Web</span>
+            <span className="text-[0.8125rem] text-[var(--color-ink-muted)]">IL Timesheet v2.12.5 Web</span>
             <button
               type="button"
               onClick={handleLogout}

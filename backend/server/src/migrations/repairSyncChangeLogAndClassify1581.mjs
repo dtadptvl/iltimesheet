@@ -110,6 +110,17 @@ export function getWebSyncReconcileWindow(db) {
 }
 
 /**
+ * Deterministic reconciliation epoch identifier derived from the persisted
+ * `web_sync_reconcile_window` metadata. Web clients echo this epoch after
+ * successfully applying an authoritative snapshot (or clean post-repair sync)
+ * so recovery stays stateless, retryable, and independent per browser tab.
+ */
+export function buildWebSyncEpoch(reconcileWin) {
+  if (!reconcileWin) return null;
+  return `repair:${reconcileWin.minRepairedSeq}:${reconcileWin.maxRepairedSeq}:${reconcileWin.reconcileThroughSeq}:${reconcileWin.repairedCount || 0}`;
+}
+
+/**
  * Read-only audit of malformed `change_log` entity values.
  */
 export function auditMalformedChangeLogEntities(db) {

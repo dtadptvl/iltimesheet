@@ -254,4 +254,5 @@ export interface SyncPullResponse {
   }>;
   latestSeq: number;
   serverTime: string;
+  syncEpoch?: string;
 }

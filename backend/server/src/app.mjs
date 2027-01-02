@@ -16,13 +16,12 @@ import {
   clearWebLoginFailuresForIp,
   createWebSession,
   authenticateWebSession,
-  markWebSessionReconciledRepairSeq,
   revokeWebSession,
   verifyCsrfToken,
   buildWebSessionCookie,
   deriveWebOperatorRecoveryContext
 } from './webAuth.mjs';
-import { getWebSyncReconcileWindow } from './migrations/repairSyncChangeLogAndClassify1581.mjs';
+import { getWebSyncReconcileWindow, buildWebSyncEpoch } from './migrations/repairSyncChangeLogAndClassify1581.mjs';
 import { generateCSV, generateXLSX } from './export.mjs';
 import { generateCashPaymentSheetPDF, generateCashPaymentSheetXLSX } from './paymentSheet.mjs';
 import { defaultPayrollCycleStartISO } from './payroll.mjs';
@@ -260,7 +259,7 @@ export function buildApp({
   app.get('/health/live', async () => ({
     ok: true,
     service: 'il-timesheet',
-    version: '2.12.4'
+    version: '2.12.5'
   }));
 
   app.get('/health/ready', async (_request, reply) => {
@@ -273,7 +272,7 @@ export function buildApp({
         ok: true,
         db: 'ok',
         service: 'il-timesheet',
-        version: '2.12.4',
+        version: '2.12.5',
         schemaVersion: SCHEMA_VERSION
       };
     } catch {
@@ -493,26 +492,45 @@ export function buildApp({
     if (!session) return;
     const rawSince = Number(request.query?.since ?? 0);
     const parsedSince = Number.isFinite(rawSince) && rawSince > 0 ? Math.floor(rawSince) : 0;
+    const queryObj = request.query && typeof request.query === 'object' ? request.query : {};
+    const hasEpochParam = Object.prototype.hasOwnProperty.call(queryObj, 'epoch');
+    const rawEpoch = typeof queryObj.epoch === 'string' ? queryObj.epoch.trim() : '';
     const reconcileWin = getWebSyncReconcileWindow(db);
+    const serverEpoch = reconcileWin ? buildWebSyncEpoch(reconcileWin) : null;
 
-    if (reconcileWin) {
-      if (parsedSince === 0) {
-        if ((session.reconciledRepairSeq || 0) < reconcileWin.reconcileThroughSeq) {
-          markWebSessionReconciledRepairSeq(db, session.tokenHash, reconcileWin.reconcileThroughSeq);
+    // Strictly stateless, read-only reconciliation check (zero mutation to shared `web_sessions`):
+    // - Lost responses never consume recovery eligibility.
+    // - Multiple browser tabs sharing the same auth cookie recover independently.
+    // - v2.12.5+ tabs pass `epoch=<appliedEpoch>`; any cursor >= minRepairedSeq without the
+    //   matching `serverEpoch` receives an authoritative full snapshot (even when
+    //   `since > reconcileThroughSeq` or `latestSeq === reconcileThroughSeq`), and returns to
+    //   incremental sync as soon as the tab echoes `serverEpoch` after applying the snapshot.
+    // - Pre-hotfix tabs (no `epoch` query param) recover statelessly whenever
+    //   `minRepairedSeq <= since <= reconcileThroughSeq`, returning to incremental sync once
+    //   they apply the snapshot and advance `since` beyond `reconcileThroughSeq`.
+    let effectiveSince = parsedSince;
+    if (reconcileWin && parsedSince > 0) {
+      if (hasEpochParam) {
+        if (parsedSince >= reconcileWin.minRepairedSeq && rawEpoch !== serverEpoch) {
+          effectiveSince = 0;
         }
       } else if (
         parsedSince >= reconcileWin.minRepairedSeq &&
-        parsedSince <= reconcileWin.reconcileThroughSeq &&
-        (session.reconciledRepairSeq || 0) < reconcileWin.reconcileThroughSeq
+        parsedSince <= reconcileWin.reconcileThroughSeq
       ) {
-        // One-shot authoritative reconciliation for already-open Web tabs that may have
-        // silently skipped malformed `attendance_session` change_log rows before repair.
-        markWebSessionReconciledRepairSeq(db, session.tokenHash, reconcileWin.reconcileThroughSeq);
-        return pullSince(db, 0, { includeShiftSchedules: true, backfillShiftSchedules: false, now: nowProvider() });
+        effectiveSince = 0;
       }
     }
 
-    return pullSince(db, parsedSince, { includeShiftSchedules: true, backfillShiftSchedules: false, now: nowProvider() });
+    const result = pullSince(db, effectiveSince, {
+      includeShiftSchedules: true,
+      backfillShiftSchedules: false,
+      now: nowProvider()
+    });
+    if (serverEpoch) {
+      result.syncEpoch = serverEpoch;
+    }
+    return result;
   });
 
   app.post('/api/web/sync/push', async (request, reply) => {

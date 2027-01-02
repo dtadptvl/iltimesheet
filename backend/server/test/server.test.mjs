@@ -2591,7 +2591,7 @@ test('v2.6.3 Build 27: Authoritative same-day future-start override, strict bool
   });
   try {
     const health = (await app.inject({ method: 'GET', url: '/health/ready' })).json();
-    assert.equal(health.version, '2.12.4');
+    assert.equal(health.version, '2.12.5');
 
     const loginRes = await app.inject({ method: 'POST', url: '/api/web/auth/login', payload: { passcode: '272727' } });
     const cookiePair = String(loginRes.headers['set-cookie']).split(';')[0];
@@ -2916,7 +2916,7 @@ test('v2.7.0 Build 29: Authoritative Site management (create, rename, empty-only
     assert.equal(health.statusCode, 200);
     assert.equal(health.json().ok, true);
     assert.equal(health.json().db, 'ok');
-    assert.equal(health.json().version, '2.12.4');
+    assert.equal(health.json().version, '2.12.5');
 
     const badAuth = await app.inject({ method: 'GET', url: '/api/v1/auth/me', headers: { authorization: 'Bearer invalid-token' } });
     assert.equal(badAuth.statusCode, 401);
@@ -4119,7 +4119,7 @@ test('v2.9.2 Build 42: Web auth returns operatorScopeId & recoveryKey ONLY when 
   try {
     const ready = await app1.inject({ method: 'GET', url: '/health/ready' });
     assert.equal(ready.statusCode, 200);
-    assert.equal(ready.json().version, '2.12.4');
+    assert.equal(ready.json().version, '2.12.5');
 
     // Unauthenticated session MUST NOT leak operatorScopeId or recoveryKey
     const unauth = await app1.inject({ method: 'GET', url: '/api/web/auth/session' });
@@ -4216,7 +4216,7 @@ test('v2.11.0 Build 47: Scheduled Checkout (Cases A–F: future custody retentio
 
   try {
     const health = (await app.inject({ method: 'GET', url: '/health/ready' })).json();
-    assert.equal(health.version, '2.12.4');
+    assert.equal(health.version, '2.12.5');
     assert.equal(health.schemaVersion, 4);
 
     // Pair modern Build 47 iOS device AND legacy Build 46 iOS device
@@ -5158,7 +5158,7 @@ test('v2.11.7 Build 53: Complete same-day future attendance ranges (00:06 -> 07:
 
   try {
     const health = (await app.inject({ method: 'GET', url: '/health/ready' })).json();
-    assert.equal(health.version, '2.12.4');
+    assert.equal(health.version, '2.12.5');
     assert.equal(health.schemaVersion, 4);
 
     const { pairingCode } = generatePairingCode(app.db, { label: 'iPhone B53', ttlMinutes: 10 });
@@ -6559,20 +6559,22 @@ test('v2.12.4 — Change-log entity repair, idempotency, Web one-shot reconcilia
     assert.equal(repair2.repairedCount, 0);
     assert.equal(repair2.alreadyClean, true);
 
-    // Already-open Web tab at cursor == badSeq gets ONE authoritative fullSnapshot: true, then returns to incremental!
+    // Already-open Web tab at cursor == badSeq gets authoritative fullSnapshot: true + syncEpoch;
+    // echoing syncEpoch returns immediately to incremental sync even when latestSeq === badSeq!
     const webReconcilePull = await app.inject({
       method: 'GET',
-      url: `/api/web/sync/pull?since=${badSeq}`,
+      url: `/api/web/sync/pull?since=${badSeq}&epoch=`,
       headers: { cookie: cookieHeader }
     });
     assert.equal(webReconcilePull.statusCode, 200);
     const webReconcileBody = webReconcilePull.json();
     assert.equal(webReconcileBody.fullSnapshot, true);
+    assert.ok(typeof webReconcileBody.syncEpoch === 'string' && webReconcileBody.syncEpoch.startsWith('repair:'));
     assert.equal(webReconcileBody.snapshot.sessions.find((s) => s.id === sGood)?.shift, 'morning');
 
     const webNextPull = await app.inject({
       method: 'GET',
-      url: `/api/web/sync/pull?since=${webReconcileBody.latestSeq}`,
+      url: `/api/web/sync/pull?since=${webReconcileBody.latestSeq}&epoch=${encodeURIComponent(webReconcileBody.syncEpoch)}`,
       headers: { cookie: cookieHeader }
     });
     assert.equal(webNextPull.statusCode, 200);
@@ -6612,6 +6614,176 @@ test('v2.12.4 — Change-log entity repair, idempotency, Web one-shot reconcilia
     assert.equal(cls2.updated, false);
     assert.equal(cls2.alreadyClassified, true);
     assert.equal(app.db.prepare('SELECT MAX(seq) AS s FROM change_log').get().s, seqAfter1581);
+  } finally {
+    await app.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('v2.12.5 — Stateless Web Sync Recovery over real HTTP: Case A (Lost Response), Case B (Two Shared-Cookie Tabs), Case C (All Cursor/Epoch Boundaries)', async () => {
+  const {
+    repairMalformedChangeLogEntities,
+    classifyAuthorizedHistoricalSession
+  } = await import('../src/migrations/repairSyncChangeLogAndClassify1581.mjs');
+  const { appendCanonicalChangeLog } = await import('../src/sync.mjs');
+  const { hashWebPasscode } = await import('../src/webAuth.mjs');
+
+  const id = () => crypto.randomUUID().toUpperCase();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'il-v2125-http-'));
+  const dbPath = path.join(dir, 'test.db');
+  const nowFixed = new Date('2027-01-02T09:15:00.000Z');
+  const nowIso = nowFixed.toISOString();
+  const passcode = '56781234';
+  const app = buildApp({
+    dbPath,
+    nowProvider: () => nowFixed,
+    webPasscodeHash: hashWebPasscode(passcode),
+    forceSecureCookie: false
+  });
+
+  try {
+    const siteId = id();
+    const wId = id();
+    const eqId = id();
+    const sHist = id();
+    const s1581 = '1581B9B3-A816-4A31-9107-BF1AC9179D50';
+
+    applyPushOperations(app.db, 'seed-v2125', [
+      {
+        operationId: id(), entity: 'workSite', entityId: siteId, baseRevision: 0,
+        payload: { workSite: { id: siteId, name: 'Hưng Yên', normalizedName: 'hung yen', isActive: true, isLegacyDefault: true, revision: 1, createdAt: nowIso, updatedAt: nowIso } }
+      },
+      {
+        operationId: id(), entity: 'worker', entityId: wId, baseRevision: 0,
+        payload: { worker: { id: wId, fullName: 'Nguyễn Văn HTTP', birthYear: 1984, cccd: null, siteId, notes: '', isActive: true, revision: 1, createdAt: nowIso, updatedAt: nowIso } }
+      },
+      {
+        operationId: id(), entity: 'equipment', entityId: eqId, baseRevision: 0,
+        payload: { equipment: { id: eqId, code: 'IL12', siteId, isActive: true, revision: 1, createdAt: nowIso, updatedAt: nowIso } }
+      }
+    ], { now: nowFixed });
+
+    for (const [sid, sm, em, rev] of [[sHist, 420, 660, 1], [s1581, 1035, 1095, 2]]) {
+      const rec = {
+        id: sid, workerId: wId, workDate: '2026-12-28', startMinute: sm, endMinute: em,
+        state: 'completed', equipmentId: eqId, siteId, notes: '', source: 'ios_app',
+        revision: rev, createdAt: '2026-12-28T10:00:00.000Z', updatedAt: '2026-12-28T10:00:00.000Z'
+      };
+      app.db.prepare('INSERT INTO attendance_sessions (id, worker_id, work_date, state, equipment_id, site_id, revision, deleted_at, updated_at, payload_json) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)')
+        .run(sid, wId, rec.workDate, 'completed', eqId, siteId, rev, nowIso, JSON.stringify(rec));
+      appendCanonicalChangeLog(app.db, { entity: 'session', entityId: sid, revision: rev, payload: { session: rec }, deviceId: 'seed-v2125', createdAt: nowIso });
+    }
+
+    const preMalformedSeq = app.db.prepare('SELECT MAX(seq) AS s FROM change_log').get().s;
+
+    // Defective Build 60 migration row
+    const sHistUpdated = {
+      ...JSON.parse(app.db.prepare('SELECT payload_json FROM attendance_sessions WHERE id = ?').get(sHist).payload_json),
+      shift: 'morning', revision: 2, updatedAt: nowIso
+    };
+    app.db.prepare('UPDATE attendance_sessions SET revision = 2, updated_at = ?, payload_json = ? WHERE id = ?')
+      .run(nowIso, JSON.stringify(sHistUpdated), sHist);
+    const badSeq = Number(
+      app.db.prepare("INSERT INTO change_log (entity, entity_id, revision, payload_json, device_id, created_at) VALUES ('attendance_session', ?, 2, ?, 'system-historical-shift-migration', ?)")
+        .run(sHist, JSON.stringify({ session: sHistUpdated }), nowIso).lastInsertRowid
+    );
+
+    // Subsequent worker edit before repair (reconcileThroughSeq = postEditSeq > badSeq)
+    const editRes = applyPushOperations(app.db, 'web-operator', [{
+      operationId: id(), entity: 'worker', entityId: wId, baseRevision: 1,
+      payload: { worker: { id: wId, fullName: 'Nguyễn Văn HTTP', birthYear: 1984, cccd: '001084001234', siteId, notes: '', isActive: true, revision: 1, createdAt: nowIso, updatedAt: nowIso } }
+    }], { now: nowFixed });
+    assert.equal(editRes.results[0].status, 'applied');
+    const boundarySeq = editRes.latestSeq;
+
+    // Repair change_log + classify 1581B9B3 (mirroring live production state: latestSeq = boundarySeq + 1)
+    const repair = repairMalformedChangeLogEntities(app.db, { now: nowFixed });
+    assert.equal(repair.repairedCount, 1);
+    const cls = classifyAuthorizedHistoricalSession(app.db, { now: nowFixed });
+    assert.equal(cls.updated, true);
+    const postRepairLatestSeq = cls.changeLogSeq;
+    assert.ok(postRepairLatestSeq > boundarySeq);
+
+    const baseUrl = await app.listen({ host: '127.0.0.1', port: 0 });
+    const loginResp = await fetch(`${baseUrl}/api/web/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ passcode })
+    });
+    assert.equal(loginResp.status, 200);
+    const sharedCookie = loginResp.headers.get('set-cookie').split(';')[0];
+
+    const pullHttp = async (query) => {
+      const resp = await fetch(`${baseUrl}/api/web/sync/pull?${query}`, { headers: { Cookie: sharedCookie } });
+      assert.equal(resp.status, 200);
+      return resp.json();
+    };
+
+    // CASE A — Lost reconciliation response (BOTH pre-hotfix & v2.12.5 clients!)
+    // Pre-hotfix tab (no epoch param) at stale cursor `badSeq`: attempt 1 dropped -> attempt 2 STILL fullSnapshot!
+    const preHotfixDrop1 = await pullHttp(`since=${badSeq}`);
+    assert.equal(preHotfixDrop1.fullSnapshot, true);
+    const preHotfixRetry2 = await pullHttp(`since=${badSeq}`);
+    assert.equal(preHotfixRetry2.fullSnapshot, true);
+    assert.equal(preHotfixRetry2.snapshot.sessions.find((s) => s.id === sHist)?.shift, 'morning');
+    assert.equal(preHotfixRetry2.snapshot.sessions.find((s) => s.id === s1581)?.shift, 'afternoon');
+    // Once applied, pre-hotfix tab advances to postRepairLatestSeq -> returns to incremental!
+    const preHotfixNext3 = await pullHttp(`since=${preHotfixRetry2.latestSeq}`);
+    assert.equal(preHotfixNext3.fullSnapshot, false);
+
+    // v2.12.5 tab (explicit epoch param) at cursor `postRepairLatestSeq` (EVEN BEYOND reconcileThroughSeq!):
+    // Missing/stale epoch -> attempt 1 dropped -> attempt 2 STILL fullSnapshot!
+    const v2125Drop1 = await pullHttp(`since=${postRepairLatestSeq}&epoch=`);
+    assert.equal(v2125Drop1.fullSnapshot, true);
+    assert.ok(v2125Drop1.syncEpoch);
+    const v2125Retry2 = await pullHttp(`since=${postRepairLatestSeq}&epoch=`);
+    assert.equal(v2125Retry2.fullSnapshot, true);
+    assert.equal(v2125Retry2.snapshot.sessions.find((s) => s.id === sHist)?.shift, 'morning');
+    // Once applied, echoing syncEpoch returns immediately to incremental!
+    const v2125Next3 = await pullHttp(`since=${v2125Retry2.latestSeq}&epoch=${encodeURIComponent(v2125Retry2.syncEpoch)}`);
+    assert.equal(v2125Next3.fullSnapshot, false);
+
+    // CASE B — Two independent tabs sharing the SAME cookie (both pre-hotfix AND v2.12.5!)
+    // Tab A reconciles first; Tab B (same sharedCookie!) MUST still independently receive fullSnapshot!
+    const tabA = await pullHttp(`since=${badSeq}`);
+    assert.equal(tabA.fullSnapshot, true);
+    const tabB = await pullHttp(`since=${boundarySeq}`);
+    assert.equal(tabB.fullSnapshot, true);
+    assert.equal(tabB.snapshot.sessions.find((s) => s.id === sHist)?.shift, 'morning');
+    assert.equal(tabB.snapshot.sessions.find((s) => s.id === s1581)?.shift, 'afternoon');
+    // Both tabs return to incremental after applying
+    assert.equal((await pullHttp(`since=${tabA.latestSeq}`)).fullSnapshot, false);
+    assert.equal((await pullHttp(`since=${tabB.latestSeq}`)).fullSnapshot, false);
+
+    // CASE C — Boundary conditions:
+    // 1. Cursor BEFORE malformed range (preMalformedSeq) receives canonical incremental changes (no unnecessary fullSnapshot)
+    const beforeRange = await pullHttp(`since=${preMalformedSeq}&epoch=`);
+    assert.equal(beforeRange.fullSnapshot, false);
+    assert.ok(beforeRange.changes.some((c) => c.entity === 'session' && c.entityId === sHist && c.payload?.session?.shift === 'morning'));
+    assert.ok(beforeRange.syncEpoch);
+    // 2. Cursor AT previous boundary (`boundarySeq`) without epoch -> fullSnapshot
+    assert.equal((await pullHttp(`since=${boundarySeq}`)).fullSnapshot, true);
+    assert.equal((await pullHttp(`since=${boundarySeq}&epoch=stale-epoch`)).fullSnapshot, true);
+    // 3. Subsequent legitimate production change AFTER recovery arrives incrementally!
+    const postLegit = applyPushOperations(app.db, 'web-operator', [{
+      operationId: id(), entity: 'worker', entityId: wId, baseRevision: 2,
+      payload: { worker: { id: wId, fullName: 'Nguyễn Văn HTTP Updated', birthYear: 1984, cccd: '001084001234', siteId, notes: '', isActive: true, revision: 2, createdAt: nowIso, updatedAt: nowIso } }
+    }], { now: nowFixed });
+    assert.equal(postLegit.results[0].status, 'applied');
+    // Reconciled tab receives only the new worker edit incrementally
+    const incAfterLegit = await pullHttp(`since=${postRepairLatestSeq}&epoch=${encodeURIComponent(v2125Retry2.syncEpoch)}`);
+    assert.equal(incAfterLegit.fullSnapshot, false);
+    assert.equal(incAfterLegit.changes.length, 1);
+    assert.equal(incAfterLegit.changes[0].entity, 'worker');
+    // Unreconciled v2.12.5 tab even at the NEW HIGHER cursor (`postLegit.latestSeq`) STILL cannot bypass reconciliation!
+    const bypassedCursorCheck = await pullHttp(`since=${postLegit.latestSeq}&epoch=`);
+    assert.equal(bypassedCursorCheck.fullSnapshot, true);
+    // 4. Legitimately new Web session (`since=0`) receives full snapshot + syncEpoch, then incremental
+    const freshTab = await pullHttp('since=0&epoch=');
+    assert.equal(freshTab.fullSnapshot, true);
+    assert.ok(freshTab.syncEpoch);
+    const freshTabNext = await pullHttp(`since=${freshTab.latestSeq}&epoch=${encodeURIComponent(freshTab.syncEpoch)}`);
+    assert.equal(freshTabNext.fullSnapshot, false);
   } finally {
     await app.close();
     fs.rmSync(dir, { recursive: true, force: true });

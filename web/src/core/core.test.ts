@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { applyPullToDataset, hasUnrecognizedPullEntity } from './api.ts';
+import { applyPullToDataset, hasUnrecognizedPullEntity, WebSyncTabController } from './api.ts';
+import type { SyncPullResponse } from './types.ts';
 import {
   computeLiveDailyEstimate,
   dailySiteSummaryForWorker,
@@ -4187,4 +4188,182 @@ test('v2.12.4 — Web pull entity guard detects non-canonical entity and preserv
   assert.equal(reconciled.sessions[0].shift, 'afternoon');
   assert.equal(reconciled.sessions[0].startMinute, 1035);
   assert.equal(reconciled.sessions[0].endMinute, 1095);
+});
+
+test('v2.12.5 — WebSyncTabController: retryable lost/failed reconciliation, independent multi-tab state & overlapping request ordering', async () => {
+  const makeSession = (shift?: 'morning' | 'afternoon' | 'evening', rev = 1): AttendanceSession => ({
+    id: '1581B9B3-A816-4A31-9107-BF1AC9179D50',
+    workerId: 'W1',
+    workDate: '2026-12-28',
+    startMinute: 1035,
+    endMinute: 1095,
+    state: 'completed',
+    equipmentId: 'EQ1',
+    siteId: 'SITE1',
+    notes: '',
+    source: 'ios_app',
+    ...(shift ? { shift } : {}),
+    revision: rev,
+    createdAt: '2026-12-28T10:00:00.000Z',
+    updatedAt: '2026-12-28T10:00:00.000Z'
+  });
+
+  const staleDataset: AppDataset = {
+    workers: [],
+    equipment: [],
+    equipmentAssignments: [],
+    sites: [],
+    sessions: [makeSession(undefined, 2)],
+    payments: [],
+    payrollRules: [],
+    latestSeq: 3119
+  };
+
+  // 1. Failed / truncated fullSnapshot MUST throw BEFORE advancing cursor or syncEpoch!
+  const tabA = new WebSyncTabController({ dataset: staleDataset, latestSeq: 3119, syncEpoch: null });
+  await assert.rejects(
+    () =>
+      tabA.pullAndApply(async () => ({
+        fullSnapshot: true,
+        snapshot: null,
+        changes: [],
+        latestSeq: 3120,
+        serverTime: '2027-01-02T09:00:00.000Z',
+        syncEpoch: 'repair:2691:3106:3119:416'
+      })),
+    /thiếu dữ liệu/
+  );
+  assert.equal(tabA.latestSeq, 3119);
+  assert.equal(tabA.syncEpoch, null);
+  assert.equal(tabA.dataset?.sessions[0].shift, undefined);
+
+  // 2. Network drop preserves recoverable state; retry succeeds and echoes epoch on next pull
+  await assert.rejects(
+    () =>
+      tabA.pullAndApply(async () => {
+        throw new Error('Network dropped');
+      }),
+    /Network dropped/
+  );
+  assert.equal(tabA.latestSeq, 3119);
+  assert.equal(tabA.syncEpoch, null);
+
+  const observedCalls: Array<{ since: number; epoch: string | null }> = [];
+  const resA1 = await tabA.pullAndApply(async (since, epoch) => {
+    observedCalls.push({ since, epoch });
+    return {
+      fullSnapshot: true,
+      snapshot: {
+        workers: [],
+        equipment: [],
+        equipmentAssignments: [],
+        sites: [],
+        sessions: [makeSession('afternoon', 3)],
+        payments: [],
+        payrollRules: []
+      },
+      changes: [],
+      latestSeq: 3120,
+      serverTime: '2027-01-02T09:00:00.000Z',
+      syncEpoch: 'repair:2691:3106:3119:416'
+    };
+  });
+  assert.equal(resA1.applied, true);
+  assert.equal(tabA.latestSeq, 3120);
+  assert.equal(tabA.syncEpoch, 'repair:2691:3106:3119:416');
+  assert.equal(tabA.dataset?.sessions[0].shift, 'afternoon');
+  assert.deepEqual(observedCalls[0], { since: 3119, epoch: null });
+
+  // Next poll echoes applied syncEpoch
+  await tabA.pullAndApply(async (since, epoch) => {
+    observedCalls.push({ since, epoch });
+    return {
+      fullSnapshot: false,
+      snapshot: null,
+      changes: [],
+      latestSeq: 3120,
+      serverTime: '2027-01-02T09:01:00.000Z',
+      syncEpoch: 'repair:2691:3106:3119:416'
+    };
+  });
+  assert.deepEqual(observedCalls[1], { since: 3120, epoch: 'repair:2691:3106:3119:416' });
+
+  // 3. Overlapping / out-of-order responses: older slow response NEVER overwrites newer applied state!
+  let resolveSlow!: (v: SyncPullResponse) => void;
+  const slowPromise = tabA.pullAndApply(
+    () =>
+      new Promise<SyncPullResponse>((resolve) => {
+        resolveSlow = resolve;
+      })
+  );
+  const fastResult = await tabA.pullAndApply(async () => ({
+    fullSnapshot: false,
+    snapshot: null,
+    changes: [{ seq: 3121, entity: 'session', entityId: '1581B9B3-A816-4A31-9107-BF1AC9179D50', revision: 4, payload: { session: makeSession('afternoon', 4) } }],
+    latestSeq: 3121,
+    serverTime: '2027-01-02T09:02:00.000Z',
+    syncEpoch: 'repair:2691:3106:3119:416'
+  }));
+  assert.equal(fastResult.applied, true);
+  assert.equal(tabA.latestSeq, 3121);
+
+  // Now older slow response arrives with older seq 3120 & older rev 3 -> MUST be discarded as superseded!
+  resolveSlow({
+    fullSnapshot: true,
+    snapshot: {
+      workers: [],
+      equipment: [],
+      equipmentAssignments: [],
+      sites: [],
+      sessions: [makeSession(undefined, 2)],
+      payments: [],
+      payrollRules: []
+    },
+    changes: [],
+    latestSeq: 3120,
+    serverTime: '2027-01-02T09:01:30.000Z',
+    syncEpoch: 'repair:old'
+  });
+  const slowResult = await slowPromise;
+  assert.equal(slowResult.applied, false);
+  assert.equal(slowResult.superseded, true);
+  assert.equal(tabA.latestSeq, 3121);
+  assert.equal(tabA.syncEpoch, 'repair:2691:3106:3119:416');
+  assert.equal(tabA.dataset?.sessions[0].revision, 4);
+  assert.equal(tabA.dataset?.sessions[0].shift, 'afternoon');
+
+  // 4. Defensive unknown-entity fallback triggers authoritative full pull without advancing cursor past skipped rows
+  const tabB = new WebSyncTabController({ dataset: staleDataset, latestSeq: 2690, syncEpoch: null });
+  let fallbackCalls = 0;
+  await tabB.pullAndApply(async (since) => {
+    fallbackCalls++;
+    if (since > 0) {
+      return {
+        fullSnapshot: false,
+        snapshot: null,
+        changes: [{ seq: 2691, entity: 'attendance_session' as unknown as 'session', entityId: 'S1', revision: 2, payload: { session: {} } }],
+        latestSeq: 2691,
+        serverTime: '2027-01-02T09:00:00.000Z'
+      };
+    }
+    return {
+      fullSnapshot: true,
+      snapshot: {
+        workers: [],
+        equipment: [],
+        equipmentAssignments: [],
+        sites: [],
+        sessions: [makeSession('afternoon', 3)],
+        payments: [],
+        payrollRules: []
+      },
+      changes: [],
+      latestSeq: 3120,
+      serverTime: '2027-01-02T09:00:00.000Z',
+      syncEpoch: 'repair:2691:3106:3119:416'
+    };
+  });
+  assert.equal(fallbackCalls, 2);
+  assert.equal(tabB.latestSeq, 3120);
+  assert.equal(tabB.dataset?.sessions[0].shift, 'afternoon');
 });
