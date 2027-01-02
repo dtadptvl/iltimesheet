@@ -64,6 +64,7 @@ import {
 } from '../core/checkoutDraft';
 import { SmartEquipmentPickerModal } from './SmartEquipmentPickerModal';
 import {
+  buildEffectiveDraftEquipmentMap,
   resolveDraftWorkerEquipmentPickerContext,
   resolveEquipmentPickerContext
 } from '../core/equipmentSuggestions';
@@ -1735,6 +1736,7 @@ export const BulkCheckInModal: React.FC<{
   );
 
   const workerListRef = useRef<HTMLDivElement | null>(null);
+  const inlineAddWorkerPanelRef = useRef<HTMLDivElement | null>(null);
   const finishedOrDiscardedRef = useRef(false);
 
   const [showAddWorker, setShowAddWorker] = useState<boolean>(() =>
@@ -1963,30 +1965,38 @@ export const BulkCheckInModal: React.FC<{
   };
 
   // Precompute active worker & equipment sets once per dataset change (ONLY current-day active sessions!)
-  const activeTodayWorkerIds = useMemo(() => {
-    const set = new Set<string>();
+  const activeSessionByWorkerId = useMemo(() => {
+    const map = new Map<string, AttendanceSession>();
     for (const s of dataset.sessions) {
       if (!s.deletedAt && s.state === 'active' && s.workDate >= today) {
-        set.add(s.workerId);
+        map.set(s.workerId, s);
       }
     }
-    return set;
+    return map;
   }, [dataset.sessions, today]);
 
+  const activeTodayWorkerIds = useMemo(() => new Set(activeSessionByWorkerId.keys()), [activeSessionByWorkerId]);
+
   const occupiedTodayByEqId = useMemo(() => {
-    const workersById = new Map(dataset.workers.map((w) => [w.id, w]));
-    const map = new Map<string, { holderName: string; sessionId: string }>();
+    const workersByIdLocal = new Map(dataset.workers.map((w) => [w.id, w]));
+    const map = new Map<string, { holderName: string; sessionId: string; holderWorkerId: string }>();
     for (const s of dataset.sessions) {
       if (!s.deletedAt && s.state === 'active' && s.workDate >= today && s.equipmentId) {
-        const w = workersById.get(s.workerId);
+        const w = workersByIdLocal.get(s.workerId);
         map.set(s.equipmentId, {
           holderName: w ? w.fullName : 'Nhân công khác',
-          sessionId: s.id
+          sessionId: s.id,
+          holderWorkerId: s.workerId
         });
       }
     }
     return map;
   }, [dataset.sessions, dataset.workers, today]);
+
+  // Live check-in entry covers BOTH `Đang làm` (`endMinute === null`) AND same-day future Scheduled Checkout
+  // (`endMinute > startMinute && endMinute > nowMin`) because both create an `.active` session requiring live custody.
+  const isSharedLiveEntry =
+    isToday && (endMinute === null || (endMinute > startMinute && endMinute > nowMin));
 
   const siteEquipmentAll = useMemo(
     () => dataset.equipment.filter((e) => !effectiveSiteId || e.siteId === effectiveSiteId),
@@ -2016,29 +2026,61 @@ export const BulkCheckInModal: React.FC<{
       supportsActiveTransfer
     });
 
-  const buildDraftSelectedByEqId = (excludingWorkerId: string | null, targetRequiresLiveCustody = true) => {
-    const map = new Map<string, { workerId: string; workerName: string }>();
-    if (!targetRequiresLiveCustody) return map;
-    for (const [wid, eqId] of Object.entries(selectedMap)) {
-      if (!eqId || wid === excludingWorkerId) continue;
-      if (!resolveWorkerPickerCtx(wid, false).requiresLiveCustody) continue;
-      map.set(eqId, { workerId: wid, workerName: workersById.get(wid)?.fullName || 'Nhân công khác' });
-    }
-    return map;
+  const buildDraftSelectedByEqId = (
+    excludingWorkerId: string | null,
+    targetRequiresLiveCustody = true,
+    excludingNestedNewWorker = false
+  ) => {
+    const nestedStart = nestedNewWorker.useCustomTime ? (nestedNewWorker.customStartMinute ?? startMinute) : startMinute;
+    const nestedEnd = nestedNewWorker.useCustomTime ? nestedNewWorker.customEndMinute : endMinute;
+    const nestedCtx = resolveEquipmentPickerContext({
+      workDate,
+      today,
+      effectiveStartMinute: nestedStart,
+      effectiveEndMinute: nestedEnd,
+      nowMinute: nowMin,
+      supportsActiveTransfer: false
+    });
+    return buildEffectiveDraftEquipmentMap({
+      excludingWorkerId,
+      targetRequiresLiveCustody,
+      workDate,
+      today,
+      sharedStartMinute: startMinute,
+      sharedEndMinute: endMinute,
+      selectedMap,
+      customStartMap,
+      customEndMap,
+      nowMinute: nowMin,
+      workerNameById: (wid) => workersById.get(wid)?.fullName || 'Nhân công khác',
+      unresolvedByWorkerId: unresolvedMap,
+      nestedNewWorker: {
+        isOpen: showAddWorker,
+        fullName: nestedNewWorker.fullName,
+        equipmentId: nestedNewWorker.equipmentId,
+        requiresLiveCustody: nestedCtx.requiresLiveCustody
+      },
+      excludingNestedNewWorker
+    });
   };
 
-  const { recentlyCreatedWorkers, regularWorkers } = useMemo(() => {
-    const filtered = dataset.workers
-      .filter((w) => !w.deletedAt && w.isActive && (!effectiveSiteId || w.siteId === effectiveSiteId))
+  const { recentlyCreatedWorkers, regularWorkers, matchedActiveWorkersCount } = useMemo(() => {
+    const siteWorkers = dataset.workers.filter(
+      (w) => !w.deletedAt && w.isActive && (!effectiveSiteId || w.siteId === effectiveSiteId)
+    );
+    const searchMatched = siteWorkers.filter((w) => !query.trim() || matchesSearch(query, workerSearchableText(w)));
+    const filtered = searchMatched
       .filter(
         (w) =>
           w.id in selectedMap ||
-          !isToday ||
-          endMinute !== null ||
+          !isSharedLiveEntry ||
           !activeTodayWorkerIds.has(w.id)
       )
-      .filter((w) => !query.trim() || matchesSearch(query, workerSearchableText(w)))
       .sort(compareWorkers);
+
+    const matchedActiveCount = query.trim()
+      ? searchMatched.filter((w) => !(w.id in selectedMap) && isSharedLiveEntry && activeTodayWorkerIds.has(w.id)).length
+      : 0;
 
     const byId = new Map(filtered.map((w) => [w.id, w]));
     const recent: Worker[] = [];
@@ -2059,8 +2101,8 @@ export const BulkCheckInModal: React.FC<{
         regular.unshift(item);
       }
     }
-    return { recentlyCreatedWorkers: recent, regularWorkers: regular };
-  }, [dataset.workers, isToday, endMinute, query, effectiveSiteId, preselectedWorkerId, selectedMap, activeTodayWorkerIds, recentlyCreatedIds]);
+    return { recentlyCreatedWorkers: recent, regularWorkers: regular, matchedActiveWorkersCount: matchedActiveCount };
+  }, [dataset.workers, isSharedLiveEntry, query, effectiveSiteId, preselectedWorkerId, selectedMap, activeTodayWorkerIds, recentlyCreatedIds]);
 
   const selectedIds = Object.keys(selectedMap);
   const missingEquipmentCount = selectedIds.filter((id) => {
@@ -2325,7 +2367,8 @@ export const BulkCheckInModal: React.FC<{
       !nestedNewWorker.fullName.trim() &&
       trimmed.length > 0 &&
       recentlyCreatedWorkers.length === 0 &&
-      regularWorkers.length === 0;
+      regularWorkers.length === 0 &&
+      matchedActiveWorkersCount === 0;
     setNestedNewWorker((prev) => ({
       ...prev,
       isOpen: true,
@@ -2334,6 +2377,11 @@ export const BulkCheckInModal: React.FC<{
       customEndMinute: prev.useCustomTime ? prev.customEndMinute : endMinute
     }));
     setShowAddWorker(true);
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        inlineAddWorkerPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      });
+    });
   };
 
   const handleCreateNestedWorker = async (force = false, keepAdding = false) => {
@@ -3001,11 +3049,15 @@ export const BulkCheckInModal: React.FC<{
     const selectedEqId = selectedMap[w.id] || '';
     const selectedEq = selectedEqId ? equipmentById.get(selectedEqId) || null : null;
     const isUnresolved = w.id in unresolvedMap;
-    const isConcurrentlyActive = !isUnresolved && isToday && endMinute === null && activeTodayWorkerIds.has(w.id);
     const rowStart = hasStartOverride ? customStartMap[w.id] : startMinute;
     const rowEnd = hasEndOverride ? customEndMap[w.id] : endMinute;
     const rowCtx = resolveWorkerPickerCtx(w.id, true);
     const rowInvalid = rowCtx.hasInvalidInterval;
+    const existingActiveSession = activeSessionByWorkerId.get(w.id) || null;
+    const isConcurrentlyActive = !isUnresolved && rowCtx.requiresLiveCustody && Boolean(existingActiveSession);
+    const existingActiveEqCode = existingActiveSession?.equipmentId
+      ? equipmentById.get(existingActiveSession.equipmentId)?.code || null
+      : null;
     const eqOccupiedByOther =
       selectedEq && rowCtx.requiresLiveCustody
         ? occupiedTodayByEqId.get(selectedEq.id)
@@ -3051,7 +3103,7 @@ export const BulkCheckInModal: React.FC<{
               )}
               {isConcurrentlyActive && (
                 <span className="ml-1.5 text-[0.75rem] font-semibold text-[var(--color-warning)]">
-                  (Đang làm)
+                  {existingActiveEqCode ? `(Đang làm · giữ ${existingActiveEqCode})` : '(Đang làm)'}
                 </span>
               )}
             </span>
@@ -3181,24 +3233,48 @@ export const BulkCheckInModal: React.FC<{
         ) : undefined
       }
       footer={
-        <div className="flex justify-end gap-2">
+        <div className="flex items-center justify-between gap-2" data-testid="checkin-footer-bar">
           <button
             type="button"
-            data-testid="checkin-cancel-btn"
-            onClick={requestClose}
-            className="min-h-11 px-4 rounded-xl border border-[var(--color-border-strong)] text-sm font-medium text-[var(--color-ink-primary)] cursor-pointer"
+            data-testid="checkin-add-worker-btn"
+            onClick={() => {
+              if (showAddWorker) {
+                setShowAddWorker(false);
+                setDupWorkerConfirm(null);
+                setAddWorkerError(null);
+              } else {
+                openIntegratedAddWorker(true);
+              }
+            }}
+            aria-expanded={showAddWorker}
+            className={`min-h-10 px-2.5 sm:px-3.5 rounded-[10px] text-[0.8125rem] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer il-transition ${
+              showAddWorker
+                ? 'border border-[var(--color-primary-border)] bg-[var(--color-primary-soft)] text-[var(--color-primary-text)]'
+                : 'il-btn-secondary'
+            }`}
           >
-            Hủy
+            <UserPlus className="w-3.5 h-3.5 shrink-0 text-[var(--color-primary-text)]" />
+            <span>Thêm người mới</span>
           </button>
-          <button
-            type="button"
-            data-testid="checkin-submit-btn"
-            disabled={!canSubmit}
-            onClick={handleConfirmTap}
-            className="min-h-11 px-5 rounded-xl il-btn-primary disabled:opacity-40 text-sm font-semibold tabular-nums cursor-pointer"
-          >
-            {saving ? 'Đang lưu...' : selectedIds.length > 0 ? `Xong (${selectedIds.length})` : 'Xong'}
-          </button>
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <button
+              type="button"
+              data-testid="checkin-cancel-btn"
+              onClick={requestClose}
+              className="min-h-10 px-3 sm:px-4 rounded-[10px] border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[0.875rem] font-medium text-[var(--color-ink-primary)] whitespace-nowrap cursor-pointer il-transition"
+            >
+              Hủy
+            </button>
+            <button
+              type="button"
+              data-testid="checkin-submit-btn"
+              disabled={!canSubmit}
+              onClick={handleConfirmTap}
+              className="min-h-10 px-3.5 sm:px-5 rounded-[10px] il-btn-primary disabled:opacity-40 text-[0.875rem] font-semibold tabular-nums whitespace-nowrap cursor-pointer il-transition"
+            >
+              {saving ? 'Đang lưu...' : selectedIds.length > 0 ? `Xong (${selectedIds.length})` : 'Xong'}
+            </button>
+          </div>
         </div>
       }
     >
@@ -3412,39 +3488,23 @@ export const BulkCheckInModal: React.FC<{
       )}
 
       <div className="space-y-2">
-        <div className="flex items-center gap-2">
+        <div className="w-full">
           <input
             type="text"
             data-testid="checkin-worker-search"
             placeholder="Tìm tên, năm sinh hoặc CCCD..."
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            className="flex-1 min-h-10 px-3 rounded-[10px] border border-[var(--color-border-strong)] bg-[var(--color-surface-subtle)] text-[0.875rem] text-[var(--color-ink-primary)]"
+            className="w-full min-h-10 px-3 rounded-[10px] border border-[var(--color-border-strong)] bg-[var(--color-surface-subtle)] text-[0.875rem] text-[var(--color-ink-primary)]"
           />
-          <button
-            type="button"
-            data-testid="checkin-add-worker-btn"
-            onClick={() => {
-              if (showAddWorker) {
-                setShowAddWorker(false);
-                setDupWorkerConfirm(null);
-                setAddWorkerError(null);
-              } else {
-                openIntegratedAddWorker(true);
-              }
-            }}
-            className="min-h-10 px-3.5 rounded-[10px] il-btn-primary text-[0.8125rem] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 il-transition cursor-pointer"
-          >
-            <UserPlus className="w-3.5 h-3.5" />
-            <span>Thêm người</span>
-          </button>
         </div>
 
         {/* Compact Inline Expandable Worker Registration Panel with Checkmark Collapse (v2.10.0) */}
         {showAddWorker && (
           <div
+            ref={inlineAddWorkerPanelRef}
             data-testid="inline-add-worker-panel"
-            className="p-3 rounded-[11px] border border-[var(--color-primary-border)] bg-[var(--color-surface-subtle)] space-y-2.5"
+            className="p-3 rounded-[11px] border border-[var(--color-primary-border)] bg-[var(--color-surface-subtle)] space-y-2.5 scroll-mt-3"
           >
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
@@ -3688,23 +3748,22 @@ export const BulkCheckInModal: React.FC<{
         )}
         <div
           ref={workerListRef}
-          className="max-h-80 overflow-y-auto rounded-[10px] border border-[var(--color-border)] bg-[var(--color-surface)] divide-y divide-[var(--color-border)]"
+          className="rounded-[10px] border border-[var(--color-border)] bg-[var(--color-surface)] divide-y divide-[var(--color-border)]"
         >
           {recentlyCreatedWorkers.length === 0 && regularWorkers.length === 0 ? (
-            <div className="p-4 text-center space-y-2">
-              <p className="text-[0.8125rem] text-[var(--color-ink-muted)]">
+            <div className="p-4 text-center space-y-1">
+              <p className="text-[0.8125rem] font-medium text-[var(--color-ink-secondary)]">
                 {query.trim()
-                  ? `Không tìm thấy "${query.trim()}" tại Site này.`
+                  ? matchedActiveWorkersCount > 0
+                    ? `"${query.trim()}" hiện đã đang làm hôm nay tại Site này.`
+                    : `Không tìm thấy "${query.trim()}" tại Site này.`
                   : 'Không có nhân công khả dụng tại Site này.'}
               </p>
-              <button
-                type="button"
-                onClick={() => openIntegratedAddWorker(true)}
-                className="min-h-9 px-3.5 rounded-[9px] il-btn-primary text-[0.8125rem] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <UserPlus className="w-3.5 h-3.5" />
-                <span>{query.trim() ? `Thêm "${query.trim()}"` : 'Thêm người mới'}</span>
-              </button>
+              {query.trim() && matchedActiveWorkersCount === 0 && (
+                <p className="text-[0.75rem] text-[var(--color-ink-muted)]">
+                  Bấm Thêm người mới ở góc dưới bên trái để đăng ký nhanh.
+                </p>
+              )}
             </div>
           ) : (
             <>
@@ -3805,13 +3864,14 @@ export const BulkCheckInModal: React.FC<{
       const targetCtx = resolveWorkerPickerCtx(pickerTargetWorker.id, true);
       return (
         <SmartEquipmentPickerModal
+          key={pickerTargetWorker.id}
           open={Boolean(pickerTargetWorker)}
           workerName={pickerTargetWorker.fullName}
           currentWorkerId={pickerTargetWorker.id}
           currentEquipmentId={selectedMap[pickerTargetWorker.id] || null}
           siteEquipment={siteEquipmentAll}
           occupiedTodayByEqId={occupiedTodayByEqId}
-          draftSelectedByEqId={buildDraftSelectedByEqId(pickerTargetWorker.id, targetCtx.requiresLiveCustody)}
+          draftSelectedByEqId={buildDraftSelectedByEqId(pickerTargetWorker.id, targetCtx.requiresLiveCustody, false)}
           allowTransferOccupied={targetCtx.allowTransferOccupied}
           allowSelectingOccupied={targetCtx.allowSelectingOccupied}
           initialSearchText={nestedEquipment.targetWorkerId === pickerTargetWorker.id ? nestedEquipment.searchText : ''}
@@ -3861,13 +3921,14 @@ export const BulkCheckInModal: React.FC<{
       });
       return (
         <SmartEquipmentPickerModal
+          key="__nested_new_worker__"
           open={addWorkerEqPickerOpen}
           workerName={nestedNewWorker.fullName.trim() || 'Nhân công mới'}
           currentWorkerId={null}
           currentEquipmentId={nestedNewWorker.equipmentId || null}
           siteEquipment={siteEquipmentAll}
           occupiedTodayByEqId={occupiedTodayByEqId}
-          draftSelectedByEqId={buildDraftSelectedByEqId(null, nestedCtx.requiresLiveCustody)}
+          draftSelectedByEqId={buildDraftSelectedByEqId(null, nestedCtx.requiresLiveCustody, true)}
           allowTransferOccupied={false}
           allowSelectingOccupied={nestedCtx.allowSelectingOccupied}
           onSelect={(chosenEqId) => {

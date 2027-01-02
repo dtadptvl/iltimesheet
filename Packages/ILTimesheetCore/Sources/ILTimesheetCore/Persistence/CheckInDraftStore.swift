@@ -488,6 +488,8 @@ public final class CheckInDraftStore: @unchecked Sendable {
                 .map(\.workerId)
         )
 
+        let nowMin = MinuteFormatter.minuteOfDay(from: now)
+        let effSharedStart = (draft.workDate == today && draft.useCurrentTimeForStart) ? nowMin : draft.sharedStartMinute
         for wid in draft.selectedWorkerIds {
             if confirmedWorkerIds.contains(wid) { continue }
             guard let worker = workersById[wid], !worker.isDeleted else {
@@ -498,8 +500,10 @@ public final class CheckInDraftStore: @unchecked Sendable {
                 ))
                 continue
             }
+            let wStart = draft.customStartOverrides[wid] ?? effSharedStart
             let wEnd: Int? = endOverrides.keys.contains(wid) ? (endOverrides[wid] ?? nil) : draft.sharedEndMinute
-            if wEnd == nil && !isPreviousDay && activeTodayWorkers.contains(wid) {
+            let requiresLiveCustody = !isPreviousDay && draft.workDate == today && (wEnd == nil || (wEnd! > wStart && wEnd! > nowMin))
+            if requiresLiveCustody && activeTodayWorkers.contains(wid) {
                 conflicts.append(CheckInDraftConflict(
                     id: "already_active_\(wid.uuidString)",
                     workerId: wid,
@@ -513,7 +517,7 @@ public final class CheckInDraftStore: @unchecked Sendable {
                         workerId: wid,
                         message: "Mã máy \(eq.code) gán cho \(worker.fullName) đã bị xóa."
                     ))
-                } else if wEnd == nil && !isPreviousDay, let occ = occupiedByEqId[eqId], occ.holder.id != wid {
+                } else if requiresLiveCustody, let occ = occupiedByEqId[eqId], occ.holder.id != wid {
                     conflicts.append(CheckInDraftConflict(
                         id: "occupied_eq_\(wid.uuidString)",
                         workerId: wid,

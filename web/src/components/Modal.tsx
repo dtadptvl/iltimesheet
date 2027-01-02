@@ -1,5 +1,28 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
+
+// Ref-counted body scroll lock safe across stacked modals (e.g., Vào ca + Chọn máy)
+// without mutating window.scrollY via position:fixed hacks.
+let openModalLockCount = 0;
+let savedBodyOverflow = '';
+
+function lockBodyScroll(): () => void {
+  if (typeof document === 'undefined') return () => {};
+  if (openModalLockCount === 0) {
+    savedBodyOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+  }
+  openModalLockCount += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    openModalLockCount = Math.max(0, openModalLockCount - 1);
+    if (openModalLockCount === 0) {
+      document.body.style.overflow = savedBodyOverflow;
+    }
+  };
+}
 
 interface ModalProps {
   open: boolean;
@@ -28,20 +51,52 @@ export const Modal: React.FC<ModalProps> = ({
   maxWidthClass = 'max-w-lg',
   children
 }) => {
+  const [mobileViewportMaxHeight, setMobileViewportMaxHeight] = useState<number | null>(null);
+
   useEffect(() => {
     if (!open) return;
+    const unlock = lockBodyScroll();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      unlock();
+    };
   }, [open, onClose]);
+
+  // Adapt modal max-height smoothly to visualViewport on mobile when the virtual keyboard opens/closes
+  // so focused inputs and footer actions remain reachable without viewport jumps.
+  useEffect(() => {
+    if (!open || typeof window === 'undefined' || !window.visualViewport) {
+      setMobileViewportMaxHeight(null);
+      return;
+    }
+    const vv = window.visualViewport;
+    const syncViewport = () => {
+      if (window.innerWidth >= 640) {
+        setMobileViewportMaxHeight(null);
+        return;
+      }
+      const nextHeight = Math.max(240, Math.floor(vv.height - 12));
+      setMobileViewportMaxHeight((prev) => (prev === nextHeight ? prev : nextHeight));
+    };
+    syncViewport();
+    vv.addEventListener('resize', syncViewport);
+    window.addEventListener('resize', syncViewport);
+    return () => {
+      vv.removeEventListener('resize', syncViewport);
+      window.removeEventListener('resize', syncViewport);
+      setMobileViewportMaxHeight(null);
+    };
+  }, [open]);
 
   if (!open) return null;
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-[var(--color-scrim)] p-0 sm:p-4"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-[var(--color-scrim)] p-0 sm:p-4 overscroll-contain"
       role="dialog"
       aria-modal="true"
       aria-label={title}
@@ -50,6 +105,7 @@ export const Modal: React.FC<ModalProps> = ({
       }}
     >
       <div
+        style={mobileViewportMaxHeight ? { maxHeight: `${mobileViewportMaxHeight}px` } : undefined}
         className={`w-full ${maxWidthClass} max-h-[92dvh] flex flex-col bg-[var(--color-surface-elevated)] rounded-t-[10px] sm:rounded-[10px] border border-[var(--color-border-strong)] overflow-hidden`}
       >
         {headerLeft ? (
@@ -105,10 +161,10 @@ export const Modal: React.FC<ModalProps> = ({
 
         {stickySubheader && <div className="shrink-0">{stickySubheader}</div>}
 
-        <div className="flex-1 overflow-y-auto px-4 py-3.5 space-y-3.5">{children}</div>
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 py-3.5 space-y-3.5">{children}</div>
 
         {footer && (
-          <div className="px-4 py-3 border-t border-[var(--color-border)] bg-[var(--color-surface-subtle)] shrink-0 pb-safe">
+          <div className="px-3 sm:px-4 py-2.5 sm:py-3 border-t border-[var(--color-border)] bg-[var(--color-surface-subtle)] shrink-0 pb-safe">
             {footer}
           </div>
         )}

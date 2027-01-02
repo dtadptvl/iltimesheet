@@ -386,7 +386,12 @@ struct BulkShiftCheckInSheet: View {
     }
 
     private var isToday: Bool { selectedDate == .today() }
-    private var isActiveEntry: Bool { sharedEndMinute == nil }
+    private var isActiveEntry: Bool {
+        guard isToday else { return false }
+        guard let end = sharedEndMinute else { return true }
+        let effStart = useCurrentTimeForStart ? nowMinute : sharedStartMinute
+        return end > effStart && end > nowMinute
+    }
     private var nowMinute: Int { MinuteFormatter.minuteOfDay(from: Date()) }
     private var maxAuthorizedEndMinute: Int {
         min(MinuteFormatter.suggestedRoundedEndMinute(from: Date()), 23 * 60 + 59)
@@ -776,18 +781,40 @@ struct BulkShiftCheckInSheet: View {
         )
     }
 
-    private func draftSelectedMapForPicker(
+    private func draftSelectedResultForPicker(
         excludingWorkerId: UUID?,
-        targetRequiresLiveCustody: Bool = true
-    ) -> [UUID: (workerId: UUID, workerName: String)] {
-        guard targetRequiresLiveCustody else { return [:] }
-        var map: [UUID: (workerId: UUID, workerName: String)] = [:]
-        for (wid, eqId) in equipmentByWorker where wid != excludingWorkerId {
-            guard effectivePickerContext(for: wid).requiresLiveCustody else { continue }
-            let name = store.worker(by: wid)?.fullName ?? "Nhân công khác"
-            map[eqId] = (wid, name)
-        }
-        return map
+        targetRequiresLiveCustody: Bool = true,
+        excludingNestedNewWorker: Bool = false
+    ) -> (reservations: [UUID: (workerId: UUID, workerName: String)], unresolvedEquipmentIds: Set<UUID>) {
+        let nestedStart = nestedNewWorkerDraft.useCustomTime
+            ? (nestedNewWorkerDraft.customStartMinute ?? ((isToday && useCurrentTimeForStart) ? nowMinute : sharedStartMinute))
+            : ((isToday && useCurrentTimeForStart) ? nowMinute : sharedStartMinute)
+        let nestedEnd: Int? = nestedNewWorkerDraft.useCustomTime
+            ? (nestedNewWorkerDraft.customIsActive ? nil : nestedNewWorkerDraft.customEndMinute)
+            : sharedEndMinute
+        let nestedCtx = EquipmentPickerAttendanceContext.resolve(
+            workDate: selectedDate,
+            effectiveStartMinute: nestedStart,
+            effectiveEndMinute: nestedEnd,
+            supportsActiveTransfer: false
+        )
+        return EquipmentSuggestionEngine.buildEffectiveDraftEquipmentMap(
+            excludingWorkerId: excludingWorkerId,
+            targetRequiresLiveCustody: targetRequiresLiveCustody,
+            workDate: selectedDate,
+            sharedStartMinute: sharedStartMinute,
+            useCurrentTimeForStart: useCurrentTimeForStart,
+            sharedEndMinute: sharedEndMinute,
+            equipmentByWorker: equipmentByWorker,
+            customStartOverrides: customStartOverrides,
+            customEndOverrides: customEndOverrides,
+            workerNameById: { wid in store.worker(by: wid)?.fullName ?? "Nhân công khác" },
+            unresolvedSubmissions: unresolvedSubmissions,
+            nestedNewWorkerEquipmentId: nestedNewWorkerDraft.isOpen ? nestedNewWorkerDraft.equipmentId : nil,
+            nestedNewWorkerName: nestedNewWorkerDraft.fullName,
+            nestedNewWorkerRequiresLiveCustody: nestedNewWorkerDraft.isOpen && nestedCtx.requiresLiveCustody,
+            excludingNestedNewWorker: excludingNestedNewWorker
+        )
     }
 
     private func restoreFromDraft(_ draft: CheckInDraft) {
@@ -853,16 +880,6 @@ struct BulkShiftCheckInSheet: View {
                 .navigationTitle("Vào ca")
                 .navigationBarTitleDisplayMode(.inline)
                 .interactiveDismissDisabled(hasMeaningfulChanges)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Hủy") { requestCancel() }
-                    }
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button(confirmButtonTitle) { handleConfirmTap() }
-                            .fontWeight(.semibold)
-                            .disabled(!canSubmit)
-                    }
-                }
                 .sheet(item: $activeSheet, onDismiss: {
                     if nestedNewWorkerDraft.isOpen {
                         nestedNewWorkerDraft.isOpen = false
@@ -974,6 +991,9 @@ struct BulkShiftCheckInSheet: View {
                 if missingEquipmentCount > 0 {
                     stickyMissingEquipmentJumpBar(render: render)
                 }
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                bulkBottomActionFooter
             }
             .onChange(of: scrollToRecentToken) { _, _ in
                 withAnimation(.easeOut(duration: 0.2)) {
@@ -1101,6 +1121,94 @@ struct BulkShiftCheckInSheet: View {
         .accessibilityLabel("Còn \(missingEquipmentCount) người chưa chọn mã máy. Chạm để nhảy đến người chưa gán máy.")
     }
 
+    private var bulkBottomActionFooter: some View {
+        HStack(spacing: 8) {
+            Button {
+                DSHaptics.selection()
+                searchFocused = false
+                nestedNewWorkerDraft.isOpen = true
+                persistDraftNow()
+                activeSheet = .addWorker(UUID())
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "person.badge.plus")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(DSColor.primaryText)
+                    Text("Thêm người mới")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(DSColor.inkPrimary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
+                .padding(.horizontal, 11)
+                .frame(minHeight: 40)
+                .background(DSColor.surface, in: RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous)
+                        .strokeBorder(DSColor.borderStrong, lineWidth: 1)
+                )
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .fixedSize(horizontal: true, vertical: false)
+            .accessibilityLabel("Thêm người mới")
+            .accessibilityIdentifier("bulk-checkin-add-worker-btn")
+
+            Spacer(minLength: 4)
+
+            Button {
+                DSHaptics.selection()
+                requestCancel()
+            } label: {
+                Text("Hủy")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(DSColor.inkPrimary)
+                    .lineLimit(1)
+                    .padding(.horizontal, 13)
+                    .frame(minHeight: 40)
+                    .background(DSColor.surface, in: RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous)
+                            .strokeBorder(DSColor.borderStrong, lineWidth: 1)
+                    )
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .fixedSize(horizontal: true, vertical: false)
+            .accessibilityIdentifier("bulk-checkin-cancel-btn")
+
+            Button {
+                DSHaptics.selection()
+                handleConfirmTap()
+            } label: {
+                Text(confirmButtonTitle)
+                    .font(.system(size: 14, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(canSubmit ? DSColor.primaryInk : DSColor.inkMuted)
+                    .lineLimit(1)
+                    .padding(.horizontal, 15)
+                    .frame(minHeight: 40)
+                    .background(
+                        canSubmit ? DSColor.primary : DSColor.surfaceMuted,
+                        in: RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous)
+                    )
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!canSubmit)
+            .fixedSize(horizontal: true, vertical: false)
+            .accessibilityIdentifier("bulk-checkin-submit-btn")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity)
+        .background(DSColor.surface)
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(DSColor.border)
+                .frame(height: 1)
+        }
+    }
+
     private func handleOnAppear() {
         _ = store.reconcileStaleSessionsIfNeeded()
         guard !didInitializeDefaults else { return }
@@ -1152,7 +1260,11 @@ struct BulkShiftCheckInSheet: View {
     @ViewBuilder
     private func addWorkerSheetContent(render: BulkCheckInRenderData) -> some View {
         let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let prefillName = nestedNewWorkerDraft.fullName.isEmpty && !trimmedQuery.isEmpty && render.regularEligibleWorkers.isEmpty && render.recentlyCreatedWorkers.isEmpty
+        let prefillName = nestedNewWorkerDraft.fullName.isEmpty
+            && !trimmedQuery.isEmpty
+            && render.regularEligibleWorkers.isEmpty
+            && render.recentlyCreatedWorkers.isEmpty
+            && render.searchedActiveWorkers.isEmpty
             ? trimmedQuery
             : nestedNewWorkerDraft.fullName
         let initialNested: NestedNewWorkerDraft = {
@@ -1161,6 +1273,7 @@ struct BulkShiftCheckInSheet: View {
             if d.fullName.isEmpty && !prefillName.isEmpty { d.fullName = prefillName }
             return d
         }()
+        let nestedDraftRes = draftSelectedResultForPicker(excludingWorkerId: nil, excludingNestedNewWorker: true)
         CheckInNewWorkerSheet(
             siteId: effectiveSiteScopeId,
             workDate: selectedDate,
@@ -1169,7 +1282,7 @@ struct BulkShiftCheckInSheet: View {
             initialDraft: initialNested,
             siteEquipmentAll: render.siteEquipmentAll,
             occupiedTodayByEqId: render.occupiedTodayByEqId,
-            draftSelectedByEqId: draftSelectedMapForPicker(excludingWorkerId: nil),
+            draftSelectedByEqId: nestedDraftRes.reservations,
             onDraftChange: { updatedNested in
                 nestedNewWorkerDraft = updatedNested
                 persistDraftNow()
@@ -1226,16 +1339,19 @@ struct BulkShiftCheckInSheet: View {
     @ViewBuilder
     private func equipmentPickerSheetContent(targetWorker: Worker, render: BulkCheckInRenderData) -> some View {
         let pickerCtx = effectivePickerContext(for: targetWorker.id)
+        let draftRes = draftSelectedResultForPicker(
+            excludingWorkerId: targetWorker.id,
+            targetRequiresLiveCustody: pickerCtx.requiresLiveCustody,
+            excludingNestedNewWorker: false
+        )
         DSEquipmentQuickPickerSheet(
             workerName: targetWorker.fullName,
             currentWorkerId: targetWorker.id,
             currentEquipmentId: equipmentByWorker[targetWorker.id],
             siteEquipment: render.siteEquipmentAll,
             occupiedTodayByEquipmentId: render.occupiedTodayByEqId,
-            draftSelectedByEquipmentId: draftSelectedMapForPicker(
-                excludingWorkerId: targetWorker.id,
-                targetRequiresLiveCustody: pickerCtx.requiresLiveCustody
-            ),
+            draftSelectedByEquipmentId: draftRes.reservations,
+            unresolvedDraftEquipmentIds: draftRes.unresolvedEquipmentIds,
             allowTransferOccupied: pickerCtx.allowTransferOccupied,
             allowSelectingOccupied: pickerCtx.allowSelectingOccupied,
             initialSearchText: nestedEquipmentDraft.targetWorkerId == targetWorker.id ? nestedEquipmentDraft.searchText : "",
@@ -1455,48 +1571,28 @@ struct BulkShiftCheckInSheet: View {
 
     @ViewBuilder
     private func bulkWorkerSearchAndList(render: BulkCheckInRenderData) -> some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .font(.caption)
-                    .foregroundStyle(DSColor.inkMuted)
-                TextField("Tìm tên, năm sinh hoặc CCCD...", text: $query)
-                    .focused($searchFocused)
-                    .textInputAutocapitalization(.words)
-                if !query.isEmpty {
-                    Button {
-                        query = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.caption)
-                            .foregroundStyle(DSColor.inkMuted)
-                    }
-                    .buttonStyle(.plain)
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.caption)
+                .foregroundStyle(DSColor.inkMuted)
+            TextField("Tìm tên, năm sinh hoặc CCCD...", text: $query)
+                .focused($searchFocused)
+                .textInputAutocapitalization(.words)
+            if !query.isEmpty {
+                Button {
+                    query = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(DSColor.inkMuted)
                 }
+                .buttonStyle(.plain)
             }
-            .padding(10)
-            .background(DSColor.surface, in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(DSColor.border, lineWidth: 0.5))
-
-            Button {
-                DSHaptics.selection()
-                searchFocused = false
-                nestedNewWorkerDraft.isOpen = true
-                persistDraftNow()
-                activeSheet = .addWorker(UUID())
-            } label: {
-                Label("Thêm người", systemImage: "person.badge.plus")
-                    .font(.footnote.weight(.semibold))
-                    .lineLimit(1)
-                    .foregroundStyle(DSColor.primaryInk)
-                    .padding(.horizontal, 12)
-                    .frame(minHeight: 42)
-                    .background(DSColor.primary, in: RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous))
-            }
-            .buttonStyle(.plain)
-            .fixedSize(horizontal: true, vertical: false)
-            .accessibilityLabel("Thêm nhân công mới")
         }
+        .padding(10)
+        .frame(maxWidth: .infinity)
+        .background(DSColor.surface, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(DSColor.border, lineWidth: 0.5))
         .id("bulk-worker-search-anchor")
 
         if !render.recentlyCreatedWorkers.isEmpty {
@@ -1518,25 +1614,19 @@ struct BulkShiftCheckInSheet: View {
         if render.recentlyCreatedWorkers.isEmpty && render.regularEligibleWorkers.isEmpty && render.searchedActiveWorkers.isEmpty {
             let trimmed = query.trimmingCharacters(in: .whitespaces)
             DSCard(padding: DSSpacing.md) {
-                VStack(spacing: 8) {
+                VStack(spacing: 4) {
                     Text(trimmed.isEmpty
                          ? "Chưa có nhân công sẵn sàng tại Site này."
-                         : "Không tìm thấy \"\(trimmed)\"")
-                        .font(.footnote)
+                         : "Không tìm thấy \"\(trimmed)\" tại Site này.")
+                        .font(.footnote.weight(.medium))
                         .foregroundStyle(DSColor.inkSecondary)
-                    Button {
-                        DSHaptics.selection()
-                        searchFocused = false
-                        nestedNewWorkerDraft.isOpen = true
-                        if !trimmed.isEmpty { nestedNewWorkerDraft.fullName = trimmed }
-                        persistDraftNow()
-                        activeSheet = .addWorker(UUID())
-                    } label: {
-                        Label(trimmed.isEmpty ? "Thêm người mới" : "Thêm \"\(trimmed)\"", systemImage: "person.badge.plus")
-                            .font(.footnote.weight(.semibold))
+                    if !trimmed.isEmpty {
+                        Text("Chạm Thêm người mới ở góc dưới bên trái để đăng ký nhanh.")
+                            .font(.caption)
+                            .foregroundStyle(DSColor.inkMuted)
                     }
-                    .buttonStyle(DSActionButtonStyle(variant: .compactPrimary))
                 }
+                .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity)
             }
         } else {

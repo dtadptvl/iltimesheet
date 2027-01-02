@@ -1964,6 +1964,7 @@ struct DSEquipmentQuickPickerSheet: View {
     let siteEquipment: [Equipment]
     let occupiedTodayByEquipmentId: [UUID: (holderName: String, sessionId: UUID)]
     let draftSelectedByEquipmentId: [UUID: (workerId: UUID, workerName: String)]
+    let unresolvedDraftEquipmentIds: Set<UUID>
     let allowTransferOccupied: Bool
     let allowSelectingOccupied: Bool
     let initialSearchText: String
@@ -1986,6 +1987,7 @@ struct DSEquipmentQuickPickerSheet: View {
         siteEquipment: [Equipment],
         occupiedTodayByEquipmentId: [UUID: (holderName: String, sessionId: UUID)] = [:],
         draftSelectedByEquipmentId: [UUID: (workerId: UUID, workerName: String)] = [:],
+        unresolvedDraftEquipmentIds: Set<UUID> = [],
         allowTransferOccupied: Bool = true,
         allowSelectingOccupied: Bool = false,
         initialSearchText: String = "",
@@ -2002,6 +2004,7 @@ struct DSEquipmentQuickPickerSheet: View {
         self.siteEquipment = siteEquipment
         self.occupiedTodayByEquipmentId = occupiedTodayByEquipmentId
         self.draftSelectedByEquipmentId = draftSelectedByEquipmentId
+        self.unresolvedDraftEquipmentIds = unresolvedDraftEquipmentIds
         self.allowTransferOccupied = allowTransferOccupied
         self.allowSelectingOccupied = allowSelectingOccupied
         self.initialSearchText = initialSearchText
@@ -2022,6 +2025,7 @@ struct DSEquipmentQuickPickerSheet: View {
             siteEquipment: siteEquipment,
             occupiedTodayByEquipmentId: occupiedTodayByEquipmentId,
             draftSelectedByEquipmentId: draftSelectedByEquipmentId,
+            unresolvedDraftEquipmentIds: unresolvedDraftEquipmentIds,
             currentWorkerId: currentWorkerId,
             currentEquipmentId: currentEquipmentId
         )
@@ -2222,7 +2226,7 @@ struct DSEquipmentQuickPickerSheet: View {
                     Section {
                         ForEach(unavailableMatches) { item in
                             switch item.state {
-                            case .selectedInDraftByOther(_, let otherWorkerName):
+                            case .selectedInDraftByOther(_, let otherWorkerName, let isUnresolved):
                                 HStack(spacing: 10) {
                                     Image(systemName: "camera.fill")
                                         .font(.caption.weight(.semibold))
@@ -2231,7 +2235,9 @@ struct DSEquipmentQuickPickerSheet: View {
                                         Text(item.equipment.code)
                                             .font(.subheadline.weight(.semibold).monospacedDigit())
                                             .foregroundStyle(DSColor.inkSecondary)
-                                        Text("Đã chọn trong nháp cho \(otherWorkerName)")
+                                        Text(isUnresolved
+                                             ? "Thao tác chưa đối chiếu của \(otherWorkerName)"
+                                             : "Đã chọn trong bản nháp cho \(otherWorkerName)")
                                             .font(.caption)
                                             .foregroundStyle(DSColor.warning)
                                     }
@@ -2277,7 +2283,7 @@ struct DSEquipmentQuickPickerSheet: View {
                                             Text(item.equipment.code)
                                                 .font(.subheadline.weight(.semibold).monospacedDigit())
                                                 .foregroundStyle(DSColor.inkPrimary)
-                                            Text("Đang bận · \(holderName) giữ hôm nay")
+                                            Text("Đang do \(holderName) sử dụng")
                                                 .font(.caption)
                                                 .foregroundStyle(DSColor.warning)
                                         }

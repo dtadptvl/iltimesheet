@@ -51,6 +51,7 @@ import {
   workerDisplayName
 } from './vietnamese.ts';
 import {
+  buildEffectiveDraftEquipmentMap,
   evaluateSmartEquipmentPicker,
   extractSiteEquipmentPrefixes,
   resolveDraftWorkerEquipmentPickerContext,
@@ -3509,4 +3510,257 @@ test('v2.11.9 Web Quick Text safety parity: rejects non-empty session-count chan
   assert.equal(removeOrdOps.length, 1);
   assert.equal(removeOrdOps[0].entityId, 'S-ORD-2');
   assert.ok((removeOrdOps[0].payload as { session: AttendanceSession }).session.deletedAt != null);
+});
+
+test('v2.11.10 Cases A & B: 128->138->128 draft reassignment immediately releases 128 while preserving genuine active/scheduled custody, unresolved submissions & scheduled draft revalidation', () => {
+  const day = '2027-01-02';
+  const now0745 = new Date('2027-01-02T07:45:00+07:00');
+  const nowMin = 7 * 60 + 45;
+  const eq128 = { id: 'EQ-128', code: 'IL128', normalizedCode: 'IL128', siteId: 'S1', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 };
+  const eq138 = { id: 'EQ-138', code: 'IL138', normalizedCode: 'IL138', siteId: 'S1', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 };
+  const eq148 = { id: 'EQ-148', code: 'IL148', normalizedCode: 'IL148', siteId: 'S1', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 };
+  const siteEquipment = [eq128, eq138, eq148];
+  const names: Record<string, string> = { WA: 'Nguyễn Thị A', WB: 'Trần Thị B', WC: 'Lê Văn C' };
+  const nameOf = (wid: string) => names[wid] || 'Nhân công khác';
+
+  // --- CASE A: Exact 128 -> 138 -> 128 reassignment + deselection + removal + open inline new worker ---
+  let selectedMap: Record<string, string> = { WA: 'EQ-128', WB: '' };
+
+  // 1. Initially 128 is reserved in draft for WA, unavailable to WB
+  const draftMapForB1 = buildEffectiveDraftEquipmentMap({
+    excludingWorkerId: 'WB',
+    targetRequiresLiveCustody: true,
+    workDate: day,
+    today: day,
+    sharedStartMinute: 420,
+    sharedEndMinute: 660, // 7h00-11h00 scheduled checkout
+    selectedMap,
+    customStartMap: {},
+    customEndMap: {},
+    nowMinute: nowMin,
+    workerNameById: nameOf
+  });
+  const evalB1 = evaluateSmartEquipmentPicker({
+    query: '128',
+    siteEquipment,
+    occupiedTodayByEqId: new Map(),
+    draftSelectedByEqId: draftMapForB1,
+    currentWorkerId: 'WB',
+    currentEquipmentId: null
+  });
+  assert.deepEqual(evalB1.matches[0].state, {
+    kind: 'selected_in_draft_other',
+    workerId: 'WA',
+    workerName: 'Nguyễn Thị A',
+    isUnresolved: undefined
+  });
+
+  // 2. Reassign WA from 128 -> 138: 128 MUST IMMEDIATELY become available to WB, and 138 reserved for WA!
+  selectedMap = { ...selectedMap, WA: 'EQ-138' };
+  const draftMapForB2 = buildEffectiveDraftEquipmentMap({
+    excludingWorkerId: 'WB',
+    targetRequiresLiveCustody: true,
+    workDate: day,
+    today: day,
+    sharedStartMinute: 420,
+    sharedEndMinute: 660,
+    selectedMap,
+    customStartMap: {},
+    customEndMap: {},
+    nowMinute: nowMin,
+    workerNameById: nameOf
+  });
+  assert.equal(draftMapForB2.has('EQ-128'), false, '128 must immediately be released when WA switches to 138');
+  assert.equal(draftMapForB2.get('EQ-138')?.workerId, 'WA', '138 must be reserved for WA');
+  const evalB2 = evaluateSmartEquipmentPicker({
+    query: '128',
+    siteEquipment,
+    occupiedTodayByEqId: new Map(),
+    draftSelectedByEqId: draftMapForB2,
+    currentWorkerId: 'WB',
+    currentEquipmentId: null
+  });
+  assert.deepEqual(evalB2.matches[0].state, { kind: 'available' });
+
+  // 3. WB selects 128 -> WA picker now sees 128 reserved for WB & 138 selected_for_current
+  selectedMap = { ...selectedMap, WB: 'EQ-128' };
+  const draftMapForA = buildEffectiveDraftEquipmentMap({
+    excludingWorkerId: 'WA',
+    targetRequiresLiveCustody: true,
+    workDate: day,
+    today: day,
+    sharedStartMinute: 420,
+    sharedEndMinute: 660,
+    selectedMap,
+    customStartMap: {},
+    customEndMap: {},
+    nowMinute: nowMin,
+    workerNameById: nameOf
+  });
+  const evalA = evaluateSmartEquipmentPicker({
+    query: '',
+    siteEquipment,
+    occupiedTodayByEqId: new Map(),
+    draftSelectedByEqId: draftMapForA,
+    currentWorkerId: 'WA',
+    currentEquipmentId: 'EQ-138'
+  });
+  assert.deepEqual(evalA.matches.find((m) => m.equipment.id === 'EQ-138')?.state, { kind: 'selected_for_current' });
+  assert.deepEqual(evalA.matches.find((m) => m.equipment.id === 'EQ-128')?.state, {
+    kind: 'selected_in_draft_other',
+    workerId: 'WB',
+    workerName: 'Trần Thị B',
+    isUnresolved: undefined
+  });
+
+  // 4. Equipment removal (WB -> '') and deselection immediately release 128; open inline new worker reserves 148 & releases when closed
+  selectedMap = { WA: 'EQ-138', WB: '' };
+  const draftWithNested = buildEffectiveDraftEquipmentMap({
+    excludingWorkerId: 'WB',
+    targetRequiresLiveCustody: true,
+    workDate: day,
+    today: day,
+    sharedStartMinute: 420,
+    sharedEndMinute: null,
+    selectedMap,
+    customStartMap: {},
+    customEndMap: {},
+    nowMinute: nowMin,
+    workerNameById: nameOf,
+    nestedNewWorker: { isOpen: true, fullName: 'Phạm Văn Mới', equipmentId: 'EQ-148', requiresLiveCustody: true }
+  });
+  assert.equal(draftWithNested.has('EQ-128'), false);
+  assert.equal(draftWithNested.get('EQ-148')?.workerName, 'Phạm Văn Mới');
+
+  // --- CASE B: Genuine committed custody (active / scheduled / future-start) & unresolved operations remain strictly protected ---
+  const occMap = new Map([
+    ['EQ-128', { holderName: 'Nguyễn Thị A', sessionId: 'S-COMMITTED-SCHED', holderWorkerId: 'WA' }]
+  ]);
+  const evalBCommitted = evaluateSmartEquipmentPicker({
+    query: '128',
+    siteEquipment,
+    occupiedTodayByEqId: occMap,
+    draftSelectedByEqId: new Map(), // even if WA is NOT in draft or changed draft to 138!
+    currentWorkerId: 'WB',
+    currentEquipmentId: 'EQ-128' // even if WB had stale draft pointing to 128, authoritative custody wins!
+  });
+  assert.deepEqual(evalBCommitted.matches[0].state, {
+    kind: 'occupied_today',
+    holderName: 'Nguyễn Thị A',
+    sessionId: 'S-COMMITTED-SCHED'
+  });
+
+  // Unresolved submitted operation for WA holding EQ-128 remains reserved even if WA edits local selectedMap to EQ-138!
+  const draftWithUnresolved = buildEffectiveDraftEquipmentMap({
+    excludingWorkerId: 'WB',
+    targetRequiresLiveCustody: true,
+    workDate: day,
+    today: day,
+    sharedStartMinute: 420,
+    sharedEndMinute: 660,
+    selectedMap: { WA: 'EQ-138', WB: '' },
+    customStartMap: {},
+    customEndMap: {},
+    nowMinute: nowMin,
+    workerNameById: nameOf,
+    unresolvedByWorkerId: {
+      WA: {
+        workerId: 'WA',
+        label: 'Nguyễn Thị A',
+        workDate: day,
+        startMinute: 420,
+        endMinute: 660,
+        equipmentId: 'EQ-128'
+      }
+    }
+  });
+  const evalBUnresolved = evaluateSmartEquipmentPicker({
+    query: '128',
+    siteEquipment,
+    occupiedTodayByEqId: new Map(),
+    draftSelectedByEqId: draftWithUnresolved,
+    currentWorkerId: 'WB',
+    currentEquipmentId: null
+  });
+  assert.deepEqual(evalBUnresolved.matches[0].state, {
+    kind: 'selected_in_draft_other',
+    workerId: 'WA',
+    workerName: 'Nguyễn Thị A',
+    isUnresolved: true
+  });
+
+  // Historical / completed target context clears draft reservations cleanly without disturbing live custody
+  const draftHistorical = buildEffectiveDraftEquipmentMap({
+    excludingWorkerId: 'WB',
+    targetRequiresLiveCustody: false,
+    workDate: '2027-01-01',
+    today: day,
+    sharedStartMinute: 420,
+    sharedEndMinute: 660,
+    selectedMap: { WA: 'EQ-128', WB: '' },
+    customStartMap: {},
+    customEndMap: {},
+    nowMinute: nowMin,
+    workerNameById: nameOf
+  });
+  assert.equal(draftHistorical.size, 0);
+
+  // Scheduled-checkout draft revalidation detects BOTH already-active worker AND genuinely occupied equipment!
+  const dsCommitted: AppDataset = {
+    sites: [{ id: 'S1', name: 'Trịnh Xá', normalizedName: 'trinh xa', isActive: true, createdAt: '', updatedAt: '', revision: 1 }],
+    workers: [
+      { id: 'WA', fullName: 'Nguyễn Thị A', birthYear: 1985, cccd: null, siteId: 'S1', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 },
+      { id: 'WB', fullName: 'Trần Thị B', birthYear: 1990, cccd: null, siteId: 'S1', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1 }
+    ],
+    equipment: siteEquipment,
+    equipmentAssignments: [],
+    sessions: [
+      {
+        id: 'S-COMMITTED-SCHED',
+        workerId: 'WA',
+        workDate: day,
+        startMinute: 420,
+        endMinute: null,
+        scheduledEndMinute: 660,
+        scheduledCheckoutAt: now0745.toISOString(),
+        state: 'active',
+        equipmentId: 'EQ-128',
+        siteId: 'S1',
+        notes: '',
+        source: 'server',
+        createdAt: now0745.toISOString(),
+        updatedAt: now0745.toISOString(),
+        revision: 1
+      }
+    ],
+    payments: [],
+    payrollRules: [V1_PAYROLL_RULE, V2_PAYROLL_RULE],
+    latestSeq: 10
+  };
+  const schedDraft: WebCheckInDraft = {
+    version: 1,
+    draftId: 'D-SCHED',
+    siteId: 'S1',
+    workDate: day,
+    startMinute: 420,
+    endMinute: 660, // scheduled future checkout (11h00 > 07h45)
+    didManuallyEditStart: false,
+    didManuallyEditEnd: true,
+    selectedMap: { WA: 'EQ-138', WB: 'EQ-128' },
+    customStartMap: {},
+    customEndMap: {},
+    recentlyCreatedIds: [],
+    query: '',
+    nestedNewWorker: emptyNestedNewWorkerDraft(),
+    nestedEquipment: emptyNestedEquipmentDraft(),
+    approvedFutureStartWorkerIds: [],
+    unresolvedMap: {},
+    unresolvedDirectoryOps: [],
+    validationMessage: null,
+    createdAt: now0745.toISOString(),
+    updatedAt: now0745.toISOString()
+  };
+  const reval = revalidateWebCheckInDraft(schedDraft, dsCommitted, now0745);
+  assert.ok(reval.conflicts.some((c) => c.id === 'already_active_WA'), 'Scheduled draft must flag already-active WA');
+  assert.ok(reval.conflicts.some((c) => c.id === 'occupied_eq_WB'), 'Scheduled draft must flag WB picking WA committed EQ-128');
 });

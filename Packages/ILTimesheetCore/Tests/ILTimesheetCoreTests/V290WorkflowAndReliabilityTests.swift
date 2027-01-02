@@ -432,4 +432,142 @@ final class V290WorkflowAndReliabilityTests: XCTestCase {
         XCTAssertEqual(MinuteFormatter.formatLiveElapsed(240), "4h")
         XCTAssertEqual(MinuteFormatter.formatLiveElapsed(255), "4h15p")
     }
+
+    // MARK: - 5. v2.11.10 Cases A & B — Draft Equipment Reassignment (128 -> 138 -> 128), Custody & Scheduled Revalidation
+
+    func testV21110_CasesA_and_B_EquipmentReassignmentAndCustodyPrecedence() {
+        let site = WorkSite(name: "Trịnh Xá")
+        let wA = Worker(fullName: "Nguyễn Thị A", birthYear: 1985, siteId: site.id)
+        let wB = Worker(fullName: "Trần Thị B", birthYear: 1990, siteId: site.id)
+        let eq128 = Equipment(code: "IL128", siteId: site.id)
+        let eq138 = Equipment(code: "IL138", siteId: site.id)
+        let siteEq = [eq128, eq138]
+        let day = WorkDate(year: 2027, month: 1, day: 2)
+        let now0745 = vnDate(2027, 1, 2, 7, 45)
+        let names: [UUID: String] = [wA.id: wA.fullName, wB.id: wB.fullName]
+
+        // Case A: WA picks 128 -> unavailable to WB -> WA switches to 138 -> 128 immediately available to WB
+        var eqByWorker: [UUID: UUID] = [wA.id: eq128.id]
+        let map1 = EquipmentSuggestionEngine.buildEffectiveDraftEquipmentMap(
+            excludingWorkerId: wB.id,
+            targetRequiresLiveCustody: true,
+            workDate: day,
+            sharedStartMinute: 420,
+            useCurrentTimeForStart: false,
+            sharedEndMinute: 660,
+            equipmentByWorker: eqByWorker,
+            customStartOverrides: [:],
+            customEndOverrides: [:],
+            workerNameById: { names[$0] ?? "" },
+            now: now0745
+        )
+        let evalB1 = EquipmentSuggestionEngine.evaluatePicker(
+            query: "128",
+            siteEquipment: siteEq,
+            occupiedTodayByEquipmentId: [:],
+            draftSelectedByEquipmentId: map1.reservations,
+            unresolvedDraftEquipmentIds: map1.unresolvedEquipmentIds,
+            currentWorkerId: wB.id,
+            currentEquipmentId: nil
+        )
+        XCTAssertEqual(evalB1.matches.first?.state, .selectedInDraftByOther(workerId: wA.id, workerName: wA.fullName, isUnresolved: false))
+
+        eqByWorker[wA.id] = eq138.id
+        let map2 = EquipmentSuggestionEngine.buildEffectiveDraftEquipmentMap(
+            excludingWorkerId: wB.id,
+            targetRequiresLiveCustody: true,
+            workDate: day,
+            sharedStartMinute: 420,
+            useCurrentTimeForStart: false,
+            sharedEndMinute: 660,
+            equipmentByWorker: eqByWorker,
+            customStartOverrides: [:],
+            customEndOverrides: [:],
+            workerNameById: { names[$0] ?? "" },
+            now: now0745
+        )
+        XCTAssertNil(map2.reservations[eq128.id])
+        XCTAssertEqual(map2.reservations[eq138.id]?.workerId, wA.id)
+        let evalB2 = EquipmentSuggestionEngine.evaluatePicker(
+            query: "128",
+            siteEquipment: siteEq,
+            occupiedTodayByEquipmentId: [:],
+            draftSelectedByEquipmentId: map2.reservations,
+            unresolvedDraftEquipmentIds: map2.unresolvedEquipmentIds,
+            currentWorkerId: wB.id,
+            currentEquipmentId: nil
+        )
+        XCTAssertEqual(evalB2.matches.first?.state, .available)
+
+        // Case B: Unresolved submission keeps 128 protected even if WA changes draft to 138; committed custody always wins
+        let unres = UnresolvedCheckInSubmission(
+            workerId: wA.id,
+            workerLabel: wA.fullName,
+            sessionId: UUID(),
+            assignmentId: UUID(),
+            sessionOperationId: UUID(),
+            assignmentOperationId: UUID(),
+            workDate: day,
+            startMinute: 420,
+            endMinute: 660,
+            equipmentId: eq128.id,
+            siteId: site.id,
+            approvedFutureStartToday: false,
+            submittedAt: now0745
+        )
+        let mapUnres = EquipmentSuggestionEngine.buildEffectiveDraftEquipmentMap(
+            excludingWorkerId: wB.id,
+            targetRequiresLiveCustody: true,
+            workDate: day,
+            sharedStartMinute: 420,
+            useCurrentTimeForStart: false,
+            sharedEndMinute: 660,
+            equipmentByWorker: eqByWorker,
+            customStartOverrides: [:],
+            customEndOverrides: [:],
+            workerNameById: { names[$0] ?? "" },
+            unresolvedSubmissions: [unres],
+            now: now0745
+        )
+        let evalBUnres = EquipmentSuggestionEngine.evaluatePicker(
+            query: "128",
+            siteEquipment: siteEq,
+            occupiedTodayByEquipmentId: [:],
+            draftSelectedByEquipmentId: mapUnres.reservations,
+            unresolvedDraftEquipmentIds: mapUnres.unresolvedEquipmentIds,
+            currentWorkerId: wB.id,
+            currentEquipmentId: nil
+        )
+        XCTAssertEqual(evalBUnres.matches.first?.state, .selectedInDraftByOther(workerId: wA.id, workerName: wA.fullName, isUnresolved: true))
+
+        // Authoritative committed scheduled session flags BOTH already-active worker and occupied equipment during draft revalidation!
+        var db = DatabaseSnapshot()
+        db.sites = [site]
+        db.workers = [wA, wB]
+        db.equipment = siteEq
+        let committedSched = AttendanceSession(
+            workerId: wA.id,
+            workDate: day,
+            startMinute: 420,
+            endMinute: nil,
+            state: .active,
+            equipmentId: eq128.id,
+            siteId: site.id,
+            scheduledEndMinute: 660,
+            scheduledCheckoutAt: now0745
+        )
+        db.sessions = [committedSched]
+        let draft = CheckInDraft(
+            siteId: site.id,
+            workDate: day,
+            selectedWorkerIds: [wA.id, wB.id],
+            equipmentByWorkerId: [wA.id: eq138.id, wB.id: eq128.id],
+            sharedStartMinute: 420,
+            useCurrentTimeForStart: false,
+            sharedEndMinute: 660
+        )
+        let reval = CheckInDraftStore.revalidate(draft: draft, against: db, now: now0745)
+        XCTAssertTrue(reval.conflicts.contains(where: { $0.id == "already_active_\(wA.id.uuidString)" }))
+        XCTAssertTrue(reval.conflicts.contains(where: { $0.id == "occupied_eq_\(wB.id.uuidString)" }))
+    }
 }

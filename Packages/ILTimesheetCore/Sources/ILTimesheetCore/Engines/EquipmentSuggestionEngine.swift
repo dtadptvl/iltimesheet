@@ -5,7 +5,7 @@ import Foundation
 public enum SmartEquipmentItemState: Sendable, Equatable {
     case selectedForCurrentWorker
     case available
-    case selectedInDraftByOther(workerId: UUID, workerName: String)
+    case selectedInDraftByOther(workerId: UUID, workerName: String, isUnresolved: Bool = false)
     case occupiedToday(holderName: String, sessionId: UUID)
     case archivedRestorable
 }
@@ -120,6 +120,7 @@ public enum EquipmentSuggestionEngine {
         siteEquipment: [Equipment],
         occupiedTodayByEquipmentId: [UUID: (holderName: String, sessionId: UUID)],
         draftSelectedByEquipmentId: [UUID: (workerId: UUID, workerName: String)],
+        unresolvedDraftEquipmentIds: Set<UUID> = [],
         currentWorkerId: UUID?,
         currentEquipmentId: UUID?
     ) -> SmartEquipmentPickerResult {
@@ -154,12 +155,16 @@ public enum EquipmentSuggestionEngine {
                     state = .archivedRestorable
                 } else if !eq.isActive {
                     return nil
-                } else if eq.id == currentEquipmentId {
-                    state = .selectedForCurrentWorker
                 } else if let occ = occupiedTodayByEquipmentId[eq.id] {
                     state = .occupiedToday(holderName: occ.holderName, sessionId: occ.sessionId)
+                } else if eq.id == currentEquipmentId {
+                    state = .selectedForCurrentWorker
                 } else if let draftHolder = draftSelectedByEquipmentId[eq.id], draftHolder.workerId != currentWorkerId {
-                    state = .selectedInDraftByOther(workerId: draftHolder.workerId, workerName: draftHolder.workerName)
+                    state = .selectedInDraftByOther(
+                        workerId: draftHolder.workerId,
+                        workerName: draftHolder.workerName,
+                        isUnresolved: unresolvedDraftEquipmentIds.contains(eq.id)
+                    )
                 } else {
                     state = .available
                 }
@@ -210,6 +215,75 @@ public enum EquipmentSuggestionEngine {
             showCustomCodeAction: true,
             customCodePrefill: normalizedQuery
         )
+    }
+
+    /// Computes the live draft equipment reservation map for `BulkShiftCheckInSheet` (v2.11.10).
+    /// Immediately releases old equipment when reassigned (`128 -> 138`) or cleared, while retaining
+    /// unresolved submitted operations until server/local reconciliation completes.
+    public static func buildEffectiveDraftEquipmentMap(
+        excludingWorkerId: UUID?,
+        targetRequiresLiveCustody: Bool,
+        workDate: WorkDate,
+        sharedStartMinute: Int,
+        useCurrentTimeForStart: Bool,
+        sharedEndMinute: Int?,
+        equipmentByWorker: [UUID: UUID],
+        customStartOverrides: [UUID: Int],
+        customEndOverrides: [UUID: Int?],
+        workerNameById: (UUID) -> String,
+        unresolvedSubmissions: [UnresolvedCheckInSubmission] = [],
+        nestedNewWorkerEquipmentId: UUID? = nil,
+        nestedNewWorkerName: String? = nil,
+        nestedNewWorkerRequiresLiveCustody: Bool = false,
+        excludingNestedNewWorker: Bool = false,
+        now: Date = Date()
+    ) -> (reservations: [UUID: (workerId: UUID, workerName: String)], unresolvedEquipmentIds: Set<UUID>) {
+        guard targetRequiresLiveCustody else { return ([:], []) }
+        var map: [UUID: (workerId: UUID, workerName: String)] = [:]
+        var unresolvedEqIds = Set<UUID>()
+
+        for (wid, eqId) in equipmentByWorker where wid != excludingWorkerId {
+            let ctx = EquipmentPickerAttendanceContext.resolveForDraftWorker(
+                workerId: wid,
+                workDate: workDate,
+                sharedStartMinute: sharedStartMinute,
+                useCurrentTimeForStart: useCurrentTimeForStart,
+                sharedEndMinute: sharedEndMinute,
+                customStartOverrides: customStartOverrides,
+                customEndOverrides: customEndOverrides,
+                supportsActiveTransfer: false,
+                now: now
+            )
+            guard ctx.requiresLiveCustody else { continue }
+            map[eqId] = (wid, workerNameById(wid))
+        }
+
+        if !excludingNestedNewWorker,
+           nestedNewWorkerRequiresLiveCustody,
+           let nestedEqId = nestedNewWorkerEquipmentId,
+           map[nestedEqId] == nil {
+            let sentinelId = UUID(uuidString: "00000000-0000-0000-0000-0000000000FE") ?? UUID()
+            let label = (nestedNewWorkerName?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "Nhân công mới"
+            map[nestedEqId] = (sentinelId, label)
+        }
+
+        for sub in unresolvedSubmissions {
+            guard let eqId = sub.equipmentId, sub.workerId != excludingWorkerId else { continue }
+            let subCtx = EquipmentPickerAttendanceContext.resolve(
+                workDate: sub.workDate,
+                effectiveStartMinute: sub.startMinute,
+                effectiveEndMinute: sub.endMinute,
+                supportsActiveTransfer: false,
+                now: now
+            )
+            guard subCtx.requiresLiveCustody else { continue }
+            if map[eqId] == nil {
+                map[eqId] = (sub.workerId, sub.workerLabel.isEmpty ? workerNameById(sub.workerId) : sub.workerLabel)
+                unresolvedEqIds.insert(eqId)
+            }
+        }
+
+        return (map, unresolvedEqIds)
     }
 }
 

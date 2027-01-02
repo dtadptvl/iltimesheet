@@ -2,7 +2,7 @@ import type { AppDataset, SyncPushOperation } from './types';
 import type { UnresolvedCheckInGroup } from './operations';
 import { activeSessionForEquipment, activeSessionForWorker } from './operations.ts';
 import { normalizeEquipmentCode } from './vietnamese.ts';
-import { todayVN } from './time.ts';
+import { nowMinuteOfDayVN, todayVN } from './time.ts';
 
 export interface NestedNewWorkerDraft {
   isOpen: boolean;
@@ -1434,6 +1434,7 @@ export function revalidateWebCheckInDraft(
     }
   }
 
+  const nowMin = nowMinuteOfDayVN(now);
   for (const wid of selectedIds) {
     if (confirmedSubmittedWorkerIds.includes(wid)) continue;
     const worker = workersById.get(wid);
@@ -1445,9 +1446,14 @@ export function revalidateWebCheckInDraft(
       });
       continue;
     }
+    const wStart = wid in draft.customStartMap ? draft.customStartMap[wid] : draft.startMinute;
     const wEnd = wid in draft.customEndMap ? draft.customEndMap[wid] : draft.endMinute;
-    if (wEnd === null && !isPreviousDay) {
-      const active = activeSessionForWorker(dataset, wid, today);
+    const requiresLiveCustody =
+      !isPreviousDay &&
+      draft.workDate === today &&
+      (wEnd === null || (wEnd > wStart && wEnd > nowMin));
+    if (requiresLiveCustody) {
+      const active = activeSessionForWorker(dataset, wid, undefined, now);
       if (active && active.workDate >= today) {
         conflicts.push({
           id: `already_active_${wid}`,
@@ -1465,8 +1471,8 @@ export function revalidateWebCheckInDraft(
           workerId: wid,
           message: `Mã máy gán cho ${worker.fullName} đã bị xóa.`
         });
-      } else if (wEnd === null && !isPreviousDay) {
-        const occ = activeSessionForEquipment(dataset, eqId, today);
+      } else if (requiresLiveCustody) {
+        const occ = activeSessionForEquipment(dataset, eqId, undefined, now);
         if (occ && occ.workDate >= today && occ.workerId !== wid) {
           const holder = workersById.get(occ.workerId);
           conflicts.push({

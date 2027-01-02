@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Camera, Check, Pencil, Plus, RotateCcw, Search, X } from 'lucide-react';
 import type { Equipment } from '../core/types';
 import {
@@ -13,8 +13,8 @@ export interface SmartEquipmentPickerModalProps {
   currentWorkerId: string | null;
   currentEquipmentId: string | null;
   siteEquipment: Equipment[];
-  occupiedTodayByEqId: Map<string, { holderName: string; sessionId: string }>;
-  draftSelectedByEqId: Map<string, { workerId: string; workerName: string }>;
+  occupiedTodayByEqId: Map<string, { holderName: string; sessionId: string; holderWorkerId?: string }>;
+  draftSelectedByEqId: Map<string, { workerId: string; workerName: string; isUnresolved?: boolean }>;
   allowTransferOccupied: boolean;
   allowSelectingOccupied?: boolean;
   initialSearchText?: string;
@@ -51,6 +51,17 @@ export const SmartEquipmentPickerModal: React.FC<SmartEquipmentPickerModalProps>
   const [isCustomExpanded, setIsCustomExpanded] = useState(initialCustomExpanded);
   const [actionError, setActionError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Auto-focus search ONLY on desktop fine pointers; on mobile touch devices avoid forcing the
+  // virtual keyboard open and jumping the viewport before the operator taps an available machine.
+  useEffect(() => {
+    if (!open || typeof window === 'undefined') return;
+    const isFinePointer = window.matchMedia?.('(pointer: fine)').matches && window.innerWidth >= 768;
+    if (isFinePointer) {
+      searchInputRef.current?.focus({ preventScroll: true });
+    }
+  }, [open]);
 
   const pickerResult = useMemo(
     () =>
@@ -119,8 +130,8 @@ export const SmartEquipmentPickerModal: React.FC<SmartEquipmentPickerModalProps>
       <div className="relative">
         <Search className="w-4 h-4 text-[var(--color-ink-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
         <input
+          ref={searchInputRef}
           type="text"
-          autoFocus
           data-testid="smart-equipment-search"
           placeholder="Tìm mã máy hoặc nhập số (VD: 36, IL98)..."
           value={searchText}
@@ -319,7 +330,9 @@ export const SmartEquipmentPickerModal: React.FC<SmartEquipmentPickerModalProps>
                     <div className="min-w-0">
                       <p className="font-semibold tabular-nums text-[var(--color-ink-secondary)]">{item.equipment.code}</p>
                       <p className="text-[0.75rem] text-[var(--color-warning)] truncate">
-                        Đã chọn trong nháp cho {item.state.workerName}
+                        {item.state.isUnresolved
+                          ? `Thao tác chưa đối chiếu của ${item.state.workerName}`
+                          : `Đã chọn trong bản nháp cho ${item.state.workerName}`}
                       </p>
                     </div>
                   </div>
@@ -359,7 +372,7 @@ export const SmartEquipmentPickerModal: React.FC<SmartEquipmentPickerModalProps>
                     <div className="min-w-0">
                       <p className="font-semibold tabular-nums text-[var(--color-ink-primary)]">{item.equipment.code}</p>
                       <p className="text-[0.75rem] text-[var(--color-warning)] truncate">
-                        Đang bận · {holderName} giữ hôm nay
+                        Đang do {holderName} sử dụng
                       </p>
                     </div>
                     {allowTransferOccupied && onRequestTransfer && (
