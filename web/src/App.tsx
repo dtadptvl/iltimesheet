@@ -18,6 +18,7 @@ import type { AppDataset, CommitOptions, GroupedCommitOutcome, SiteShiftConfig, 
 import {
   ApiError,
   applyPullToDataset,
+  hasUnrecognizedPullEntity,
   checkWebConnectionReadiness,
   checkWebSession,
   logoutWeb,
@@ -243,9 +244,13 @@ export const App: React.FC = () => {
     setSyncing(true);
     try {
       const since = full ? 0 : latestSeqRef.current;
-      const pull = await pullWebDataset(since);
+      let pull = await pullWebDataset(since);
+      if (!full && hasUnrecognizedPullEntity(pull)) {
+        // Defensive recovery: never silently skip unrecognized sync entities while advancing cursor.
+        pull = await pullWebDataset(0);
+      }
       latestSeqRef.current = pull.latestSeq;
-      const next = applyPullToDataset(full ? null : datasetRef.current, pull);
+      const next = applyPullToDataset(full || pull.fullSnapshot ? null : datasetRef.current, pull);
       datasetRef.current = next;
       setDataset(next);
       setBannerError(null);
@@ -958,7 +963,7 @@ export const App: React.FC = () => {
           </div>
 
           <div className="pt-3 border-t border-[var(--color-border)] flex items-center justify-between">
-            <span className="text-[0.8125rem] text-[var(--color-ink-muted)]">IL Timesheet v2.12.3 Web</span>
+            <span className="text-[0.8125rem] text-[var(--color-ink-muted)]">IL Timesheet v2.12.4 Web</span>
             <button
               type="button"
               onClick={handleLogout}

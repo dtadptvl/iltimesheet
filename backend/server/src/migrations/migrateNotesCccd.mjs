@@ -1,5 +1,6 @@
 import { normalizeWorkerCCCD, isValidWorkerCCCD } from '../db.mjs';
 import { dailyWageVND, ruleForDate } from '../payroll.mjs';
+import { appendCanonicalChangeLog } from '../sync.mjs';
 
 const NON_CCCD_CONTEXT_RE = /(?:^|[\s,;|/•\-–—(\[])(?:stk|số\s*tk|tài\s*khoản|ngân\s*hàng|bank|vcb|vietcombank|bidv|techcombank|vietinbank|agribank|mbbank|mb|acb|vpbank|tpbank|sacombank|sđt|sdt|đt|dt|điện\s*thoại|zalo|tel|phone|mã\s*đơn|hóa\s*đơn|mst|mã\s*số\s*thuế)\s*[:#\-–—]?\s*$/iu;
 
@@ -273,10 +274,6 @@ export function executeNotesCccdMigration(db, {
       SET cccd = ?, revision = ?, updated_at = ?, payload_json = ?
       WHERE id = ? AND revision = ?
     `);
-    const logStmt = db.prepare(`
-      INSERT INTO change_log (entity, entity_id, revision, payload_json, device_id, created_at)
-      VALUES ('worker', ?, ?, ?, ?, ?)
-    `);
 
     let migratedCount = 0;
     let cleanedRedundantCount = 0;
@@ -303,7 +300,14 @@ export function executeNotesCccdMigration(db, {
       if (changes !== 1) {
         throw new Error(`Notes CCCD migration conflict on worker ${item.id.slice(0, 8)}`);
       }
-      logStmt.run(item.id, nextRev, JSON.stringify({ worker: updatedPayload }), deviceId, nowIso);
+      appendCanonicalChangeLog(db, {
+        entity: 'worker',
+        entityId: item.id,
+        revision: nextRev,
+        payload: { worker: updatedPayload },
+        deviceId,
+        createdAt: nowIso
+      });
       if (item.mode === 'migrate') migratedCount++;
       else cleanedRedundantCount++;
       if (item.preservedUnrelatedNotes) preservedNotesCount++;

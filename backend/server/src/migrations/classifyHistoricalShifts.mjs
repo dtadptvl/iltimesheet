@@ -1,4 +1,5 @@
 import { dailyWageVND, ruleForDate } from '../payroll.mjs';
+import { appendCanonicalChangeLog } from '../sync.mjs';
 
 export const VALID_SHIFTS = new Set(['morning', 'afternoon', 'evening']);
 
@@ -252,10 +253,6 @@ export function executeHistoricalShiftClassification(db, {
       SET revision = ?, updated_at = ?, payload_json = ?
       WHERE id = ? AND revision = ?
     `);
-    const logStmt = db.prepare(`
-      INSERT INTO change_log (entity, entity_id, revision, payload_json, device_id, created_at)
-      VALUES ('attendance_session', ?, ?, ?, ?, ?)
-    `);
 
     let updatedCount = 0;
     const appliedCounts = { morning: 0, afternoon: 0, evening: 0 };
@@ -274,7 +271,14 @@ export function executeHistoricalShiftClassification(db, {
       if (changes !== 1) {
         throw new Error(`Historical shift classification conflict on session ${item.id.slice(0, 8)}`);
       }
-      logStmt.run(item.id, nextRev, JSON.stringify({ session: updatedPayload }), deviceId, nowIso);
+      appendCanonicalChangeLog(db, {
+        entity: 'session',
+        entityId: item.id,
+        revision: nextRev,
+        payload: { session: updatedPayload },
+        deviceId,
+        createdAt: nowIso
+      });
       updatedCount++;
       appliedCounts[item.targetShift]++;
     }

@@ -23,6 +23,40 @@ const SHIFT_DISPLAY_VN = Object.freeze({
 
 const VALID_WORK_SHIFTS = new Set(['morning', 'afternoon', 'evening']);
 
+/**
+ * Authoritative synchronization entity names matching Swift `SyncMutationEntity`
+ * (`DomainModels.swift`) and Web `applyPullToDataset` (`web/src/core/api.ts`).
+ */
+export const CANONICAL_SYNC_ENTITIES = Object.freeze(
+  new Set([
+    'worker',
+    'equipment',
+    'equipmentAssignment',
+    'workSite',
+    'session',
+    'payment',
+    'payrollRule',
+    'shiftSchedule'
+  ])
+);
+
+/**
+ * Appends a canonical `change_log` entry, rejecting any non-canonical entity name
+ * (e.g. `'attendance_session'`) so migrations and sync handlers cannot violate the
+ * Swift/Web wire contract.
+ */
+export function appendCanonicalChangeLog(db, { entity, entityId, revision, payload, deviceId, createdAt }) {
+  if (!CANONICAL_SYNC_ENTITIES.has(entity)) {
+    throw new Error(`Invalid canonical sync entity: ${String(entity)}`);
+  }
+  const payloadStr = typeof payload === 'string' ? payload : JSON.stringify(payload);
+  return db
+    .prepare(
+      'INSERT INTO change_log (entity, entity_id, revision, payload_json, device_id, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+    )
+    .run(entity, entityId, revision, payloadStr, deviceId, createdAt);
+}
+
 export function validateAndNormalizeShiftConfig(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { ok: false, error: 'Cấu hình giờ làm việc theo ca không hợp lệ' };

@@ -168,7 +168,7 @@ export function authenticateWebSession(
 
   const tokenHash = sha256Hex(rawToken);
   const row = db.prepare(`
-    SELECT token_hash, csrf_token, created_at, last_seen_at, expires_at, revoked_at
+    SELECT token_hash, csrf_token, created_at, last_seen_at, expires_at, revoked_at, reconciled_repair_seq
     FROM web_sessions
     WHERE token_hash = ?
   `).get(tokenHash);
@@ -197,8 +197,20 @@ export function authenticateWebSession(
     csrfToken: row.csrf_token,
     createdAt: row.created_at,
     lastSeenAt: nowIso,
-    expiresAt: row.expires_at
+    expiresAt: row.expires_at,
+    reconciledRepairSeq: Number(row.reconciled_repair_seq || 0)
   };
+}
+
+export function markWebSessionReconciledRepairSeq(db, tokenHash, seq) {
+  if (!tokenHash) return 0;
+  const target = Math.max(0, Math.floor(Number(seq || 0)));
+  const info = db
+    .prepare(
+      'UPDATE web_sessions SET reconciled_repair_seq = MAX(COALESCE(reconciled_repair_seq, 0), ?) WHERE token_hash = ?'
+    )
+    .run(target, tokenHash);
+  return info.changes;
 }
 
 export function revokeWebSession(db, tokenHash, now = new Date()) {

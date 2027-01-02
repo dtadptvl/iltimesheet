@@ -2591,7 +2591,7 @@ test('v2.6.3 Build 27: Authoritative same-day future-start override, strict bool
   });
   try {
     const health = (await app.inject({ method: 'GET', url: '/health/ready' })).json();
-    assert.equal(health.version, '2.12.3');
+    assert.equal(health.version, '2.12.4');
 
     const loginRes = await app.inject({ method: 'POST', url: '/api/web/auth/login', payload: { passcode: '272727' } });
     const cookiePair = String(loginRes.headers['set-cookie']).split(';')[0];
@@ -2916,7 +2916,7 @@ test('v2.7.0 Build 29: Authoritative Site management (create, rename, empty-only
     assert.equal(health.statusCode, 200);
     assert.equal(health.json().ok, true);
     assert.equal(health.json().db, 'ok');
-    assert.equal(health.json().version, '2.12.3');
+    assert.equal(health.json().version, '2.12.4');
 
     const badAuth = await app.inject({ method: 'GET', url: '/api/v1/auth/me', headers: { authorization: 'Bearer invalid-token' } });
     assert.equal(badAuth.statusCode, 401);
@@ -4119,7 +4119,7 @@ test('v2.9.2 Build 42: Web auth returns operatorScopeId & recoveryKey ONLY when 
   try {
     const ready = await app1.inject({ method: 'GET', url: '/health/ready' });
     assert.equal(ready.statusCode, 200);
-    assert.equal(ready.json().version, '2.12.3');
+    assert.equal(ready.json().version, '2.12.4');
 
     // Unauthenticated session MUST NOT leak operatorScopeId or recoveryKey
     const unauth = await app1.inject({ method: 'GET', url: '/api/web/auth/session' });
@@ -4216,7 +4216,7 @@ test('v2.11.0 Build 47: Scheduled Checkout (Cases A–F: future custody retentio
 
   try {
     const health = (await app.inject({ method: 'GET', url: '/health/ready' })).json();
-    assert.equal(health.version, '2.12.3');
+    assert.equal(health.version, '2.12.4');
     assert.equal(health.schemaVersion, 4);
 
     // Pair modern Build 47 iOS device AND legacy Build 46 iOS device
@@ -5158,7 +5158,7 @@ test('v2.11.7 Build 53: Complete same-day future attendance ranges (00:06 -> 07:
 
   try {
     const health = (await app.inject({ method: 'GET', url: '/health/ready' })).json();
-    assert.equal(health.version, '2.12.3');
+    assert.equal(health.version, '2.12.4');
     assert.equal(health.schemaVersion, 4);
 
     const { pairingCode } = generatePairingCode(app.db, { label: 'iPhone B53', ttlMinutes: 10 });
@@ -6176,10 +6176,10 @@ test('v2.12.3 Build 60 — Case D: Historical shift classification migration (mu
       }
     }
 
-    // Verify change_log wrapped payload sync
+    // Verify change_log wrapped payload sync uses canonical `session` entity (v2.12.4 contract)
     const pulled = pullSince(app.db, seqBefore, { now: nowFixed });
     assert.equal(pulled.changes.length, 6);
-    assert.ok(pulled.changes.every((c) => c.entity === 'attendance_session' && c.payload?.session?.shift));
+    assert.ok(pulled.changes.every((c) => c.entity === 'session' && c.payload?.session?.shift));
 
     // Idempotent re-run must change 0 rows and emit 0 change_log entries
     const seqAfterFirst = app.db.prepare('SELECT MAX(seq) AS s FROM change_log').get().s;
@@ -6417,6 +6417,201 @@ test('v2.12.3 Build 60 — Case G & Case H.2: 8-day full-CCCD payment sheet, ord
     savedW = JSON.parse(app.db.prepare('SELECT payload_json FROM workers WHERE id = ?').get(wWithCccd).payload_json);
     assert.equal(savedW.birthYear, null); // explicitly cleared!
     assert.equal(savedW.cccd, '001068012345'); // restored with leading zero!
+  } finally {
+    await app.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('v2.12.4 — Change-log entity repair, idempotency, Web one-shot reconciliation & owner-authorized 1581B9B3 afternoon classification', async () => {
+  const {
+    auditMalformedChangeLogEntities,
+    repairMalformedChangeLogEntities,
+    classifyAuthorizedHistoricalSession
+  } = await import('../src/migrations/repairSyncChangeLogAndClassify1581.mjs');
+  const { appendCanonicalChangeLog } = await import('../src/sync.mjs');
+  const { hashWebPasscode } = await import('../src/webAuth.mjs');
+
+  const id = () => crypto.randomUUID().toUpperCase();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'il-v2124-hotfix-'));
+  const dbPath = path.join(dir, 'test.db');
+  const nowFixed = new Date('2027-01-02T08:30:00.000Z');
+  const nowIso = nowFixed.toISOString();
+  const passcode = '13572468';
+  const app = buildApp({
+    dbPath,
+    nowProvider: () => nowFixed,
+    webPasscodeHash: hashWebPasscode(passcode),
+    forceSecureCookie: false
+  });
+
+  try {
+    // Canonical guard rejects non-canonical entity names
+    assert.throws(
+      () => appendCanonicalChangeLog(app.db, {
+        entity: 'attendance_session',
+        entityId: id(),
+        revision: 1,
+        payload: { session: {} },
+        deviceId: 'test',
+        createdAt: nowIso
+      }),
+      /Invalid canonical sync entity/
+    );
+
+    const siteId = id();
+    const wId = id();
+    const eqId = id();
+    const sGood = id();
+    const s1581 = '1581B9B3-A816-4A31-9107-BF1AC9179D50';
+
+    const seed = applyPushOperations(app.db, 'dev-v2124', [
+      {
+        operationId: id(), entity: 'workSite', entityId: siteId, baseRevision: 0,
+        payload: {
+          workSite: {
+            id: siteId, name: 'Hưng Yên', normalizedName: 'hung yen', isActive: true, isLegacyDefault: true,
+            shiftConfig: {
+              morning: { startMinute: 420, endMinute: 660 },
+              afternoon: { startMinute: 780, endMinute: 1020 },
+              evening: { startMinute: 1140, endMinute: 1320 }
+            },
+            revision: 1, createdAt: nowIso, updatedAt: nowIso
+          }
+        }
+      },
+      {
+        operationId: id(), entity: 'worker', entityId: wId, baseRevision: 0,
+        payload: { worker: { id: wId, fullName: 'Nguyễn Văn Repair', birthYear: 1980, cccd: null, siteId, notes: '', isActive: true, revision: 1, createdAt: nowIso, updatedAt: nowIso } }
+      },
+      {
+        operationId: id(), entity: 'equipment', entityId: eqId, baseRevision: 0,
+        payload: { equipment: { id: eqId, code: 'IL09', siteId, isActive: true, revision: 1, createdAt: nowIso, updatedAt: nowIso } }
+      }
+    ], { now: nowFixed });
+    assert.ok(seed.results.every((r) => r.status === 'applied'));
+
+    // Insert historical sessions directly (matching pre-migration legacy state)
+    const insertLegacySession = (sid, startMinute, endMinute, rev, shift = null) => {
+      const rec = {
+        id: sid, workerId: wId, workDate: '2026-12-28', startMinute, endMinute,
+        state: 'completed', equipmentId: eqId, siteId, notes: 'giữ nguyên', source: 'ios_app',
+        ...(shift ? { shift } : {}), revision: rev, createdAt: '2026-12-28T10:00:00.000Z', updatedAt: '2026-12-28T10:00:00.000Z'
+      };
+      app.db.prepare('INSERT INTO attendance_sessions (id, worker_id, work_date, state, equipment_id, site_id, revision, deleted_at, updated_at, payload_json) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)')
+        .run(sid, wId, rec.workDate, 'completed', eqId, siteId, rev, nowIso, JSON.stringify(rec));
+      appendCanonicalChangeLog(app.db, { entity: 'session', entityId: sid, revision: rev, payload: { session: rec }, deviceId: 'dev-v2124', createdAt: nowIso });
+    };
+    insertLegacySession(sGood, 420, 660, 1, null);
+    insertLegacySession(s1581, 1035, 1095, 2, null);
+
+    const preMigrationSeq = app.db.prepare('SELECT MAX(seq) AS s FROM change_log').get().s;
+
+    // Simulate the defective Build 60 migration emitting `attendance_session`
+    const sGoodUpdated = {
+      ...JSON.parse(app.db.prepare('SELECT payload_json FROM attendance_sessions WHERE id = ?').get(sGood).payload_json),
+      shift: 'morning', revision: 2, updatedAt: nowIso
+    };
+    app.db.prepare('UPDATE attendance_sessions SET revision = 2, updated_at = ?, payload_json = ? WHERE id = ?')
+      .run(nowIso, JSON.stringify(sGoodUpdated), sGood);
+    const badInsert = app.db.prepare(
+      "INSERT INTO change_log (entity, entity_id, revision, payload_json, device_id, created_at) VALUES ('attendance_session', ?, 2, ?, 'system-historical-shift-migration', ?)"
+    ).run(sGood, JSON.stringify({ session: sGoodUpdated }), nowIso);
+    const badSeq = Number(badInsert.lastInsertRowid);
+
+    // Simulate a Web client logged in & polling during the defective window, advancing its cursor to badSeq
+    const loginResp = await app.inject({ method: 'POST', url: '/api/web/auth/login', payload: { passcode } });
+    assert.equal(loginResp.statusCode, 200);
+    const setCookie = loginResp.headers['set-cookie'];
+    const cookieHeader = Array.isArray(setCookie) ? setCookie[0].split(';')[0] : String(setCookie).split(';')[0];
+
+    const staleWebPull = await app.inject({
+      method: 'GET',
+      url: `/api/web/sync/pull?since=${preMigrationSeq}`,
+      headers: { cookie: cookieHeader }
+    });
+    assert.equal(staleWebPull.statusCode, 200);
+    const staleWebBody = staleWebPull.json();
+    assert.equal(staleWebBody.fullSnapshot, false);
+    assert.equal(staleWebBody.latestSeq, badSeq);
+
+    // Now run audit & repair
+    const audit = auditMalformedChangeLogEntities(app.db);
+    assert.equal(audit.malformedCount, 1);
+    assert.equal(audit.minSeq, badSeq);
+    assert.equal(audit.maxSeq, badSeq);
+    assert.equal(audit.validWrappedPayloadCount, 1);
+
+    const repair1 = repairMalformedChangeLogEntities(app.db, { now: nowFixed });
+    assert.equal(repair1.repairedCount, 1);
+    assert.equal(repair1.financialDeltaVND, 0);
+    assert.equal(repair1.minutesDelta, 0);
+
+    // Verify exact seq, revision, payload, device_id preserved
+    const repairedRow = app.db.prepare('SELECT seq, entity, entity_id, revision, device_id, created_at FROM change_log WHERE seq = ?').get(badSeq);
+    assert.equal(repairedRow.entity, 'session');
+    assert.equal(repairedRow.entity_id, sGood);
+    assert.equal(repairedRow.revision, 2);
+    assert.equal(repairedRow.device_id, 'system-historical-shift-migration');
+
+    // Idempotent second run changes 0 rows
+    const repair2 = repairMalformedChangeLogEntities(app.db, { now: nowFixed });
+    assert.equal(repair2.repairedCount, 0);
+    assert.equal(repair2.alreadyClean, true);
+
+    // Already-open Web tab at cursor == badSeq gets ONE authoritative fullSnapshot: true, then returns to incremental!
+    const webReconcilePull = await app.inject({
+      method: 'GET',
+      url: `/api/web/sync/pull?since=${badSeq}`,
+      headers: { cookie: cookieHeader }
+    });
+    assert.equal(webReconcilePull.statusCode, 200);
+    const webReconcileBody = webReconcilePull.json();
+    assert.equal(webReconcileBody.fullSnapshot, true);
+    assert.equal(webReconcileBody.snapshot.sessions.find((s) => s.id === sGood)?.shift, 'morning');
+
+    const webNextPull = await app.inject({
+      method: 'GET',
+      url: `/api/web/sync/pull?since=${webReconcileBody.latestSeq}`,
+      headers: { cookie: cookieHeader }
+    });
+    assert.equal(webNextPull.statusCode, 200);
+    assert.equal(webNextPull.json().fullSnapshot, false);
+
+    // Native /api/v1/sync/pull from unchanged preMigrationSeq remains strictly incremental with canonical 'session'!
+    const nativePull = pullSince(app.db, preMigrationSeq, { now: nowFixed });
+    assert.equal(nativePull.fullSnapshot, false);
+    assert.equal(nativePull.changes.length, 1);
+    assert.equal(nativePull.changes[0].seq, badSeq);
+    assert.equal(nativePull.changes[0].entity, 'session');
+
+    // Owner-authorized afternoon classification of 1581B9B3 (17:15-18:15, 60 min, no restrictive bounds, idempotent)
+    const seqBefore1581 = app.db.prepare('SELECT MAX(seq) AS s FROM change_log').get().s;
+    const cls1 = classifyAuthorizedHistoricalSession(app.db, { now: nowFixed });
+    assert.equal(cls1.updated, true);
+    assert.equal(cls1.sessionId, s1581);
+    assert.equal(cls1.revision, 3);
+    assert.equal(cls1.shift, 'afternoon');
+    assert.equal(cls1.startMinute, 1035);
+    assert.equal(cls1.endMinute, 1095);
+    assert.equal(cls1.durationMinutes, 60);
+    assert.equal(cls1.shiftWindowStartMinute, null);
+    assert.equal(cls1.shiftWindowEndMinute, null);
+    assert.equal(cls1.financialDeltaVND, 0);
+    assert.equal(cls1.minutesDelta, 0);
+
+    const pull1581 = pullSince(app.db, seqBefore1581, { now: nowFixed });
+    assert.equal(pull1581.changes.length, 1);
+    assert.equal(pull1581.changes[0].entity, 'session');
+    assert.equal(pull1581.changes[0].payload.session.shift, 'afternoon');
+    assert.equal(pull1581.changes[0].payload.session.shiftWindowStartMinute, undefined);
+
+    // Idempotent second run changes 0 rows and emits 0 change_log entries
+    const seqAfter1581 = app.db.prepare('SELECT MAX(seq) AS s FROM change_log').get().s;
+    const cls2 = classifyAuthorizedHistoricalSession(app.db, { now: nowFixed });
+    assert.equal(cls2.updated, false);
+    assert.equal(cls2.alreadyClassified, true);
+    assert.equal(app.db.prepare('SELECT MAX(seq) AS s FROM change_log').get().s, seqAfter1581);
   } finally {
     await app.close();
     fs.rmSync(dir, { recursive: true, force: true });

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { applyPullToDataset, hasUnrecognizedPullEntity } from './api.ts';
 import {
   computeLiveDailyEstimate,
   dailySiteSummaryForWorker,
@@ -4105,4 +4106,85 @@ test('v2.12.3 Build 60 — Case E & Case H.1: Separate birthYear/CCCD, legacy ne
   assert.equal(sessPayloadB.shiftWindowStartMinute, 420);
   assert.equal(sessPayloadB.shiftWindowEndMinute, 720);
   assert.equal(sessPayloadB.scheduledEndMinute, 720);
+});
+
+test('v2.12.4 — Web pull entity guard detects non-canonical entity and preserves full-snapshot reconciliation', () => {
+  assert.equal(
+    hasUnrecognizedPullEntity({
+      fullSnapshot: false,
+      snapshot: null,
+      changes: [{ seq: 2691, entity: 'attendance_session' as unknown as 'session', entityId: 'S1', revision: 2, payload: { session: {} } }],
+      latestSeq: 2691,
+      serverTime: '2027-01-02T08:00:00.000Z'
+    }),
+    true
+  );
+
+  assert.equal(
+    hasUnrecognizedPullEntity({
+      fullSnapshot: false,
+      snapshot: null,
+      changes: [
+        { seq: 2691, entity: 'session', entityId: 'S1', revision: 2, payload: { session: {} } },
+        { seq: 3107, entity: 'worker', entityId: 'W1', revision: 2, payload: { worker: {} } }
+      ],
+      latestSeq: 3107,
+      serverTime: '2027-01-02T08:00:00.000Z'
+    }),
+    false
+  );
+
+  const staleDataset: AppDataset = {
+    workers: [],
+    equipment: [],
+    equipmentAssignments: [],
+    sites: [],
+    sessions: [
+      {
+        id: '1581B9B3-A816-4A31-9107-BF1AC9179D50',
+        workerId: 'W1',
+        workDate: '2026-12-28',
+        startMinute: 1035,
+        endMinute: 1095,
+        state: 'completed',
+        equipmentId: 'EQ1',
+        siteId: 'SITE1',
+        notes: '',
+        source: 'ios_app',
+        revision: 2,
+        createdAt: '2026-12-28T10:00:00.000Z',
+        updatedAt: '2026-12-28T10:00:00.000Z'
+      }
+    ],
+    payments: [],
+    payrollRules: [],
+    latestSeq: 3117
+  };
+
+  const reconciled = applyPullToDataset(staleDataset, {
+    fullSnapshot: true,
+    snapshot: {
+      workers: [],
+      equipment: [],
+      equipmentAssignments: [],
+      sites: [],
+      sessions: [
+        {
+          ...staleDataset.sessions[0],
+          shift: 'afternoon',
+          revision: 3
+        }
+      ],
+      payments: [],
+      payrollRules: []
+    },
+    changes: [],
+    latestSeq: 3118,
+    serverTime: '2027-01-02T08:30:00.000Z'
+  });
+
+  assert.equal(reconciled.latestSeq, 3118);
+  assert.equal(reconciled.sessions[0].shift, 'afternoon');
+  assert.equal(reconciled.sessions[0].startMinute, 1035);
+  assert.equal(reconciled.sessions[0].endMinute, 1095);
 });

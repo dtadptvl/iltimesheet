@@ -271,6 +271,11 @@ function migrate(db) {
     }
   }
 
+  const webSessionCols = db.prepare('PRAGMA table_info(web_sessions)').all();
+  if (!webSessionCols.some((c) => c.name === 'reconciled_repair_seq')) {
+    db.exec('ALTER TABLE web_sessions ADD COLUMN reconciled_repair_seq INTEGER;');
+  }
+
   // Schema v1 -> v2 upgrade: enforce FOREIGN KEY (session_id) REFERENCES attendance_sessions(id)
   // on pre-existing databases while preserving valid historical records and quarantining any orphans.
   const fkList = db.prepare('PRAGMA foreign_key_list(equipment_assignments)').all();

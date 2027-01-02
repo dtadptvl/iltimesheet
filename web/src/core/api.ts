@@ -151,6 +151,27 @@ function upsertById<T extends { id: string }>(arr: T[], item: T): T[] {
   return [...arr, item];
 }
 
+const KNOWN_WEB_SYNC_ENTITIES = new Set([
+  'worker',
+  'equipment',
+  'equipmentAssignment',
+  'workSite',
+  'session',
+  'payment',
+  'payrollRule',
+  'shiftSchedule'
+]);
+
+/**
+ * Detects whether an incremental pull contains any non-canonical/unrecognized entity
+ * so the Web client can trigger an authoritative full snapshot rather than silently
+ * advancing its cursor past skipped entries.
+ */
+export function hasUnrecognizedPullEntity(pull: SyncPullResponse): boolean {
+  if (pull.fullSnapshot || !Array.isArray(pull.changes)) return false;
+  return pull.changes.some((ch) => !KNOWN_WEB_SYNC_ENTITIES.has(ch.entity));
+}
+
 export function applyPullToDataset(prev: AppDataset | null, pull: SyncPullResponse): AppDataset {
   if (pull.fullSnapshot && pull.snapshot) {
     return {

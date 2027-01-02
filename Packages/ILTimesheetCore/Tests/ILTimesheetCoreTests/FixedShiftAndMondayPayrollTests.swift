@@ -1073,4 +1073,186 @@ struct FixedShiftAndMondayPayrollTests {
         // Pending mutation for Worker A MUST preserve exact original operationId!
         #expect(submitOutcome.committedSnapshot.pendingMutations.contains(where: { $0.operationId == origSessOpAId && $0.entityId == origSessAId }))
     }
+
+    @Test("v2.12.4 Live Swift-to-Fastify Sync Integrity — Cases A, B, C, D, E (Reproduce attendance_session DecodingError, In-Place Repair Without Cursor Reset, Pending Preservation, 1581B9B3 Afternoon Classification)")
+    func v2124LiveSwiftToFastifySyncIntegrityCasesAToE() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let urlStr = env["IL_V2124_TEST_SERVER_URL"],
+              let token = env["IL_V2124_TEST_TOKEN"],
+              let baseURL = URL(string: urlStr) else {
+            return
+        }
+
+        final class StaticBearerToken: BearerTokenProvider, @unchecked Sendable {
+            let token: String
+            init(token: String) { self.token = token }
+            func currentBearerToken() async throws -> String { token }
+        }
+
+        func postAdmin(_ path: String, body: [String: Any] = [:]) async throws -> [String: Any] {
+            var req = URLRequest(url: baseURL.appendingPathComponent(path))
+            req.httpMethod = "POST"
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try JSONSerialization.data(withJSONObject: body)
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            #expect(status == 200, "Admin endpoint \(path) returned HTTP \(status): \(String(decoding: data, as: UTF8.self))")
+            return (try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+        }
+
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("il-v2124-live-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let client = SelfHostedAPIClient(baseURL: baseURL, tokenProvider: StaticBearerToken(token: token))
+        let engine = SelfHostedSyncEngine(api: client)
+        let store = LocalDatabaseStore(directoryURL: tmpDir, filename: "clientA.json")
+
+        let jan2 = WorkDate(year: 2027, month: 1, day: 2)
+        let t1500 = jan2.toStartOfDayDate().addingTimeInterval(TimeInterval(15 * 60 * 60))
+
+        // 1. Establish valid pre-migration cursor on paired Swift client
+        var db = DatabaseSnapshot()
+        let initialOut = try await engine.synchronize(db: &db, deviceId: "swift-v2124-ios60", now: t1500)
+        #expect(initialOut.conflictsDetected == 0)
+        let cursorBefore = db.syncMetadata.lastSyncSeq
+        #expect(cursorBefore > 0)
+        let site = try #require(db.sites.first(where: { !$0.isDeleted }))
+        let target1581 = try #require(db.sessions.first(where: { $0.id.uuidString.hasPrefix("1581B9B3") }))
+        #expect(target1581.shift == nil)
+        #expect(target1581.startMinute == 1035 && target1581.endMinute == 1095)
+
+        // Enqueue a legitimate local pending attendance mutation BEFORE migration to prove preservation!
+        let localWorker = try #require(db.workers.first(where: { !$0.isDeleted && $0.fullName.contains("LocalPending") }))
+        let localEq = try #require(db.equipment.first(where: { !$0.isDeleted && $0.code == "IL88" }))
+        let pendingCreated = try AttendanceService.upsertStructuredSession(
+            in: &db, sessionId: nil, workerId: localWorker.id, workDate: jan2,
+            startMinute: 780, endMinute: 1020, shift: .afternoon, updateShift: true,
+            equipmentId: localEq.id, siteId: site.id, enforceFixedShiftForNewSessions: true, now: t1500
+        )
+        let pendingSessionId = try #require(pendingCreated.first?.id)
+        #expect(!db.pendingMutations.isEmpty)
+        try store.save(db)
+
+        // =========================================================================
+        // CASE A — Execute defective `attendance_session` migration & reproduce REAL Swift DecodingError
+        // =========================================================================
+        let defectiveRes = try await postAdmin("__test/run_defective_migration")
+        let malformedCount = (defectiveRes["malformedCount"] as? Int) ?? 0
+        #expect(malformedCount >= 3)
+
+        // Direct HTTP pull from unchanged pre-migration cursor & decode with SelfHostedJSONCodec
+        var rawPullReq = URLRequest(url: URL(string: "\(urlStr)/api/v1/sync/pull?since=\(cursorBefore)&capabilities=\(SelfHostedAPIClient.supportedCapabilities)")!)
+        rawPullReq.httpMethod = "GET"
+        rawPullReq.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        let (badBody, badHttp) = try await URLSession.shared.data(for: rawPullReq)
+        #expect((badHttp as? HTTPURLResponse)?.statusCode == 200)
+
+        var capturedDecodingSummary = ""
+        do {
+            _ = try SelfHostedJSONCodec.makeDecoder().decode(SyncPullResponse.self, from: badBody)
+            Issue.record("Expected DecodingError on attendance_session entity, but decoding unexpectedly succeeded")
+        } catch let err as DecodingError {
+            switch err {
+            case .dataCorrupted(let ctx):
+                let path = ctx.codingPath.map { $0.stringValue }.joined(separator: ".")
+                capturedDecodingSummary = "DecodingError.dataCorrupted path=\(path) desc=\(ctx.debugDescription)"
+                #expect(path.contains("changes") && path.contains("entity"))
+                #expect(ctx.debugDescription.contains("attendance_session"))
+            default:
+                Issue.record("Unexpected DecodingError variant: \(err)")
+            }
+        }
+        print("V2124_CASE_A_REPRODUCED: \(capturedDecodingSummary)")
+
+        // Confirm engine.synchronize also fails on the malformed pull without losing local state/pending mutations
+        var engineThrew = false
+        do {
+            _ = try await engine.synchronize(db: &db, deviceId: "swift-v2124-ios60", now: t1500)
+        } catch {
+            engineThrew = true
+        }
+        #expect(engineThrew)
+        // Reload pre-sync persisted state (mirroring failed pull aborting before cursor advance)
+        var recoveredDB = try store.load()
+        #expect(recoveredDB.syncMetadata.lastSyncSeq == cursorBefore)
+        #expect(recoveredDB.pendingMutations.contains(where: { $0.entityId == pendingSessionId }))
+
+        // =========================================================================
+        // CASE B & C — Repair change_log in place WITHOUT cursor reset & verify idempotency
+        // =========================================================================
+        let repairRes = try await postAdmin("__test/run_repair")
+        #expect((repairRes["repairedCount"] as? Int) == malformedCount)
+        #expect((repairRes["rerunRepairedCount"] as? Int) == 0)
+        #expect((repairRes["financialDeltaVND"] as? Int) == 0)
+        #expect((repairRes["minutesDelta"] as? Int) == 0)
+        #expect((repairRes["seqsPreserved"] as? Bool) == true)
+
+        // Direct HTTP pull from UNCHANGED pre-migration cursor MUST now decode cleanly via SelfHostedJSONCodec
+        let (goodBody, goodHttp) = try await URLSession.shared.data(for: rawPullReq)
+        #expect((goodHttp as? HTTPURLResponse)?.statusCode == 200)
+        let decodedPull = try SelfHostedJSONCodec.makeDecoder().decode(SyncPullResponse.self, from: goodBody)
+        #expect(decodedPull.fullSnapshot == false)
+        #expect(decodedPull.changes.contains(where: { $0.entity == SyncMutationEntity.session }))
+        #expect(decodedPull.changes.contains(where: { $0.entity == SyncMutationEntity.worker }))
+        print("V2124_CASE_B_DECODED: fullSnapshot=\(decodedPull.fullSnapshot) changes=\(decodedPull.changes.count) latestSeq=\(decodedPull.latestSeq)")
+
+        // Complete full Swift sync + local persistence lifecycle from unchanged cursor!
+        let syncOutB = try await engine.synchronize(db: &recoveredDB, deviceId: "swift-v2124-ios60", now: t1500)
+        #expect(syncOutB.conflictsDetected == 0)
+        #expect(recoveredDB.syncMetadata.lastSyncSeq >= decodedPull.latestSeq)
+        #expect(recoveredDB.pendingMutations.isEmpty) // pending local mutation pushed cleanly!
+        #expect(recoveredDB.sessions.contains(where: { $0.id == pendingSessionId && !$0.isDeleted }))
+
+        // Migrated historical shift classifications & CCCD update arrived!
+        let histMorning = try #require(recoveredDB.sessions.first(where: { $0.workDate == WorkDate(year: 2026, month: 12, day: 28) && $0.startMinute == 420 }))
+        let histAfternoon = try #require(recoveredDB.sessions.first(where: { $0.workDate == WorkDate(year: 2026, month: 12, day: 28) && $0.startMinute == 780 }))
+        let histEvening = try #require(recoveredDB.sessions.first(where: { $0.workDate == WorkDate(year: 2026, month: 12, day: 28) && $0.startMinute == 1140 }))
+        #expect(histMorning.shift == .morning && histMorning.shiftWindowStartMinute == nil)
+        #expect(histAfternoon.shift == .afternoon && histAfternoon.shiftWindowStartMinute == nil)
+        #expect(histEvening.shift == .evening && histEvening.shiftWindowStartMinute == nil)
+        let cccdWorker = try #require(recoveredDB.workers.first(where: { $0.fullName.contains("MigratedCccd") }))
+        #expect(cccdWorker.cccd == "001088012345" && cccdWorker.notes.isEmpty)
+
+        // Persist to disk & simulate app restart + repeated sync
+        try store.save(recoveredDB)
+        var restartedDB = try store.load()
+        #expect(restartedDB.syncMetadata.lastSyncSeq == recoveredDB.syncMetadata.lastSyncSeq)
+        let repeatOut = try await engine.synchronize(db: &restartedDB, deviceId: "swift-v2124-ios60", now: t1500)
+        #expect(repeatOut.conflictsDetected == 0)
+
+        // =========================================================================
+        // CASE E — Owner-authorized afternoon classification of 1581B9B3
+        // =========================================================================
+        let clsRes = try await postAdmin("__test/classify_1581")
+        #expect((clsRes["updated"] as? Bool) == true)
+        #expect((clsRes["rerunUpdated"] as? Bool) == false)
+        #expect((clsRes["rerunAlreadyClassified"] as? Bool) == true)
+        #expect((clsRes["financialDeltaVND"] as? Int) == 0)
+        #expect((clsRes["minutesDelta"] as? Int) == 0)
+
+        let seqBefore1581 = restartedDB.syncMetadata.lastSyncSeq
+        let outE = try await engine.synchronize(db: &restartedDB, deviceId: "swift-v2124-ios60", now: t1500)
+        #expect(outE.conflictsDetected == 0)
+        #expect(restartedDB.syncMetadata.lastSyncSeq > seqBefore1581)
+        let updated1581 = try #require(restartedDB.sessions.first(where: { $0.id.uuidString.hasPrefix("1581B9B3") && !$0.isDeleted }))
+        #expect(updated1581.shift == .afternoon)
+        #expect(updated1581.workDate == WorkDate(year: 2026, month: 12, day: 28))
+        #expect(updated1581.startMinute == 1035 && updated1581.endMinute == 1095)
+        #expect(updated1581.durationMinutes == 60)
+        #expect(updated1581.state == .completed)
+        #expect(updated1581.shiftWindowStartMinute == nil && updated1581.shiftWindowEndMinute == nil)
+
+        // =========================================================================
+        // CASE D — Full-snapshot compatibility for legitimately new Swift client
+        // =========================================================================
+        var freshDB = DatabaseSnapshot()
+        let freshOut = try await engine.synchronize(db: &freshDB, deviceId: "swift-v2124-fresh", now: t1500)
+        #expect(freshOut.conflictsDetected == 0)
+        #expect(freshDB.syncMetadata.lastSyncSeq == restartedDB.syncMetadata.lastSyncSeq)
+        let fresh1581 = try #require(freshDB.sessions.first(where: { $0.id == updated1581.id }))
+        #expect(fresh1581.shift == .afternoon && fresh1581.startMinute == 1035 && fresh1581.endMinute == 1095)
+        #expect(freshDB.sessions.filter { !$0.isDeleted }.count == restartedDB.sessions.filter { !$0.isDeleted }.count)
+        print("V2124_ALL_SWIFT_CASES_A_TO_E_PASSED")
+    }
 }
