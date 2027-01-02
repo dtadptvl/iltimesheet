@@ -532,6 +532,15 @@
       "gitCommit": "810b6c4c60490b59d2557d9087ca0481e8d60bb7",
       "ipaSha256": "3a86ddc7f39c00f63e292746fb593de6b8944066093c39204d1488a1018f9af2",
       "notes": "v2.12.2 Build 59: Full-height Mobile Web equipment picker & checkout list, authoritative fixed-shift bypass closure, immutable shift-context snapshots & live Swift-to-Fastify Cases A-E verification"
+    },
+    {
+      "marketingVersion": "2.12.3",
+      "buildNumber": 60,
+      "releaseType": "patch",
+      "date": "2027-01-02",
+      "gitCommit": "b1134ffe3c489091d443c305e2fbccedb67833c4",
+      "ipaSha256": "6ba98bc25b29dea44ab052c5b3322d0d06e70e75e779fd8f6f6db2d67373293c",
+      "notes": "v2.12.3 Build 60 (Telegram #169): Whole-day attendance overview, Ca multi-select filter, historical shift classification (416), separate birthYear/CCCD + notes migration (9), full-CCCD official payment sheets, Build 59 integrity fixes"
     }
   ]
 }
