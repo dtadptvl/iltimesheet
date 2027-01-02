@@ -671,6 +671,51 @@ public enum AttendanceService {
     // MARK: - Site Lifecycle Management (v2.7.0: Rename, Archive, Restore, Empty-Only Delete)
 
     /// Verifies that a supplied (or legacy-resolved) `siteId` refers to an existing, non-deleted, non-archived operational Site.
+    /// Resolves the active three-shift schedule configuration for `siteId` (falling back to `.default`).
+    public static func siteShiftConfig(in db: DatabaseSnapshot, siteId: UUID?) -> SiteShiftConfig {
+        if let siteId, let site = db.sites.first(where: { $0.id == siteId && !$0.isDeleted }) {
+            return site.effectiveShiftConfig
+        }
+        return .default
+    }
+
+    /// Updates a Site's configurable three-shift working hours (`Giờ làm việc theo ca`, v2.12.0).
+    /// Enforces 5-minute increments, same-day ordering, and non-overlapping ranges; never modifies historical sessions.
+    @discardableResult
+    public static func updateSiteShiftConfig(
+        in db: inout DatabaseSnapshot,
+        siteId: UUID,
+        config: SiteShiftConfig,
+        now: Date = Date(),
+        source: RecordSource = .iosApp
+    ) throws -> WorkSite {
+        if let err = config.validationError() {
+            throw DomainError.invalidInput(err)
+        }
+        guard let idx = db.sites.firstIndex(where: { $0.id == siteId && !$0.isDeleted }) else {
+            throw DomainError.invalidInput("Không tìm thấy Site cần cập nhật giờ ca.")
+        }
+        let before = db.sites[idx]
+        var after = before
+        after.shiftConfig = config
+        after.updatedAt = now
+        after.revision += 1
+        db.sites[idx] = after
+        recordMutation(in: &db, entity: .workSite, entityId: after.id, baseRevision: before.revision, now: now)
+        recordAudit(
+            in: &db,
+            entityType: "work_site",
+            entityId: after.id.uuidString,
+            action: "update_shift_config",
+            now: now,
+            source: source,
+            summary: "Cập nhật giờ làm việc theo ca Site \(after.name): Sáng \(config.morning.formattedRangeVietnamese), Chiều \(config.afternoon.formattedRangeVietnamese), Tối \(config.evening.formattedRangeVietnamese)",
+            before: before,
+            after: after
+        )
+        return after
+    }
+
     public static func ensureOperationalSite(_ siteId: UUID?, in db: DatabaseSnapshot) throws {
         guard let effectiveSiteId = siteId ?? canonicalLegacyDefaultSiteId(in: db.sites) else { return }
         guard let site = db.sites.first(where: { $0.id == effectiveSiteId && !$0.isDeleted }) else {
@@ -1390,6 +1435,18 @@ public enum AttendanceService {
         guard scheduledEndMinute > nowMinute else {
             throw DomainError.invalidInput("Giờ hẹn tự ra ca phải sau giờ hiện tại.")
         }
+        if let shift = before.shift,
+           let wStart = before.shiftWindowStartMinute,
+           let wEnd = before.shiftWindowEndMinute {
+            if let boundErr = ShiftEngine.validateShiftBounds(
+                startMinute: startMinute,
+                endMinute: scheduledEndMinute,
+                shift: shift,
+                window: ShiftTimeRange(startMinute: wStart, endMinute: wEnd)
+            ) {
+                throw DomainError.invalidInput(boundErr)
+            }
+        }
 
         let sameDay = db.sessions.filter { !$0.isDeleted && $0.workerId == before.workerId && $0.workDate == before.workDate }
         if let overlap = SessionTextParser.findOverlap(
@@ -2086,6 +2143,18 @@ public enum AttendanceService {
         if endDate == before.workDate {
             guard endMinute > startMinute else {
                 throw DomainError.invalidInput("Thời gian kết thúc phải lớn hơn thời gian bắt đầu (ít nhất 1 phút).")
+            }
+            if let shift = before.shift,
+               let wStart = before.shiftWindowStartMinute,
+               let wEnd = before.shiftWindowEndMinute {
+                if let boundErr = ShiftEngine.validateShiftBounds(
+                    startMinute: startMinute,
+                    endMinute: endMinute,
+                    shift: shift,
+                    window: ShiftTimeRange(startMinute: wStart, endMinute: wEnd)
+                ) {
+                    throw DomainError.invalidInput(boundErr)
+                }
             }
             let sameDay = db.sessions.filter { !$0.isDeleted && $0.workerId == before.workerId && $0.workDate == before.workDate }
             if let overlap = SessionTextParser.findOverlap(
@@ -3286,8 +3355,49 @@ public enum AttendanceService {
 
         let worker = db.workers[workerIdx]
         let isActiveTarget = (endMinute == nil)
+        let effectiveSiteIdForShift = siteId ?? worker.siteId
         if sessionId == nil || isActiveTarget {
-            try ensureOperationalSite(siteId ?? worker.siteId, in: db)
+            try ensureOperationalSite(effectiveSiteIdForShift, in: db)
+        }
+
+        // Authoritative fixed-shift boundary validation (v2.12.0):
+        // - Brand-new shift-bound sessions validate against the Site's current `shiftConfig[shift]` and snapshot bounds.
+        // - Existing shift-bound sessions preserve and validate against their original `shiftWindowStartMinute..EndMinute`.
+        // - Legacy unclassified sessions (`shift == nil`) remain editable without retroactive shift boundaries.
+        let existingForShiftBounds = sessionId.flatMap { sid in db.sessions.first(where: { $0.id == sid && !$0.isDeleted }) }
+        let resolvedEffectiveShift: WorkShift? = updateShift ? shift : (shift ?? existingForShiftBounds?.shift)
+        var resolvedShiftWindowStart: Int? = existingForShiftBounds?.shiftWindowStartMinute
+        var resolvedShiftWindowEnd: Int? = existingForShiftBounds?.shiftWindowEndMinute
+        if let activeShift = resolvedEffectiveShift {
+            let isNewShiftBound = (existingForShiftBounds == nil) || (existingForShiftBounds?.shift != activeShift)
+            if isNewShiftBound {
+                let win = siteShiftConfig(in: db, siteId: effectiveSiteIdForShift).range(for: activeShift)
+                resolvedShiftWindowStart = win.startMinute
+                resolvedShiftWindowEnd = win.endMinute
+                if let boundErr = ShiftEngine.validateShiftBounds(
+                    startMinute: startMinute,
+                    endMinute: endMinute,
+                    shift: activeShift,
+                    window: win,
+                    requireConcreteEnd: false
+                ) {
+                    throw DomainError.invalidInput(boundErr)
+                }
+            } else if let wStart = existingForShiftBounds?.shiftWindowStartMinute,
+                      let wEnd = existingForShiftBounds?.shiftWindowEndMinute {
+                if let boundErr = ShiftEngine.validateShiftBounds(
+                    startMinute: startMinute,
+                    endMinute: endMinute,
+                    shift: activeShift,
+                    window: ShiftTimeRange(startMinute: wStart, endMinute: wEnd),
+                    requireConcreteEnd: false
+                ) {
+                    throw DomainError.invalidInput(boundErr)
+                }
+            }
+        } else {
+            resolvedShiftWindowStart = nil
+            resolvedShiftWindowEnd = nil
         }
 
         if isActiveTarget {
@@ -3569,7 +3679,7 @@ public enum AttendanceService {
                         throw DomainError.equipmentRequired
                     }
                     let anchoredStart = workDate.toStartOfDayDate().addingTimeInterval(TimeInterval(startMinute * 60))
-                    let activeCreated = try startRealTimeSession(
+                    var activeCreated = try startRealTimeSession(
                         in: &db,
                         workerId: workerId,
                         equipmentId: eqId,
@@ -3583,6 +3693,12 @@ public enum AttendanceService {
                         now: now,
                         source: source
                     )
+                    if let ws = resolvedShiftWindowStart, let we = resolvedShiftWindowEnd,
+                       let createdIdx = db.sessions.firstIndex(where: { $0.id == activeCreated.id }) {
+                        db.sessions[createdIdx].shiftWindowStartMinute = ws
+                        db.sessions[createdIdx].shiftWindowEndMinute = we
+                        activeCreated = db.sessions[createdIdx]
+                    }
                     let scheduled = try scheduleCheckout(
                         in: &db,
                         sessionId: activeCreated.id,
@@ -3719,6 +3835,8 @@ public enum AttendanceService {
             updated.state = .completed
             updated.shift = targetShift
             updated.shiftDate = crossesMidnight ? operationalDate : before.shiftDate
+            updated.shiftWindowStartMinute = resolvedShiftWindowStart
+            updated.shiftWindowEndMinute = resolvedShiftWindowEnd
             updated.equipmentId = equipmentId
             updated.siteId = siteId
             updated.rawInputText = nil
@@ -3783,6 +3901,8 @@ public enum AttendanceService {
                 state: .completed,
                 shift: shift,
                 shiftDate: crossesMidnight ? workDate : (shift != nil ? workDate : nil),
+                shiftWindowStartMinute: resolvedShiftWindowStart,
+                shiftWindowEndMinute: resolvedShiftWindowEnd,
                 equipmentId: equipmentId,
                 siteId: siteId,
                 splitGroupId: groupId,
@@ -3940,17 +4060,7 @@ public enum AttendanceService {
                 guard let st = draft.startMinute else {
                     throw DomainError.invalidInput("Thiếu giờ bắt đầu cho phiên làm việc.")
                 }
-                let effectiveShift: WorkShift?
-                if orig.startMinute == draft.startMinute && orig.endMinute == draft.endMinute {
-                    effectiveShift = draft.shift ?? orig.shift
-                } else {
-                    effectiveShift = draft.shift ?? ShiftEngine.classifyShift(
-                        startMinute: st,
-                        endMinute: draft.endMinute,
-                        on: workDate,
-                        schedules: working.shiftSchedules
-                    )
-                }
+                let effectiveShift: WorkShift? = draft.shift ?? orig.shift
                 _ = try upsertStructuredSession(
                     in: &working,
                     sessionId: orig.id,
@@ -3974,12 +4084,7 @@ public enum AttendanceService {
                     throw DomainError.invalidInput("Thiếu giờ bắt đầu cho phiên mới.")
                 }
                 let effectiveEnd: Int? = (draft.state == .active) ? nil : draft.endMinute
-                let autoShift = draft.shift ?? ShiftEngine.classifyShift(
-                    startMinute: st,
-                    endMinute: effectiveEnd,
-                    on: workDate,
-                    schedules: working.shiftSchedules
-                )
+                let autoShift = draft.shift
                 _ = try upsertStructuredSession(
                     in: &working,
                     sessionId: nil,
@@ -4109,15 +4214,7 @@ public enum AttendanceService {
             let eqId = prev != nil ? prev!.equipmentId : defaultEquipmentId
             let stId = prev != nil ? prev!.siteId : defaultSiteId
             let note = prev?.notes ?? ""
-            let unchangedTimes = (prev?.startMinute == token.startMinute && prev?.endMinute == token.endMinute)
-            let resolvedShift: WorkShift?
-            if unchangedTimes, let existingShift = prev?.shift {
-                resolvedShift = existingShift
-            } else if let st = token.startMinute {
-                resolvedShift = ShiftEngine.classifyShift(startMinute: st, endMinute: token.endMinute, on: workDate, schedules: schedules)
-            } else {
-                resolvedShift = prev?.shift
-            }
+            let resolvedShift: WorkShift? = prev?.shift
 
             if var kept = prev {
                 kept.startMinute = token.startMinute

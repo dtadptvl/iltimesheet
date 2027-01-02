@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import PDFDocument from 'pdfkit';
-import { addDaysISO, cycleDaysISO } from './payroll.mjs';
+import { cycleDaysISO, suggestedPaydayISO } from './payroll.mjs';
 import { buildPeriodReportData, buildZip } from './export.mjs';
 
 const CONFIRMATION_SENTENCE = 'Người ký nhận xác nhận đã nhận đủ số tiền tại cột Thực nhận.';
@@ -78,8 +78,8 @@ function sessionCompletedMinutes(s) {
  */
 export function buildCashPaymentSheetData(db, { cycleStart, siteId = null }) {
   const days = cycleDaysISO(cycleStart);
-  const cycleEnd = days[6];
-  const payday = addDaysISO(cycleStart, 7);
+  const cycleEnd = days[days.length - 1];
+  const payday = suggestedPaydayISO(cycleStart);
 
   const period = buildPeriodReportData(db, {
     startDate: cycleStart,
@@ -239,26 +239,30 @@ export function generateCashPaymentSheetXLSX(db, { cycleStart, siteId = null }) 
 }
 
 export function buildCashPaymentSheetXLSXBuffer(sheet) {
-  const colCount = sheet.hasPriorPayments ? 15 : 13;
+  const dayCount = sheet.days.length;
+  const totalHourColIdx = 3 + dayCount; // 10 for 7-day, 11 for 8-day
+  const lastDayColLetter = colRef(2 + dayCount); // J for 7-day, K for 8-day
+  const colCount = totalHourColIdx + (sheet.hasPriorPayments ? 5 : 3);
   const lastCol = colRef(colCount - 1);
   const hdrRow = 5;
   const dataStart = 6;
   const dataEnd = dataStart + Math.max(0, sheet.rows.length - 1);
   const totRow = sheet.rows.length === 0 ? dataStart : dataEnd + 1;
 
+  const isEightDay = dayCount >= 8;
   const widths = [
-    sheet.hasPriorPayments ? 4.8 : 5.0,
-    sheet.hasPriorPayments ? 22.0 : 24.0,
-    sheet.hasPriorPayments ? 16.5 : 17.5
+    sheet.hasPriorPayments ? 4.5 : 4.8,
+    sheet.hasPriorPayments ? (isEightDay ? 20.5 : 22.0) : (isEightDay ? 22.5 : 24.0),
+    sheet.hasPriorPayments ? (isEightDay ? 15.5 : 16.5) : (isEightDay ? 16.5 : 17.5)
   ];
-  for (let i = 0; i < 7; i++) widths.push(sheet.hasPriorPayments ? 7.2 : 8.0);
-  widths.push(sheet.hasPriorPayments ? 9.0 : 9.5);
+  for (let i = 0; i < dayCount; i++) widths.push(sheet.hasPriorPayments ? (isEightDay ? 6.6 : 7.2) : (isEightDay ? 7.4 : 8.0));
+  widths.push(sheet.hasPriorPayments ? 8.8 : 9.2);
   if (sheet.hasPriorPayments) {
-    widths.push(12.5, 12.0, 13.0);
+    widths.push(12.0, 11.5, 12.5);
   } else {
-    widths.push(14.0);
+    widths.push(13.5);
   }
-  widths.push(sheet.hasPriorPayments ? 18.0 : 21.0);
+  widths.push(sheet.hasPriorPayments ? 17.0 : 20.0);
 
   const colsXml = widths
     .map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w.toFixed(1)}" customWidth="1"/>`)
@@ -306,8 +310,8 @@ export function buildCashPaymentSheetXLSXBuffer(sheet) {
     rowsXml += inlineStrCell(`B${r}`, 5, row.displayName);
     rowsXml += inlineStrCell(`C${r}`, 4, idText);
 
-    for (let dIdx = 0; dIdx < 7; dIdx++) {
-      const mins = row.dailyCompletedMinutes[dIdx];
+    for (let dIdx = 0; dIdx < dayCount; dIdx++) {
+      const mins = row.dailyCompletedMinutes[dIdx] || 0;
       const ref = `${colRef(3 + dIdx)}${r}`;
       if (mins > 0) {
         rowsXml += numberCell(ref, durationStyle(mins, false), excelTimeSerial(mins));
@@ -316,14 +320,14 @@ export function buildCashPaymentSheetXLSXBuffer(sheet) {
       }
     }
 
-    const totHourRef = `${colRef(10)}${r}`;
+    const totHourRef = `${colRef(totalHourColIdx)}${r}`;
     if (row.totalMinutes > 0) {
-      rowsXml += formulaCell(totHourRef, durationStyle(row.totalMinutes, false), `SUM(D${r}:J${r})`, excelTimeSerial(row.totalMinutes));
+      rowsXml += formulaCell(totHourRef, durationStyle(row.totalMinutes, false), `SUM(D${r}:${lastDayColLetter}${r})`, excelTimeSerial(row.totalMinutes));
     } else {
       rowsXml += inlineStrCell(totHourRef, 4, '—');
     }
 
-    let c = 11;
+    let c = totalHourColIdx + 1;
     if (sheet.hasPriorPayments) {
       rowsXml += numberCell(`${colRef(c++)}${r}`, 9, row.totalWageVND);
       rowsXml += numberCell(`${colRef(c++)}${r}`, 9, row.paidVND);
@@ -336,12 +340,12 @@ export function buildCashPaymentSheetXLSXBuffer(sheet) {
   // Totals row
   rowsXml += `<row r="${totRow}" ht="25" customHeight="1">`;
   rowsXml += inlineStrCell(`A${totRow}`, 11, `Tổng cộng (${sheet.totalWorkers} người)`);
-  for (let cIdx = 1; cIdx < 10; cIdx++) {
+  for (let cIdx = 1; cIdx < totalHourColIdx; cIdx++) {
     rowsXml += `<c r="${colRef(cIdx)}${totRow}" s="11"/>`;
   }
-  merges.push(`A${totRow}:J${totRow}`);
+  merges.push(`A${totRow}:${lastDayColLetter}${totRow}`);
 
-  const totalHrsCol = colRef(10);
+  const totalHrsCol = colRef(totalHourColIdx);
   if (sheet.rows.length > 0 && sheet.totalMinutes > 0) {
     rowsXml += formulaCell(
       `${totalHrsCol}${totRow}`,
@@ -353,7 +357,7 @@ export function buildCashPaymentSheetXLSXBuffer(sheet) {
     rowsXml += inlineStrCell(`${totalHrsCol}${totRow}`, 11, '0h');
   }
 
-  let tc = 11;
+  let tc = totalHourColIdx + 1;
   if (sheet.hasPriorPayments) {
     const wCol = colRef(tc++);
     rowsXml += sheet.rows.length === 0
@@ -478,38 +482,43 @@ function resolveVietnameseFontPaths() {
 }
 
 function buildPdfColumns(sheet, contentWidth) {
+  const isEightDay = sheet.days.length >= 8;
   if (sheet.hasPriorPayments) {
+    const dayW = isEightDay ? 34 : 38;
     const cols = [
-      { title: 'STT', width: 22 },
-      { title: 'Họ và tên', width: 114 },
-      { title: 'Năm sinh /\nCCCD', width: 78 }
+      { title: 'STT', width: isEightDay ? 21 : 22 },
+      { title: 'Họ và tên', width: isEightDay ? 106 : 114 },
+      { title: 'Năm sinh /\nCCCD', width: isEightDay ? 72 : 78 }
     ];
     for (const d of sheet.days) {
-      cols.push({ title: `${shortWeekdayVN(d)}\n${displayDDMM(d)}`, width: 38 });
+      cols.push({ title: `${shortWeekdayVN(d)}\n${displayDDMM(d)}`, width: dayW });
     }
     cols.push(
-      { title: 'Tổng giờ', width: 44 },
-      { title: 'Tổng lương', width: 56 },
-      { title: 'Đã trả', width: 54 },
-      { title: 'Thực nhận', width: 58 },
-      { title: 'Ký nhận', width: contentWidth - 692 }
+      { title: 'Tổng giờ', width: isEightDay ? 42 : 44 },
+      { title: 'Tổng lương', width: isEightDay ? 54 : 56 },
+      { title: 'Đã trả', width: isEightDay ? 52 : 54 },
+      { title: 'Thực nhận', width: isEightDay ? 56 : 58 }
     );
+    const used = cols.reduce((sum, c) => sum + c.width, 0);
+    cols.push({ title: 'Ký nhận', width: Math.max(72, contentWidth - used) });
     return cols;
   }
 
+  const dayW = isEightDay ? 40 : 44;
   const cols = [
-    { title: 'STT', width: 26 },
-    { title: 'Họ và tên', width: 134 },
-    { title: 'Năm sinh /\nCCCD', width: 88 }
+    { title: 'STT', width: isEightDay ? 24 : 26 },
+    { title: 'Họ và tên', width: isEightDay ? 124 : 134 },
+    { title: 'Năm sinh /\nCCCD', width: isEightDay ? 80 : 88 }
   ];
   for (const d of sheet.days) {
-    cols.push({ title: `${shortWeekdayVN(d)}\n${displayDDMM(d)}`, width: 44 });
+    cols.push({ title: `${shortWeekdayVN(d)}\n${displayDDMM(d)}`, width: dayW });
   }
   cols.push(
-    { title: 'Tổng giờ', width: 50 },
-    { title: 'Thực nhận', width: 72 },
-    { title: 'Ký nhận', width: contentWidth - 678 }
+    { title: 'Tổng giờ', width: isEightDay ? 46 : 50 },
+    { title: 'Thực nhận', width: isEightDay ? 68 : 72 }
   );
+  const used = cols.reduce((sum, c) => sum + c.width, 0);
+  cols.push({ title: 'Ký nhận', width: Math.max(84, contentWidth - used) });
   return cols;
 }
 
@@ -694,7 +703,8 @@ export function buildCashPaymentSheetPDFBuffer(sheet) {
         });
 
         if (plan.includeTotalRow) {
-          const leftW = columns.slice(0, 10).reduce((a, c) => a + c.width, 0);
+          const totalHourIdx = 3 + sheet.days.length;
+          const leftW = columns.slice(0, totalHourIdx).reduce((a, c) => a + c.width, 0);
           doc.save();
           doc.lineWidth(0.75).rect(marginX, y, leftW, totalRowH).fillAndStroke('#F1F5F9', '#64748B');
           doc.restore();
@@ -720,7 +730,7 @@ export function buildCashPaymentSheetPDFBuffer(sheet) {
 
           let x = marginX + leftW;
           rightCells.forEach((cell, offset) => {
-            const col = columns[10 + offset];
+            const col = columns[totalHourIdx + offset];
             doc.save();
             doc.lineWidth(0.75).rect(x, y, col.width, totalRowH).fillAndStroke('#F1F5F9', '#64748B');
             doc.restore();

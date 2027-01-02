@@ -39,8 +39,15 @@ struct PayrollTabView: View {
         store.selectedWeekStart.suggestedPayday
     }
 
+    private var isTransitionalCycle: Bool {
+        store.selectedWeekStart.isTransitionalCycleStart
+    }
+
     private var isCustomCycle: Bool {
-        store.selectedWeekStart.isoWeekday != 7
+        if isTransitionalCycle || store.selectedWeekStart == WorkDate(year: 2026, month: 12, day: 20) {
+            return false
+        }
+        return store.selectedWeekStart.isoWeekday != 1
     }
 
     /// Computes 7-day cycle payroll ONCE per render pass using O(S + P + W) batch grouping
@@ -139,7 +146,7 @@ struct PayrollTabView: View {
                         DSEmptyState(
                             icon: "banknote",
                             title: "Không có bảng lương phù hợp",
-                            message: "Chưa có dữ liệu chấm công trong kỳ \(cycleDays[0].displayDDMM) – \(cycleDays[6].displayDDMMYYYY)."
+                            message: "Chưa có dữ liệu chấm công trong kỳ \(cycleDays.first?.displayDDMM ?? store.selectedWeekStart.displayDDMM) – \(cycleEnd.displayDDMMYYYY)."
                         )
                     } else {
                         HStack(alignment: .firstTextBaseline) {
@@ -275,7 +282,7 @@ struct PayrollTabView: View {
 
                 DSCard(padding: DSSpacing.md) {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("Kỳ 7 ngày: \(store.selectedWeekStart.displayDDMMYYYY) – \(cycleEnd.displayDDMMYYYY)")
+                        Text("Kỳ \(store.selectedWeekStart.cycleDayCount) ngày: \(store.selectedWeekStart.displayDDMMYYYY) – \(cycleEnd.displayDDMMYYYY)")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(DSColor.inkPrimary)
                         Text("Ngày chi tiền dự kiến: \(suggestedPayday.weekdayVietnamese), \(suggestedPayday.displayDDMMYYYY)")
@@ -294,7 +301,7 @@ struct PayrollTabView: View {
                 }
             }
             .padding()
-            .navigationTitle("Chọn ngày bắt đầu kỳ 7 ngày")
+            .navigationTitle("Chọn ngày bắt đầu kỳ lương")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -318,7 +325,7 @@ struct PayrollTabView: View {
             HStack {
                 Button {
                     DSHaptics.selection()
-                    store.selectedWeekStart = store.selectedWeekStart.addingDays(-7)
+                    store.selectedWeekStart = store.selectedWeekStart.previousPayrollCycleStart()
                 } label: {
                     Image(systemName: "chevron.left")
                         .font(.system(size: 12.5, weight: .semibold))
@@ -339,7 +346,7 @@ struct PayrollTabView: View {
                         showCycleDatePicker = true
                     } label: {
                         HStack(spacing: 5) {
-                            Text("\(cycleDays[0].displayDDMM) – \(cycleDays[6].displayDDMMYYYY)")
+                            Text("\(cycleDays.first?.displayDDMM ?? store.selectedWeekStart.displayDDMM) – \(cycleEnd.displayDDMMYYYY)")
                                 .font(.system(size: 14.5, weight: .semibold).monospacedDigit())
                                 .foregroundStyle(DSColor.inkPrimary)
                             Image(systemName: "calendar")
@@ -348,14 +355,16 @@ struct PayrollTabView: View {
                         }
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Chọn ngày bắt đầu kỳ lương 7 ngày")
+                    .accessibilityLabel("Chọn ngày bắt đầu kỳ lương")
 
                     HStack(spacing: 6) {
-                        Text(isCustomCycle
-                             ? "Kỳ 7 ngày · Chi \(suggestedPayday.displayDDMM)"
-                             : "CN–T7 · Chi \(suggestedPayday.weekdayVietnamese) \(suggestedPayday.displayDDMM)")
+                        Text(isTransitionalCycle
+                             ? "Kỳ chuyển tiếp 8 ngày · Chi \(suggestedPayday.weekdayVietnamese) \(suggestedPayday.displayDDMM)"
+                             : (isCustomCycle
+                                 ? "Kỳ 7 ngày · Chi \(suggestedPayday.displayDDMM)"
+                                 : "T2–CN · Chi \(suggestedPayday.weekdayVietnamese) \(suggestedPayday.displayDDMM)"))
                             .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(DSColor.inkSecondary)
+                            .foregroundStyle(isTransitionalCycle ? DSColor.primaryText : DSColor.inkSecondary)
 
                         if store.selectedWeekStart != defaultCycleStart {
                             Button("Mặc định") {
@@ -376,7 +385,7 @@ struct PayrollTabView: View {
 
                 Button {
                     DSHaptics.selection()
-                    store.selectedWeekStart = store.selectedWeekStart.addingDays(7)
+                    store.selectedWeekStart = store.selectedWeekStart.nextPayrollCycleStart()
                 } label: {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 12.5, weight: .semibold))

@@ -10,24 +10,38 @@ struct FlexiblePayrollAndPaymentSheetTests {
             .addingTimeInterval(TimeInterval((hour * 60 + minute) * 60))
     }
 
-    @Test("Default Sunday–Saturday cycle, Sunday payday opens yesterday-ended cycle, custom 7-day & year-end cycles")
+    @Test("Monday–Sunday regular cycles, one-time 8-day transitional cycle (Dec 27–Jan 3), Monday payday default & custom 7-day cycles (v2.12.0)")
     func flexibleSevenDayCyclesAndSundayPaydayDefault() {
-        // Sunday 27/12/2026 -> defaults to completed cycle 20/12/2026–26/12/2026 (payday 27/12/2026)
+        // One-time 8-day transitional cycle: Sun 27/12/2026 .. Sun 03/01/2027, payday Mon 04/01/2027
         let sun27 = WorkDate(year: 2026, month: 12, day: 27)
-        let defaultOnSun = WorkDate.defaultPayrollCycleStart(for: sun27)
-        #expect(defaultOnSun == WorkDate(year: 2026, month: 12, day: 20))
-        #expect(defaultOnSun.cycleEnd == WorkDate(year: 2026, month: 12, day: 26))
-        #expect(defaultOnSun.suggestedPayday == WorkDate(year: 2026, month: 12, day: 27))
-        #expect(defaultOnSun.cycleDays().count == 7)
-
-        // Monday 28/12/2026 .. Saturday 02/01/2027 -> current Sunday cycle 27/12/2026–02/01/2027 (crosses year-end!)
-        for offset in 1...6 {
-            let d = sun27.addingDays(offset)
-            let cycleStart = WorkDate.defaultPayrollCycleStart(for: d)
-            #expect(cycleStart == WorkDate(year: 2026, month: 12, day: 27))
-            #expect(cycleStart.cycleEnd == WorkDate(year: 2027, month: 1, day: 2))
-            #expect(cycleStart.suggestedPayday == WorkDate(year: 2027, month: 1, day: 3))
+        for offset in 0...8 {
+            let d = sun27.addingDays(offset) // Dec 27 .. Jan 4 (Monday payday!)
+            let defaultStart = WorkDate.defaultPayrollCycleStart(for: d)
+            #expect(defaultStart == WorkDate(year: 2026, month: 12, day: 27))
+            #expect(defaultStart.cycleEnd == WorkDate(year: 2027, month: 1, day: 3))
+            #expect(defaultStart.suggestedPayday == WorkDate(year: 2027, month: 1, day: 4))
+            #expect(defaultStart.cycleDays().count == 8)
+            #expect(defaultStart.isTransitionalCycleStart == true)
         }
+
+        // First regular Monday–Sunday cycle after transition: Mon 04/01/2027 .. Sun 10/01/2027 (Jan 3 NOT duplicated!)
+        let tue05 = WorkDate(year: 2027, month: 1, day: 5)
+        let regularStart = WorkDate.defaultPayrollCycleStart(for: tue05)
+        #expect(regularStart == WorkDate(year: 2027, month: 1, day: 4))
+        #expect(regularStart.cycleEnd == WorkDate(year: 2027, month: 1, day: 10))
+        #expect(regularStart.suggestedPayday == WorkDate(year: 2027, month: 1, day: 11))
+        #expect(regularStart.cycleDays().count == 7)
+        #expect(!regularStart.cycleDays().contains(WorkDate(year: 2027, month: 1, day: 3)))
+
+        // Opening Payroll on regular Monday 11/01/2027 defaults to completed cycle 04/01–10/01
+        let mon11 = WorkDate(year: 2027, month: 1, day: 11)
+        #expect(WorkDate.defaultPayrollCycleStart(for: mon11) == WorkDate(year: 2027, month: 1, day: 4))
+
+        // Stepping across transitional boundary: Dec 20 <-> Dec 27 <-> Jan 4 <-> Jan 11
+        #expect(WorkDate(year: 2026, month: 12, day: 20).nextPayrollCycleStart() == WorkDate(year: 2026, month: 12, day: 27))
+        #expect(WorkDate(year: 2026, month: 12, day: 27).nextPayrollCycleStart() == WorkDate(year: 2027, month: 1, day: 4))
+        #expect(WorkDate(year: 2027, month: 1, day: 4).previousPayrollCycleStart() == WorkDate(year: 2026, month: 12, day: 27))
+        #expect(WorkDate(year: 2026, month: 12, day: 27).previousPayrollCycleStart() == WorkDate(year: 2026, month: 12, day: 20))
 
         // Custom start Wednesday 23/12/2026 -> 23/12/2026–29/12/2026, payday 30/12/2026 (NEVER snapped to Monday!)
         let wed23 = WorkDate(year: 2026, month: 12, day: 23)

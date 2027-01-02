@@ -482,6 +482,87 @@ public struct EquipmentAssignment: Identifiable, Codable, Sendable, Equatable {
     }
 }
 
+public struct ShiftTimeRange: Codable, Sendable, Equatable, Hashable {
+    public var startMinute: Int
+    public var endMinute: Int
+
+    public init(startMinute: Int, endMinute: Int) {
+        self.startMinute = startMinute
+        self.endMinute = endMinute
+    }
+
+    public var durationMinutes: Int { max(0, endMinute - startMinute) }
+
+    public var formattedRangeVietnamese: String {
+        "\(MinuteFormatter.formatClockVietnamese(startMinute))–\(MinuteFormatter.formatClockVietnamese(endMinute))"
+    }
+
+    public var formattedWallClockRangeVietnamese: String {
+        "\(MinuteFormatter.formatWallClockVietnamese(startMinute))–\(MinuteFormatter.formatWallClockVietnamese(endMinute))"
+    }
+}
+
+/// Site-scoped configurable three-shift schedule (v2.12.0).
+/// Stable shift identities (`morning`, `afternoon`, `evening`) are independent of configured times.
+public struct SiteShiftConfig: Codable, Sendable, Equatable, Hashable {
+    public var morning: ShiftTimeRange
+    public var afternoon: ShiftTimeRange
+    public var evening: ShiftTimeRange
+
+    public static let `default` = SiteShiftConfig(
+        morning: ShiftTimeRange(startMinute: 7 * 60, endMinute: 11 * 60),    // 07:00–11:00
+        afternoon: ShiftTimeRange(startMinute: 13 * 60, endMinute: 17 * 60), // 13:00–17:00
+        evening: ShiftTimeRange(startMinute: 18 * 60, endMinute: 22 * 60)    // 18:00–22:00
+    )
+
+    public init(
+        morning: ShiftTimeRange = SiteShiftConfig.default.morning,
+        afternoon: ShiftTimeRange = SiteShiftConfig.default.afternoon,
+        evening: ShiftTimeRange = SiteShiftConfig.default.evening
+    ) {
+        self.morning = morning
+        self.afternoon = afternoon
+        self.evening = evening
+    }
+
+    public func range(for shift: WorkShift) -> ShiftTimeRange {
+        switch shift {
+        case .morning: return morning
+        case .afternoon: return afternoon
+        case .evening: return evening
+        }
+    }
+
+    public mutating func setRange(_ range: ShiftTimeRange, for shift: WorkShift) {
+        switch shift {
+        case .morning: morning = range
+        case .afternoon: afternoon = range
+        case .evening: evening = range
+        }
+    }
+
+    /// Validates 5-minute increments, same-day bounds (00:00..23:55), positive durations, and non-overlapping order.
+    public func validationError() -> String? {
+        for shift in WorkShift.allCases {
+            let r = range(for: shift)
+            if r.startMinute < 0 || r.startMinute > 1430 || r.startMinute % 5 != 0 ||
+               r.endMinute < 5 || r.endMinute > 1435 || r.endMinute % 5 != 0 {
+                return "Giờ \(shift.displayNameVietnamese) phải là bội số 5 phút trong cùng ngày (00:00–23:55)"
+            }
+            if r.endMinute <= r.startMinute {
+                return "Giờ kết thúc \(shift.displayNameVietnamese) phải lớn hơn giờ bắt đầu"
+            }
+        }
+        if morning.endMinute > afternoon.startMinute {
+            return "Khung giờ Ca sáng và Ca chiều không được chồng lấn nhau"
+        }
+        if afternoon.endMinute > evening.startMinute {
+            return "Khung giờ Ca chiều và Ca tối không được chồng lấn nhau"
+        }
+        return nil
+    }
+}
+
 public struct WorkSite: Identifiable, Codable, Sendable, Equatable {
     public let id: UUID
     public var name: String
@@ -491,6 +572,8 @@ public struct WorkSite: Identifiable, Codable, Sendable, Equatable {
     /// so legacy historical sessions with `siteId == nil` remain bound to this UUID across
     /// rename, archive, restore, synchronization, reinstall, and former-name reuse.
     public var isLegacyDefault: Bool?
+    /// Site-scoped three-shift working hours configuration (v2.12.0). `nil` uses `SiteShiftConfig.default`.
+    public var shiftConfig: SiteShiftConfig?
     public var lastUsedAt: Date?
     public var createdAt: Date
     public var updatedAt: Date
@@ -502,6 +585,7 @@ public struct WorkSite: Identifiable, Codable, Sendable, Equatable {
         name: String,
         isActive: Bool = true,
         isLegacyDefault: Bool? = nil,
+        shiftConfig: SiteShiftConfig? = nil,
         lastUsedAt: Date? = nil,
         createdAt: Date = Date(),
         updatedAt: Date = Date(),
@@ -514,11 +598,19 @@ public struct WorkSite: Identifiable, Codable, Sendable, Equatable {
         self.normalizedName = VietnameseSearch.fold(cleaned)
         self.isActive = isActive
         self.isLegacyDefault = isLegacyDefault
+        self.shiftConfig = shiftConfig
         self.lastUsedAt = lastUsedAt
         self.createdAt = createdAt
         self.updatedAt = updatedAt
         self.deletedAt = deletedAt
         self.revision = revision
+    }
+
+    public var effectiveShiftConfig: SiteShiftConfig {
+        if let cfg = shiftConfig, cfg.validationError() == nil {
+            return cfg
+        }
+        return .default
     }
 
     public var isDeleted: Bool { deletedAt != nil }
@@ -603,6 +695,11 @@ public struct AttendanceSession: Identifiable, Codable, Sendable, Equatable {
     /// Operational shift date on which the shift began (distinct from calendar `workDate` for post-midnight segments
     /// of an overnight evening shift so payroll stays calendar-day bound while shift views keep one operational shift).
     public var shiftDate: WorkDate?
+    /// Configured shift window start minute captured at creation time (v2.12.0) so later shift-settings edits
+    /// never retroactively invalidate or alter already-recorded attendance sessions.
+    public var shiftWindowStartMinute: Int?
+    /// Configured shift window end minute captured at creation time (v2.12.0).
+    public var shiftWindowEndMinute: Int?
     public var equipmentId: UUID?
     public var siteId: UUID?
     public var rawInputText: String?
@@ -627,7 +724,8 @@ public struct AttendanceSession: Identifiable, Codable, Sendable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case id, workerId, workDate, startMinute, endMinute, state
-        case shift, shiftDate, equipmentId, siteId, rawInputText, validationIssue
+        case shift, shiftDate, shiftWindowStartMinute, shiftWindowEndMinute
+        case equipmentId, siteId, rawInputText, validationIssue
         case splitGroupId, approvedEquipmentOverlaps
         case scheduledEndMinute, scheduledCheckoutAt, scheduledCheckoutExecutedAt
         case source, notes, createdAt, updatedAt, deletedAt, revision
@@ -643,6 +741,8 @@ public struct AttendanceSession: Identifiable, Codable, Sendable, Equatable {
         self.state = try c.decode(SessionState.self, forKey: .state)
         self.shift = try c.decodeIfPresent(WorkShift.self, forKey: .shift)
         self.shiftDate = try c.decodeIfPresent(WorkDate.self, forKey: .shiftDate)
+        self.shiftWindowStartMinute = try c.decodeIfPresent(Int.self, forKey: .shiftWindowStartMinute)
+        self.shiftWindowEndMinute = try c.decodeIfPresent(Int.self, forKey: .shiftWindowEndMinute)
         self.equipmentId = try c.decodeIfPresent(UUID.self, forKey: .equipmentId)
         self.siteId = try c.decodeIfPresent(UUID.self, forKey: .siteId)
         self.rawInputText = try c.decodeIfPresent(String.self, forKey: .rawInputText)
@@ -670,6 +770,8 @@ public struct AttendanceSession: Identifiable, Codable, Sendable, Equatable {
         try c.encode(state, forKey: .state)
         try c.encodeIfPresent(shift, forKey: .shift)
         try c.encodeIfPresent(shiftDate, forKey: .shiftDate)
+        try c.encodeIfPresent(shiftWindowStartMinute, forKey: .shiftWindowStartMinute)
+        try c.encodeIfPresent(shiftWindowEndMinute, forKey: .shiftWindowEndMinute)
         try c.encode(equipmentId, forKey: .equipmentId)
         try c.encode(siteId, forKey: .siteId)
         try c.encodeIfPresent(rawInputText, forKey: .rawInputText)
@@ -697,6 +799,8 @@ public struct AttendanceSession: Identifiable, Codable, Sendable, Equatable {
         state: SessionState,
         shift: WorkShift? = nil,
         shiftDate: WorkDate? = nil,
+        shiftWindowStartMinute: Int? = nil,
+        shiftWindowEndMinute: Int? = nil,
         equipmentId: UUID? = nil,
         siteId: UUID? = nil,
         rawInputText: String? = nil,
@@ -721,6 +825,8 @@ public struct AttendanceSession: Identifiable, Codable, Sendable, Equatable {
         self.state = state
         self.shift = shift
         self.shiftDate = shiftDate
+        self.shiftWindowStartMinute = shiftWindowStartMinute
+        self.shiftWindowEndMinute = shiftWindowEndMinute
         self.equipmentId = equipmentId
         self.siteId = siteId
         self.rawInputText = rawInputText
@@ -854,7 +960,7 @@ public struct PaymentRecord: Identifiable, Codable, Sendable, Equatable {
     public var revision: Int
 
     public var effectiveCycleEnd: WorkDate {
-        cycleEnd ?? weekStart.addingDays(6)
+        cycleEnd ?? weekStart.cycleEnd
     }
 
     public init(

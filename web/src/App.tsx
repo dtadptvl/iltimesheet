@@ -14,7 +14,7 @@ import {
   Wallet,
   XCircle
 } from 'lucide-react';
-import type { AppDataset, CommitOptions, GroupedCommitOutcome, SyncPushOperation } from './core/types';
+import type { AppDataset, CommitOptions, GroupedCommitOutcome, SiteShiftConfig, SyncPushOperation, WorkShiftId } from './core/types';
 import {
   ApiError,
   applyPullToDataset,
@@ -26,7 +26,8 @@ import {
   type WebConnectionCheckReport
 } from './core/api';
 import { Modal } from './components/Modal';
-import { findDefaultSiteId } from './core/operations';
+import { CombinedTimePicker } from './components/TimePickerControl';
+import { buildUpdateSiteShiftConfigOps, findDefaultSiteId } from './core/operations';
 import {
   countUnresolvedDraftsAcrossSites,
   restoreAndReconcileVaultedUnresolvedOps,
@@ -38,7 +39,14 @@ import {
   vaultUnresolvedWebCheckOutOperationsOnLogout
 } from './core/checkoutDraft';
 import { compareSites } from './core/vietnamese';
-import { nowMinuteOfDayVN, todayVN } from './core/time';
+import {
+  nowMinuteOfDayVN,
+  resolveSiteShiftConfig,
+  SHIFT_LABELS_VN,
+  todayVN,
+  validateSiteShiftConfig,
+  WORK_SHIFT_ORDER
+} from './core/time';
 import { LoginScreen } from './components/LoginScreen';
 import { AttendanceView } from './views/AttendanceView';
 import { WorkersView } from './views/WorkersView';
@@ -65,6 +73,9 @@ export const App: React.FC = () => {
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [checkingConn, setCheckingConn] = useState(false);
   const [connReport, setConnReport] = useState<WebConnectionCheckReport | null>(null);
+  const [shiftConfigDraft, setShiftConfigDraft] = useState<SiteShiftConfig | null>(null);
+  const [savingShiftConfig, setSavingShiftConfig] = useState(false);
+  const [shiftConfigError, setShiftConfigError] = useState<string | null>(null);
   const [selectedDate, setSelectedDate] = useState<string>(() => todayVN());
   const [selectedSiteId, setSelectedSiteId] = useState<string>(() => {
     if (typeof window === 'undefined') return '';
@@ -87,6 +98,40 @@ export const App: React.FC = () => {
     }
     return findDefaultSiteId(dataset);
   }, [dataset, selectedSiteId, activeSites]);
+
+  const currentSiteObj = useMemo(
+    () => (dataset && resolvedSiteId ? dataset.sites.find((s) => s.id === resolvedSiteId && !s.deletedAt) ?? null : null),
+    [dataset, resolvedSiteId]
+  );
+
+  const openSettingsModal = useCallback(() => {
+    setConnReport(null);
+    setShiftConfigError(null);
+    setShiftConfigDraft(resolveSiteShiftConfig(currentSiteObj));
+    setShowSettingsModal(true);
+  }, [currentSiteObj]);
+
+  const handleSaveShiftConfig = async () => {
+    if (!dataset || !currentSiteObj || !shiftConfigDraft || savingShiftConfig) return;
+    const err = validateSiteShiftConfig(shiftConfigDraft);
+    if (err) {
+      setShiftConfigError(err);
+      return;
+    }
+    setShiftConfigError(null);
+    setSavingShiftConfig(true);
+    try {
+      const ops = buildUpdateSiteShiftConfigOps(dataset, currentSiteObj, shiftConfigDraft);
+      const ok = await handleCommit(ops, `Đã lưu giờ làm việc theo ca (${currentSiteObj.name})`);
+      if (ok) {
+        setShiftConfigError(null);
+      }
+    } catch (e) {
+      setShiftConfigError(e instanceof Error ? e.message : 'Không thể lưu giờ làm việc theo ca.');
+    } finally {
+      setSavingShiftConfig(false);
+    }
+  };
 
   // Safely reconcile stored browser-local site selection if empty or if another device archived/deleted it
   useEffect(() => {
@@ -582,10 +627,7 @@ export const App: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={() => {
-                setConnReport(null);
-                setShowSettingsModal(true);
-              }}
+              onClick={openSettingsModal}
               aria-label="Cài đặt và kiểm tra kết nối"
               className="h-9 px-3 rounded-full bg-[var(--color-surface-muted)]/70 hover:bg-[var(--color-surface-muted)] inline-flex items-center gap-1.5 text-[0.8125rem] font-semibold text-[var(--color-ink-primary)] il-transition cursor-pointer"
             >
@@ -631,10 +673,7 @@ export const App: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={() => {
-                setConnReport(null);
-                setShowSettingsModal(true);
-              }}
+              onClick={openSettingsModal}
               aria-label="Cài đặt và kiểm tra kết nối"
               className="h-8.5 w-8.5 rounded-full bg-[var(--color-surface)] border border-[var(--color-border)] inline-flex items-center justify-center text-[var(--color-ink-secondary)] shrink-0 cursor-pointer"
             >
@@ -643,7 +682,7 @@ export const App: React.FC = () => {
           </div>
         </header>
 
-        <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-5 pt-2 md:py-5 pb-4 space-y-3.5">
+        <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-5 pt-2 md:py-5 pb-[calc(3.75rem+env(safe-area-inset-bottom,0px))] md:pb-6 space-y-3.5">
           {bannerError && (
             <div className="p-3 rounded-[10px] bg-[var(--color-destructive-bg)] border border-[var(--color-destructive-border)] text-[0.8125rem] text-[var(--color-destructive)] flex items-center justify-between gap-2">
               <span>{bannerError}</span>
@@ -708,12 +747,14 @@ export const App: React.FC = () => {
         </main>
       </div>
 
-      {/* Mobile Bottom Tab Bar */}
+      {/* Compact Aligned Mobile Bottom Tab Bar (v2.12.0) */}
       <nav
         aria-label="Điều hướng chính"
-        className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-[var(--color-surface)]/95 backdrop-blur border-t border-[var(--color-border)] pb-safe"
+        data-testid="mobile-bottom-nav"
+        style={{ paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}
+        className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-[var(--color-surface)]/95 backdrop-blur border-t border-[var(--color-border)]"
       >
-        <div className="grid grid-cols-4">
+        <div className="grid grid-cols-4 h-[50px]">
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
@@ -721,16 +762,23 @@ export const App: React.FC = () => {
               <button
                 key={item.id}
                 type="button"
+                aria-current={active ? 'page' : undefined}
                 onClick={() => {
                   if (item.id === 'workers') setWorkersInitialSubTab('workers');
                   setActiveTab(item.id);
                 }}
-                className={`min-h-14 flex flex-col items-center justify-center gap-0.5 text-[0.75rem] font-semibold il-transition cursor-pointer ${
+                className={`relative h-full px-1 flex flex-col items-center justify-center gap-[3px] il-transition cursor-pointer ${
                   active ? 'text-[var(--color-primary-text)]' : 'text-[var(--color-ink-secondary)]'
                 }`}
               >
-                <Icon className="w-5 h-5" />
-                <span>{item.label}</span>
+                {active && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute top-0 left-1/2 -translate-x-1/2 w-6 h-[2px] rounded-full bg-[var(--color-primary)]"
+                  />
+                )}
+                <Icon className={`w-[18px] h-[18px] shrink-0 ${active ? 'stroke-[2.25]' : 'stroke-[1.8]'}`} />
+                <span className="text-[11px] leading-none font-semibold whitespace-nowrap">{item.label}</span>
               </button>
             );
           })}
@@ -761,6 +809,80 @@ export const App: React.FC = () => {
               <span>{darkMode ? 'Chế độ sáng' : 'Chế độ tối'}</span>
             </button>
           </div>
+
+          {currentSiteObj && shiftConfigDraft && (
+            <div className="space-y-2.5 pb-4 border-b border-[var(--color-border)]">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <p className="text-[0.9375rem] font-semibold text-[var(--color-ink-primary)]">
+                    Giờ làm việc theo ca
+                  </p>
+                  <p className="text-[0.75rem] text-[var(--color-ink-secondary)]">
+                    Site {currentSiteObj.name} · Áp dụng cho chấm công mới, không sửa lịch sử
+                  </p>
+                </div>
+              </div>
+              <div className="rounded-[10px] border border-[var(--color-border)] divide-y divide-[var(--color-hairline)] bg-[var(--color-surface-subtle)]">
+                {WORK_SHIFT_ORDER.map((shiftKey: WorkShiftId) => {
+                  const range = shiftConfigDraft[shiftKey];
+                  return (
+                    <div
+                      key={shiftKey}
+                      data-testid={`shift-config-row-${shiftKey}`}
+                      className="px-3 py-2 flex items-center justify-between gap-2"
+                    >
+                      <span className="text-[0.8125rem] font-semibold text-[var(--color-ink-primary)] shrink-0">
+                        {SHIFT_LABELS_VN[shiftKey]}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <CombinedTimePicker
+                          value={range.startMinute}
+                          onChange={(m: number | null) => {
+                            if (m == null) return;
+                            setShiftConfigError(null);
+                            setShiftConfigDraft((prev) =>
+                              prev ? { ...prev, [shiftKey]: { ...prev[shiftKey], startMinute: m } } : prev
+                            );
+                          }}
+                          ariaLabel={`Giờ bắt đầu ${SHIFT_LABELS_VN[shiftKey]}`}
+                          size="sm"
+                          testId={`shift-cfg-${shiftKey}-start`}
+                        />
+                        <span className="text-[0.75rem] text-[var(--color-ink-muted)]">–</span>
+                        <CombinedTimePicker
+                          value={range.endMinute}
+                          onChange={(m: number | null) => {
+                            if (m == null) return;
+                            setShiftConfigError(null);
+                            setShiftConfigDraft((prev) =>
+                              prev ? { ...prev, [shiftKey]: { ...prev[shiftKey], endMinute: m } } : prev
+                            );
+                          }}
+                          ariaLabel={`Giờ kết thúc ${SHIFT_LABELS_VN[shiftKey]}`}
+                          size="sm"
+                          testId={`shift-cfg-${shiftKey}-end`}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              {shiftConfigError && (
+                <p className="text-[0.75rem] font-medium text-[var(--color-destructive)]">
+                  {shiftConfigError}
+                </p>
+              )}
+              <button
+                type="button"
+                data-testid="save-shift-config-btn"
+                disabled={savingShiftConfig}
+                onClick={handleSaveShiftConfig}
+                className="w-full min-h-10 px-3.5 rounded-[10px] il-btn-primary disabled:opacity-50 text-[0.8125rem] font-semibold cursor-pointer"
+              >
+                {savingShiftConfig ? 'Đang lưu giờ ca…' : 'Lưu giờ làm việc theo ca'}
+              </button>
+            </div>
+          )}
 
           <div className="flex items-center justify-between gap-3 pb-4 border-b border-[var(--color-border)]">
             <div>
@@ -831,7 +953,7 @@ export const App: React.FC = () => {
           </div>
 
           <div className="pt-3 border-t border-[var(--color-border)] flex items-center justify-between">
-            <span className="text-[0.8125rem] text-[var(--color-ink-muted)]">IL Timesheet v2.11.11 Web</span>
+            <span className="text-[0.8125rem] text-[var(--color-ink-muted)]">IL Timesheet v2.12.0 Web</span>
             <button
               type="button"
               onClick={handleLogout}

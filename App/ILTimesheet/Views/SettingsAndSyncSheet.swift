@@ -28,12 +28,15 @@ struct SettingsAndSyncSheet: View {
     @State private var newThresholdHours = "8"
     @State private var newRateBelow = "25000"
     @State private var newRateAbove = "30000"
+    @State private var shiftConfigDraft: SiteShiftConfig = .default
+    @State private var shiftConfigError: String? = nil
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: DSSpacing.lg) {
                     defaultSiteSection
+                    shiftScheduleSettingsSection
                     equipmentQuickManageSection
                     syncConnectionSection
                     conflictsSection
@@ -42,6 +45,14 @@ struct SettingsAndSyncSheet: View {
                     diagnosticsSection
                 }
                 .padding(DSSpacing.lg)
+            }
+            .onAppear {
+                shiftConfigDraft = store.activeSiteShiftConfig
+                shiftConfigError = nil
+            }
+            .onChange(of: store.resolvedDefaultSiteId) { _, _ in
+                shiftConfigDraft = store.activeSiteShiftConfig
+                shiftConfigError = nil
             }
             .background(DSColor.canvas)
             .navigationTitle("Cài đặt")
@@ -172,6 +183,88 @@ struct SettingsAndSyncSheet: View {
                     .buttonStyle(.plain)
 
                     Text("Áp dụng cho Chấm công, Nhân công, Mã máy, Trả lương và Báo cáo trên riêng thiết bị này. Không ảnh hưởng thiết bị khác hoặc lịch sử các Site khác.")
+                        .font(.caption)
+                        .foregroundStyle(DSColor.inkMuted)
+                }
+            }
+        }
+    }
+
+    // MARK: - 1a. Configurable Three-Shift Working Hours (v2.12.0)
+
+    private var shiftScheduleSettingsSection: some View {
+        let validationErr = shiftConfigDraft.validationError()
+        let hasUnsaved = shiftConfigDraft != store.activeSiteShiftConfig
+        return VStack(alignment: .leading, spacing: DSSpacing.sm) {
+            DSSectionHeader(title: "Giờ làm việc theo ca · \(store.activeSiteName)")
+            DSCard {
+                VStack(alignment: .leading, spacing: DSSpacing.sm) {
+                    ForEach(WorkShift.allCases) { shift in
+                        let startBinding = Binding<Int>(
+                            get: { shiftConfigDraft.range(for: shift).startMinute },
+                            set: { newStart in
+                                var r = shiftConfigDraft.range(for: shift)
+                                r.startMinute = newStart
+                                shiftConfigDraft.setRange(r, for: shift)
+                                shiftConfigError = nil
+                            }
+                        )
+                        let endBinding = Binding<Int>(
+                            get: { shiftConfigDraft.range(for: shift).endMinute },
+                            set: { newEnd in
+                                var r = shiftConfigDraft.range(for: shift)
+                                r.endMinute = newEnd
+                                shiftConfigDraft.setRange(r, for: shift)
+                                shiftConfigError = nil
+                            }
+                        )
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(shift.displayNameVietnamese)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(DSColor.inkPrimary)
+                            DSTimeMinuteDropdown(
+                                title: "Bắt đầu",
+                                minute: startBinding,
+                                minMinute: 0,
+                                maxMinute: 23 * 60 + 50
+                            )
+                            DSTimeMinuteDropdown(
+                                title: "Kết thúc",
+                                minute: endBinding,
+                                minMinute: 5,
+                                maxMinute: 23 * 60 + 55
+                            )
+                        }
+                        if shift != .evening {
+                            Divider()
+                        }
+                    }
+
+                    if let err = shiftConfigError ?? validationErr {
+                        Text(err)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(DSColor.destructive)
+                    }
+
+                    Button {
+                        if let err = shiftConfigDraft.validationError() {
+                            shiftConfigError = err
+                            return
+                        }
+                        shiftConfigError = nil
+                        if store.updateSiteShiftConfig(shiftConfigDraft) {
+                            DSHaptics.success()
+                        }
+                    } label: {
+                        Text("Lưu giờ làm việc theo ca")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(DSActionButtonStyle(variant: .primary))
+                    .disabled(validationErr != nil || !hasUnsaved)
+                    .opacity((validationErr != nil || !hasUnsaved) ? 0.5 : 1.0)
+
+                    Text("Áp dụng cho chấm công mới tại Site \(store.activeSiteName). Không thay đổi dữ liệu hoặc lịch tự ra ca đã ghi nhận trước đó.")
                         .font(.caption)
                         .foregroundStyle(DSColor.inkMuted)
                 }

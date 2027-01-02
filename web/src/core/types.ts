@@ -1,5 +1,17 @@
 export type SessionState = 'active' | 'completed' | 'incomplete';
 export type RecordSource = 'ios_app' | 'server' | 'xlsx_import' | 'google_sheets';
+export type WorkShiftId = 'morning' | 'afternoon' | 'evening';
+
+export interface ShiftTimeRange {
+  startMinute: number;
+  endMinute: number;
+}
+
+export interface SiteShiftConfig {
+  morning: ShiftTimeRange;
+  afternoon: ShiftTimeRange;
+  evening: ShiftTimeRange;
+}
 
 export interface Worker {
   id: string;
@@ -36,6 +48,7 @@ export interface WorkSite {
   normalizedName: string;
   isActive: boolean;
   isLegacyDefault?: boolean;
+  shiftConfig?: SiteShiftConfig | null;
   explicitRestore?: boolean; // Transient operator restore authorization validated & stripped by server
   lastUsedAt?: string | null;
   createdAt: string;
@@ -64,8 +77,10 @@ export interface AttendanceSession {
   state: SessionState;
   equipmentId: string | null;
   siteId: string | null;
-  shift?: string | null;
+  shift?: WorkShiftId | string | null;
   shiftDate?: string | null;
+  shiftWindowStartMinute?: number | null;
+  shiftWindowEndMinute?: number | null;
   splitGroupId?: string | null;
   validationIssue?: string | null;
   notes: string;

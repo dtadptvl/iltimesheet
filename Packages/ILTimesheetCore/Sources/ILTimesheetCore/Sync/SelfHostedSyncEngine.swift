@@ -904,7 +904,7 @@ public struct SyncRunOutcome: Sendable, Equatable {
 // MARK: - Self-Hosted API Client
 
 public final class SelfHostedAPIClient: Sendable {
-    public static let supportedCapabilities = "shift_schedules,independent_sites,flexible_payroll,scheduled_checkout"
+    public static let supportedCapabilities = "shift_schedules,independent_sites,flexible_payroll,scheduled_checkout,fixed_shifts"
 
     public let baseURL: URL
     private let transport: HTTPTransport

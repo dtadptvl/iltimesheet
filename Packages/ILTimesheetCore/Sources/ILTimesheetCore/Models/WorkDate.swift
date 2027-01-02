@@ -137,36 +137,80 @@ public struct WorkDate: Hashable, Comparable, Codable, Sendable, CustomStringCon
         return (0..<7).map { monday.addingDays($0) }
     }
 
-    /// Returns the Sunday starting the regular Sunday–Saturday payroll cycle containing this date.
-    /// (Gregorian Sun = isoWeekday 7 -> offset 0; Mon = 1 -> -1; ...; Sat = 6 -> -6.)
+    /// One-time eight-day transitional payroll cycle (v2.12.0):
+    /// bridges Dec 20–26 (Sun–Sat) into regular Monday–Sunday cycles starting Jan 4, 2027.
+    public static let transitionalCycleStart = WorkDate(year: 2026, month: 12, day: 27)
+    public static let transitionalCycleEnd = WorkDate(year: 2027, month: 1, day: 3)
+    public static let transitionalPayday = WorkDate(year: 2027, month: 1, day: 4)
+
+    /// Returns the Sunday starting the legacy Sunday–Saturday payroll cycle containing this date.
     public func payrollCycleStartSunday() -> WorkDate {
         isoWeekday == 7 ? self : addingDays(-isoWeekday)
     }
 
-    /// Default payroll cycle start date in Asia/Ho_Chi_Minh:
-    /// - On Sunday: defaults to the completed cycle that ended the previous day (Saturday), i.e., `today - 7 days`,
-    ///   so the operator can immediately process Sunday payday cash payments.
-    /// - On Monday–Saturday: defaults to the current Sunday–Saturday cycle.
+    /// Returns the Monday starting the regular Monday–Sunday payroll cycle containing this date.
+    public func payrollCycleStartMonday() -> WorkDate {
+        weekStartMonday()
+    }
+
+    /// Exact day count of the payroll cycle starting on `self` (8 for Dec 27, 2026 transitional cycle; 7 otherwise).
+    public var cycleDayCount: Int {
+        self == Self.transitionalCycleStart ? 8 : 7
+    }
+
+    public var isTransitionalCycleStart: Bool {
+        self == Self.transitionalCycleStart
+    }
+
+    /// Default payroll cycle start date in Asia/Ho_Chi_Minh (v2.12.0):
+    /// - Dec 27, 2026 through Jan 4, 2027 (including Monday payday Jan 4): opens the 8-day transitional cycle `2026-12-27`.
+    /// - On Monday (payday): defaults to the completed preceding Monday–Sunday cycle (`today - 7 days`), ready for payment.
+    /// - On Tuesday–Sunday: defaults to the current Monday–Sunday cycle.
     public static func defaultPayrollCycleStart(for today: WorkDate = .today()) -> WorkDate {
-        if today.isoWeekday == 7 {
+        if today >= transitionalCycleStart && today <= transitionalPayday {
+            return transitionalCycleStart
+        }
+        if today.isoWeekday == 1 {
             return today.addingDays(-7)
         }
-        return today.payrollCycleStartSunday()
+        return today.payrollCycleStartMonday()
     }
 
-    /// Exact 7 consecutive calendar days starting on `self` (no Monday normalization — supports Sunday–Saturday and any custom start date).
+    /// Exact consecutive calendar days for the payroll cycle starting on `self` (8 for transitional `2026-12-27`, 7 otherwise).
     public func cycleDays() -> [WorkDate] {
-        (0..<7).map { addingDays($0) }
+        (0..<cycleDayCount).map { addingDays($0) }
     }
 
-    /// Inclusive end date of the 7-day cycle starting on `self` (`self + 6 days`).
+    /// Inclusive end date of the payroll cycle starting on `self`.
     public var cycleEnd: WorkDate {
-        addingDays(6)
+        addingDays(cycleDayCount - 1)
     }
 
-    /// Suggested cash payday for the 7-day cycle starting on `self` (`self + 7 days`, e.g., Sunday following a Sun–Sat cycle).
+    /// Suggested cash payday for the payroll cycle starting on `self` (the day after `cycleEnd`, e.g. Monday).
     public var suggestedPayday: WorkDate {
-        addingDays(7)
+        addingDays(cycleDayCount)
+    }
+
+    /// Steps cleanly to the preceding payroll cycle without gaps or overlaps across the 8-day transition.
+    public func previousPayrollCycleStart() -> WorkDate {
+        if self == Self.transitionalPayday {
+            return Self.transitionalCycleStart
+        }
+        if self == Self.transitionalCycleStart {
+            return WorkDate(year: 2026, month: 12, day: 20)
+        }
+        return addingDays(-7)
+    }
+
+    /// Steps cleanly to the following payroll cycle without gaps or overlaps across the 8-day transition.
+    public func nextPayrollCycleStart() -> WorkDate {
+        if self == WorkDate(year: 2026, month: 12, day: 20) {
+            return Self.transitionalCycleStart
+        }
+        if self == Self.transitionalCycleStart {
+            return Self.transitionalPayday
+        }
+        return addingDays(7)
     }
 
     public static func monthRange(year: Int, month: Int) -> (start: WorkDate, end: WorkDate) {

@@ -1,5 +1,5 @@
 import type { AttendanceSession, PaymentDayAllocation, PaymentRecord, PayrollRule, Worker } from './types';
-import { addDaysISO, cycleDaysISO, liveElapsedMinutes, todayVN } from './time.ts';
+import { cycleDaysISO, cycleEndISO, liveElapsedMinutes, suggestedPaydayISO, todayVN } from './time.ts';
 
 export const UNIVERSAL_ROUNDING_STEP_VND = 1000;
 
@@ -338,7 +338,7 @@ export function computePaidAttribution(
 
   for (const p of workerPayments) {
     const pStart = p.weekStart;
-    const pEnd = p.cycleEnd || addDaysISO(pStart, 6);
+    const pEnd = p.cycleEnd || cycleEndISO(pStart);
     const periodOverlaps = pStart <= endDate && pEnd >= startDate;
     const allocs = Array.isArray(p.allocations) && p.allocations.length > 0 ? p.allocations : null;
 
@@ -403,7 +403,7 @@ export function computeOldestDayFirstAllocations(
   legacyDefaultSiteId: string | null = null
 ): { allocations: PaymentDayAllocation[]; currentOutstandingVND: number } {
   const days = cycleDaysISO(cycleStart);
-  const cycleEnd = days[6];
+  const cycleEnd = days[days.length - 1];
   const wageMap = computeIndependentDailyWageMap(workerId, cycleStart, cycleEnd, allSessions, rules, siteId, legacyDefaultSiteId);
   const attr = computePaidAttribution(workerId, cycleStart, cycleEnd, allSessions, allPayments, rules, siteId, legacyDefaultSiteId);
 
@@ -469,8 +469,8 @@ export function weeklyPayrollForWorker(
   legacyDefaultSiteId: string | null = null
 ): WeeklyWorkerPayroll {
   const days = cycleDaysISO(cycleStartIso);
-  const cycleEnd = days[6];
-  const payday = addDaysISO(cycleStartIso, 7);
+  const cycleEnd = days[days.length - 1];
+  const payday = suggestedPaydayISO(cycleStartIso);
 
   const dailySummaries = siteId
     ? days.map((d) => dailySiteSummaryForWorker(worker.id, d, siteId, legacyDefaultSiteId, allSessions, rules))

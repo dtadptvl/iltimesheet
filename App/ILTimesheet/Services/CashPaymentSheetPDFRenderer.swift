@@ -186,7 +186,8 @@ enum CashPaymentSheetPDFRenderer {
 
                 // Draw Totals Row
                 if plan.includeTotalRow {
-                    let mergedLeftWidth = columns[0..<10].reduce(CGFloat(0)) { $0 + $1.width }
+                    let totalHourColIdx = 3 + sheet.days.count
+                    let mergedLeftWidth = columns[0..<totalHourColIdx].reduce(CGFloat(0)) { $0 + $1.width }
                     let labelRect = CGRect(x: marginX, y: y, width: mergedLeftWidth, height: totalRowHeight)
                     cg.setFillColor(totalFill.cgColor)
                     cg.fill(labelRect)
@@ -207,7 +208,7 @@ enum CashPaymentSheetPDFRenderer {
                     totalCells.append(("", .center))
 
                     for (offset, cell) in totalCells.enumerated() {
-                        let col = columns[10 + offset]
+                        let col = columns[totalHourColIdx + offset]
                         let rect = CGRect(x: x, y: y, width: col.width, height: totalRowHeight)
                         cg.setFillColor(totalFill.cgColor)
                         cg.fill(rect)
@@ -255,36 +256,39 @@ enum CashPaymentSheetPDFRenderer {
     }
 
     private static func buildColumns(for sheet: CashPaymentSheetDocument) -> [ColumnSpec] {
-        // Total contentWidth = 793.89 pt
+        // Total contentWidth = 793.89 pt (supports both 7-day regular and 8-day transitional cycles)
+        let isEightDay = sheet.days.count >= 8
         if sheet.hasPriorPayments {
-            // 15 columns: STT(22) + Name(114) + Identity(78) + 7*Days(38=266) + TotalHrs(44) + Wage(56) + Paid(54) + Net(58) + Sign(101.89) = 793.89
+            let dayW: CGFloat = isEightDay ? 34 : 38
             var cols: [ColumnSpec] = [
-                ColumnSpec(title: "STT", width: 22),
-                ColumnSpec(title: "Họ và tên", width: 114),
-                ColumnSpec(title: "Năm sinh /\nCCCD", width: 78)
+                ColumnSpec(title: "STT", width: isEightDay ? 21 : 22),
+                ColumnSpec(title: "Họ và tên", width: isEightDay ? 106 : 114),
+                ColumnSpec(title: "Năm sinh /\nCCCD", width: isEightDay ? 72 : 78)
             ]
             for d in sheet.days {
-                cols.append(ColumnSpec(title: "\(d.shortWeekdayVietnamese)\n\(d.displayDDMM)", width: 38))
+                cols.append(ColumnSpec(title: "\(d.shortWeekdayVietnamese)\n\(d.displayDDMM)", width: dayW))
             }
-            cols.append(ColumnSpec(title: "Tổng giờ", width: 44))
-            cols.append(ColumnSpec(title: "Tổng lương", width: 56))
-            cols.append(ColumnSpec(title: "Đã trả", width: 54))
-            cols.append(ColumnSpec(title: "Thực nhận", width: 58))
-            cols.append(ColumnSpec(title: "Ký nhận", width: contentWidth - 692))
+            cols.append(ColumnSpec(title: "Tổng giờ", width: isEightDay ? 42 : 44))
+            cols.append(ColumnSpec(title: "Tổng lương", width: isEightDay ? 54 : 56))
+            cols.append(ColumnSpec(title: "Đã trả", width: isEightDay ? 52 : 54))
+            cols.append(ColumnSpec(title: "Thực nhận", width: isEightDay ? 56 : 58))
+            let used = cols.reduce(CGFloat(0)) { $0 + $1.width }
+            cols.append(ColumnSpec(title: "Ký nhận", width: max(72, contentWidth - used)))
             return cols
         } else {
-            // 13 columns: STT(26) + Name(134) + Identity(88) + 7*Days(44=308) + TotalHrs(50) + Net(72) + Sign(115.89) = 793.89
+            let dayW: CGFloat = isEightDay ? 40 : 44
             var cols: [ColumnSpec] = [
-                ColumnSpec(title: "STT", width: 26),
-                ColumnSpec(title: "Họ và tên", width: 134),
-                ColumnSpec(title: "Năm sinh /\nCCCD", width: 88)
+                ColumnSpec(title: "STT", width: isEightDay ? 24 : 26),
+                ColumnSpec(title: "Họ và tên", width: isEightDay ? 124 : 134),
+                ColumnSpec(title: "Năm sinh /\nCCCD", width: isEightDay ? 80 : 88)
             ]
             for d in sheet.days {
-                cols.append(ColumnSpec(title: "\(d.shortWeekdayVietnamese)\n\(d.displayDDMM)", width: 44))
+                cols.append(ColumnSpec(title: "\(d.shortWeekdayVietnamese)\n\(d.displayDDMM)", width: dayW))
             }
-            cols.append(ColumnSpec(title: "Tổng giờ", width: 50))
-            cols.append(ColumnSpec(title: "Thực nhận", width: 72))
-            cols.append(ColumnSpec(title: "Ký nhận", width: contentWidth - 678))
+            cols.append(ColumnSpec(title: "Tổng giờ", width: isEightDay ? 46 : 50))
+            cols.append(ColumnSpec(title: "Thực nhận", width: isEightDay ? 68 : 72))
+            let used = cols.reduce(CGFloat(0)) { $0 + $1.width }
+            cols.append(ColumnSpec(title: "Ký nhận", width: max(84, contentWidth - used)))
             return cols
         }
     }

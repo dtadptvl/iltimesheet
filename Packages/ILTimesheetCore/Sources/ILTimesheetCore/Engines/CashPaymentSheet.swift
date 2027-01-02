@@ -66,7 +66,7 @@ public enum CashPaymentSheetBuilder {
         cycleStart: WorkDate
     ) -> CashPaymentSheetDocument {
         let days = cycleStart.cycleDays()
-        let cycleEnd = days[6]
+        let cycleEnd = days.last ?? cycleStart.cycleEnd
         let payday = cycleStart.suggestedPayday
 
         let sortedPayrolls = payrolls.sorted { VietnameseSearch.compareWorkers($0.worker, $1.worker) }
@@ -125,7 +125,10 @@ public enum CashPaymentSheetBuilder {
 /// - Wide `Ký nhận` signature column and comfortable row heights for physical handwriting
 public enum CashPaymentSheetXLSXExporter {
     public static func export(sheet: CashPaymentSheetDocument) -> Data {
-        let colCount = sheet.hasPriorPayments ? 15 : 13
+        let dayCount = sheet.days.count
+        let totalHourColIdx = 3 + dayCount // 10 for 7-day, 11 for 8-day
+        let lastDayColLetter = colLetter(2 + dayCount) // J for 7-day, K for 8-day
+        let colCount = totalHourColIdx + (sheet.hasPriorPayments ? 5 : 3)
         let lastCol = colLetter(colCount - 1)
 
         // Style indices matching `buildStylesXML()`:
@@ -158,20 +161,21 @@ public enum CashPaymentSheetXLSXExporter {
             String(format: "%.10f", Double(mins) / 1440.0)
         }
 
-        // Column widths (A4 landscape fits cleanly on 1 page wide)
+        // Column widths (A4 landscape fits cleanly on 1 page wide for both 7-day and 8-day cycles)
+        let isEightDay = dayCount >= 8
         var widths: [Double] = [
-            sheet.hasPriorPayments ? 4.8 : 5.0,   // STT
-            sheet.hasPriorPayments ? 22.0 : 24.0, // Họ và tên
-            sheet.hasPriorPayments ? 16.5 : 17.5  // Năm sinh / CCCD
+            sheet.hasPriorPayments ? 4.5 : 4.8,                                      // STT
+            sheet.hasPriorPayments ? (isEightDay ? 20.5 : 22.0) : (isEightDay ? 22.5 : 24.0), // Họ và tên
+            sheet.hasPriorPayments ? (isEightDay ? 15.5 : 16.5) : (isEightDay ? 16.5 : 17.5)  // Năm sinh / CCCD
         ]
-        for _ in 0..<7 { widths.append(sheet.hasPriorPayments ? 7.2 : 8.0) } // 7 dates
-        widths.append(sheet.hasPriorPayments ? 9.0 : 9.5) // Tổng giờ
+        for _ in 0..<dayCount { widths.append(sheet.hasPriorPayments ? (isEightDay ? 6.6 : 7.2) : (isEightDay ? 7.4 : 8.0)) }
+        widths.append(sheet.hasPriorPayments ? 8.8 : 9.2) // Tổng giờ
         if sheet.hasPriorPayments {
-            widths.append(contentsOf: [12.5, 12.0, 13.0]) // Tổng lương, Đã trả, Thực nhận
+            widths.append(contentsOf: [12.0, 11.5, 12.5]) // Tổng lương, Đã trả, Thực nhận
         } else {
-            widths.append(14.0) // Thực nhận
+            widths.append(13.5) // Thực nhận
         }
-        widths.append(sheet.hasPriorPayments ? 18.0 : 21.0) // Ký nhận
+        widths.append(sheet.hasPriorPayments ? 17.0 : 20.0) // Ký nhận
 
         let colsXML = widths.enumerated().map { idx, w in
             "<col min=\"\(idx + 1)\" max=\"\(idx + 1)\" width=\"\(String(format: "%.1f", w))\" customWidth=\"1\"/>"
@@ -236,8 +240,8 @@ public enum CashPaymentSheetXLSXExporter {
             rowsXML += inlineStrCell(ref: "B\(r)", style: 5, text: row.displayName)
             rowsXML += inlineStrCell(ref: "C\(r)", style: 4, text: row.identityDisplay)
 
-            for dIdx in 0..<7 {
-                let mins = row.dailyCompletedMinutes[dIdx]
+            for dIdx in 0..<dayCount {
+                let mins = dIdx < row.dailyCompletedMinutes.count ? row.dailyCompletedMinutes[dIdx] : 0
                 let ref = "\(colLetter(3 + dIdx))\(r)"
                 if mins > 0 {
                     rowsXML += numberCell(ref: ref, style: durationStyle(mins, isTotal: false), value: excelTimeSerial(mins))
@@ -246,20 +250,20 @@ public enum CashPaymentSheetXLSXExporter {
                 }
             }
 
-            // Tổng giờ (col K = index 10) as live formula `=SUM(D{r}:J{r})` with precomputed numeric cached value
-            let totalHourRef = "\(colLetter(10))\(r)"
+            // Tổng giờ as live formula `=SUM(D{r}:{lastDayColLetter}{r})` with precomputed numeric cached value
+            let totalHourRef = "\(colLetter(totalHourColIdx))\(r)"
             if row.totalMinutes > 0 {
                 rowsXML += formulaCell(
                     ref: totalHourRef,
                     style: durationStyle(row.totalMinutes, isTotal: false),
-                    formula: "SUM(D\(r):J\(r))",
+                    formula: "SUM(D\(r):\(lastDayColLetter)\(r))",
                     cachedValue: excelTimeSerial(row.totalMinutes)
                 )
             } else {
                 rowsXML += inlineStrCell(ref: totalHourRef, style: 4, text: "—")
             }
 
-            var c = 11
+            var c = totalHourColIdx + 1
             if sheet.hasPriorPayments {
                 rowsXML += numberCell(ref: "\(colLetter(c))\(r)", style: 9, value: "\(row.totalWageVND)")
                 c += 1
@@ -276,12 +280,12 @@ public enum CashPaymentSheetXLSXExporter {
         // Totals Row
         rowsXML += "<row r=\"\(totRow)\" ht=\"25\" customHeight=\"1\">"
         rowsXML += inlineStrCell(ref: "A\(totRow)", style: 11, text: "Tổng cộng (\(sheet.totalWorkers) người)")
-        for cIdx in 1..<10 {
+        for cIdx in 1..<totalHourColIdx {
             rowsXML += "<c r=\"\(colLetter(cIdx))\(totRow)\" s=\"11\"/>"
         }
-        merges.append("A\(totRow):J\(totRow)")
+        merges.append("A\(totRow):\(lastDayColLetter)\(totRow)")
 
-        let totalHrsCol = colLetter(10)
+        let totalHrsCol = colLetter(totalHourColIdx)
         if !sheet.rows.isEmpty && sheet.totalMinutes > 0 {
             rowsXML += formulaCell(
                 ref: "\(totalHrsCol)\(totRow)",
@@ -293,7 +297,7 @@ public enum CashPaymentSheetXLSXExporter {
             rowsXML += inlineStrCell(ref: "\(totalHrsCol)\(totRow)", style: 11, text: "0h")
         }
 
-        var tc = 11
+        var tc = totalHourColIdx + 1
         if sheet.hasPriorPayments {
             let wageCol = colLetter(tc)
             rowsXML += sheet.rows.isEmpty

@@ -191,6 +191,11 @@ public struct CheckInDraft: Codable, Sendable, Equatable, Identifiable {
     public var draftId: UUID
     public var siteId: UUID?
     public var workDate: WorkDate
+    /// Fixed shift context captured when creating the draft (v2.12.0). `nil` on pre-v2.12.0 drafts.
+    public var shift: WorkShift?
+    /// Snapshot of configured shift bounds when the draft was started so settings edits never silently reinterpret drafts.
+    public var shiftWindowStartMinute: Int?
+    public var shiftWindowEndMinute: Int?
     public var selectedWorkerIds: [UUID]
     public var equipmentByWorkerId: [UUID: UUID]
     public var sharedStartMinute: Int
@@ -217,7 +222,8 @@ public struct CheckInDraft: Codable, Sendable, Equatable, Identifiable {
     public var id: UUID { draftId }
 
     private enum CodingKeys: String, CodingKey {
-        case draftId, siteId, workDate, selectedWorkerIds, equipmentByWorkerId
+        case draftId, siteId, workDate, shift, shiftWindowStartMinute, shiftWindowEndMinute
+        case selectedWorkerIds, equipmentByWorkerId
         case sharedStartMinute, useCurrentTimeForStart, sharedEndMinute
         case didManuallyEditStart, didManuallyEditEnd
         case customStartOverrides, customEndOverrideKeys, customEndOverrideMinutes
@@ -232,6 +238,9 @@ public struct CheckInDraft: Codable, Sendable, Equatable, Identifiable {
         self.draftId = try c.decode(UUID.self, forKey: .draftId)
         self.siteId = try c.decodeIfPresent(UUID.self, forKey: .siteId)
         self.workDate = try c.decode(WorkDate.self, forKey: .workDate)
+        self.shift = try c.decodeIfPresent(WorkShift.self, forKey: .shift)
+        self.shiftWindowStartMinute = try c.decodeIfPresent(Int.self, forKey: .shiftWindowStartMinute)
+        self.shiftWindowEndMinute = try c.decodeIfPresent(Int.self, forKey: .shiftWindowEndMinute)
         self.selectedWorkerIds = try c.decodeIfPresent([UUID].self, forKey: .selectedWorkerIds) ?? []
         self.equipmentByWorkerId = try c.decodeIfPresent([UUID: UUID].self, forKey: .equipmentByWorkerId) ?? [:]
         self.sharedStartMinute = try c.decodeIfPresent(Int.self, forKey: .sharedStartMinute) ?? (7 * 60 + 30)
@@ -258,6 +267,9 @@ public struct CheckInDraft: Codable, Sendable, Equatable, Identifiable {
         draftId: UUID = UUID(),
         siteId: UUID?,
         workDate: WorkDate,
+        shift: WorkShift? = nil,
+        shiftWindowStartMinute: Int? = nil,
+        shiftWindowEndMinute: Int? = nil,
         selectedWorkerIds: [UUID] = [],
         equipmentByWorkerId: [UUID: UUID] = [:],
         sharedStartMinute: Int = 7 * 60 + 30,
@@ -282,6 +294,9 @@ public struct CheckInDraft: Codable, Sendable, Equatable, Identifiable {
         self.draftId = draftId
         self.siteId = siteId
         self.workDate = workDate
+        self.shift = shift
+        self.shiftWindowStartMinute = shiftWindowStartMinute
+        self.shiftWindowEndMinute = shiftWindowEndMinute
         self.selectedWorkerIds = selectedWorkerIds
         self.equipmentByWorkerId = equipmentByWorkerId
         self.sharedStartMinute = sharedStartMinute

@@ -25,7 +25,8 @@ import type {
   SingleCommitOutcome,
   SyncOperationGroup,
   SyncPushOperation,
-  Worker
+  Worker,
+  WorkShiftId
 } from '../core/types';
 import { newUUID } from '../core/api';
 import {
@@ -83,20 +84,30 @@ import {
   type CheckOutSortOption
 } from '../core/vietnamese';
 import {
+  clampedSuggestedCheckoutMinute,
+  displayDDMM,
   displayDDMMYYYY,
   formatClockColon,
   formatDurationHMM,
   formatSessionRangeVietnamese,
   formatSessionsForQuickEditing,
+  formatShiftRangeWallClock,
   formatVND,
   formatWallClockRangeVietnamese,
   formatWallClockVietnamese,
+  isValidWorkShiftId,
   nowMinuteOfDayVN,
   parseQuickSessionsText,
+  resolveSiteShiftConfig,
   safeSuggestedCheckoutMinute,
+  SHIFT_LABELS_VN,
+  SHIFT_SHORT_LABELS_VN,
   suggestedRoundedStartMinute,
+  suggestedShiftForNow,
   todayVN,
-  weekdayVietnamese
+  validateShiftBounds,
+  weekdayVietnamese,
+  WORK_SHIFT_ORDER
 } from '../core/time';
 import { dailySummaryForWorker, dailyWageVND, ruleForDate } from '../core/payroll';
 import {
@@ -1621,6 +1632,7 @@ export const BulkCheckInModal: React.FC<{
   open: boolean;
   dataset: AppDataset;
   initialDate: string;
+  initialShift?: WorkShiftId;
   selectedSiteId: string | null;
   operatorScopeId?: string | null;
   preselectedWorkerId?: string | null;
@@ -1633,6 +1645,7 @@ export const BulkCheckInModal: React.FC<{
   open,
   dataset,
   initialDate,
+  initialShift,
   selectedSiteId,
   operatorScopeId = null,
   preselectedWorkerId = null,
@@ -1644,6 +1657,12 @@ export const BulkCheckInModal: React.FC<{
 }) => {
   const today = todayVN();
   const effectiveSiteId = selectedSiteId || findDefaultSiteId(dataset) || null;
+  const effectiveSiteObj = useMemo(
+    () => (effectiveSiteId ? dataset.sites.find((s) => s.id === effectiveSiteId && !s.deletedAt) ?? null : null),
+    [dataset.sites, effectiveSiteId]
+  );
+  const siteShiftConfig = useMemo(() => resolveSiteShiftConfig(effectiveSiteObj), [effectiveSiteObj]);
+
   const initialSavedDraft = useMemo(
     () => restoredDraft || loadWebCheckInDraft(effectiveSiteId, undefined, operatorScopeId),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1658,23 +1677,44 @@ export const BulkCheckInModal: React.FC<{
   const [workDate, setWorkDate] = useState<string>(() =>
     initialHasDraft && initialSavedDraft ? initialSavedDraft.workDate : initialDate
   );
+  const [selectedShift, setSelectedShift] = useState<WorkShiftId>(() => {
+    if (initialHasDraft && initialSavedDraft && isValidWorkShiftId(initialSavedDraft.shift)) {
+      return initialSavedDraft.shift;
+    }
+    return initialShift ?? suggestedShiftForNow(siteShiftConfig);
+  });
+  const currentShiftRange = siteShiftConfig[selectedShift];
+  const [draftShiftWindow, setDraftShiftWindow] = useState<{ start: number; end: number }>(() => {
+    if (
+      initialHasDraft &&
+      initialSavedDraft &&
+      typeof initialSavedDraft.shiftWindowStartMinute === 'number' &&
+      typeof initialSavedDraft.shiftWindowEndMinute === 'number'
+    ) {
+      return { start: initialSavedDraft.shiftWindowStartMinute, end: initialSavedDraft.shiftWindowEndMinute };
+    }
+    const initShiftKey: WorkShiftId =
+      initialHasDraft && initialSavedDraft && isValidWorkShiftId(initialSavedDraft.shift)
+        ? initialSavedDraft.shift
+        : (initialShift ?? suggestedShiftForNow(siteShiftConfig));
+    const initRange = siteShiftConfig[initShiftKey];
+    return { start: initRange.startMinute, end: initRange.endMinute };
+  });
+  const [contextExpanded, setContextExpanded] = useState(false);
+
   const isToday = workDate === today;
   const nowMin = nowMinuteOfDayVN();
 
-  const [startMinute, setStartMinute] = useState<number>(() =>
-    initialHasDraft && initialSavedDraft
-      ? initialSavedDraft.startMinute
-      : initialDate === today
-        ? suggestedRoundedStartMinute(nowMin)
-        : 7 * 60 + 30
-  );
-  const [endMinute, setEndMinute] = useState<number | null>(() =>
-    initialHasDraft && initialSavedDraft
-      ? initialSavedDraft.endMinute
-      : initialDate === today
-        ? null
-        : 11 * 60 + 30
-  );
+  const [startMinute, setStartMinute] = useState<number>(() => {
+    if (initialHasDraft && initialSavedDraft) return initialSavedDraft.startMinute;
+    const initShiftKey: WorkShiftId = initialShift ?? suggestedShiftForNow(siteShiftConfig);
+    return siteShiftConfig[initShiftKey].startMinute;
+  });
+  const [endMinute, setEndMinute] = useState<number | null>(() => {
+    if (initialHasDraft && initialSavedDraft) return initialSavedDraft.endMinute;
+    const initShiftKey: WorkShiftId = initialShift ?? suggestedShiftForNow(siteShiftConfig);
+    return siteShiftConfig[initShiftKey].endMinute;
+  });
   const [didManuallyEditStart, setDidManuallyEditStart] = useState<boolean>(() =>
     Boolean(initialHasDraft && initialSavedDraft?.didManuallyEditStart)
   );
@@ -1837,6 +1877,9 @@ export const BulkCheckInModal: React.FC<{
       operatorScopeId,
       siteId: effectiveSiteId,
       workDate,
+      shift: selectedShift,
+      shiftWindowStartMinute: draftShiftWindow.start,
+      shiftWindowEndMinute: draftShiftWindow.end,
       startMinute,
       endMinute,
       didManuallyEditStart,
@@ -2154,31 +2197,28 @@ export const BulkCheckInModal: React.FC<{
     });
   }, [isToday, selectedIds, customStartMap, customEndMap, startMinute, endMinute, nowMin]);
 
+  const shiftConfigChangedSinceDraft =
+    draftShiftWindow.start !== currentShiftRange.startMinute ||
+    draftShiftWindow.end !== currentShiftRange.endMinute;
+
   const hasBulkFutureStartWarning = bulkFutureStartStarts.length > 0;
   const bulkBlockingError = useMemo(() => {
     if (workDate > today) return 'Không thể chấm công cho ngày trong tương lai.';
-    if (!isToday) {
-      const anyActive =
-        selectedIds.length === 0
-          ? endMinute === null
-          : selectedIds.some((wid) => (wid in customEndMap ? customEndMap[wid] : endMinute) === null);
-      if (anyActive) {
-        return `Ngày ${displayDDMMYYYY(workDate)} là ngày trước hôm nay. Hãy chọn giờ ra cụ thể hoặc đổi sang hôm nay (không tạo phiên Đang làm cho ngày cũ).`;
-      }
-    }
-    if (selectedIds.length === 0 && endMinute !== null && endMinute <= startMinute) {
-      return `Giờ ra chung (${formatWallClockVietnamese(endMinute)}) phải sau giờ vào chung (${formatWallClockVietnamese(startMinute)}).`;
+    if (selectedIds.length === 0) {
+      const sharedErr = validateShiftBounds(startMinute, endMinute, selectedShift, currentShiftRange, true);
+      if (sharedErr) return sharedErr;
     }
     for (const wid of selectedIds) {
       const wStart = wid in customStartMap ? customStartMap[wid] : startMinute;
       const wEnd = wid in customEndMap ? customEndMap[wid] : endMinute;
-      if (wEnd !== null && wEnd <= wStart) {
+      const boundErr = validateShiftBounds(wStart, wEnd, selectedShift, currentShiftRange, true);
+      if (boundErr) {
         const wName = workersById.get(wid)?.fullName || 'nhân công';
-        return `Giờ ra của ${wName} (${formatWallClockVietnamese(wEnd)}) phải sau giờ vào (${formatWallClockVietnamese(wStart)}).`;
+        return `${wName}: ${boundErr}`;
       }
     }
     return null;
-  }, [workDate, today, isToday, endMinute, startMinute, selectedIds, customStartMap, customEndMap, workersById]);
+  }, [workDate, today, endMinute, startMinute, selectedShift, currentShiftRange, selectedIds, customStartMap, customEndMap, workersById]);
 
   const canSubmit = selectedIds.length > 0 && missingEquipmentCount === 0 && !bulkBlockingError && !saving;
 
@@ -2861,6 +2901,7 @@ export const BulkCheckInModal: React.FC<{
           endMinute: wEnd,
           equipmentId: eqId,
           siteId: effectiveSiteId,
+          shift: selectedShift,
           allowFutureStartToday
         });
         const w = activeDataset.workers.find((x) => x.id === wid);
@@ -3210,34 +3251,82 @@ export const BulkCheckInModal: React.FC<{
       mobileFullScreen
       compactHeader
       stickySubheader={
-        missingEquipmentCount > 0 ? (
-          <button
-            type="button"
-            data-testid="sticky-missing-equipment-bar"
-            onClick={jumpToNextMissingEquipment}
-            aria-label={`Còn ${missingEquipmentCount} người chưa chọn mã máy. Chạm để nhảy tới người chưa gán máy.`}
-            className="w-full px-4 py-2.5 bg-[var(--color-warning-bg)] border-b border-[var(--color-warning-border)] flex items-center justify-between gap-2.5 text-left hover:opacity-95 il-transition cursor-pointer"
-          >
-            <div className="flex items-center gap-2 min-w-0">
-              <AlertTriangle className="w-4 h-4 shrink-0 text-[var(--color-warning)]" aria-hidden="true" />
-              <div className="min-w-0">
-                <p className="text-[0.8125rem] font-semibold text-[var(--color-ink-primary)] tabular-nums truncate">
-                  Còn <strong>{missingEquipmentCount}</strong> người chưa chọn mã máy
-                </p>
-                <p className="text-[0.75rem] text-[var(--color-ink-secondary)] truncate">
-                  {missingJumpHint || 'Chạm để nhảy tới nhân công chưa gán máy'}
-                </p>
-              </div>
+        <div className="border-b border-[var(--color-border)] bg-[var(--color-surface-elevated)]">
+          {/* Search-First Top Bar inside Vào ca (v2.12.0): immediately accessible without scrolling */}
+          <div className="px-3.5 sm:px-4 pt-2 pb-2 space-y-1.5">
+            <div className="relative w-full">
+              <Search className="w-4 h-4 text-[var(--color-ink-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                data-testid="checkin-worker-search"
+                placeholder="Tìm tên, năm sinh hoặc CCCD..."
+                value={query}
+                onFocus={() => setContextExpanded(false)}
+                onChange={(e) => setQuery(e.target.value)}
+                className="w-full min-h-10 pl-9 pr-8 rounded-[10px] border border-[var(--color-border-strong)] bg-[var(--color-surface-subtle)] text-[0.875rem] text-[var(--color-ink-primary)]"
+              />
+              {query && (
+                <button
+                  type="button"
+                  onClick={() => setQuery('')}
+                  aria-label="Xóa tìm kiếm"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--color-ink-muted)] hover:text-[var(--color-ink-primary)] cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
             </div>
-            <span
-              data-testid="sticky-missing-equipment-chevron"
-              className="w-7 h-7 rounded-full bg-[var(--color-warning)]/15 text-[var(--color-warning)] inline-flex items-center justify-center shrink-0"
-              aria-hidden="true"
+
+            {/* Compact 1-line Shift Context Summary (tap to expand date/shift/shared-hours when needed) */}
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                data-testid="checkin-shift-context-toggle"
+                aria-expanded={contextExpanded}
+                onClick={() => setContextExpanded((v) => !v)}
+                className="flex-1 min-w-0 px-2.5 py-1.5 rounded-[8px] bg-[var(--color-surface-subtle)] border border-[var(--color-border)] flex items-center justify-between gap-2 text-left cursor-pointer"
+              >
+                <span className="text-[0.8125rem] font-semibold text-[var(--color-ink-primary)] tabular-nums truncate">
+                  {SHIFT_LABELS_VN[selectedShift]} · {formatWallClockVietnamese(startMinute)}–{endMinute != null ? formatWallClockVietnamese(endMinute) : 'Đang làm'}
+                  <span className="font-normal text-[var(--color-ink-secondary)]"> · {displayDDMM(workDate)}</span>
+                </span>
+                <span className="inline-flex items-center gap-0.5 text-[0.75rem] font-semibold text-[var(--color-primary-text)] shrink-0">
+                  <span>{contextExpanded ? 'Thu gọn' : 'Đổi'}</span>
+                  <ChevronDown className={`w-3.5 h-3.5 il-transition ${contextExpanded ? 'rotate-180' : ''}`} />
+                </span>
+              </button>
+            </div>
+          </div>
+
+          {missingEquipmentCount > 0 && (
+            <button
+              type="button"
+              data-testid="sticky-missing-equipment-bar"
+              onClick={jumpToNextMissingEquipment}
+              aria-label={`Còn ${missingEquipmentCount} người chưa chọn mã máy. Chạm để nhảy tới người chưa gán máy.`}
+              className="w-full px-4 py-2 bg-[var(--color-warning-bg)] border-t border-[var(--color-warning-border)] flex items-center justify-between gap-2.5 text-left hover:opacity-95 il-transition cursor-pointer"
             >
-              <ChevronDown className="w-4 h-4 stroke-[2.5]" />
-            </span>
-          </button>
-        ) : undefined
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertTriangle className="w-4 h-4 shrink-0 text-[var(--color-warning)]" aria-hidden="true" />
+                <div className="min-w-0">
+                  <p className="text-[0.8125rem] font-semibold text-[var(--color-ink-primary)] tabular-nums truncate">
+                    Còn <strong>{missingEquipmentCount}</strong> người chưa chọn mã máy
+                  </p>
+                  <p className="text-[0.75rem] text-[var(--color-ink-secondary)] truncate">
+                    {missingJumpHint || 'Chạm để nhảy tới nhân công chưa gán máy'}
+                  </p>
+                </div>
+              </div>
+              <span
+                data-testid="sticky-missing-equipment-chevron"
+                className="w-7 h-7 rounded-full bg-[var(--color-warning)]/15 text-[var(--color-warning)] inline-flex items-center justify-center shrink-0"
+                aria-hidden="true"
+              >
+                <ChevronDown className="w-4 h-4 stroke-[2.5]" />
+              </span>
+            </button>
+          )}
+        </div>
       }
       footer={
         <div className="flex items-center justify-between gap-2" data-testid="checkin-footer-bar">
@@ -3389,57 +3478,121 @@ export const BulkCheckInModal: React.FC<{
         </div>
       )}
 
-      <div className="px-3 py-1 rounded-[10px] border border-[var(--color-border)] bg-[var(--color-surface-subtle)] divide-y divide-[var(--color-hairline)]">
-        <div className="flex items-center justify-between gap-2 py-1.5">
-          <label className="text-[0.8125rem] font-semibold text-[var(--color-ink-secondary)] shrink-0">Ngày</label>
-          <input
-            type="date"
-            max={today}
-            value={workDate}
-            onChange={(e) => {
-              const d = e.target.value;
-              if (!d) return;
-              setWorkDate(d);
-              setIsPreviousDayRestoredDraft(d < today);
-              setRevalidationConflicts((prev) => prev.filter((c) => c.id !== 'previous_day_active'));
-              if (d !== today && endMinute === null) setEndMinute(Math.min(startMinute + 240, 23 * 60 + 55));
+      {shiftConfigChangedSinceDraft && (
+        <div
+          data-testid="shift-config-changed-notice"
+          className="p-2.5 rounded-xl bg-[var(--color-warning-bg)] border border-[var(--color-warning)]/40 text-xs space-y-2"
+        >
+          <p className="font-semibold text-[var(--color-warning)]">
+            Khung giờ {SHIFT_LABELS_VN[selectedShift]} đã thay đổi từ {formatWallClockVietnamese(draftShiftWindow.start)}–{formatWallClockVietnamese(draftShiftWindow.end)} sang {formatShiftRangeWallClock(currentShiftRange)}
+          </p>
+          <p className="text-[var(--color-ink-secondary)]">
+            Bản nháp cũ chưa tự đổi giờ. Hãy kiểm tra hoặc áp dụng khung giờ mới trước khi gửi.
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              setDraftShiftWindow({ start: currentShiftRange.startMinute, end: currentShiftRange.endMinute });
+              setStartMinute(currentShiftRange.startMinute);
+              setEndMinute(currentShiftRange.endMinute);
             }}
-            className="h-9 px-2.5 rounded-[8px] border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[0.8125rem] font-semibold tabular-nums text-[var(--color-ink-primary)]"
-          />
+            className="h-8 px-3 rounded-[7px] il-btn-soft-primary text-[0.75rem] font-semibold cursor-pointer"
+          >
+            Áp dụng khung giờ mới ({formatShiftRangeWallClock(currentShiftRange)})
+          </button>
         </div>
+      )}
 
-        <div className="py-1.5">
-          <TimePickerControl
-            label="Giờ vào chung"
-            value={startMinute}
-            isInvalid={endMinute !== null && endMinute <= startMinute}
-            testId="checkin-shared-start"
-            onChange={(m) => {
-              if (m !== null && m !== startMinute) {
-                setStartMinute(m);
-                setDidManuallyEditStart(true);
-              }
-            }}
-          />
-        </div>
+      {contextExpanded && (
+        <div
+          data-testid="checkin-context-editor"
+          className="px-3 py-2 rounded-[10px] border border-[var(--color-border)] bg-[var(--color-surface-subtle)] divide-y divide-[var(--color-hairline)]"
+        >
+          <div className="flex items-center justify-between gap-2 pb-2">
+            <label className="text-[0.8125rem] font-semibold text-[var(--color-ink-secondary)] shrink-0">Ngày</label>
+            <label className="relative inline-flex items-center gap-1.5 h-9 px-2.5 rounded-[8px] border border-[var(--color-border-strong)] bg-[var(--color-surface)] text-[0.8125rem] font-semibold tabular-nums text-[var(--color-ink-primary)] cursor-pointer">
+              <span>{displayDDMMYYYY(workDate)}</span>
+              <input
+                type="date"
+                max={today}
+                value={workDate}
+                onChange={(e) => {
+                  const d = e.target.value;
+                  if (!d) return;
+                  setWorkDate(d);
+                  setIsPreviousDayRestoredDraft(d < today);
+                  setRevalidationConflicts((prev) => prev.filter((c) => c.id !== 'previous_day_active'));
+                }}
+                className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+              />
+            </label>
+          </div>
 
-        <div className="py-1.5">
-          <TimePickerControl
-            label="Giờ ra chung"
-            value={endMinute}
-            isInvalid={endMinute !== null && endMinute <= startMinute}
-            testId="checkin-shared-end"
-            onChange={(m) => {
-              if (m !== endMinute) {
-                setEndMinute(m);
-                setDidManuallyEditEnd(true);
-              }
-            }}
-            allowActive={isToday}
-            defaultConcreteMinute={isToday ? safeSuggestedCheckoutMinute(nowMin, startMinute) : null}
-          />
+          <div className="py-2 space-y-1.5">
+            <span className="text-[0.75rem] font-semibold text-[var(--color-ink-secondary)]">Ca làm việc</span>
+            <div className="grid grid-cols-3 gap-1 p-1 rounded-[9px] bg-[var(--color-surface-muted)] border border-[var(--color-border)]">
+              {WORK_SHIFT_ORDER.map((sh) => {
+                const isSel = selectedShift === sh;
+                const r = siteShiftConfig[sh];
+                return (
+                  <button
+                    key={sh}
+                    type="button"
+                    onClick={() => {
+                      setSelectedShift(sh);
+                      setDraftShiftWindow({ start: r.startMinute, end: r.endMinute });
+                      setStartMinute(r.startMinute);
+                      setEndMinute(r.endMinute);
+                      setCustomStartMap({});
+                      setCustomEndMap({});
+                      setDidManuallyEditStart(false);
+                      setDidManuallyEditEnd(false);
+                    }}
+                    className={`py-1.5 px-1 rounded-[7px] text-center cursor-pointer il-transition ${
+                      isSel ? 'il-segmented-active text-[var(--color-ink-primary)]' : 'text-[var(--color-ink-secondary)]'
+                    }`}
+                  >
+                    <div className="text-[0.8125rem] font-bold">{SHIFT_SHORT_LABELS_VN[sh]}</div>
+                    <div className="text-[0.6875rem] tabular-nums opacity-80">{formatShiftRangeWallClock(r)}</div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="py-1.5">
+            <TimePickerControl
+              label="Giờ vào chung"
+              value={startMinute}
+              isInvalid={validateShiftBounds(startMinute, endMinute, selectedShift, currentShiftRange, true) !== null}
+              testId="checkin-shared-start"
+              onChange={(m) => {
+                if (m !== null && m !== startMinute) {
+                  setStartMinute(m);
+                  setDidManuallyEditStart(true);
+                }
+              }}
+            />
+          </div>
+
+          <div className="pt-1.5">
+            <TimePickerControl
+              label="Giờ ra chung"
+              value={endMinute}
+              isInvalid={validateShiftBounds(startMinute, endMinute, selectedShift, currentShiftRange, true) !== null}
+              testId="checkin-shared-end"
+              onChange={(m) => {
+                if (m !== null && m !== endMinute) {
+                  setEndMinute(m);
+                  setDidManuallyEditEnd(true);
+                }
+              }}
+              allowActive={false}
+              defaultConcreteMinute={currentShiftRange.endMinute}
+            />
+          </div>
         </div>
-      </div>
+      )}
 
       {transferConfirm && (
         <div className="p-2.5 rounded-xl bg-[var(--color-warning-bg)] border border-[var(--color-warning)]/40 space-y-2 text-xs">
@@ -3495,17 +3648,6 @@ export const BulkCheckInModal: React.FC<{
       )}
 
       <div className="space-y-2">
-        <div className="w-full">
-          <input
-            type="text"
-            data-testid="checkin-worker-search"
-            placeholder="Tìm tên, năm sinh hoặc CCCD..."
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            className="w-full min-h-10 px-3 rounded-[10px] border border-[var(--color-border-strong)] bg-[var(--color-surface-subtle)] text-[0.875rem] text-[var(--color-ink-primary)]"
-          />
-        </div>
-
         {/* Compact Inline Expandable Worker Registration Panel with Checkmark Collapse (v2.10.0) */}
         {showAddWorker && (
           <div
@@ -3994,6 +4136,7 @@ export const BulkCheckoutModal: React.FC<{
   dataset: AppDataset;
   workDate: string;
   selectedSiteId: string | null;
+  filterShift?: WorkShiftId | 'unclassified' | null;
   operatorScopeId?: string | null;
   restoredDraft?: WebCheckOutDraft | null;
   onDraftChanged?: () => void;
@@ -4005,6 +4148,7 @@ export const BulkCheckoutModal: React.FC<{
   dataset,
   workDate: initialWorkDate,
   selectedSiteId,
+  filterShift = null,
   operatorScopeId = null,
   restoredDraft = null,
   onDraftChanged,
@@ -4014,6 +4158,11 @@ export const BulkCheckoutModal: React.FC<{
 }) => {
   const today = todayVN();
   const effectiveSiteId = selectedSiteId || findDefaultSiteId(dataset) || null;
+  const effectiveSiteObj = useMemo(
+    () => (effectiveSiteId ? dataset.sites.find((s) => s.id === effectiveSiteId && !s.deletedAt) ?? null : null),
+    [dataset.sites, effectiveSiteId]
+  );
+  const siteShiftConfig = useMemo(() => resolveSiteShiftConfig(effectiveSiteObj), [effectiveSiteObj]);
   const legacyDefaultSiteId = useMemo(() => canonicalLegacyDefaultSiteId(dataset), [dataset]);
 
   const initialSavedDraft = useMemo(
@@ -4032,10 +4181,19 @@ export const BulkCheckoutModal: React.FC<{
     initialHasDraft && initialSavedDraft ? initialSavedDraft.createdAt : new Date().toISOString()
   );
   const [workDate] = useState<string>(() => (initialHasDraft && initialSavedDraft ? initialSavedDraft.workDate : initialWorkDate));
+  const effectiveFilterShift: WorkShiftId | 'unclassified' | null =
+    initialHasDraft && initialSavedDraft && isValidWorkShiftId(initialSavedDraft.shift)
+      ? initialSavedDraft.shift
+      : filterShift;
+  const shiftBoundEnd = isValidWorkShiftId(effectiveFilterShift)
+    ? siteShiftConfig[effectiveFilterShift].endMinute
+    : null;
   const isToday = workDate === today;
   const isPreviousDayRestoredDraft = workDate < today;
   const nowMin = nowMinuteOfDayVN();
-  const suggested = isToday ? safeSuggestedCheckoutMinute(nowMin, null) : 17 * 60;
+  const suggested = isToday
+    ? clampedSuggestedCheckoutMinute(nowMin, 0, shiftBoundEnd)
+    : (shiftBoundEnd ?? 17 * 60);
 
   const [selectedIds, setSelectedIds] = useState<string[]>(() =>
     initialHasDraft && initialSavedDraft ? [...initialSavedDraft.selectedSessionIds] : []
@@ -4092,17 +4250,21 @@ export const BulkCheckoutModal: React.FC<{
   const activeItems = useMemo(() => {
     const workerById = new Map(dataset.workers.map((w) => [w.id, w]));
     return dataset.sessions
-      .filter(
-        (s) =>
-          !s.deletedAt &&
-          s.workDate === workDate &&
-          s.state === 'active' &&
-          (!effectiveSiteId || sessionMatchesSite(s, effectiveSiteId, legacyDefaultSiteId))
-      )
+      .filter((s) => {
+        if (s.deletedAt || s.workDate !== workDate || s.state !== 'active') return false;
+        if (effectiveSiteId && !sessionMatchesSite(s, effectiveSiteId, legacyDefaultSiteId)) return false;
+        if (effectiveFilterShift === 'unclassified') {
+          return !isValidWorkShiftId(s.shift);
+        }
+        if (isValidWorkShiftId(effectiveFilterShift)) {
+          return s.shift === effectiveFilterShift;
+        }
+        return true;
+      })
       .map((s) => ({ session: s, worker: workerById.get(s.workerId) }))
       .filter((x): x is { session: AttendanceSession; worker: Worker } => Boolean(x.worker))
       .sort((a, b) => compareWorkers(a.worker, b.worker));
-  }, [dataset, workDate, effectiveSiteId, legacyDefaultSiteId]);
+  }, [dataset, workDate, effectiveSiteId, legacyDefaultSiteId, effectiveFilterShift]);
 
   const captureBaselineContextIfMissing = (sid: string) => {
     if (retainedMetaRef.current[sid]) return;
@@ -4141,6 +4303,7 @@ export const BulkCheckoutModal: React.FC<{
       ...(operatorScopeId ? { operatorScopeId } : {}),
       siteId: effectiveSiteId,
       workDate,
+      ...(isValidWorkShiftId(effectiveFilterShift) ? { shift: effectiveFilterShift } : {}),
       selectedSessionIds: currentSelected,
       sessionContextMap: contexts,
       sharedEndMinute: endMinute,
@@ -4697,12 +4860,56 @@ export const BulkCheckoutModal: React.FC<{
     <>
     <Modal
       open={open}
-      title="Ra ca"
+      title={
+        isValidWorkShiftId(effectiveFilterShift)
+          ? `Ra ca · ${SHIFT_SHORT_LABELS_VN[effectiveFilterShift]}`
+          : 'Ra ca'
+      }
       onClose={requestClose}
       maxWidthClass="max-w-lg"
       mobileFullScreen
       compactHeader
       hideCloseIcon
+      stickySubheader={
+        displayItems.length > 0 ? (
+          <div className="px-3.5 sm:px-4 pt-2 pb-2 border-b border-[var(--color-border)] bg-[var(--color-surface-elevated)] space-y-2">
+            <div className="relative">
+              <Search className="w-4 h-4 text-[var(--color-ink-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                data-testid="bulk-checkout-search"
+                placeholder="Tìm tên, năm sinh, CCCD, mã máy…"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="w-full min-h-10 pl-9 pr-8 rounded-[10px] border border-[var(--color-border-strong)] bg-[var(--color-surface-subtle)] text-[0.875rem] text-[var(--color-ink-primary)]"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  data-testid="bulk-checkout-search-clear"
+                  onClick={() => setSearchQuery('')}
+                  aria-label="Xóa từ khóa tìm kiếm"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--color-ink-muted)] hover:text-[var(--color-ink-primary)] cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+            <TimePickerControl
+              label="Giờ ra chung"
+              value={endMinute}
+              testId="checkout-shared-end"
+              onChange={(m) => {
+                if (m !== null && m !== endMinute) {
+                  setEndMinute(m);
+                  setUseCurrentTime(false);
+                  setDidManuallyEditSharedEnd(true);
+                }
+              }}
+            />
+          </div>
+        ) : undefined
+      }
       headerLeft={
         <button
           type="button"
@@ -4769,19 +4976,6 @@ export const BulkCheckoutModal: React.FC<{
         </div>
       )}
 
-      <TimePickerControl
-        label="Giờ ra chung"
-        value={endMinute}
-        testId="checkout-shared-end"
-        onChange={(m) => {
-          if (m !== null && m !== endMinute) {
-            setEndMinute(m);
-            setUseCurrentTime(false);
-            setDidManuallyEditSharedEnd(true);
-          }
-        }}
-      />
-
       {isToday && endMinute > nowMin && (
         <div
           data-testid="bulk-checkout-scheduled-hint"
@@ -4815,28 +5009,6 @@ export const BulkCheckoutModal: React.FC<{
 
       {displayItems.length > 0 && (
         <div className="space-y-2">
-          <div className="relative">
-            <Search className="w-4 h-4 text-[var(--color-ink-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              data-testid="bulk-checkout-search"
-              placeholder="Tìm tên, năm sinh, CCCD, mã máy…"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full min-h-10 pl-9 pr-8 rounded-[10px] border border-[var(--color-border-strong)] bg-[var(--color-surface-subtle)] text-[0.875rem] text-[var(--color-ink-primary)]"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                data-testid="bulk-checkout-search-clear"
-                onClick={() => setSearchQuery('')}
-                aria-label="Xóa từ khóa tìm kiếm"
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--color-ink-muted)] hover:text-[var(--color-ink-primary)] cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            )}
-          </div>
 
           <div
             role="group"

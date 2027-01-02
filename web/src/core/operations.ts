@@ -5,9 +5,11 @@ import type {
   EquipmentAssignment,
   GroupedCommitOutcome,
   PaymentRecord,
+  SiteShiftConfig,
   SyncOperationGroup,
   SyncPushOperation,
   Worker,
+  WorkShiftId,
   WorkSite
 } from './types';
 import { newUUID } from './api.ts';
@@ -22,10 +24,14 @@ import {
 import {
   cycleEndISO,
   formatClockColon,
+  isValidWorkShiftId,
   maxAuthorizedEndMinuteForToday,
   nowMinuteOfDayVN,
   parseQuickSessionsText,
-  todayVN
+  resolveSiteShiftConfig,
+  todayVN,
+  validateShiftBounds,
+  validateSiteShiftConfig
 } from './time.ts';
 import { computeOldestDayFirstAllocations } from './payroll.ts';
 
@@ -720,6 +726,37 @@ function validateNoWorkerTimeOverlap(
   }
 }
 
+export function buildUpdateSiteShiftConfigOps(
+  _dataset: AppDataset,
+  site: WorkSite,
+  shiftConfig: SiteShiftConfig
+): SyncPushOperation[] {
+  const err = validateSiteShiftConfig(shiftConfig);
+  if (err) {
+    throw new DomainValidationError(err);
+  }
+  const nowIso = new Date().toISOString();
+  const updated: WorkSite = {
+    ...site,
+    shiftConfig: {
+      morning: { ...shiftConfig.morning },
+      afternoon: { ...shiftConfig.afternoon },
+      evening: { ...shiftConfig.evening }
+    },
+    updatedAt: nowIso,
+    revision: site.revision + 1
+  };
+  return [
+    {
+      operationId: newUUID(),
+      entity: 'workSite',
+      entityId: site.id,
+      baseRevision: site.revision,
+      payload: { workSite: updated }
+    }
+  ];
+}
+
 export function buildRecordSessionOps(
   dataset: AppDataset,
   input: {
@@ -729,6 +766,7 @@ export function buildRecordSessionOps(
     endMinute: number | null; // null => active
     equipmentId: string | null;
     siteId: string | null;
+    shift?: WorkShiftId | null;
     notes?: string;
     transferOccupiedEquipment?: boolean;
     allowFutureStartToday?: boolean;
@@ -738,6 +776,24 @@ export function buildRecordSessionOps(
   const worker = dataset.workers.find((w) => w.id === input.workerId && !w.deletedAt);
   const effectiveSiteId = input.siteId ?? worker?.siteId ?? null;
   assertOperationalSite(dataset, effectiveSiteId);
+
+  let resolvedShift: WorkShiftId | null = null;
+  let shiftWindowStartMinute: number | null = null;
+  let shiftWindowEndMinute: number | null = null;
+  if (input.shift != null) {
+    if (!isValidWorkShiftId(input.shift)) {
+      throw new DomainValidationError('Ca làm việc không hợp lệ.');
+    }
+    resolvedShift = input.shift;
+    const siteObj = effectiveSiteId ? dataset.sites.find((s) => s.id === effectiveSiteId && !s.deletedAt) : null;
+    const shiftRange = resolveSiteShiftConfig(siteObj)[resolvedShift];
+    const boundErr = validateShiftBounds(input.startMinute, input.endMinute, resolvedShift, shiftRange, true);
+    if (boundErr) {
+      throw new DomainValidationError(boundErr);
+    }
+    shiftWindowStartMinute = shiftRange.startMinute;
+    shiftWindowEndMinute = shiftRange.endMinute;
+  }
 
   const now = input.now ?? new Date();
   const today = todayVN(now);
@@ -891,6 +947,14 @@ export function buildRecordSessionOps(
     startMinute: input.startMinute,
     endMinute: isActive ? null : input.endMinute,
     state: isActive ? 'active' : 'completed',
+    ...(resolvedShift
+      ? {
+          shift: resolvedShift,
+          shiftDate: input.workDate,
+          shiftWindowStartMinute,
+          shiftWindowEndMinute
+        }
+      : {}),
     equipmentId: input.equipmentId,
     siteId: input.siteId,
     notes: (input.notes || '').trim(),
@@ -993,6 +1057,22 @@ export function buildCheckoutSessionOps(
   }
   if (endMinute > 23 * 60 + 55) {
     throw new DomainValidationError('Giờ ra muộn nhất là 23h55 trong ngày.');
+  }
+  if (
+    isValidWorkShiftId(session.shift) &&
+    typeof session.shiftWindowStartMinute === 'number' &&
+    typeof session.shiftWindowEndMinute === 'number'
+  ) {
+    const boundErr = validateShiftBounds(
+      session.startMinute,
+      endMinute,
+      session.shift,
+      { startMinute: session.shiftWindowStartMinute, endMinute: session.shiftWindowEndMinute },
+      true
+    );
+    if (boundErr) {
+      throw new DomainValidationError(boundErr);
+    }
   }
   validateNoWorkerTimeOverlap(dataset, session.workerId, session.workDate, session.startMinute, endMinute, session.id);
 
@@ -1120,6 +1200,22 @@ export function buildUpdateSessionOps(
         'future_start_today',
         { startMinute: input.startMinute, nowMinute: nowMin }
       );
+    }
+  }
+  if (
+    isValidWorkShiftId(session.shift) &&
+    typeof session.shiftWindowStartMinute === 'number' &&
+    typeof session.shiftWindowEndMinute === 'number'
+  ) {
+    const boundErr = validateShiftBounds(
+      input.startMinute,
+      input.endMinute,
+      session.shift,
+      { startMinute: session.shiftWindowStartMinute, endMinute: session.shiftWindowEndMinute },
+      false
+    );
+    if (boundErr) {
+      throw new DomainValidationError(boundErr);
     }
   }
   validateNoWorkerTimeOverlap(dataset, session.workerId, session.workDate, input.startMinute, input.endMinute, session.id);

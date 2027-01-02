@@ -1140,6 +1140,29 @@ final class AppStore: ObservableObject {
         }
     }
 
+    var activeSiteShiftConfig: SiteShiftConfig {
+        AttendanceService.siteShiftConfig(in: db, siteId: resolvedDefaultSiteId)
+    }
+
+    @discardableResult
+    func updateSiteShiftConfig(_ config: SiteShiftConfig) -> Bool {
+        guard let siteId = resolvedDefaultSiteId else {
+            errorBanner = "Chưa có Site đang hoạt động để lưu giờ ca."
+            return false
+        }
+        do {
+            let updated = try commitTransaction { candidate in
+                try AttendanceService.updateSiteShiftConfig(in: &candidate, siteId: siteId, config: config)
+            }
+            scheduleAutoSync()
+            showToast("Đã lưu giờ làm việc theo ca (\(updated.name))")
+            return true
+        } catch {
+            errorBanner = error.localizedDescription
+            return false
+        }
+    }
+
     func siteUsageStats(for siteId: UUID) -> SiteUsageStats {
         AttendanceService.siteUsageStats(for: siteId, in: db)
     }

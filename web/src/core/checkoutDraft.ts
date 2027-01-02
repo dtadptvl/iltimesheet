@@ -1,4 +1,4 @@
-import type { AppDataset } from './types';
+import type { AppDataset, WorkShiftId } from './types';
 import type { UnresolvedCheckoutGroup } from './operations';
 import type { DraftStorageAdapter, PostLoginRecoveryResult, VaultLogoutOptions, VaultLogoutResult } from './checkInDraft';
 import { formatWallClockVietnamese, todayVN } from './time.ts';
@@ -26,6 +26,8 @@ export interface WebCheckOutDraft {
   operatorScopeId?: string | null;
   siteId: string | null;
   workDate: string; // YYYY-MM-DD
+  /** Optional shift context for shift-scoped `Ra ca` drafts (v2.12.0). */
+  shift?: WorkShiftId | null;
   /** Identifies the ACTUAL attendance sessions (`AttendanceSession.id`) being completed — never merely worker IDs. */
   selectedSessionIds: string[];
   sessionContextMap: Record<string, WebCheckOutSessionContext>;

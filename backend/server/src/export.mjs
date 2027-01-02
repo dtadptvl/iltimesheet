@@ -3,6 +3,7 @@ import {
   addDaysISO,
   computePaidAttribution,
   cycleDaysISO,
+  cycleEndISO,
   dailyWageVND,
   ruleForDate
 } from './payroll.mjs';
@@ -204,7 +205,7 @@ export function buildPeriodReportData(db, { startDate, endDate, siteId = null, w
     if (Array.isArray(p.allocations) && p.allocations.length > 0) {
       return p.allocations.some((a) => a.workDate >= startDate && a.workDate <= endDate);
     }
-    const pEnd = p.cycleEnd || addDaysISO(p.weekStart, 6);
+    const pEnd = p.cycleEnd || cycleEndISO(p.weekStart);
     return p.weekStart <= endDate && pEnd >= startDate;
   });
 
@@ -290,7 +291,7 @@ export function buildPeriodReportData(db, { startDate, endDate, siteId = null, w
 export function buildWeeklyReportData(db, { weekStart, siteId = null, includeFullCccd = false }) {
   const cycleStart = weekStart;
   const days = cycleDaysISO(cycleStart);
-  const cycleEnd = days[6];
+  const cycleEnd = days[days.length - 1];
   const base = buildPeriodReportData(db, {
     startDate: cycleStart,
     endDate: cycleEnd,

@@ -1,4 +1,125 @@
-import type { AttendanceSession } from './types';
+import type { AttendanceSession, ShiftTimeRange, SiteShiftConfig, WorkShiftId, WorkSite } from './types';
+
+export const TRANSITIONAL_CYCLE_START = '2026-12-27';
+export const TRANSITIONAL_CYCLE_END = '2027-01-03';
+export const TRANSITIONAL_PAYDAY = '2027-01-04';
+
+export const WORK_SHIFT_ORDER: readonly WorkShiftId[] = ['morning', 'afternoon', 'evening'];
+
+export const SHIFT_LABELS_VN: Record<WorkShiftId, string> = {
+  morning: 'Ca sáng',
+  afternoon: 'Ca chiều',
+  evening: 'Ca tối'
+};
+
+export const SHIFT_SHORT_LABELS_VN: Record<WorkShiftId, string> = {
+  morning: 'Sáng',
+  afternoon: 'Chiều',
+  evening: 'Tối'
+};
+
+export const DEFAULT_SITE_SHIFT_CONFIG: SiteShiftConfig = {
+  morning: { startMinute: 420, endMinute: 660 },    // 07:00–11:00
+  afternoon: { startMinute: 780, endMinute: 1020 }, // 13:00–17:00
+  evening: { startMinute: 1080, endMinute: 1320 }   // 18:00–22:00
+};
+
+export function isValidWorkShiftId(v: unknown): v is WorkShiftId {
+  return v === 'morning' || v === 'afternoon' || v === 'evening';
+}
+
+export function validateSiteShiftConfig(cfg: SiteShiftConfig | null | undefined): string | null {
+  if (!cfg) return 'Cấu hình giờ làm việc theo ca không hợp lệ';
+  for (const key of WORK_SHIFT_ORDER) {
+    const r = cfg[key];
+    if (!r) return `Thiếu khung giờ cho ${SHIFT_LABELS_VN[key]}`;
+    if (
+      !Number.isInteger(r.startMinute) || r.startMinute < 0 || r.startMinute > 1430 || r.startMinute % 5 !== 0 ||
+      !Number.isInteger(r.endMinute) || r.endMinute < 5 || r.endMinute > 1435 || r.endMinute % 5 !== 0
+    ) {
+      return `Giờ ${SHIFT_LABELS_VN[key]} phải là bội số 5 phút trong cùng ngày (00:00–23:55)`;
+    }
+    if (r.endMinute <= r.startMinute) {
+      return `Giờ kết thúc ${SHIFT_LABELS_VN[key]} phải lớn hơn giờ bắt đầu`;
+    }
+  }
+  if (cfg.morning.endMinute > cfg.afternoon.startMinute) {
+    return 'Khung giờ Ca sáng và Ca chiều không được chồng lấn nhau';
+  }
+  if (cfg.afternoon.endMinute > cfg.evening.startMinute) {
+    return 'Khung giờ Ca chiều và Ca tối không được chồng lấn nhau';
+  }
+  return null;
+}
+
+export function resolveSiteShiftConfig(site: Pick<WorkSite, 'shiftConfig'> | null | undefined): SiteShiftConfig {
+  if (site?.shiftConfig && validateSiteShiftConfig(site.shiftConfig) === null) {
+    return {
+      morning: { ...site.shiftConfig.morning },
+      afternoon: { ...site.shiftConfig.afternoon },
+      evening: { ...site.shiftConfig.evening }
+    };
+  }
+  return {
+    morning: { ...DEFAULT_SITE_SHIFT_CONFIG.morning },
+    afternoon: { ...DEFAULT_SITE_SHIFT_CONFIG.afternoon },
+    evening: { ...DEFAULT_SITE_SHIFT_CONFIG.evening }
+  };
+}
+
+export function suggestedShiftForNow(
+  config: SiteShiftConfig = DEFAULT_SITE_SHIFT_CONFIG,
+  now: Date = new Date()
+): WorkShiftId {
+  const nowMin = nowMinuteOfDayVN(now);
+  if (nowMin < config.morning.endMinute) return 'morning';
+  if (nowMin < config.afternoon.endMinute) return 'afternoon';
+  return 'evening';
+}
+
+export function formatShiftRangeCompact(range: ShiftTimeRange): string {
+  return `${formatClockVietnamese(range.startMinute)}–${formatClockVietnamese(range.endMinute)}`;
+}
+
+export function formatShiftRangeWallClock(range: ShiftTimeRange): string {
+  return `${formatWallClockVietnamese(range.startMinute)}–${formatWallClockVietnamese(range.endMinute)}`;
+}
+
+export function validateShiftBounds(
+  startMinute: number,
+  endMinute: number | null,
+  shift: WorkShiftId,
+  range: ShiftTimeRange,
+  requireConcreteEnd = true
+): string | null {
+  const rangeText = formatShiftRangeWallClock(range);
+  if (startMinute < range.startMinute || startMinute >= range.endMinute) {
+    return `Giờ vào ${SHIFT_LABELS_VN[shift]} phải nằm trong khung ${rangeText}`;
+  }
+  if (endMinute == null) {
+    return requireConcreteEnd
+      ? `Phiên ${SHIFT_LABELS_VN[shift]} cần giờ ra trong khung ${rangeText}`
+      : null;
+  }
+  if (endMinute <= startMinute) {
+    return 'Giờ ra phải lớn hơn giờ vào';
+  }
+  if (endMinute > range.endMinute) {
+    return `Giờ ra ${SHIFT_LABELS_VN[shift]} không được vượt quá ${formatWallClockVietnamese(range.endMinute)} (khung ${rangeText})`;
+  }
+  return null;
+}
+
+export function clampedSuggestedCheckoutMinute(
+  nowMinute: number,
+  startMinute: number,
+  shiftEndMinute?: number | null
+): number {
+  const raw = Math.min(suggestedAttendanceMinute(nowMinute), 23 * 60 + 55);
+  const upper = shiftEndMinute != null ? Math.min(shiftEndMinute, 23 * 60 + 55) : 23 * 60 + 55;
+  const lower = Math.min(upper, Math.max(startMinute + 5, 5));
+  return Math.min(Math.max(raw, lower), upper);
+}
 
 const VN_TZ = 'Asia/Ho_Chi_Minh';
 
@@ -37,7 +158,7 @@ export function weekDaysISO(mondayIso: string): string[] {
   return Array.from({ length: 7 }, (_, i) => addDaysISO(m, i));
 }
 
-/** Returns the Sunday starting the regular Sunday–Saturday payroll cycle containing `iso`. */
+/** Returns the Sunday starting the legacy Sunday–Saturday payroll cycle containing `iso`. */
 export function payrollCycleStartSundayISO(iso: string): string {
   const [y, m, d] = iso.split('-').map(Number);
   const dt = new Date(Date.UTC(y, m - 1, d));
@@ -45,31 +166,61 @@ export function payrollCycleStartSundayISO(iso: string): string {
   return addDaysISO(iso, -dow);
 }
 
-/**
- * Default 7-day payroll cycle start in Asia/Ho_Chi_Minh:
- * - On Sunday: opens the completed cycle that ended yesterday (Saturday), i.e., `today - 7 days`,
- *   ready for immediate Sunday cash payment processing.
- * - On Monday–Saturday: opens the current Sunday–Saturday cycle.
- */
-export function defaultPayrollCycleStartISO(todayIso: string = todayVN()): string {
-  const [y, m, d] = todayIso.split('-').map(Number);
-  const dt = new Date(Date.UTC(y, m - 1, d));
-  if (dt.getUTCDay() === 0) {
-    return addDaysISO(todayIso, -7);
-  }
-  return payrollCycleStartSundayISO(todayIso);
+/** Returns the Monday starting the regular Monday–Sunday payroll cycle containing `iso`. */
+export function payrollCycleStartMondayISO(iso: string): string {
+  return weekStartMondayISO(iso);
 }
 
-/** Exact 7 consecutive calendar days starting at `cycleStartIso` (no Monday normalization). */
+/** Exact day count of the payroll cycle starting on `cycleStartIso` (8 for transitional `2026-12-27`, 7 otherwise). */
+export function cycleDayCount(cycleStartIso: string): number {
+  return cycleStartIso === TRANSITIONAL_CYCLE_START ? 8 : 7;
+}
+
+export function isTransitionalCycleStart(cycleStartIso: string): boolean {
+  return cycleStartIso === TRANSITIONAL_CYCLE_START;
+}
+
+/**
+ * Default payroll cycle start in Asia/Ho_Chi_Minh (v2.12.0):
+ * - Dec 27, 2026 through Jan 4, 2027 (including Monday payday Jan 4): opens the 8-day transitional cycle `2026-12-27`.
+ * - On Monday (payday): opens the completed preceding Monday–Sunday cycle (`today - 7 days`), ready for payment.
+ * - On Tuesday–Sunday: opens the current Monday–Sunday cycle.
+ */
+export function defaultPayrollCycleStartISO(todayIso: string = todayVN()): string {
+  if (todayIso >= TRANSITIONAL_CYCLE_START && todayIso <= TRANSITIONAL_PAYDAY) {
+    return TRANSITIONAL_CYCLE_START;
+  }
+  const [y, m, d] = todayIso.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (dt.getUTCDay() === 1) {
+    return addDaysISO(todayIso, -7);
+  }
+  return payrollCycleStartMondayISO(todayIso);
+}
+
+/** Exact consecutive calendar days starting at `cycleStartIso` (8 for transitional `2026-12-27`, 7 otherwise). */
 export function cycleDaysISO(cycleStartIso: string): string[] {
-  return Array.from({ length: 7 }, (_, i) => addDaysISO(cycleStartIso, i));
+  const count = cycleDayCount(cycleStartIso);
+  return Array.from({ length: count }, (_, i) => addDaysISO(cycleStartIso, i));
 }
 
 export function cycleEndISO(cycleStartIso: string): string {
-  return addDaysISO(cycleStartIso, 6);
+  return addDaysISO(cycleStartIso, cycleDayCount(cycleStartIso) - 1);
 }
 
 export function suggestedPaydayISO(cycleStartIso: string): string {
+  return addDaysISO(cycleStartIso, cycleDayCount(cycleStartIso));
+}
+
+export function previousPayrollCycleStartISO(cycleStartIso: string): string {
+  if (cycleStartIso === TRANSITIONAL_PAYDAY) return TRANSITIONAL_CYCLE_START;
+  if (cycleStartIso === TRANSITIONAL_CYCLE_START) return '2026-12-20';
+  return addDaysISO(cycleStartIso, -7);
+}
+
+export function nextPayrollCycleStartISO(cycleStartIso: string): string {
+  if (cycleStartIso === '2026-12-20') return TRANSITIONAL_CYCLE_START;
+  if (cycleStartIso === TRANSITIONAL_CYCLE_START) return TRANSITIONAL_PAYDAY;
   return addDaysISO(cycleStartIso, 7);
 }
 

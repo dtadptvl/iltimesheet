@@ -304,6 +304,7 @@ struct BulkShiftCheckInSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     let initialWorkDate: WorkDate
+    let initialShift: WorkShift?
     let preselectedWorker: Worker?
     let defaultSiteId: UUID?
     let initialRestoredDraft: CheckInDraft?
@@ -311,6 +312,10 @@ struct BulkShiftCheckInSheet: View {
     @State private var draftId: UUID = UUID()
     @State private var draftCreatedAt: Date = Date()
     @State private var selectedDate: WorkDate
+    @State private var selectedShift: WorkShift
+    @State private var draftShiftWindowStart: Int? = nil
+    @State private var draftShiftWindowEnd: Int? = nil
+    @State private var isShiftContextExpanded = false
     @State private var query = ""
     @State private var selectedIds: Set<UUID> = []
     @State private var equipmentByWorker: [UUID: UUID] = [:]
@@ -318,9 +323,9 @@ struct BulkShiftCheckInSheet: View {
     @State private var customEndOverrides: [UUID: Int?] = [:]
     @State private var selectedSiteId: UUID? = nil
 
-    @State private var sharedStartMinute: Int = 7 * 60 + 30
+    @State private var sharedStartMinute: Int = 7 * 60
     @State private var useCurrentTimeForStart = false
-    @State private var sharedEndMinute: Int? = nil
+    @State private var sharedEndMinute: Int? = 11 * 60
     @State private var didManuallyEditStart = false
     @State private var didManuallyEditEnd = false
     @State private var initialDefaultStartMinute: Int? = nil
@@ -372,17 +377,32 @@ struct BulkShiftCheckInSheet: View {
 
     init(
         workDate: WorkDate,
+        initialShift: WorkShift? = nil,
         preselectedWorker: Worker? = nil,
         defaultSiteId: UUID? = nil,
         restoredDraft: CheckInDraft? = nil
     ) {
         self.initialWorkDate = workDate
+        self.initialShift = initialShift
         self.preselectedWorker = preselectedWorker
         self.defaultSiteId = defaultSiteId
         self.initialRestoredDraft = restoredDraft
         let startDate = restoredDraft?.workDate ?? min(workDate, .today())
+        let startShift = restoredDraft?.shift ?? initialShift ?? ShiftEngine.suggestedShift(at: Date(), config: .default)
         _selectedDate = State(initialValue: startDate)
+        _selectedShift = State(initialValue: startShift)
+        _draftShiftWindowStart = State(initialValue: restoredDraft?.shiftWindowStartMinute)
+        _draftShiftWindowEnd = State(initialValue: restoredDraft?.shiftWindowEndMinute)
         _selectedSiteId = State(initialValue: restoredDraft?.siteId ?? defaultSiteId)
+    }
+
+    private var activeShiftWindow: ShiftTimeRange {
+        store.activeSiteShiftConfig.range(for: selectedShift)
+    }
+
+    private var hasShiftConfigChangedSinceDraft: Bool {
+        guard let ws = draftShiftWindowStart, let we = draftShiftWindowEnd else { return false }
+        return ws != activeShiftWindow.startMinute || we != activeShiftWindow.endMinute
     }
 
     private var isToday: Bool { selectedDate == .today() }
@@ -406,6 +426,9 @@ struct BulkShiftCheckInSheet: View {
             draftId: draftId,
             siteId: effectiveSiteScopeId,
             workDate: selectedDate,
+            shift: selectedShift,
+            shiftWindowStartMinute: draftShiftWindowStart ?? activeShiftWindow.startMinute,
+            shiftWindowEndMinute: draftShiftWindowEnd ?? activeShiftWindow.endMinute,
             selectedWorkerIds: Array(selectedIds).sorted { $0.uuidString < $1.uuidString },
             equipmentByWorkerId: equipmentByWorker,
             sharedStartMinute: sharedStartMinute,
@@ -560,24 +583,29 @@ struct BulkShiftCheckInSheet: View {
             }
         }
         let effStart = (isToday && useCurrentTimeForStart) ? nowMinute : sharedStartMinute
-        if selectedIds.isEmpty, let end = sharedEndMinute {
-            if end <= effStart {
-                return "Giờ ra chung phải sau giờ vào chung."
-            }
-            if end > 23 * 60 + 55 {
-                return "Giờ ra chung muộn nhất là 23h55 trong ngày."
+        let shiftWin = activeShiftWindow
+        if selectedIds.isEmpty {
+            if let boundErr = ShiftEngine.validateShiftBounds(
+                startMinute: effStart,
+                endMinute: sharedEndMinute,
+                shift: selectedShift,
+                window: shiftWin,
+                requireConcreteEnd: true
+            ) {
+                return boundErr
             }
         }
         for wid in selectedIds {
             let wStart = customStartOverrides[wid] ?? effStart
             let wEnd: Int? = customEndOverrides.keys.contains(wid) ? (customEndOverrides[wid] ?? nil) : sharedEndMinute
-            if let we = wEnd {
-                if we <= wStart {
-                    return "Có giờ ra riêng không hợp lệ (phải sau giờ vào)."
-                }
-                if we > 23 * 60 + 55 {
-                    return "Giờ ra riêng muộn nhất là 23h55 trong ngày."
-                }
+            if let boundErr = ShiftEngine.validateShiftBounds(
+                startMinute: wStart,
+                endMinute: wEnd,
+                shift: selectedShift,
+                window: shiftWin,
+                requireConcreteEnd: true
+            ) {
+                return boundErr
             }
         }
         return nil
@@ -680,38 +708,30 @@ struct BulkShiftCheckInSheet: View {
     }
 
     private func applyDefaults(forceReset: Bool) {
-        let now = Date()
+        let win = activeShiftWindow
         if forceReset || !didManuallyEditStart {
-            if selectedDate == .today() {
-                sharedStartMinute = AttendanceService.suggestedRoundedStartMinute(
-                    forWorker: preselectedWorker?.id,
-                    on: selectedDate,
-                    in: store.db,
-                    now: now
-                )
-                useCurrentTimeForStart = false
-            } else {
-                sharedStartMinute = 7 * 60 + 30
-                useCurrentTimeForStart = false
-            }
+            sharedStartMinute = win.startMinute
+            useCurrentTimeForStart = false
         }
         if forceReset || !didManuallyEditEnd {
-            if selectedDate == .today() {
-                if let preId = preselectedWorker?.id, genuineActiveWorkerIds.contains(preId) {
-                    let targetEnd = min(sharedStartMinute + 240, maxAuthorizedEndMinute)
-                    sharedEndMinute = targetEnd > sharedStartMinute ? targetEnd : nil
-                } else {
-                    sharedEndMinute = nil
-                }
-            } else {
-                let targetEnd = min(sharedStartMinute + 240, 23 * 60 + 55)
-                sharedEndMinute = targetEnd > sharedStartMinute ? targetEnd : min(sharedStartMinute + 60, 23 * 60 + 55)
-            }
+            sharedEndMinute = win.endMinute
         }
         if forceReset {
+            draftShiftWindowStart = win.startMinute
+            draftShiftWindowEnd = win.endMinute
             initialDefaultStartMinute = sharedStartMinute
             initialDefaultEndMinute = sharedEndMinute
         }
+    }
+
+    private func handleShiftChanged(_ newShift: WorkShift) {
+        guard didInitializeDefaults else { return }
+        selectedShift = newShift
+        didManuallyEditStart = false
+        didManuallyEditEnd = false
+        localErrorMessage = nil
+        applyDefaults(forceReset: true)
+        persistDraftNow()
     }
 
     private struct BulkCheckInRenderData {
@@ -821,6 +841,11 @@ struct BulkShiftCheckInSheet: View {
         draftId = draft.draftId
         draftCreatedAt = draft.createdAt
         selectedDate = draft.workDate
+        if let savedShift = draft.shift {
+            selectedShift = savedShift
+        }
+        draftShiftWindowStart = draft.shiftWindowStartMinute
+        draftShiftWindowEnd = draft.shiftWindowEndMinute
         selectedSiteId = draft.siteId ?? defaultSiteId ?? store.resolvedDefaultSiteId
         sharedStartMinute = draft.sharedStartMinute
         useCurrentTimeForStart = draft.useCurrentTimeForStart && (draft.workDate == .today())
@@ -963,6 +988,11 @@ struct BulkShiftCheckInSheet: View {
                 }
                 .onAppear { handleOnAppear() }
                 .onChange(of: selectedDate) { _, _ in handleDateChanged() }
+                .onChange(of: searchFocused) { _, focused in
+                    if focused && isShiftContextExpanded {
+                        isShiftContextExpanded = false
+                    }
+                }
                 .onChange(of: selectedIds) { _, _ in persistDraftNow() }
                 .onChange(of: equipmentByWorker) { _, _ in persistDraftNow() }
                 .onChange(of: sharedStartMinute) { _, _ in persistDraftNow() }
@@ -1364,6 +1394,7 @@ struct BulkShiftCheckInSheet: View {
         let currentStart = customStartOverrides[targetWorker.id] ?? effSharedStart
         let hasStartOverride = customStartOverrides[targetWorker.id] != nil
         let workerBlocked = blockedIntervals(for: targetWorker.id)
+        let shiftWin = activeShiftWindow
         DSTwoColumnTimePickerSheet(
             title: "Giờ vào · \(targetWorker.fullName)",
             initialMinute: currentStart,
@@ -1377,8 +1408,8 @@ struct BulkShiftCheckInSheet: View {
             fiveMinuteProvider: { hour in
                 DSTimeMenuCatalog.validStartMinutes(
                     forHour: hour,
-                    minMinute: 0,
-                    maxMinute: 23 * 60 + 55,
+                    minMinute: shiftWin.startMinute,
+                    maxMinute: max(shiftWin.startMinute, shiftWin.endMinute - 5),
                     blocked: workerBlocked
                 )
             },
@@ -1403,24 +1434,14 @@ struct BulkShiftCheckInSheet: View {
         let hasEndOverride = customEndOverrides.keys.contains(targetWorker.id)
         let currentEnd: Int? = hasEndOverride ? (customEndOverrides[targetWorker.id] ?? nil) : sharedEndMinute
         let workerBlocked = blockedIntervals(for: targetWorker.id)
-        let defaultConcrete: Int = {
-            if isToday {
-                return MinuteFormatter.safeSuggestedCheckoutMinute(
-                    fromMinute: nowMinute,
-                    startMinute: wStart,
-                    maxAllowedMinute: 23 * 60 + 55
-                )
-            }
-            let target = min(wStart + 240, 23 * 60 + 55)
-            return target > wStart ? (target / 5) * 5 : min(wStart + 5, 23 * 60 + 55)
-        }()
-        let canSelectActive = isToday && DSTimeMenuCatalog.nextBlockedStart(after: wStart, blocked: workerBlocked) == nil
+        let shiftWin = activeShiftWindow
+        let defaultConcrete: Int = shiftWin.endMinute
         DSTwoColumnTimePickerSheet(
             title: "Giờ ra · \(targetWorker.fullName)",
             initialMinute: currentEnd ?? defaultConcrete,
             existingExactMinute: (currentEnd.map { $0 % 5 != 0 } ?? false) ? currentEnd : nil,
-            allowActive: canSelectActive,
-            isCurrentlyActive: currentEnd == nil,
+            allowActive: false,
+            isCurrentlyActive: false,
             resetToSharedAction: hasEndOverride ? {
                 customEndOverrides.removeValue(forKey: targetWorker.id)
                 persistDraftNow()
@@ -1428,20 +1449,12 @@ struct BulkShiftCheckInSheet: View {
             fiveMinuteProvider: { hour in
                 DSTimeMenuCatalog.validEndMinutes(
                     forHour: hour,
-                    startMinute: wStart,
-                    maxMinute: 23 * 60 + 55,
+                    startMinute: max(wStart, shiftWin.startMinute),
+                    maxMinute: shiftWin.endMinute,
                     blocked: workerBlocked
                 )
             },
-            onSelectActive: {
-                if sharedEndMinute == nil {
-                    customEndOverrides.removeValue(forKey: targetWorker.id)
-                } else {
-                    customEndOverrides[targetWorker.id] = nil
-                }
-                localErrorMessage = nil
-                persistDraftNow()
-            },
+            onSelectActive: nil,
             onCommitMinute: { picked in
                 if sharedEndMinute == picked {
                     customEndOverrides.removeValue(forKey: targetWorker.id)
@@ -1456,44 +1469,112 @@ struct BulkShiftCheckInSheet: View {
 
     private var bulkTimeCard: some View {
         let effSharedStart = (isToday && useCurrentTimeForStart) ? nowMinute : sharedStartMinute
-        return DSCard(padding: DSSpacing.md) {
+        let shiftWin = activeShiftWindow
+        let endLabel = sharedEndMinute.map { MinuteFormatter.formatWallClockVietnamese($0) } ?? "Đang làm"
+        return DSCard(padding: DSSpacing.sm) {
             VStack(alignment: .leading, spacing: DSSpacing.sm) {
-                DSDateSelectorRow(title: "Ngày", workDate: $selectedDate)
-                Divider()
-                DSTimeMinuteDropdown(
-                    title: "Giờ vào chung",
-                    minute: $sharedStartMinute,
-                    minMinute: 0,
-                    maxMinute: 23 * 60 + 55,
-                    onUserChanged: {
-                        useCurrentTimeForStart = false
-                        didManuallyEditStart = (sharedStartMinute != initialDefaultStartMinute)
-                        localErrorMessage = nil
-                        persistDraftNow()
+                Button {
+                    DSHaptics.selection()
+                    searchFocused = false
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        isShiftContextExpanded.toggle()
                     }
-                )
-                DSEndTimeDropdown(
-                    title: "Giờ ra chung",
-                    endMinute: $sharedEndMinute,
-                    startMinute: effSharedStart,
-                    maxMinute: 23 * 60 + 55,
-                    allowActiveOption: isToday,
-                    defaultConcreteMinute: isToday ? MinuteFormatter.safeSuggestedCheckoutMinute(fromMinute: nowMinute, startMinute: effSharedStart, maxAllowedMinute: 23 * 60 + 55) : nil,
-                    onUserChanged: {
-                        didManuallyEditEnd = (sharedEndMinute != initialDefaultEndMinute)
-                        localErrorMessage = nil
-                        if sharedEndMinute != nil && useCurrentTimeForStart {
-                            useCurrentTimeForStart = false
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "clock")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(DSColor.primaryText)
+                        Text("\(selectedShift.displayNameVietnamese) · \(MinuteFormatter.formatWallClockVietnamese(effSharedStart))–\(endLabel) · \(selectedDate.displayDDMM)")
+                            .font(.footnote.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(DSColor.inkPrimary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                        Spacer(minLength: 4)
+                        Text(isShiftContextExpanded ? "Thu gọn" : "Đổi")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(DSColor.primaryText)
+                        Image(systemName: isShiftContextExpanded ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(DSColor.primaryText)
+                    }
+                    .frame(minHeight: 34)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("bulk-checkin-context-toggle")
+
+                if isShiftContextExpanded {
+                    Divider()
+                    HStack(spacing: 6) {
+                        ForEach(WorkShift.allCases, id: \.self) { sh in
+                            let active = (sh == selectedShift)
+                            Button {
+                                DSHaptics.selection()
+                                handleShiftChanged(sh)
+                            } label: {
+                                Text(sh.shortNameVietnamese)
+                                    .font(.caption.weight(active ? .bold : .semibold))
+                                    .foregroundStyle(active ? DSColor.primaryText : DSColor.inkSecondary)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(minHeight: 32)
+                                    .background(active ? DSColor.primarySoft : DSColor.surfaceMuted, in: RoundedRectangle(cornerRadius: DSRadius.xs, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: DSRadius.xs, style: .continuous)
+                                            .strokeBorder(active ? DSColor.primaryBorder : DSColor.border, lineWidth: active ? 1 : 0.5)
+                                    )
+                            }
+                            .buttonStyle(.plain)
                         }
-                        persistDraftNow()
                     }
-                )
+                    DSDateSelectorRow(title: "Ngày", workDate: $selectedDate)
+                    DSTimeMinuteDropdown(
+                        title: "Giờ vào chung",
+                        minute: $sharedStartMinute,
+                        minMinute: shiftWin.startMinute,
+                        maxMinute: max(shiftWin.startMinute, shiftWin.endMinute - 5),
+                        onUserChanged: {
+                            useCurrentTimeForStart = false
+                            didManuallyEditStart = (sharedStartMinute != initialDefaultStartMinute)
+                            localErrorMessage = nil
+                            persistDraftNow()
+                        }
+                    )
+                    DSEndTimeDropdown(
+                        title: "Giờ ra chung",
+                        endMinute: $sharedEndMinute,
+                        startMinute: max(effSharedStart, shiftWin.startMinute),
+                        maxMinute: shiftWin.endMinute,
+                        allowActiveOption: false,
+                        defaultConcreteMinute: shiftWin.endMinute,
+                        onUserChanged: {
+                            didManuallyEditEnd = (sharedEndMinute != initialDefaultEndMinute)
+                            localErrorMessage = nil
+                            if sharedEndMinute != nil && useCurrentTimeForStart {
+                                useCurrentTimeForStart = false
+                            }
+                            persistDraftNow()
+                        }
+                    )
+                }
             }
         }
     }
 
     @ViewBuilder
     private var bulkBannersSection: some View {
+        if hasShiftConfigChangedSinceDraft, let ws = draftShiftWindowStart, let we = draftShiftWindowEnd {
+            DSBanner(
+                icon: "clock.arrow.2.circlepath",
+                title: "Khung giờ \(selectedShift.displayNameVietnamese) đã thay đổi",
+                message: "Bản nháp cũ dùng \(MinuteFormatter.formatWallClockVietnamese(ws))–\(MinuteFormatter.formatWallClockVietnamese(we)), khung hiện tại là \(activeShiftWindow.formattedRangeVietnamese). Các giờ bạn đã nhập vẫn được giữ nguyên.",
+                tone: .warning,
+                actionTitle: "Theo khung mới",
+                action: {
+                    applyDefaults(forceReset: true)
+                    persistDraftNow()
+                }
+            )
+        }
         if let storageErr = draftStorageError {
             DSBanner(icon: "externaldrive.badge.exclamationmark", title: storageErr, tone: .warning)
         }
@@ -1652,7 +1733,16 @@ struct BulkShiftCheckInSheet: View {
         let effSharedStart = (isToday && useCurrentTimeForStart) ? nowMinute : sharedStartMinute
         let effStart = customStartOverrides[worker.id] ?? effSharedStart
         let effEnd: Int? = hasEndOverride ? (customEndOverrides[worker.id] ?? nil) : sharedEndMinute
-        let hasInvalidRange = isSelected && (effEnd.map { $0 <= effStart } ?? false)
+        let workerBoundError: String? = isSelected
+            ? ShiftEngine.validateShiftBounds(
+                startMinute: effStart,
+                endMinute: effEnd,
+                shift: selectedShift,
+                window: activeShiftWindow,
+                requireConcreteEnd: true
+            )
+            : nil
+        let hasInvalidRange = workerBoundError != nil
         let chosenEqCode = equipmentByWorker[worker.id].flatMap { render.equipmentCodeById[$0] }
         let isJumpHighlighted = highlightedMissingWorkerId == worker.id
 
@@ -1856,8 +1946,8 @@ struct BulkShiftCheckInSheet: View {
                         .accessibilityIdentifier("checkin-worker-end-\(worker.id.uuidString)")
                     }
 
-                    if hasInvalidRange {
-                        Text("Giờ ra phải sau giờ vào (\(MinuteFormatter.formatWallClockVietnamese(effStart))–\(effEnd.map { MinuteFormatter.formatWallClockVietnamese($0) } ?? "")).")
+                    if let workerBoundError {
+                        Text(workerBoundError)
                             .font(.caption2.weight(.medium))
                             .foregroundStyle(DSColor.destructive)
                             .padding(.leading, 28)
@@ -2431,10 +2521,13 @@ struct BulkShiftCheckOutSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     let workDate: WorkDate
+    var filterShift: WorkShift? = nil
+    var unclassifiedOnly: Bool = false
     var restoredDraft: CheckOutDraft? = nil
 
     @State private var draftId = UUID()
     @State private var draftWorkDate: WorkDate = .today()
+    @State private var draftShift: WorkShift? = nil
     @State private var draftCreatedAt = Date()
     @State private var selectedSessionIds: [UUID] = []
     @State private var sessionContextBySessionId: [UUID: CheckOutDraftSessionContext] = [:]
@@ -2479,13 +2572,24 @@ struct BulkShiftCheckOutSheet: View {
         min(MinuteFormatter.suggestedRoundedEndMinute(from: Date()), 23 * 60 + 59)
     }
 
+    private var effectiveFilterShift: WorkShift? {
+        unclassifiedOnly ? nil : (draftShift ?? filterShift)
+    }
+
     private var activeItems: [(worker: Worker, session: AttendanceSession)] {
         let siteId = activeSiteId
         let legacySiteId = store.legacyDefaultSiteId
+        let targetShift = effectiveFilterShift
         let activeSessions = store.db.sessions.filter { session in
             guard !session.isDeleted && session.state == .active && session.workDate == draftWorkDate else { return false }
-            if let siteId {
-                return AttendanceService.sessionMatchesSite(session, siteId: siteId, legacyDefaultSiteId: legacySiteId)
+            if let siteId, !AttendanceService.sessionMatchesSite(session, siteId: siteId, legacyDefaultSiteId: legacySiteId) {
+                return false
+            }
+            if unclassifiedOnly {
+                return session.shift == nil
+            }
+            if let targetShift {
+                return session.shift == targetShift
             }
             return true
         }
@@ -2654,6 +2758,7 @@ struct BulkShiftCheckOutSheet: View {
             workflowType: "checkout",
             siteId: activeSiteId,
             workDate: draftWorkDate,
+            shift: effectiveFilterShift,
             selectedSessionIds: selectedSessionIds,
             sessionContextBySessionId: contexts,
             sharedEndMinute: sharedEndMinute,
@@ -3017,7 +3122,11 @@ struct BulkShiftCheckOutSheet: View {
                 .padding(DSSpacing.lg)
             }
             .background(DSColor.canvas)
-            .navigationTitle("Ra ca")
+            .navigationTitle(
+                unclassifiedOnly
+                    ? "Ra ca · Chưa phân ca"
+                    : (effectiveFilterShift.map { "Ra ca · \($0.displayNameVietnamese)" } ?? "Ra ca")
+            )
             .navigationBarTitleDisplayMode(.inline)
             .interactiveDismissDisabled(hasMeaningfulChanges)
             .toolbar {
@@ -3105,9 +3214,11 @@ struct BulkShiftCheckOutSheet: View {
             .onAppear {
                 guard !hasInitialized else { return }
                 let existing = restoredDraft ?? store.loadCheckOutDraft(forSiteId: activeSiteId)
-                if let existing, existing.hasMeaningfulChanges {
+                if let existing, existing.hasMeaningfulChanges,
+                   (unclassifiedOnly ? existing.shift == nil : (filterShift == nil || existing.shift == filterShift)) {
                     draftId = existing.draftId
                     draftWorkDate = existing.workDate
+                    draftShift = existing.shift
                     draftCreatedAt = existing.createdAt
                     selectedSessionIds = existing.selectedSessionIds
                     sessionContextBySessionId = existing.sessionContextBySessionId
@@ -3122,6 +3233,7 @@ struct BulkShiftCheckOutSheet: View {
                 } else {
                     draftId = UUID()
                     draftWorkDate = workDate
+                    draftShift = unclassifiedOnly ? nil : filterShift
                     draftCreatedAt = Date()
                     selectedSessionIds = []
                     sessionContextBySessionId = [:]
@@ -3132,11 +3244,14 @@ struct BulkShiftCheckOutSheet: View {
                     didManuallyEditSharedEnd = false
                     useCurrentTime = false
                     if workDate == .today() {
-                        sharedEndMinute = MinuteFormatter.safeSuggestedCheckoutMinute(
-                            fromMinute: nowMinute,
-                            startMinute: nil,
-                            maxAllowedMinute: 23 * 60 + 55
+                        let shiftRange = (!unclassifiedOnly ? filterShift : nil).map { store.activeSiteShiftConfig.range(for: $0) }
+                        sharedEndMinute = ShiftEngine.clampedSuggestedCheckoutMinute(
+                            nowMinute: nowMinute,
+                            startMinute: shiftRange?.startMinute ?? 0,
+                            shiftEndMinute: shiftRange?.endMinute
                         )
+                    } else if let sh = filterShift, !unclassifiedOnly {
+                        sharedEndMinute = store.activeSiteShiftConfig.range(for: sh).endMinute
                     } else {
                         sharedEndMinute = 17 * 60
                     }

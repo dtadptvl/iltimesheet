@@ -420,7 +420,7 @@ public enum PayrollEngine {
         legacyDefaultSiteId: UUID? = nil
     ) -> (allocations: [PaymentDayAllocation], currentOutstandingVND: Int) {
         let days = cycleStart.cycleDays()
-        let cycleEnd = days[6]
+        let cycleEnd = days.last ?? cycleStart.cycleEnd
         let wageMap = independentDailyWageMap(
             workerId: worker.id,
             startDate: cycleStart,
@@ -516,7 +516,7 @@ public enum PayrollEngine {
     ) -> WeeklyWorkerPayroll {
         let cycleStart = weekStart
         let days = cycleStart.cycleDays()
-        let cycleEnd = days[6]
+        let cycleEnd = days.last ?? cycleStart.cycleEnd
 
         let workerWeekSessions = workerSessions.filter {
             $0.workDate >= cycleStart && $0.workDate <= cycleEnd

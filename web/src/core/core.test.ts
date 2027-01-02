@@ -124,7 +124,7 @@ import {
   type UnresolvedCheckInGroup,
   type UnresolvedCheckoutGroup
 } from './operations.ts';
-import type { AppDataset, AttendanceSession, EquipmentAssignment, Worker } from './types.ts';
+import type { AppDataset, AttendanceSession, EquipmentAssignment, Worker, WorkSite } from './types.ts';
 
 test('Web TypeScript payroll matches shared backend/iOS payroll_fixtures.json', () => {
   const fixturePath = path.resolve(import.meta.dirname, '../../../backend/shared/payroll_fixtures.json');
@@ -336,17 +336,25 @@ test('Build 21 (v2.5.0): Web Independent Sites, Site-local uniqueness, independe
   assert.equal(liveElapsedMinutes(720, '2026-12-26', now1005), 0);
 });
 
-test('v2.6.0 Build 24: Sunday–Saturday default cycle, custom 7-day cycle, 1,000 VND rounding & overlap-safe day allocations', () => {
-  // Sunday 27/12/2026 defaults to yesterday-ended cycle 20/12–26/12/2026
-  assert.equal(defaultPayrollCycleStartISO('2026-12-27'), '2026-12-20');
+test('v2.6.0 / v2.12.0: Historical 7-day cycle, 8-day transitional Dec 27–Jan 3 cycle, Monday–Sunday default cycle, 1,000 VND rounding & overlap-safe day allocations', () => {
+  // Historical Dec 20–26 cycle remains 7 days untouched
   assert.equal(cycleEndISO('2026-12-20'), '2026-12-26');
   assert.equal(suggestedPaydayISO('2026-12-20'), '2026-12-27');
 
-  // Monday 28/12/2026 defaults to current Sunday cycle 27/12/2026–02/01/2027 (crosses year-end!)
+  // v2.12.0 one-time 8-day transitional cycle (Dec 27, 2026 – Jan 3, 2027, payday Jan 4, 2027)
+  assert.equal(defaultPayrollCycleStartISO('2026-12-27'), '2026-12-27');
   assert.equal(defaultPayrollCycleStartISO('2026-12-28'), '2026-12-27');
-  assert.equal(cycleEndISO('2026-12-27'), '2027-01-02');
-  assert.equal(suggestedPaydayISO('2026-12-27'), '2027-01-03');
+  assert.equal(defaultPayrollCycleStartISO('2027-01-04'), '2026-12-27');
+  assert.equal(cycleEndISO('2026-12-27'), '2027-01-03');
+  assert.equal(suggestedPaydayISO('2026-12-27'), '2027-01-04');
+  assert.equal(cycleDaysISO('2026-12-27').length, 8);
   assert.equal(cycleDaysISO('2026-12-23').length, 7);
+
+  // Regular Monday–Sunday cycles starting Jan 4, 2027
+  assert.equal(defaultPayrollCycleStartISO('2027-01-05'), '2027-01-04');
+  assert.equal(defaultPayrollCycleStartISO('2027-01-11'), '2027-01-04');
+  assert.equal(cycleEndISO('2027-01-04'), '2027-01-10');
+  assert.equal(suggestedPaydayISO('2027-01-04'), '2027-01-11');
 
   // Universal 1,000 VND rounding (v2.7.5): applies before, on, and after 2026-12-20
   assert.equal(ruleForDate('2026-12-19', [V1_PAYROLL_RULE, V2_PAYROLL_RULE]).roundingStepVND, 1000);
@@ -3763,4 +3771,102 @@ test('v2.11.10 Cases A & B: 128->138->128 draft reassignment immediately release
   const reval = revalidateWebCheckInDraft(schedDraft, dsCommitted, now0745);
   assert.ok(reval.conflicts.some((c) => c.id === 'already_active_WA'), 'Scheduled draft must flag already-active WA');
   assert.ok(reval.conflicts.some((c) => c.id === 'occupied_eq_WB'), 'Scheduled draft must flag WB picking WA committed EQ-128');
+});
+
+test('v2.12.0 Build 57: Three-shift config validation, shift-bounded check-in/early-checkout, Section 11 wage examples & 8-day transitional payroll', async () => {
+  const {
+    DEFAULT_SITE_SHIFT_CONFIG,
+    validateSiteShiftConfig,
+    validateShiftBounds,
+    suggestedShiftForNow,
+    clampedSuggestedCheckoutMinute,
+    previousPayrollCycleStartISO,
+    nextPayrollCycleStartISO
+  } = await import('./time.ts');
+  const { buildUpdateSiteShiftConfigOps } = await import('./operations.ts');
+
+  // 1. Default 3 shifts & validation
+  assert.equal(validateSiteShiftConfig(DEFAULT_SITE_SHIFT_CONFIG), null);
+  assert.ok(
+    validateSiteShiftConfig({
+      morning: { startMinute: 420, endMinute: 800 },
+      afternoon: { startMinute: 780, endMinute: 1020 },
+      evening: { startMinute: 1080, endMinute: 1320 }
+    }) !== null,
+    'Overlapping morning/afternoon must be rejected'
+  );
+  assert.equal(suggestedShiftForNow(DEFAULT_SITE_SHIFT_CONFIG, new Date('2027-01-03T09:00:00+07:00')), 'morning');
+  assert.equal(suggestedShiftForNow(DEFAULT_SITE_SHIFT_CONFIG, new Date('2027-01-03T12:30:00+07:00')), 'afternoon');
+  assert.equal(suggestedShiftForNow(DEFAULT_SITE_SHIFT_CONFIG, new Date('2027-01-03T18:10:00+07:00')), 'evening');
+
+  // 2. Shift-boundary validation for 07:00–11:00
+  const mRange = DEFAULT_SITE_SHIFT_CONFIG.morning;
+  assert.equal(validateShiftBounds(420, 660, 'morning', mRange), null); // 07:00–11:00
+  assert.equal(validateShiftBounds(435, 660, 'morning', mRange), null); // 07:15–11:00
+  assert.equal(validateShiftBounds(420, 630, 'morning', mRange), null); // 07:00–10:30
+  assert.equal(validateShiftBounds(435, 630, 'morning', mRange), null); // 07:15–10:30
+  assert.ok(validateShiftBounds(390, 660, 'morning', mRange) !== null); // 06:30–11:00 invalid
+  assert.ok(validateShiftBounds(420, 690, 'morning', mRange) !== null); // 07:00–11:30 invalid
+  assert.ok(validateShiftBounds(630, 600, 'morning', mRange) !== null); // 10:30–10:00 invalid
+  assert.equal(clampedSuggestedCheckoutMinute(12 * 60 + 5, 420, 660), 660); // never defaults past shift end
+
+  // 3. All 7 Section 11 wage examples
+  assert.equal(dailyWageVND(240), 100000);
+  assert.equal(dailyWageVND(225), 94000);
+  assert.equal(dailyWageVND(210), 88000);
+  assert.equal(dailyWageVND(195), 82000);
+  assert.equal(dailyWageVND(480), 240000);
+  assert.equal(dailyWageVND(465), 194000);
+  assert.equal(dailyWageVND(720), 360000);
+
+  // 4. Transitional cycle navigation without gaps or double counting
+  assert.equal(previousPayrollCycleStartISO('2027-01-04'), '2026-12-27');
+  assert.equal(nextPayrollCycleStartISO('2026-12-27'), '2027-01-04');
+  assert.equal(previousPayrollCycleStartISO('2026-12-27'), '2026-12-20');
+  assert.equal(nextPayrollCycleStartISO('2026-12-20'), '2026-12-27');
+
+  // 5. Shift-based session creation + config update + historical preservation
+  const now0900 = new Date('2027-01-03T09:00:00+07:00');
+  const site: WorkSite = {
+    id: 'S1', name: 'Trịnh Xá', normalizedName: 'trinh xa', isActive: true, isLegacyDefault: true,
+    createdAt: now0900.toISOString(), updatedAt: now0900.toISOString(), revision: 1
+  };
+  const ds: AppDataset = {
+    workers: [{ id: 'W1', fullName: 'Nguyễn Văn An', birthYear: 1990, cccd: null, siteId: 'S1', notes: '', isActive: true, createdAt: now0900.toISOString(), updatedAt: now0900.toISOString(), revision: 1 }],
+    equipment: [{ id: 'E1', code: 'IL04', normalizedCode: 'IL04', siteId: 'S1', notes: '', isActive: true, createdAt: now0900.toISOString(), updatedAt: now0900.toISOString(), revision: 1 }],
+    equipmentAssignments: [],
+    sites: [site],
+    sessions: [],
+    payments: [],
+    payrollRules: [V1_PAYROLL_RULE, V2_PAYROLL_RULE],
+    latestSeq: 1
+  };
+
+  assert.throws(
+    () => buildRecordSessionOps(ds, { workerId: 'W1', workDate: '2027-01-03', startMinute: 390, endMinute: 660, equipmentId: 'E1', siteId: 'S1', shift: 'morning', now: now0900 }),
+    /7h00–11h00/
+  );
+  const createdOps = buildRecordSessionOps(ds, { workerId: 'W1', workDate: '2027-01-03', startMinute: 420, endMinute: 660, equipmentId: 'E1', siteId: 'S1', shift: 'morning', now: now0900 });
+  const createdSess = createdOps[0].payload.session as AttendanceSession;
+  assert.equal(createdSess.state, 'active');
+  assert.equal(createdSess.scheduledEndMinute, 660);
+  assert.equal(createdSess.shift, 'morning');
+  assert.equal(createdSess.shiftWindowStartMinute, 420);
+  assert.equal(createdSess.shiftWindowEndMinute, 660);
+
+  // Update Site shift config to 07:30–11:30
+  const cfgOps = buildUpdateSiteShiftConfigOps(ds, site, {
+    morning: { startMinute: 450, endMinute: 690 },
+    afternoon: { startMinute: 780, endMinute: 1020 },
+    evening: { startMinute: 1080, endMinute: 1320 }
+  });
+  const updatedSite = cfgOps[0].payload.workSite as WorkSite;
+  assert.equal(updatedSite.shiftConfig?.morning.startMinute, 450);
+
+  // Early checkout of existing 07:00–11:00 session at 10:30 still succeeds using its preserved original bounds!
+  const dsAfter: AppDataset = { ...ds, sites: [updatedSite], sessions: [createdSess] };
+  const earlyOps = buildCheckoutSessionOps(dsAfter, createdSess, 630, new Date('2027-01-03T10:30:00+07:00'));
+  const doneSess = earlyOps[0].payload.session as AttendanceSession;
+  assert.equal(doneSess.state, 'completed');
+  assert.equal(doneSess.endMinute, 630);
 });

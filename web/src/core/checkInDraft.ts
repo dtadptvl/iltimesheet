@@ -1,4 +1,4 @@
-import type { AppDataset, SyncPushOperation } from './types';
+import type { AppDataset, SyncPushOperation, WorkShiftId } from './types';
 import type { UnresolvedCheckInGroup } from './operations';
 import { activeSessionForEquipment, activeSessionForWorker } from './operations.ts';
 import { normalizeEquipmentCode } from './vietnamese.ts';
@@ -56,6 +56,10 @@ export interface WebCheckInDraft {
   operatorScopeId?: string | null;
   siteId: string | null;
   workDate: string; // YYYY-MM-DD
+  /** Fixed shift context captured when starting the check-in draft (v2.12.0). */
+  shift?: WorkShiftId | null;
+  shiftWindowStartMinute?: number | null;
+  shiftWindowEndMinute?: number | null;
   startMinute: number;
   endMinute: number | null;
   didManuallyEditStart: boolean;

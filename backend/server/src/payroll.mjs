@@ -6,6 +6,14 @@
 
 export const UNIVERSAL_ROUNDING_STEP_VND = 1000;
 
+/**
+ * One-time eight-day transitional payroll cycle (v2.12.0):
+ * bridges the final Sunday–Saturday cycle (Dec 20–26, 2026) into regular Monday–Sunday cycles (starting Jan 4, 2027).
+ */
+export const TRANSITIONAL_CYCLE_START = '2026-12-27';
+export const TRANSITIONAL_CYCLE_END = '2027-01-03';
+export const TRANSITIONAL_PAYDAY = '2027-01-04';
+
 export const V1_PAYROLL_RULE = Object.freeze({
   id: '00000000-0000-0000-0000-000000000001',
   effectiveFrom: '2020-01-01',
@@ -85,18 +93,71 @@ export function payrollCycleStartSundayISO(iso) {
   return addDaysISO(iso, -dow);
 }
 
+/** Returns the Monday starting the regular Monday–Sunday payroll cycle containing `iso`. */
+export function payrollCycleStartMondayISO(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ''));
+  if (!m) return iso;
+  const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  const dow = dt.getUTCDay(); // 0=Sun..6=Sat
+  const offset = dow === 0 ? -6 : 1 - dow;
+  return addDaysISO(iso, offset);
+}
+
+/**
+ * Exact calendar-day count of a payroll cycle starting on `cycleStartIso`:
+ * - One-time transitional cycle `2026-12-27` -> 8 days (Dec 27, 2026 through Jan 3, 2027, payday Jan 4, 2027).
+ * - All regular Monday–Sunday, historical Sunday–Saturday, and custom cycles -> 7 days.
+ */
+export function cycleDayCount(cycleStartIso) {
+  return cycleStartIso === TRANSITIONAL_CYCLE_START ? 8 : 7;
+}
+
+export function isTransitionalCycleStart(cycleStartIso) {
+  return cycleStartIso === TRANSITIONAL_CYCLE_START;
+}
+
+/**
+ * Default payroll cycle start date in Asia/Ho_Chi_Minh (v2.12.0):
+ * - Dec 27, 2026 through Jan 4, 2027 (including Monday payday Jan 4): opens the 8-day transitional cycle `2026-12-27`.
+ * - On Monday (payday): opens the completed preceding Monday–Sunday cycle ready for payment (`today - 7`).
+ * - On Tuesday–Sunday: opens the current Monday–Sunday cycle.
+ */
 export function defaultPayrollCycleStartISO(todayIso) {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(todayIso || ''));
   if (!m) return todayIso;
+  if (todayIso >= TRANSITIONAL_CYCLE_START && todayIso <= TRANSITIONAL_PAYDAY) {
+    return TRANSITIONAL_CYCLE_START;
+  }
   const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
-  if (dt.getUTCDay() === 0) {
+  if (dt.getUTCDay() === 1) {
     return addDaysISO(todayIso, -7);
   }
-  return payrollCycleStartSundayISO(todayIso);
+  return payrollCycleStartMondayISO(todayIso);
 }
 
 export function cycleDaysISO(cycleStartIso) {
-  return Array.from({ length: 7 }, (_, i) => addDaysISO(cycleStartIso, i));
+  const count = cycleDayCount(cycleStartIso);
+  return Array.from({ length: count }, (_, i) => addDaysISO(cycleStartIso, i));
+}
+
+export function cycleEndISO(cycleStartIso) {
+  return addDaysISO(cycleStartIso, cycleDayCount(cycleStartIso) - 1);
+}
+
+export function suggestedPaydayISO(cycleStartIso) {
+  return addDaysISO(cycleStartIso, cycleDayCount(cycleStartIso));
+}
+
+export function previousPayrollCycleStartISO(cycleStartIso) {
+  if (cycleStartIso === TRANSITIONAL_PAYDAY) return TRANSITIONAL_CYCLE_START;
+  if (cycleStartIso === TRANSITIONAL_CYCLE_START) return '2026-12-20';
+  return addDaysISO(cycleStartIso, -7);
+}
+
+export function nextPayrollCycleStartISO(cycleStartIso) {
+  if (cycleStartIso === '2026-12-20') return TRANSITIONAL_CYCLE_START;
+  if (cycleStartIso === TRANSITIONAL_CYCLE_START) return TRANSITIONAL_PAYDAY;
+  return addDaysISO(cycleStartIso, 7);
 }
 
 export function hourlyRateVND(totalMinutes, rule = V2_PAYROLL_RULE) {
@@ -198,7 +259,7 @@ export function computePaidAttribution({
 
   for (const p of workerPayments) {
     const pStart = String(p.weekStart || '');
-    const pEnd = String(p.cycleEnd || addDaysISO(pStart, 6));
+    const pEnd = String(p.cycleEnd || cycleEndISO(pStart));
     const periodOverlaps = pStart <= endDate && pEnd >= startDate;
     const allocs = Array.isArray(p.allocations) && p.allocations.length > 0 ? p.allocations : null;
 
@@ -273,7 +334,7 @@ export function computeOldestDayFirstAllocations({
   legacyDefaultSiteId = null
 }) {
   const days = cycleDaysISO(cycleStart);
-  const cycleEnd = days[6];
+  const cycleEnd = days[days.length - 1];
   const wageMap = computeIndependentDailyWageMap({
     workerId,
     startDate: cycleStart,

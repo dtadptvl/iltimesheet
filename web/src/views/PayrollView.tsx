@@ -19,12 +19,16 @@ import type { AppDataset, CommitFn } from '../core/types';
 import { compareWorkers, matchesSearch, workerDisplayName, workerSearchableText } from '../core/vietnamese';
 import {
   addDaysISO,
+  cycleDayCount,
   cycleEndISO,
   defaultPayrollCycleStartISO,
   displayDDMM,
   displayDDMMYYYY,
   formatDurationHMM,
   formatVND,
+  isTransitionalCycleStart,
+  nextPayrollCycleStartISO,
+  previousPayrollCycleStartISO,
   shortWeekdayVietnamese,
   suggestedPaydayISO,
   todayVN,
@@ -73,10 +77,13 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
 
   const cycleEnd = cycleEndISO(cycleStart);
   const payday = suggestedPaydayISO(cycleStart);
+  const cycleLengthDays = cycleDayCount(cycleStart);
+  const isTransitional = isTransitionalCycleStart(cycleStart);
   const isCustomCycle = useMemo(() => {
+    if (isTransitional || cycleStart === '2026-12-20') return false;
     const [y, m, d] = cycleStart.split('-').map(Number);
-    return new Date(Date.UTC(y, m - 1, d)).getUTCDay() !== 0;
-  }, [cycleStart]);
+    return new Date(Date.UTC(y, m - 1, d)).getUTCDay() !== 1;
+  }, [cycleStart, isTransitional]);
 
   const legacyDefaultSiteId = useMemo(() => canonicalLegacyDefaultSiteId(dataset), [dataset]);
 
@@ -294,8 +301,8 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
             <div className="inline-flex items-center gap-1">
               <button
                 type="button"
-                onClick={() => setCycleStart(addDaysISO(cycleStart, -7))}
-                aria-label="Kỳ 7 ngày trước"
+                onClick={() => setCycleStart(previousPayrollCycleStartISO(cycleStart))}
+                aria-label="Kỳ lương trước"
                 className="w-8 h-8 rounded-full bg-[var(--color-surface-muted)] hover:opacity-85 inline-flex items-center justify-center text-[var(--color-ink-secondary)] il-transition cursor-pointer"
               >
                 <ChevronLeft className="w-4 h-4" />
@@ -305,24 +312,31 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
               </span>
               <button
                 type="button"
-                onClick={() => setCycleStart(addDaysISO(cycleStart, 7))}
-                aria-label="Kỳ 7 ngày sau"
+                onClick={() => setCycleStart(nextPayrollCycleStartISO(cycleStart))}
+                aria-label="Kỳ lương sau"
                 className="w-8 h-8 rounded-full bg-[var(--color-surface-muted)] hover:opacity-85 inline-flex items-center justify-center text-[var(--color-ink-secondary)] il-transition cursor-pointer"
               >
                 <ChevronRight className="w-4 h-4" />
               </button>
             </div>
 
-            <label className="inline-flex items-center gap-1.5 px-3 h-8.5 rounded-full bg-[var(--color-surface-muted)] text-[0.8125rem] font-medium text-[var(--color-ink-secondary)]">
+            <label className="relative inline-flex items-center gap-1.5 px-3 h-8.5 rounded-full bg-[var(--color-surface-muted)] text-[0.8125rem] font-semibold text-[var(--color-ink-primary)] cursor-pointer">
               <Calendar className="w-3.5 h-3.5 text-[var(--color-primary-text)] shrink-0" />
+              <span className="tabular-nums">{displayDDMMYYYY(cycleStart)}</span>
               <input
                 type="date"
                 value={cycleStart}
                 onChange={(e) => e.target.value && setCycleStart(e.target.value)}
-                aria-label="Chọn ngày bắt đầu kỳ lương 7 ngày"
-                className="bg-transparent font-semibold text-[var(--color-ink-primary)] outline-none cursor-pointer"
+                aria-label="Chọn ngày bắt đầu kỳ lương"
+                className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
               />
             </label>
+
+            {isTransitional && (
+              <span className="px-2.5 py-0.5 rounded-full text-[0.75rem] font-semibold bg-[var(--color-primary-soft)] text-[var(--color-primary-text)] border border-[var(--color-primary-border)]">
+                Kỳ chuyển tiếp {cycleLengthDays} ngày
+              </span>
+            )}
 
             {cycleStart !== defaultCycleStart && (
               <button
@@ -441,7 +455,7 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
             </span>
           </div>
           <span className="text-[var(--color-ink-muted)]">
-            {isCustomCycle ? 'Kỳ tùy chọn 7 ngày' : 'CN–T7'} · Chi dự kiến{' '}
+            {isTransitional ? 'CN–CN (8 ngày)' : isCustomCycle ? 'Kỳ tùy chọn 7 ngày' : cycleStart === '2026-12-20' ? 'CN–T7' : 'T2–CN'} · Chi dự kiến{' '}
             <strong className="text-[var(--color-ink-secondary)]">
               {weekdayVietnamese(payday)}, {displayDDMMYYYY(payday)}
             </strong>

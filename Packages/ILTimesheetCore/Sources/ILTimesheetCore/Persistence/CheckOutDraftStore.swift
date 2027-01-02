@@ -160,6 +160,8 @@ public struct CheckOutDraft: Codable, Sendable, Equatable, Identifiable {
     public var workflowType: String
     public var siteId: UUID?
     public var workDate: WorkDate
+    /// Optional shift context for shift-scoped `Ra ca` drafts (v2.12.0). `nil` for legacy/unclassified checkouts.
+    public var shift: WorkShift?
     /// Identifies the ACTUAL attendance sessions (`AttendanceSession.id`) being completed — never merely worker IDs.
     public var selectedSessionIds: [UUID]
     public var sessionContextBySessionId: [UUID: CheckOutDraftSessionContext]
@@ -177,7 +179,7 @@ public struct CheckOutDraft: Codable, Sendable, Equatable, Identifiable {
     public var id: UUID { draftId }
 
     private enum CodingKeys: String, CodingKey {
-        case draftId, workflowType, siteId, workDate
+        case draftId, workflowType, siteId, workDate, shift
         case selectedSessionIds, sessionContextBySessionId
         case sharedEndMinute, useCurrentTime, didManuallyEditSharedEnd
         case customEndOverridesBySessionId, unresolvedSubmissions
@@ -190,6 +192,7 @@ public struct CheckOutDraft: Codable, Sendable, Equatable, Identifiable {
         self.workflowType = try c.decodeIfPresent(String.self, forKey: .workflowType) ?? "checkout"
         self.siteId = try c.decodeIfPresent(UUID.self, forKey: .siteId)
         self.workDate = try c.decode(WorkDate.self, forKey: .workDate)
+        self.shift = try c.decodeIfPresent(WorkShift.self, forKey: .shift)
         self.selectedSessionIds = try c.decodeIfPresent([UUID].self, forKey: .selectedSessionIds) ?? []
         self.sessionContextBySessionId = try c.decodeIfPresent([UUID: CheckOutDraftSessionContext].self, forKey: .sessionContextBySessionId) ?? [:]
         self.sharedEndMinute = try c.decodeIfPresent(Int.self, forKey: .sharedEndMinute) ?? (17 * 60)
@@ -208,6 +211,7 @@ public struct CheckOutDraft: Codable, Sendable, Equatable, Identifiable {
         workflowType: String = "checkout",
         siteId: UUID?,
         workDate: WorkDate,
+        shift: WorkShift? = nil,
         selectedSessionIds: [UUID] = [],
         sessionContextBySessionId: [UUID: CheckOutDraftSessionContext] = [:],
         sharedEndMinute: Int = 17 * 60,
@@ -224,6 +228,7 @@ public struct CheckOutDraft: Codable, Sendable, Equatable, Identifiable {
         self.workflowType = workflowType
         self.siteId = siteId
         self.workDate = workDate
+        self.shift = shift
         self.selectedSessionIds = selectedSessionIds
         self.sessionContextBySessionId = sessionContextBySessionId
         self.sharedEndMinute = sharedEndMinute
@@ -290,6 +295,7 @@ public struct CheckOutDraft: Codable, Sendable, Equatable, Identifiable {
             workflowType: workflowType,
             siteId: siteId,
             workDate: workDate,
+            shift: shift,
             selectedSessionIds: unresolvedIds.filter { unresolvedSet.contains($0) },
             sessionContextBySessionId: keptContexts,
             sharedEndMinute: sharedEndMinute,

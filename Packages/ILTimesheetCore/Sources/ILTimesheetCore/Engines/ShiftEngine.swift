@@ -159,10 +159,83 @@ public struct CheckoutPreviewSummary: Sendable, Equatable {
 }
 
 public enum ShiftEngine {
-    public static let morningStartMinute = 7 * 60 + 30   // 07:30
-    public static let morningEndMinute = 11 * 60 + 30    // 11:30
+    public static let morningStartMinute = 7 * 60        // 07:00
+    public static let morningEndMinute = 11 * 60         // 11:00
     public static let afternoonStartMinute = 13 * 60     // 13:00
     public static let afternoonEndMinute = 17 * 60       // 17:00
+    public static let eveningStartMinute = 18 * 60       // 18:00
+    public static let eveningEndMinute = 22 * 60         // 22:00
+
+    /// Returns the configured fixed-shift window for a given shift under `SiteShiftConfig` (v2.12.0).
+    public static func window(
+        for shift: WorkShift,
+        config: SiteShiftConfig
+    ) -> ShiftWindow {
+        let range = config.range(for: shift)
+        return ShiftWindow(
+            shift: shift,
+            startMinute: range.startMinute,
+            endMinute: range.endMinute,
+            standardDurationMinutes: range.durationMinutes
+        )
+    }
+
+    /// Suggests the most relevant operational shift for the current Vietnam local time using `SiteShiftConfig`.
+    public static func suggestedShift(
+        at now: Date = Date(),
+        config: SiteShiftConfig
+    ) -> WorkShift {
+        let nowMin = MinuteFormatter.minuteOfDay(from: now)
+        if nowMin < config.morning.endMinute {
+            return .morning
+        } else if nowMin < config.afternoon.endMinute {
+            return .afternoon
+        } else {
+            return .evening
+        }
+    }
+
+    /// Authoritative shift-boundary validation (v2.12.0):
+    /// - start must be >= shift start and < shift end
+    /// - end must be <= shift end and strictly > start
+    /// Never silently clamps or alters entered values.
+    public static func validateShiftBounds(
+        startMinute: Int,
+        endMinute: Int?,
+        shift: WorkShift,
+        window: ShiftTimeRange,
+        requireConcreteEnd: Bool = true
+    ) -> String? {
+        let rangeText = window.formattedWallClockRangeVietnamese
+        if startMinute < window.startMinute || startMinute >= window.endMinute {
+            return "Giờ vào \(shift.displayNameVietnamese) phải nằm trong khung \(rangeText)"
+        }
+        guard let endMinute else {
+            return requireConcreteEnd
+                ? "Phiên \(shift.displayNameVietnamese) cần giờ ra trong khung \(rangeText)"
+                : nil
+        }
+        if endMinute <= startMinute {
+            return "Giờ ra phải lớn hơn giờ vào"
+        }
+        if endMinute > window.endMinute {
+            return "Giờ ra \(shift.displayNameVietnamese) không được vượt quá \(MinuteFormatter.formatWallClockVietnamese(window.endMinute)) (khung \(rangeText))"
+        }
+        return nil
+    }
+
+    /// Clamps the universal 15-minute checkout suggestion within an active session's shift bounds
+    /// so early checkout suggestions never default outside the shift's configured range.
+    public static func clampedSuggestedCheckoutMinute(
+        nowMinute: Int,
+        startMinute: Int,
+        shiftEndMinute: Int?
+    ) -> Int {
+        let raw = MinuteFormatter.safeSuggestedCheckoutMinute(fromMinute: nowMinute)
+        let upper = shiftEndMinute ?? 1435
+        let lower = min(upper, max(startMinute + 5, 5))
+        return min(max(raw, lower), upper)
+    }
 
     /// Returns the reference window for a given shift on a calendar date.
     public static func window(

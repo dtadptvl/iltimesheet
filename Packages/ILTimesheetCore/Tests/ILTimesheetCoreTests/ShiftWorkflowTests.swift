@@ -13,23 +13,27 @@ struct ShiftWorkflowTests {
         let eq20 = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL20")
 
         let cases: [(day: Int, intervals: [(Int, Int, UUID)], expectedMinutes: Int, expectedNet: Int)] = [
-            (1, [(450, 690, eq43.id)], 240, 0),                              // 07:30-11:30 -> 4h00, 0
-            (2, [(460, 690, eq43.id)], 230, -10),                            // 07:40-11:30 -> 3h50, -10m
-            (3, [(450, 675, eq43.id)], 225, -15),                            // 07:30-11:15 -> 3h45, -15m
-            (4, [(435, 690, eq43.id)], 255, +15),                            // 07:15-11:30 -> 4h15, +15m
-            (5, [(440, 705, eq43.id)], 265, +25),                            // 07:20-11:45 -> 4h25, +25m
-            (6, [(450, 570, eq43.id), (600, 690, eq20.id)], 210, -30)        // 07:30-09:30 + 10:00-11:30 -> 3h30, -30m
+            (1, [(420, 660, eq43.id)], 240, 0),                              // 07:00-11:00 -> 4h00, 0
+            (2, [(430, 660, eq43.id)], 230, -10),                            // 07:10-11:00 -> 3h50, -10m
+            (3, [(420, 645, eq43.id)], 225, -15),                            // 07:00-10:45 -> 3h45, -15m
+            (4, [(405, 660, eq43.id)], 255, +15),                            // 06:45-11:00 (unclassified) -> 4h15, +15m
+            (5, [(410, 675, eq43.id)], 265, +25),                            // 06:50-11:15 (unclassified) -> 4h25, +25m
+            (6, [(420, 540, eq43.id), (570, 660, eq20.id)], 210, -30)        // 07:00-09:00 + 09:30-11:00 -> 3h30, -30m
         ]
 
         for c in cases {
             let date = WorkDate(year: 2026, month: 12, day: c.day)
+            let isWithinFixedMorning = c.intervals.allSatisfy { $0.0 >= 420 && $0.1 <= 660 }
             for (start, end, eqId) in c.intervals {
-                _ = try AttendanceService.upsertStructuredSession(
+                let created = try AttendanceService.upsertStructuredSession(
                     in: &db, workerId: w1.id, workDate: date,
                     startMinute: start, endMinute: end,
-                    shift: .morning, updateShift: true,
+                    shift: isWithinFixedMorning ? .morning : nil, updateShift: true,
                     equipmentId: eqId
                 )
+                if !isWithinFixedMorning, let idx = db.sessions.firstIndex(where: { $0.id == created[0].id }) {
+                    db.sessions[idx].shift = .morning
+                }
             }
             let summary = ShiftEngine.workerShiftSummary(
                 workerId: w1.id, shift: .morning, date: date,
@@ -67,22 +71,22 @@ struct ShiftWorkflowTests {
         let w = try AttendanceService.createWorker(in: &db, fullName: "Lê Văn Cường", birthYear: 1986).worker
         let eq = try AttendanceService.findOrCreateEquipment(in: &db, code: "IL10")
 
-        // 1. Morning 4h + Afternoon 4h = 8h -> 240,000 VND
+        // 1. Morning 4h (07:00-11:00) + Afternoon 4h (13:00-17:00) = 8h -> 240,000 VND
         let d1 = WorkDate(year: 2026, month: 12, day: 21)
-        _ = try AttendanceService.upsertStructuredSession(in: &db, workerId: w.id, workDate: d1, startMinute: 450, endMinute: 690, shift: .morning, updateShift: true, equipmentId: eq.id)
+        _ = try AttendanceService.upsertStructuredSession(in: &db, workerId: w.id, workDate: d1, startMinute: 420, endMinute: 660, shift: .morning, updateShift: true, equipmentId: eq.id)
         _ = try AttendanceService.upsertStructuredSession(in: &db, workerId: w.id, workDate: d1, startMinute: 780, endMinute: 1020, shift: .afternoon, updateShift: true, equipmentId: eq.id)
         #expect(PayrollEngine.dailySummary(workerId: w.id, date: d1, sessions: db.sessions).dailyWageVND == 240_000)
 
-        // 2. Morning 3h50 + Afternoon 4h15 = 8h05 (485m) -> 243,000 VND (v2.6.0 1,000đ rounding)
+        // 2. Morning 3h50 (07:10-11:00) + Afternoon 4h15 (unclassified 12:45-17:00) = 8h05 (485m) -> 243,000 VND (v2.6.0 1,000đ rounding)
         let d2 = WorkDate(year: 2026, month: 12, day: 22)
-        _ = try AttendanceService.upsertStructuredSession(in: &db, workerId: w.id, workDate: d2, startMinute: 460, endMinute: 690, shift: .morning, updateShift: true, equipmentId: eq.id)
-        _ = try AttendanceService.upsertStructuredSession(in: &db, workerId: w.id, workDate: d2, startMinute: 765, endMinute: 1020, shift: .afternoon, updateShift: true, equipmentId: eq.id)
+        _ = try AttendanceService.upsertStructuredSession(in: &db, workerId: w.id, workDate: d2, startMinute: 430, endMinute: 660, shift: .morning, updateShift: true, equipmentId: eq.id)
+        _ = try AttendanceService.upsertStructuredSession(in: &db, workerId: w.id, workDate: d2, startMinute: 765, endMinute: 1020, shift: nil, updateShift: true, equipmentId: eq.id)
         let sum2 = PayrollEngine.dailySummary(workerId: w.id, date: d2, sessions: db.sessions)
         #expect(sum2.totalCompletedMinutes == 485 && sum2.dailyWageVND == 243_000)
 
-        // 3. Morning 3h30 + Afternoon 4h = 7h30 (450m) -> 188,000 VND (v2.6.0 1,000đ rounding)
+        // 3. Morning 3h30 (07:00-10:30) + Afternoon 4h (13:00-17:00) = 7h30 (450m) -> 188,000 VND (v2.6.0 1,000đ rounding)
         let d3 = WorkDate(year: 2026, month: 12, day: 23)
-        _ = try AttendanceService.upsertStructuredSession(in: &db, workerId: w.id, workDate: d3, startMinute: 450, endMinute: 660, shift: .morning, updateShift: true, equipmentId: eq.id)
+        _ = try AttendanceService.upsertStructuredSession(in: &db, workerId: w.id, workDate: d3, startMinute: 420, endMinute: 630, shift: .morning, updateShift: true, equipmentId: eq.id)
         _ = try AttendanceService.upsertStructuredSession(in: &db, workerId: w.id, workDate: d3, startMinute: 780, endMinute: 1020, shift: .afternoon, updateShift: true, equipmentId: eq.id)
         let sum3 = PayrollEngine.dailySummary(workerId: w.id, date: d3, sessions: db.sessions)
         #expect(sum3.totalCompletedMinutes == 450 && sum3.dailyWageVND == 188_000)
@@ -90,7 +94,7 @@ struct ShiftWorkflowTests {
         // 4. Three full 4h shifts = 12h (720m) -> 360,000 VND
         let d4 = WorkDate(year: 2026, month: 12, day: 24)
         let d4Now = makeVNDate(2026, 12, 24, 23, 0)
-        _ = try AttendanceService.upsertStructuredSession(in: &db, workerId: w.id, workDate: d4, startMinute: 450, endMinute: 690, shift: .morning, updateShift: true, equipmentId: eq.id, now: d4Now)
+        _ = try AttendanceService.upsertStructuredSession(in: &db, workerId: w.id, workDate: d4, startMinute: 420, endMinute: 660, shift: .morning, updateShift: true, equipmentId: eq.id, now: d4Now)
         _ = try AttendanceService.upsertStructuredSession(in: &db, workerId: w.id, workDate: d4, startMinute: 780, endMinute: 1020, shift: .afternoon, updateShift: true, equipmentId: eq.id, now: d4Now)
         _ = try AttendanceService.upsertStructuredSession(in: &db, workerId: w.id, workDate: d4, startMinute: 1080, endMinute: 1320, shift: .evening, updateShift: true, equipmentId: eq.id, now: d4Now)
         let sum4 = PayrollEngine.dailySummary(workerId: w.id, date: d4, sessions: db.sessions)
@@ -396,18 +400,24 @@ struct ShiftWorkflowTests {
 
         // 4. Multi-session + internal break + early arrival + late departure across midnight on Dec 26 (21:00-01:00 (+1))
         //    20:45-23:00 (135m) + 23:30-01:15 (105m -> 30m + 75m) => total 240m, arrival +15, departure +15, break 30, net 0!
-        _ = try AttendanceService.upsertStructuredSession(
+        //    (Legacy Build 9 overnight records use shift: nil at write time, then tag .evening to verify historical summary math.)
+        let ov1 = try AttendanceService.upsertStructuredSession(
             in: &db, workerId: w2.id, workDate: dec26,
             startMinute: 20 * 60 + 45, endMinute: 23 * 60,
-            shift: .evening, updateShift: true, equipmentId: eq20.id,
+            shift: nil, updateShift: true, equipmentId: eq20.id,
             now: makeVNDate(2026, 12, 27, 2, 0)
         )
-        _ = try AttendanceService.upsertStructuredSession(
+        let ov2 = try AttendanceService.upsertStructuredSession(
             in: &db, workerId: w2.id, workDate: dec26,
             startMinute: 23 * 60 + 30, endMinute: 75, crossesMidnight: true,
-            shift: .evening, updateShift: true, equipmentId: eq43.id,
+            shift: nil, updateShift: true, equipmentId: eq43.id,
             now: makeVNDate(2026, 12, 27, 2, 0)
         )
+        for seg in (ov1 + ov2) {
+            if let idx = db.sessions.firstIndex(where: { $0.id == seg.id }) {
+                db.sessions[idx].shift = .evening
+            }
+        }
         let sum26 = ShiftEngine.workerShiftSummary(workerId: w2.id, shift: .evening, date: dec26, sessions: db.sessions, schedules: db.shiftSchedules)
         #expect(sum26.completedMinutes == 240)
         #expect(sum26.arrivalDeltaMinutes == 15)
@@ -490,9 +500,15 @@ struct ShiftWorkflowTests {
         let day = WorkDate(year: 2026, month: 12, day: 24)
         let now = makeVNDate(2026, 12, 24, 22, 0)
 
-        _ = try AttendanceService.upsertStructuredSession(in: &db, workerId: w1.id, workDate: day, startMinute: 450, endMinute: 690, shift: .morning, updateShift: true, equipmentId: eq1.id, now: now)
-        _ = try AttendanceService.upsertStructuredSession(in: &db, workerId: w2.id, workDate: day, startMinute: 420, endMinute: 600, shift: .morning, updateShift: true, equipmentId: eq2.id, now: now)
-        _ = try AttendanceService.upsertStructuredSession(in: &db, workerId: w3.id, workDate: day, startMinute: 465, endMinute: 820, shift: .morning, updateShift: true, equipmentId: eq3.id, now: now)
+        let s1Created = try AttendanceService.upsertStructuredSession(in: &db, workerId: w1.id, workDate: day, startMinute: 420, endMinute: 660, shift: .morning, updateShift: true, equipmentId: eq1.id, now: now)
+        let s2Created = try AttendanceService.upsertStructuredSession(in: &db, workerId: w2.id, workDate: day, startMinute: 390, endMinute: 570, shift: nil, updateShift: true, equipmentId: eq2.id, now: now)
+        let s3Created = try AttendanceService.upsertStructuredSession(in: &db, workerId: w3.id, workDate: day, startMinute: 435, endMinute: 790, shift: nil, updateShift: true, equipmentId: eq3.id, now: now)
+        _ = s1Created
+        for seg in (s2Created + s3Created) {
+            if let idx = db.sessions.firstIndex(where: { $0.id == seg.id }) {
+                db.sessions[idx].shift = .morning
+            }
+        }
 
         let s1 = ShiftEngine.workerShiftSummary(workerId: w1.id, shift: .morning, date: day, sessions: db.sessions)
         #expect(s1.netAdjustmentMinutes == 0)
@@ -556,7 +572,7 @@ struct ShiftWorkflowTests {
         // While Worker A is active today (Dec 25), adding a completed historical session on Dec 23 MUST succeed!
         let histDec23 = try AttendanceService.upsertStructuredSession(
             in: &db, workerId: wA.id, workDate: dec23,
-            startMinute: 7 * 60 + 30, endMinute: 11 * 60 + 30,
+            startMinute: 7 * 60, endMinute: 11 * 60,
             shift: .morning, updateShift: true, equipmentId: eq43.id, siteId: site1.id,
             now: makeVNDate(2026, 12, 25, 7, 40)
         )
@@ -713,19 +729,19 @@ struct ShiftWorkflowTests {
             )
         }
 
-        // 5. At 11:30, NORMAL single checkout (allowEquipmentTimeOverlap: FALSE!) MUST SUCCEED without re-blocking!
+        // 5. At 11:00, NORMAL single checkout (allowEquipmentTimeOverlap: FALSE!) MUST SUCCEED without re-blocking!
         let completedB = try AttendanceService.endRealTimeSession(
             in: &restarted, sessionId: sB.id,
-            endTime: makeVNDate(2026, 12, 25, 11, 30),
+            endTime: makeVNDate(2026, 12, 25, 11, 0),
             allowEquipmentTimeOverlap: false,
-            now: makeVNDate(2026, 12, 25, 11, 30)
+            now: makeVNDate(2026, 12, 25, 11, 0)
         )
         #expect(completedB.count == 1)
-        #expect(completedB[0].state == .completed && completedB[0].durationMinutes == 210)
+        #expect(completedB[0].state == .completed && completedB[0].durationMinutes == 180)
         #expect(AttendanceService.isEquipmentAvailable(eq43.id, in: restarted))
         #expect(restarted.equipmentAssignments.first { $0.sessionId == sB.id }?.returnedAt != nil)
         let payB = PayrollEngine.dailySummary(workerId: wB.id, date: day, sessions: restarted.sessions)
-        #expect(payB.totalCompletedMinutes == 210 && payB.dailyWageVND == 88_000)
+        #expect(payB.totalCompletedMinutes == 180 && payB.dailyWageVND == 75_000)
 
         // 6. Verify NO blanket exemption: a genuinely NEW unapproved historical conflict inserted after check-in
         // MUST STILL trigger equipmentTimeConflict at checkout until explicitly confirmed!
@@ -793,7 +809,7 @@ struct ShiftWorkflowTests {
         let sE_hist = try AttendanceService.upsertStructuredSession(
             in: &restarted, workerId: wA.id, workDate: day,
             startMinute: 17 * 60 + 30, endMinute: 18 * 60 + 10,
-            shift: .evening, updateShift: true,
+            shift: nil, updateShift: true,
             equipmentId: eq43.id, siteId: site.id,
             now: makeVNDate(2026, 12, 25, 18, 12)
         )[0]
@@ -856,7 +872,7 @@ struct ShiftWorkflowTests {
         #expect(stillActiveA.state == .active && stillActiveA.endMinute == nil && stillActiveA.equipmentId == eq43.id)
         #expect(!AttendanceService.isEquipmentAvailable(eq43.id, in: db, now: nowDec25))
 
-        // 3. Bulk completed historical entry on Dec 24 (07:30-11:30) for BOTH active workers (wA & wB) using their same today equipment -> SUCCEEDS!
+        // 3. Bulk completed historical entry on Dec 24 (07:00-11:00) for BOTH active workers (wA & wB) using their same today equipment -> SUCCEEDS!
         let bulkHist = AttendanceService.bulkRecordAttendance(
             in: &db,
             workerIds: [wA.id, wB.id],
@@ -864,8 +880,8 @@ struct ShiftWorkflowTests {
             equipmentByWorker: [wA.id: eq43.id, wB.id: eq50.id],
             siteId: site.id,
             shift: .morning,
-            startMinute: 7 * 60 + 30,
-            endMinute: 11 * 60 + 30,
+            startMinute: 7 * 60,
+            endMinute: 11 * 60,
             now: nowDec25
         )
         #expect(Set(bulkHist.succeededWorkerIds) == Set([wA.id, wB.id]))
@@ -1053,10 +1069,10 @@ struct ShiftWorkflowTests {
             equipmentId: eq09.id, siteId: site.id, now: nowDec25
         )
 
-        // Seed Dec 24 morning session with exact minute (07:03-11:08) + afternoon (13:00-17:00)
+        // Seed Dec 24 morning session with exact minute (07:03-10:58) + afternoon (13:00-17:00)
         let s1 = try AttendanceService.upsertStructuredSession(
             in: &db, workerId: worker.id, workDate: dec24,
-            startMinute: 7 * 60 + 3, endMinute: 11 * 60 + 8,
+            startMinute: 7 * 60 + 3, endMinute: 10 * 60 + 58,
             shift: .morning, updateShift: true,
             equipmentId: eq04.id, siteId: site.id, notes: "Sáng gốc", now: nowDec25
         )[0]
@@ -1104,22 +1120,22 @@ struct ShiftWorkflowTests {
         #expect(db.sessions.contains(where: { $0.id == s2.id && !$0.isDeleted }))
         #expect(db.pendingMutations.count == pendingBeforeFailure)
 
-        // 3. Atomic multi-operation commit (keep s1 untouched with 07:03-11:08, delete s2, add evening 18:00-21:00 auto-classified)
+        // 3. Atomic multi-operation commit (keep s1 untouched with 07:03-10:58, delete s2, add evening 18:00-21:00)
         var validDraft = [s1]
         validDraft.append(AttendanceSession(
             workerId: worker.id, workDate: dec24,
             startMinute: 18 * 60, endMinute: 21 * 60,
-            state: .completed, shift: nil, equipmentId: eq04.id, siteId: site.id, notes: "Tối mới"
+            state: .completed, shift: .evening, equipmentId: eq04.id, siteId: site.id, notes: "Tối mới"
         ))
         let committed = try AttendanceService.applyWorkerDayDraft(
             in: &db, workerId: worker.id, workDate: dec24,
             draftSessions: validDraft, baselineRevisions: baseline, now: nowDec25
         )
         #expect(committed.count == 2)
-        // s1 stayed untouched (same id, exact 07:03-11:08, same revision!)
+        // s1 stayed untouched (same id, exact 07:03-10:58, same revision!)
         let keptS1 = try #require(committed.first(where: { $0.id == s1.id }))
-        #expect(keptS1.startMinute == 7 * 60 + 3 && keptS1.endMinute == 11 * 60 + 8 && keptS1.revision == s1.revision)
-        // New evening session auto-classified as .evening
+        #expect(keptS1.startMinute == 7 * 60 + 3 && keptS1.endMinute == 10 * 60 + 58 && keptS1.revision == s1.revision)
+        // New evening session preserved as .evening
         let newEve = try #require(committed.first(where: { $0.id != s1.id }))
         #expect(newEve.shift == WorkShift.evening)
         #expect(newEve.startMinute == 18 * 60)
@@ -1137,7 +1153,7 @@ struct ShiftWorkflowTests {
         }
 
         // 5. Order-independent quick-text draft reconciliation preserves IDs, equipment, site, notes
-        let reversedQuickText = "18h-21h\n7h03-11h08"
+        let reversedQuickText = "18h-21h\n7h03-10h58"
         let reconciled = try AttendanceService.applyQuickTextToDraft(
             text: reversedQuickText,
             existingDraft: committed,
@@ -1300,7 +1316,7 @@ struct ShiftWorkflowTests {
 
         let originalSession = try AttendanceService.upsertStructuredSession(
             in: &db, workerId: worker.id, workDate: dec24,
-            startMinute: 7 * 60 + 30, endMinute: 11 * 60 + 30,
+            startMinute: 7 * 60, endMinute: 11 * 60,
             shift: .morning, updateShift: true,
             equipmentId: eq13.id, siteId: site.id, now: nowDec25
         )[0]

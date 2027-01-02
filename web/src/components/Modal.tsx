@@ -67,7 +67,7 @@ export const Modal: React.FC<ModalProps> = ({
   compactHeader = false,
   children
 }) => {
-  const [mobileViewportBox, setMobileViewportBox] = useState<{ top: number; height: number } | null>(null);
+  const [mobileViewportBox, setMobileViewportBox] = useState<{ top: number; height: number; keyboardOpen: boolean } | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -98,10 +98,11 @@ export const Modal: React.FC<ModalProps> = ({
       }
       const nextTop = Math.max(0, Math.round(vv.offsetTop));
       const nextHeight = Math.max(240, Math.round(vv.height));
+      const keyboardOpen = window.innerHeight - nextHeight > 100;
       setMobileViewportBox((prev) =>
-        prev && prev.top === nextTop && prev.height === nextHeight
+        prev && prev.top === nextTop && prev.height === nextHeight && prev.keyboardOpen === keyboardOpen
           ? prev
-          : { top: nextTop, height: nextHeight }
+          : { top: nextTop, height: nextHeight, keyboardOpen }
       );
     };
     syncViewport();
@@ -137,22 +138,33 @@ export const Modal: React.FC<ModalProps> = ({
       ? 'px-4 py-3 pt-safe sm:py-3.5 sm:pt-3.5'
       : 'px-4 py-3.5';
 
+  const isMobileKeyboardOpen = Boolean(mobileFullScreen && mobileViewportBox?.keyboardOpen);
+
   return (
-    <div
-      style={overlayStyle}
-      data-modal-presentation={mobileFullScreen ? 'mobile-fullscreen' : 'dialog'}
-      className={
-        mobileFullScreen
-          ? 'fixed inset-0 z-50 flex items-stretch sm:items-center justify-center bg-[var(--color-surface-elevated)] sm:bg-[var(--color-scrim)] p-0 sm:p-4 overscroll-contain'
-          : 'fixed inset-0 z-50 flex items-center justify-center bg-[var(--color-scrim)] p-3 sm:p-4 overscroll-contain'
-      }
-      role="dialog"
-      aria-modal="true"
-      aria-label={title}
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
+    <>
+      {mobileFullScreen && (
+        <div
+          aria-hidden="true"
+          data-testid="mobile-fullscreen-canvas-shield"
+          className="sm:hidden fixed inset-0 z-40 bg-[var(--color-canvas)]"
+        />
+      )}
+      <div
+        style={overlayStyle}
+        data-modal-presentation={mobileFullScreen ? 'mobile-fullscreen' : 'dialog'}
+        data-keyboard-open={isMobileKeyboardOpen ? 'true' : 'false'}
+        className={
+          mobileFullScreen
+            ? 'fixed inset-0 z-50 flex items-stretch sm:items-center justify-center bg-[var(--color-surface-elevated)] sm:bg-[var(--color-scrim)] p-0 sm:p-4 overscroll-contain'
+            : 'fixed inset-0 z-50 flex items-center justify-center bg-[var(--color-scrim)] p-3 sm:p-4 overscroll-contain'
+        }
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        onMouseDown={(e) => {
+          if (e.target === e.currentTarget) onClose();
+        }}
+      >
       <div
         className={
           mobileFullScreen
@@ -216,11 +228,16 @@ export const Modal: React.FC<ModalProps> = ({
         <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3.5 sm:px-4 py-3 space-y-3">{children}</div>
 
         {footer && (
-          <div className="px-3 sm:px-4 py-2.5 sm:py-3 border-t border-[var(--color-border)] bg-[var(--color-surface-subtle)] shrink-0 pb-safe">
+          <div
+            className={`px-3 sm:px-4 py-2 sm:py-3 border-t border-[var(--color-border)] bg-[var(--color-surface-subtle)] shrink-0 ${
+              isMobileKeyboardOpen ? 'pb-2' : 'pb-safe'
+            }`}
+          >
             {footer}
           </div>
         )}
       </div>
-    </div>
+      </div>
+    </>
   );
 };

@@ -240,12 +240,12 @@ export function buildApp({
 
   function requireIndependentSitesCapability(request, reply) {
     const capSet = extractCapabilities(request);
-    if (!capSet.has('independent_sites') || !capSet.has('flexible_payroll')) {
+    if (!capSet.has('independent_sites') || !capSet.has('flexible_payroll') || !capSet.has('fixed_shifts')) {
       reply.code(426).send({
         error: 'upgrade_required',
-        minVersion: '2.6.0',
-        requiredCapability: 'flexible_payroll',
-        message: 'Phiên bản IL Timesheet hiện tại đã cũ và không tương thích với chu kỳ lương 7 ngày & làm tròn 1.000đ mới. Vui lòng cập nhật lên bản mới nhất để tiếp tục đồng bộ (dữ liệu và thay đổi trên máy vẫn được giữ nguyên).'
+        minVersion: '2.12.0',
+        requiredCapability: 'fixed_shifts',
+        message: 'Phiên bản IL Timesheet hiện tại đã cũ và chưa hỗ trợ chấm công 3 ca cố định & chu kỳ lương Thứ 2–Chủ nhật (gồm kỳ chuyển tiếp 8 ngày). Vui lòng cập nhật lên bản mới nhất để tiếp tục đồng bộ (dữ liệu và thay đổi trên máy vẫn được giữ nguyên).'
       });
       return null;
     }
@@ -256,7 +256,7 @@ export function buildApp({
   app.get('/health/live', async () => ({
     ok: true,
     service: 'il-timesheet',
-    version: '2.11.0'
+    version: '2.12.0'
   }));
 
   app.get('/health/ready', async (_request, reply) => {
@@ -269,7 +269,7 @@ export function buildApp({
         ok: true,
         db: 'ok',
         service: 'il-timesheet',
-        version: '2.11.11',
+        version: '2.12.0',
         schemaVersion: SCHEMA_VERSION
       };
     } catch {

@@ -192,7 +192,7 @@ public enum ReportExporter {
     public static func exportWeeklyXLSX(payrolls: [WeeklyWorkerPayroll], weekStart: WorkDate) -> Data {
         let cycleStart = weekStart
         let days = cycleStart.cycleDays()
-        let cycleEnd = days[6]
+        let cycleEnd = days.last ?? cycleStart.cycleEnd
 
         var rows: [[XLSXCellValue]] = []
         rows.append([.string("BÁO CÁO CHẤM CÔNG & LƯƠNG KỲ (\(cycleStart.displayDDMMYYYY) – \(cycleEnd.displayDDMMYYYY))")])
