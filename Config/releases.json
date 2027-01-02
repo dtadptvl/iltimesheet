@@ -514,6 +514,15 @@
       "gitCommit": "360d4dbecc33c87f6c296dbc0292c03ae8777e11",
       "ipaSha256": "276c2c0913b9762593cc30d51dead8e81a31c21f28b558f74a437f66dd614f4d",
       "notes": "v2.12.0 Build 57: Fixed three-shift attendance, Layout A, mobile UX & Monday payroll with 8-day transitional cycle"
+    },
+    {
+      "marketingVersion": "2.12.1",
+      "buildNumber": 58,
+      "releaseType": "patch",
+      "date": "2027-01-02",
+      "gitCommit": "a547944c8aa7cebe2c3f01c2b91b1cb9f365aa1c",
+      "ipaSha256": "730b34a6ba2528fe428e77d094fdcdaadbd2b409359936e4c2ddbf9d336fcfa9",
+      "notes": "v2.12.1 Build 58: Universal fixed-shift enforcement, shift-scoped attendance UI, Jan 2 morning classification (37 sessions, 0 VND delta), shift-aware drafts/offline sync, legacy Dec 27 7-day payment compatibility & Mobile Safari bottom-nav polish"
     }
   ]
 }

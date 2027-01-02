@@ -3,63 +3,68 @@
 Last updated: 2027-01-02 (Asia/Ho_Chi_Minh)
 
 ## 1. Current Implementation Status
-- **Phase**: M65 — IL Timesheet **v2.12.0 — Build 57: Shift-Based Attendance, Mobile UX & Monday Payroll** (`D072`) — **COMPLETED, VERIFIED ACROSS BACKEND (`31/31`), WEB CORE (`33/33` + CLEAN `tsc --noEmit && vite build`), SWIFT CORE (`101/101`), DEBUG iOS SIMULATOR (`iPhone 17 Pro Max` LIGHT & DARK SCREENSHOTS), LIVE MOBILE (`390×844` / `390×480`) + DESKTOP (`1280×800`) CHROMIUM WEB E2E + 8-DAY PDF/XLSX EXPORT INSPECTION, DEPLOYED LIVE AT `https://il.esma.eu.org` (`v2.12.0`, `schemaVersion: 4`) WITH SQLITE INTEGRITY & INTACT DEC 20–26 / DEC 27–JAN 3 PAYROLL BASELINES AND TWO INDEPENDENTLY VERIFIED PRE/POST ENCRYPTED R2 BACKUPS, AND DELIVERED AS UNSIGNED ARM64 IPA VIA TELEGRAM (`#166`)**.
-- **Completed & Verified in M65 (v2.12.0 — Build 57)**:
-  - **Fixed Three-Shift Attendance & Per-Site Configuration (`WorkSite.shiftConfig`, `Giờ làm việc theo ca`)**:
-    - Implemented three configurable fixed shifts per Site (`morning` `07:00–11:00`, `afternoon` `13:00–17:00`, `evening` `18:00–22:00`) across Swift Core, Native iOS, Web Core, Web UI, and Backend (`sync.mjs`).
-    - Settings enforces 5-minute increments, same-day ordering (`<= 23:55`), and non-overlapping ranges; changing shift config NEVER retroactively alters existing recorded sessions or scheduled checkouts (`AttendanceSession.shiftWindowStartMinute` / `shiftWindowEndMinute` snapshotted at creation; legacy `shift == nil` sessions remain unclassified and editable).
-    - Shift-based `Vào ca` defaults to shift start & concrete shift end (scheduling automatic end-of-shift checkout via existing Scheduled Checkout lifecycle), enforces non-mutating shift bounds on direct individual time editing (late arrivals & early departures), and supports early manual checkout via shift-scoped `Ra ca` (`clampedSuggestedCheckoutMinute`).
-    - Backend `/api/v1/sync/push` and `/api/v1/sync/pull` require the `fixed_shifts` capability (`HTTP 426 Upgrade Required` for Build ≤56 clients, preserving pairing credentials and pending offline edits).
-  - **Owner-Approved Layout A Main Attendance Screen (Native iOS & Web)**:
-    - Removed standalone top-bar `+ Vào ca` / `■ Ra ca (N)` buttons (`DSAttendanceTopBar` simplified to utility bar: Site pill, Sync, Settings).
-    - Hero Daily Summary shows whole-day totals (`Lương ngày tạm tính · cả ngày` / `Tổng lương ngày · cả ngày`) that never change when switching shifts.
-    - Directly below Hero Summary, the 3-tab shift selector (`Sáng` / `Chiều` / `Tối` with configured hours & live counts) integrates shift-scoped `[+ Vào ca]` and `[■ Ra ca (N)]`, plus a `Chưa phân ca` legacy bar with its own `[■ Ra ca (M)]` preserving pre-upgrade/historical `shift == nil` sessions without bulk reassignment.
-  - **Mobile Web UX Stability & Vietnamese Date Fix**:
-    - Fixed Mobile Safari English `"Jan"` date pill bleed via transparent `<input type="date">` overlays over Vietnamese text + Lucide `<Calendar>` icons (`AttendanceView.tsx`, `PayrollView.tsx`, `AttendanceModals.tsx`).
-    - Search-first `Vào ca` & `Ra ca` with collapsible 1-line shift context (`Ca sáng · 7h00–11h00 · DD/MM · Đổi`, auto-collapsing on search focus), opaque full-viewport canvas shield (`mobile-fullscreen-canvas-shield`) preventing underlying-page bleed below keyboard-flush footer, compact aligned `50px` (`51px` with border) Mobile Web bottom nav, while retaining Build 56 Native Option A `Vào ca` nav (`Hủy | + Thêm người mới | Xong (N)` with zero native footer), Web footer, contextual `Thêm <name>`, and Build 55 `128 → 138 → 128` equipment fixes.
-  - **Monday–Sunday Regular Payroll & One-Time 8-Day Transitional Cycle**:
-    - Transitioned regular payroll cycles to **Monday–Sunday** with payday on the following **Monday** (`start + 7`; opening Payroll on Monday defaults to the preceding completed cycle).
-    - Implemented the **one-time 8-day transitional cycle (`2026-12-27`–`2027-01-03`, payday Monday `2027-01-04`, `Kỳ chuyển tiếp 8 ngày`)** across payroll math, oldest-day-first payment allocations, authoritative server payment validation, prev/next cycle stepping (`2026-12-20 ↔ 2026-12-27 ↔ 2027-01-04`), and print-ready A4 landscape 7- or 8-day PDF & XLSX Cash Payment Sheets on both iOS and Web without altering daily wage formulas or universal 1,000 VND rounding.
+- **Phase**: M66 — IL Timesheet **v2.12.1 — Build 58: Fixed-Shift Integrity & Transition Hotfix** (`D073`) — **COMPLETED, VERIFIED ACROSS BACKEND (`32/32`), WEB CORE (`34/34` + CLEAN `tsc --noEmit && vite build`), SWIFT CORE (`104/104` + LIVE SWIFT `SelfHostedSyncEngine` → ISOLATED FASTIFY/SQLITE CASE D), DEBUG iOS SIMULATOR BUILD (`iPhone 17 Pro Max`), LIVE CHROMIUM MOBILE WEB E2E (CASE C & F SCREENSHOTS INSPECTED) + REAL iOS 26.3 SIMULATOR MOBILE SAFARI DIAGNOSTICS, DEPLOYED LIVE AT `https://il.esma.eu.org` (`v2.12.1`, `schemaVersion: 4`) WITH AUTHORIZED JAN 2 MORNING CLASSIFICATION (`37/37` SESSIONS, IDEMPOTENT RE-RUN `0`, ZERO VND DELTA), SQLITE INTEGRITY & TWO INDEPENDENTLY VERIFIED PRE/POST ENCRYPTED R2 BACKUPS, AND DELIVERED AS UNSIGNED ARM64 IPA VIA TELEGRAM (`#167`)**.
+- **Completed & Verified in M66 (v2.12.1 — Build 58)**:
+  - **P1 — Universal Fixed-Shift Attendance Integrity (Backend, Web, Swift Core & Native iOS)**:
+    - Enforced fixed-shift assignment (`morning` / `afternoon` / `evening`) and concrete shift-bounded end times across all new ordinary attendance entry paths (`Vào ca`, `QuickAdd`, `DayDetail` Add, Quick Text enclosing-shift inference, fixed-shift equipment transfers, and `/api/v1/sync/push` / `/api/web/sync/push`), while preserving genuine `xlsx_import` and pre-Build-57 (`< 2027-01-02T03:45:00Z`) records.
+    - Blocked stripping `shift`, stripping snapshotted shift bounds, or cancelling `scheduledEndMinute` while remaining `.active` on existing shift-bound sessions (`Hủy lịch` hidden in UI and rejected in domain/server layers).
+    - Preserved editability without retroactive clamping for legacy unclassified (`shift == nil`) and legacy classified-without-bounds sessions (including the authorized Jan 2 morning cohort).
+  - **P1 — Owner-Authorized One-Time Jan 2, 2027 Morning Attendance Classification (`classifyJan2Morning.mjs`)**:
+    - Dry-run audit verified `37/37` eligible pre-Build-57 morning sessions on `2027-01-02` at Site `Hưng Yên` (`E0CD4645-529A-401D-BFDF-9CCDD06A0CF3`), `0` already classified, `0` ambiguous.
+    - Atomic execution updated `37` sessions to `shift: 'morning'` ONLY (omitting restrictive `shiftWindowStartMinute`/`EndMinute`, preserving exact `07:00–11:30` / `07:30–11:30` times, UUIDs, custody, and notes) and emitted `37` wrapped `{ session: ... }` `change_log` entries (`seq 2566 → 2603`).
+    - Idempotent second execution updated `0` rows; exact `0 VND` delta confirmed across both `Dec 20–26` and `Dec 27–Jan 3` payroll cycles.
+  - **P1 — Shift-Scoped Attendance Lists, Statuses & Actions (Native iOS & Web)**:
+    - Hero Daily Summary (`Lương ngày tạm tính · cả ngày` / `Tổng lương ngày · cả ngày`) derives strictly from whole-day unfiltered sessions (unchanged by shift tab switches AND search queries).
+    - Selected-shift worker rows, status filter badges (`Tất cả`/`Đang làm`/`Đã xong`/`Thiếu giờ`), timers, and Stop buttons derive strictly from the selected shift's sessions only.
+    - Legacy unclassified sessions (`shift == nil`) are cleanly accessible via a dedicated `Xem (N)` toggle + `Ra ca (M)` bar without mixing into `Sáng` / `Chiều` / `Tối`.
+  - **P1 — Immutable Shift Context in Drafts, Fingerprints, Transfers & Offline Sync**:
+    - Added `shift`, `shiftWindowStartMinute`, and `shiftWindowEndMinute` to check-in intent fingerprints, future-start confirmation fingerprints, `UnresolvedCheckInSubmission` / `UnresolvedCheckInGroup`, and fixed-shift equipment transfers (`transferActiveEquipment` / `transferEquipmentInDraft`).
+    - Verified real Swift `SelfHostedSyncEngine` wire payloads against an isolated Fastify/SQLite server (`v2121LiveSwiftToFastifyOfflineSync` PASS in `0.059s`).
+  - **Payroll Compatibility Safeguard**:
+    - Legacy payment records lacking explicit `cycleEnd` fall back strictly to `weekStart + 6 days` (`DomainModels.swift`, `web/src/core/payroll.ts`, `backend/server/src/payroll.mjs`, `backend/server/src/sync.mjs`), preserving original 7-day semantics while new Dec 27 transitional payments store `cycleEnd = '2027-01-03'`.
+  - **Mobile Safari Bottom Navigation Polish (`web/src/App.tsx`)**:
+    - Replaced semi-transparent `bg/95 backdrop-blur` with 100% opaque `bg-[var(--color-surface)]`, tightened nav height to `48px` (`pt-[5px] pb-[4px]`), tightened `<main>` mobile bottom padding, and dynamically synced `<meta name="theme-color">` (`#FFFFFF` Light / `#121C20` Dark). Real iOS 26.3 Simulator Safari confirmed `env(safe-area-inset-bottom) = 0px` when Safari's toolbar is expanded (`innerHeight = vvHeight = 796`); remaining ~14–16pt gap below `innerHeight` is Safari 26/27 Liquid Glass browser-owned chrome.
 
 ## 2. Repositories, Commits & Release Provenance
 - **Application & Backend Repo (`dtadptvl/iltimesheet`, `main`)**:
-  - Implementation commit (`v2.12.0 — Build 57`): `360d4dbecc33c87f6c296dbc0292c03ae8777e11`.
-  - Delivered unsigned ARM64 IPA (`Telegram #166`):
-    - File: `ILTimesheet-unsigned.ipa` (`CFBundleShortVersionString = 2.12.0`, `CFBundleVersion = 57`, `CFBundleIdentifier = com.dtadptvl.iltimesheet`, `ILServerBaseURL = https://il.esma.eu.org`, `MinimumOSVersion = 17.0`).
-    - Size: `3,925,622` bytes (`3.7M`).
-    - SHA-256: `276c2c0913b9762593cc30d51dead8e81a31c21f28b558f74a437f66dd614f4d`.
+  - Implementation commit (`v2.12.1 — Build 58`): `a547944c8aa7cebe2c3f01c2b91b1cb9f365aa1c`.
+  - Delivered unsigned ARM64 IPA (`Telegram #167`):
+    - File: `ILTimesheet-unsigned.ipa` (`CFBundleShortVersionString = 2.12.1`, `CFBundleVersion = 58`, `CFBundleIdentifier = com.dtadptvl.iltimesheet`, `ILServerBaseURL = https://il.esma.eu.org`, `MinimumOSVersion = 17.0`).
+    - Size: `3,956,768` bytes (`3.8M`).
+    - SHA-256: `730b34a6ba2528fe428e77d094fdcdaadbd2b409359936e4c2ddbf9d336fcfa9`.
     - Binary verification: non-fat `Mach-O 64-bit executable arm64`, `code object is not signed at all`.
-- **Production Audit, Deployment, Independent Pre/Post R2 Backups & Rollback (`minipc-il-timesheet`, `https://il.esma.eu.org`)**:
-  - Live URL verified: `GET https://il.esma.eu.org/health/ready` → `{"ok":true,"db":"ok","service":"il-timesheet","version":"2.12.0","schemaVersion":4}` (`minipc-il-timesheet` healthy).
-  - Live Web bundle verified: `assets/index-C1JR2XBQ.js` (`assets/index-BDjchbNP.css`); unauthenticated `/api/web/sync/pull` returns `401`; `/api/web/auth/session` returns `{"authenticated":false}`.
-  - Production SQLite read-only audits (`integrity_check = ok`, `foreign_key_check = 0`, `schemaVersion = 4`, `0` orphan open assignments):
-    - Post-deploy: `71` worker records, `559` session records (`36` active pre-upgrade sessions preserved untouched), zero existing payments in Dec 27–Jan 3.
-  - Read-only payroll baselines verified via production `paymentSheet.mjs` / `payroll.mjs`:
-    - **Dec 20–26 (7 days)**: Gross `13,919,000 VND`, Paid `12,915,000 VND`, Remaining `1,004,000 VND` (exact match).
-    - **Dec 27–Jan 3 (8-day transitional, payday `2027-01-04`)**: Gross `37,902,000 VND`, Paid `0 VND`, Remaining `37,902,000 VND` (exact match).
-  - **Pre-deploy encrypted R2 backup (independently verified)**:
-    - `runId`: `20270102T034428Z`
-    - `r2ObjectKey`: `hourly/il-timesheet-20270102T034428Z.tar.gz.enc`
-    - `encryptedSha256`: `eed426c7650361cc8ee0f33c14f644ce0fdf777cfbd4b8fcf18500d78279f636`
-    - `encryptedSizeBytes`: `554,448`
-  - **Post-deploy encrypted R2 backup (independently verified)**:
-    - `runId`: `20270102T034706Z`
-    - `r2ObjectKey`: `hourly/il-timesheet-20270102T034706Z.tar.gz.enc`
-    - `encryptedSha256`: `4ebe19fe8e3e0ac2398213b64aeb6ebfd11d2643691409689ec4bc6620db91e8`
-    - `encryptedSizeBytes`: `554,448`
-  - Rollback snapshot preserved on MiniPC at `/home/home/il-timesheet-rollback-v2.11.11/src`.
+- **Production Audit, Deployment, Jan 2 Classification, Independent Pre/Post R2 Backups & Rollback (`minipc-il-timesheet`, `https://il.esma.eu.org`)**:
+  - Live URL verified: `GET https://il.esma.eu.org/health/ready` → `{"ok":true,"db":"ok","service":"il-timesheet","version":"2.12.1","schemaVersion":4}` (`minipc-il-timesheet` healthy).
+  - Live Web bundle verified: `assets/index-D-utv0sY.js` (`assets/index-DHogsPmr.css`); unauthenticated `/api/v1/sync/pull` returns `HTTP 401`; `/api/web/auth/session` returns `{"authenticated":false}`.
+  - Production SQLite post-classification audit (`integrity_check = ok`, `foreign_key_check = 0`, `orphanOpen = 0`, `latestSeq = 2603`):
+    - Jan 2, 2027 sessions: `37` classified `morning`, `0` with restrictive `shiftWindowStartMinute`/`EndMinute`, `0` unclassified remaining.
+    - Payments: `22` total, `0` legacy-without-`cycleEnd` or Dec 27 payments.
+  - Exact financial parity verified before & after Jan 2 classification (ZERO VND delta):
+    - **Dec 20–26 (7 days)**: Gross `13,919,000 VND`, Paid `12,915,000 VND`, Remaining `1,004,000 VND`.
+    - **Dec 27–Jan 3 (8-day transitional, payday `2027-01-04`)**: Gross `41,645,000 VND`, Paid `0 VND`, Remaining `41,645,000 VND`.
+  - **Pre-deploy encrypted R2 backup #1 (independently verified)**:
+    - `runId`: `20270102T051720Z`
+    - `r2ObjectKey`: `hourly/il-timesheet-20270102T051720Z.tar.gz.enc`
+    - `encryptedSha256`: `4d0320af312c69cdbf034d4bf4a7041ba31f064ca8aeb700dda7788a4c03ac45`
+    - `encryptedSizeBytes`: `575,456`
+  - **Post-deploy & post-classification encrypted R2 backup #2 (independently verified)**:
+    - `runId`: `20270102T051809Z`
+    - `r2ObjectKey`: `hourly/il-timesheet-20270102T051809Z.tar.gz.enc`
+    - `encryptedSha256`: `be52a674a18ac04498c8d52c8eae8be0420086797119cb12d27eefd629b540c4`
+    - `encryptedSizeBytes`: `578,896`
+  - Rollback snapshot preserved on MiniPC at `/home/home/il-timesheet-rollback-v2.12.0/src`.
 
 ## 3. Actual Verification Results
-- **Backend (`cd backend/server && npm test`)**: **31/31 PASS (`4.52s`)** — including `v2.12.0 Build 57` three-shift config validation & non-retroactivity, authoritative shift boundaries, legacy `426` guard, Monday–Sunday payroll, 8-day Dec 27–Jan 3 transitional cycle, and PDF/XLSX export.
-- **Web Core & Build (`cd web && npm test && npm run build`)**: **33/33 PASS** + clean `tsc --noEmit && vite build` (`assets/index-C1JR2XBQ.js`, `assets/index-BDjchbNP.css`).
-- **Swift Core (`cd Packages/ILTimesheetCore && swift test`)**: **101/101 PASS (`7.91s`)** across 10 suites — including new `FixedShiftAndMondayPayrollTests` covering shift config validation, non-retroactivity, all 7 Section 11 wage examples, 8-day transitional cycle & XLSX Cash Payment Sheet, `128 → 138 → 128` draft equipment release, and `clampedSuggestedCheckoutMinute`.
-- **Live Browser Mobile & Desktop Web E2E (`agent-browser`, Headless Chromium via CDP — NOT real iOS WebKit / NOT physical Mobile Safari; `390×844`, `390×480` simulated keyboard viewport, `1280×800` desktop)**: **`ALL_V2120_WEB_E2E_PASSED`** — verified Layout A 3-tab shift selector, whole-day Hero Summary consistency (`81.000 đ` across `Sáng`/`Chiều`/`Tối`), zero `"Jan"` date bleed, `Chưa phân ca` legacy bar, compact `51px` mobile bottom nav, search-first `Vào ca` (`16px` input above 1-line shift context), `mobile-fullscreen-canvas-shield` + `390×480` keyboard-flush footer (`footerBottom: 472`) + contextual `[+ Thêm Đỗ Minh Khôi]`, `128 → 138 → 128` equipment availability regression, Settings `Giờ làm việc theo ca`, 8-day transitional Payroll (`27/12/2026–03/01/2027`, payday `04/01/2027`, `Kỳ chuyển tiếp 8 ngày`), and visual inspection of all screenshots plus the generated 8-day A4 landscape PDF (`sample_8day_payment_sheet.pdf`, 53,447 bytes) and XLSX (`3,709` bytes).
-- **Native Verification & Environment Disclosures (D023)**: Verified full Swift Core (`101/101`), Debug iOS Simulator (`iPhone 17 Pro Max`) build/install/launch with visual inspection of Layout A in both Light and Dark modes (`sim_native_layoutA_light.png`, `sim_native_layoutA_dark.png`), Release ARM64 compilation, and unsigned IPA integrity (`v2.12.0 — Build 57`). Note: iOS Simulator Mobile Safari cold launch did not finish rendering within the 3.5s E2E window, so Mobile Web verification reflects Headless Chromium viewport emulation (not real iOS WebKit). Physical iPhone 16 Pro Max (iOS 27.0) acceptance for both native IPA and real Mobile Safari keyboard/date behavior remains owner-only.
+- **Backend (`cd backend/server && npm test`)**: **32/32 PASS (`4.12s`)** — including Test #32 (`v2.12.1 Build 58`: universal fixed-shift sync enforcement, cancel-schedule/shift-strip rejection, legacy classified-without-bounds editability, Jan 2 morning classification idempotency & financial parity, and legacy Dec 27 7-day payment `cycleEnd` fallback).
+- **Web Core & Build (`cd web && npm test && npm run build`)**: **34/34 PASS (`327ms`)** + clean `tsc --noEmit && vite build` (`assets/index-D-utv0sY.js`, `assets/index-DHogsPmr.css`).
+- **Swift Core (`cd Packages/ILTimesheetCore && swift test`)**: **104/104 PASS (`6.83s`)** across 10 suites + **live Swift `SelfHostedSyncEngine` → isolated Fastify/SQLite server test (`v2121LiveSwiftToFastifyOfflineSync`) PASS (`0.059s`)**.
+- **Native iOS Simulator Build**: `xcodebuild -scheme ILTimesheet -configuration Debug -destination 'id=31B25133-6242-45AE-944B-602E006E7A70'` — **`** BUILD SUCCEEDED **`**.
+- **Live Browser Mobile Web E2E (`agent-browser`, Headless Chromium via CDP — NOT real iOS WebKit / NOT physical Mobile Safari; `390×844`)**: Verified Case C (multi-shift worker `Lê Văn Hai Ca` shown as Completed under `Sáng` with no Afternoon Stop and Active under `Chiều` with Stop targeting Afternoon; Hero Summary `175.000 đ` 100% stable across all shifts; legacy unclassified worker `Phạm Văn Cũ` cleanly isolated behind `Xem (1)` toggle) and Case F (`#121C20` dark `theme-color`, opaque `48px` bottom nav); all 3 mobile screenshots visually inspected.
+- **Real iOS 26.3 Simulator Mobile Safari (`iPhone 17 Pro Max`)**: Probed live DOM viewport geometry (`innerHeight = vvHeight = 796`, `env(safe-area-inset-bottom) = 0px`) and captured real Simulator Mobile Safari Light & Dark screenshots (`sim_safari_probe_before.png`, `sim_safari_v2121_light.png`, `sim_safari_v2121_dark.png`). Physical iPhone 16 Pro Max (iOS 27.0) acceptance for both native IPA and real Mobile Safari remains owner-only.
 
 ## 4. Remaining Owner-Only Actions
-1. Sign and sideload `ILTimesheet-unsigned.ipa` (**`v2.12.0 — Build 57`**, Telegram `#166`) onto iPhone 16 Pro Max (iOS 27.0) and verify:
-   - Layout A main attendance screen: compact top bar, whole-day Hero Summary, 3-tab `Sáng`/`Chiều`/`Tối` shift selector with integrated `+ Vào ca` & `Ra ca (N)`, and `Chưa phân ca` bar for pre-upgrade active sessions.
-   - `Vào ca` Option A top nav (`Hủy` | `[+ Thêm người mới]` | `Xong (N)`), shift-default times & automatic scheduled checkout, shift bounds on late arrival/early departure, and `Giờ làm việc theo ca` in Settings.
-   - Payroll tab defaults to the 8-day transitional cycle (`27/12/2026–03/01/2027`, payday `04/01/2027`) and steps cleanly to Monday–Sunday (`04/01/2027–10/01/2027`).
-2. Hard-refresh `https://il.esma.eu.org` (`assets/index-C1JR2XBQ.js`) on physical iPhone Mobile Safari to verify:
-   - Zero `"Jan"` English bleed on date pills, search-first `Vào ca` / `Ra ca`, opaque canvas shield with zero underlying-page bleed below the keyboard footer, and compact aligned bottom navigation.
+1. Sign and sideload `ILTimesheet-unsigned.ipa` (**`v2.12.1 — Build 58`**, Telegram `#167`) onto iPhone 16 Pro Max (iOS 27.0) and verify:
+   - Jan 2, 2027 morning sessions now appear cleanly under `Ca sáng` with `0` unclassified sessions left and unchanged daily/transitional payroll totals.
+   - Switching between `Sáng`, `Chiều`, `Tối` keeps the whole-day Hero Summary unchanged while strictly scoping the worker list, filter counts, and Stop buttons to the selected shift.
+   - Quick Add (`+`), Day Detail Add/Edit, and Quick Text enforce fixed-shift selection and shift bounds.
+2. Hard-refresh `https://il.esma.eu.org` (`assets/index-D-utv0sY.js`) on physical iPhone Mobile Safari to verify the opaque `48px` bottom nav + Light/Dark `theme-color` matching alongside Safari's floating Liquid Glass toolbar chrome.
