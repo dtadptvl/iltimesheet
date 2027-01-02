@@ -181,6 +181,16 @@ export function hasUnrecognizedPullEntity(pull: SyncPullResponse): boolean {
   return pull.changes.some((ch) => !KNOWN_WEB_SYNC_ENTITIES.has(ch.entity));
 }
 
+const REQUIRED_SNAPSHOT_COLLECTIONS = [
+  'workers',
+  'equipment',
+  'equipmentAssignments',
+  'sites',
+  'sessions',
+  'payments',
+  'payrollRules'
+] as const;
+
 function validateSyncPullResponse(pull: SyncPullResponse): void {
   if (!pull || typeof pull !== 'object') {
     throw new Error('Phản hồi đồng bộ không hợp lệ.');
@@ -193,10 +203,13 @@ function validateSyncPullResponse(pull: SyncPullResponse): void {
       throw new Error('Phản hồi đồng bộ đầy đủ bị thiếu dữ liệu.');
     }
     const snap = pull.snapshot as Record<string, unknown>;
-    for (const key of ['workers', 'equipment', 'equipmentAssignments', 'sites', 'sessions', 'payments', 'payrollRules']) {
-      if (snap[key] !== undefined && !Array.isArray(snap[key])) {
-        throw new Error(`Phản hồi đồng bộ đầy đủ có trường ${key} không hợp lệ.`);
+    for (const key of REQUIRED_SNAPSHOT_COLLECTIONS) {
+      if (!Array.isArray(snap[key])) {
+        throw new Error(`Phản hồi đồng bộ đầy đủ thiếu hoặc sai định dạng danh sách ${key}.`);
       }
+    }
+    if (snap.shiftSchedules !== undefined && !Array.isArray(snap.shiftSchedules)) {
+      throw new Error('Phản hồi đồng bộ đầy đủ có trường shiftSchedules không hợp lệ.');
     }
   } else if (!Array.isArray(pull.changes)) {
     throw new Error('Phản hồi đồng bộ tăng dần thiếu danh sách thay đổi hợp lệ.');
@@ -431,6 +444,13 @@ export class WebSyncTabController {
       if (turnLifecycle !== this.lifecycleEpoch) {
         return { applied: false, superseded: true, fullSnapshot: Boolean(pull?.fullSnapshot), dataset: null };
       }
+      if (!pull?.fullSnapshot) {
+        throw new Error('Phản hồi khôi phục đồng bộ phải là bản chụp đầy đủ hợp lệ.');
+      }
+    }
+
+    if (full && !pull?.fullSnapshot) {
+      throw new Error('Yêu cầu đồng bộ đầy đủ không nhận được bản chụp đầy đủ hợp lệ.');
     }
 
     validateSyncPullResponse(pull);

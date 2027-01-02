@@ -832,7 +832,7 @@ struct WorkerWeeklyPaymentSheet: View {
             VStack(alignment: .leading, spacing: DSSpacing.md) {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(worker.displayNameWithBirthYear)
+                        Text(worker.payrollDisplayName)
                             .font(.headline)
                         Text("Kỳ \(p.weekStart.displayDDMM) – \(p.weekEnd.displayDDMMYYYY)")
                             .font(.caption)
@@ -1120,7 +1120,7 @@ struct BulkPaySheet: View {
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(DSColor.warning)
                                 ForEach(changedSelectedWorkers, id: \.worker.id) { item in
-                                    Text("• \(item.worker.displayNameWithBirthYear): \(CurrencyFormatter.formatVND(item.oldAmount)) → \(CurrencyFormatter.formatVND(max(0, item.newAmount)))")
+                                    Text("• \(item.worker.payrollDisplayName): \(CurrencyFormatter.formatVND(item.oldAmount)) → \(CurrencyFormatter.formatVND(max(0, item.newAmount)))")
                                         .font(.caption.monospacedDigit())
                                         .foregroundStyle(DSColor.inkPrimary)
                                 }
@@ -1181,7 +1181,7 @@ struct BulkPaySheet: View {
                                         .font(.title3)
                                         .foregroundStyle(isSelected ? DSColor.primary : DSColor.inkMuted)
                                     VStack(alignment: .leading, spacing: 2) {
-                                        Text(p.worker.displayNameWithBirthYear)
+                                        Text(p.worker.payrollDisplayName)
                                             .font(.subheadline.weight(.semibold))
                                             .foregroundStyle(DSColor.inkPrimary)
                                         if p.hasIncompleteAttendance {

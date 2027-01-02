@@ -259,7 +259,7 @@ export function buildApp({
   app.get('/health/live', async () => ({
     ok: true,
     service: 'il-timesheet',
-    version: '2.12.6'
+    version: '2.12.7'
   }));
 
   app.get('/health/ready', async (_request, reply) => {
@@ -272,7 +272,7 @@ export function buildApp({
         ok: true,
         db: 'ok',
         service: 'il-timesheet',
-        version: '2.12.6',
+        version: '2.12.7',
         schemaVersion: SCHEMA_VERSION
       };
     } catch {

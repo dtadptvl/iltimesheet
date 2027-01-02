@@ -550,7 +550,7 @@ export const App: React.FC = () => {
     <div className="min-h-[100dvh] flex flex-col il-canvas">
       {/* Desktop Single-Line Console Top Navigation Bar */}
       <header className="hidden md:block sticky top-0 z-30 bg-[var(--color-surface)] border-b border-[var(--color-border)]">
-        <div className="max-w-6xl mx-auto px-5 h-16 flex items-center justify-between gap-4">
+        <div className="max-w-[1920px] mx-auto px-5 lg:px-6 h-14 flex items-center justify-between gap-4">
           {/* Brand Masthead + Quiet Site Selector */}
           <div className="flex items-center gap-3.5 min-w-0">
             <div className="flex items-center gap-2.5 shrink-0">
@@ -689,7 +689,7 @@ export const App: React.FC = () => {
           </div>
         </header>
 
-        <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-5 pt-2 md:py-5 pb-[calc(3.5rem+env(safe-area-inset-bottom,0px))] md:pb-6 space-y-3.5">
+        <main className="flex-1 w-full max-w-[1920px] mx-auto px-4 sm:px-5 lg:px-6 pt-2 md:py-4 pb-[calc(3.5rem+env(safe-area-inset-bottom,0px))] md:pb-6 space-y-3">
           {bannerError && (
             <div className="p-3 rounded-[10px] bg-[var(--color-destructive-bg)] border border-[var(--color-destructive-border)] text-[0.8125rem] text-[var(--color-destructive)] flex items-center justify-between gap-2">
               <span>{bannerError}</span>
@@ -960,7 +960,7 @@ export const App: React.FC = () => {
           </div>
 
           <div className="pt-3 border-t border-[var(--color-border)] flex items-center justify-between">
-            <span className="text-[0.8125rem] text-[var(--color-ink-muted)]">IL Timesheet v2.12.6 Web</span>
+            <span className="text-[0.8125rem] text-[var(--color-ink-muted)]">IL Timesheet v2.12.7 Web</span>
             <button
               type="button"
               onClick={handleLogout}

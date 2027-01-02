@@ -2747,26 +2747,8 @@ struct BulkShiftCheckOutSheet: View {
     }
 
     private var filteredDisplayRows: [DisplaySessionRow] {
-        let q = trimmedSearchQuery
-        let matching: [DisplaySessionRow]
-        if q.isEmpty {
-            matching = displayRows
-        } else {
-            matching = displayRows.filter { row in
-                if let worker = row.worker, VietnameseSearch.matches(query: q, target: worker.searchableText) {
-                    return true
-                }
-                if VietnameseSearch.matches(query: q, target: row.label) {
-                    return true
-                }
-                if let eq = row.equipmentCode, !eq.isEmpty, VietnameseSearch.matches(query: q, target: eq) {
-                    return true
-                }
-                return false
-            }
-        }
-        return VietnameseSearch.sortCheckOutRows(
-            matching.map {
+        VietnameseSearch.filterAndSortCheckOutRows(
+            displayRows.map {
                 CheckOutSortableRow(
                     sessionId: $0.sessionId,
                     worker: $0.worker,
@@ -2775,6 +2757,7 @@ struct BulkShiftCheckOutSheet: View {
                     payload: $0
                 )
             },
+            query: trimmedSearchQuery,
             by: sortOption
         )
     }
@@ -2974,8 +2957,11 @@ struct BulkShiftCheckOutSheet: View {
         let isActive = sortOption == option
         return Button {
             DSHaptics.selection()
-            sortOption = option
-            UserDefaults.standard.set(option.rawValue, forKey: CheckOutSortOption.userDefaultsKey)
+            if sortOption != option {
+                sortOption = option
+                searchQuery = ""
+                UserDefaults.standard.set(option.rawValue, forKey: CheckOutSortOption.userDefaultsKey)
+            }
         } label: {
             Text(option.displayTitle)
                 .font(.caption.weight(isActive ? .semibold : .medium))
@@ -3126,7 +3112,7 @@ struct BulkShiftCheckOutSheet: View {
 
                     if !displayRows.isEmpty {
                         DSSearchFieldBar(
-                            placeholder: "Tìm tên, năm sinh, CCCD, mã máy…",
+                            placeholder: sortOption.searchPlaceholder,
                             text: $searchQuery
                         )
                         .accessibilityIdentifier("bulk-checkout-search")

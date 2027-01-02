@@ -43,14 +43,18 @@ import {
 } from './time.ts';
 import {
   CHECKOUT_SORT_STORAGE_KEY,
+  checkOutSearchPlaceholder,
   compareEquipmentCodes,
   compareWorkers,
+  filterCheckOutItems,
   loadCheckOutSortOption,
   maskCCCD,
   parseWorkerIdentifier,
   saveCheckOutSortOption,
   sortCheckOutItems,
-  workerDisplayName
+  workerDisplayIdentifier,
+  workerDisplayName,
+  workerPayrollDisplayName
 } from './vietnamese.ts';
 import {
   buildEffectiveDraftEquipmentMap,
@@ -192,7 +196,9 @@ test('Vietnamese given-name-first sorting, natural equipment sorting, and Năm s
   assert.equal(parseWorkerIdentifier('00109201234a').ok, false);
 
   assert.equal(maskCCCD('001092012345'), '••••••••2345');
-  assert.equal(workerDisplayName(makeW('9', 'Lê Văn An', null, '001092012345')), 'Lê Văn An · CCCD ••••••••2345');
+  // v2.12.7: Ordinary display hides CCCD (even masked); Payroll display retains masked CCCD
+  assert.equal(workerDisplayName(makeW('9', 'Lê Văn An', null, '001092012345')), 'Lê Văn An');
+  assert.equal(workerPayrollDisplayName(makeW('9', 'Lê Văn An', null, '001092012345')), 'Lê Văn An · CCCD ••••••••2345');
   assert.equal(workerDisplayName(makeW('10', 'Lê Văn An', 1992, null)), 'Lê Văn An · 1992');
 });
 
@@ -4625,4 +4631,150 @@ test('v2.12.6 — Case C (Reverse Server-Processing Order & Revision Monotonicit
   assert.equal(ctrlD.dataset, null);
   assert.equal(ctrlD.latestSeq, 0);
   assert.equal(ctrlD.syncEpoch, null);
+});
+
+test('v2.12.7 — Case C (CCCD Display Privacy), Case D (Contextual Ra ca Search) & Case E (Strict Snapshot Collection Validation)', async () => {
+  // Case C: Ordinary display hides CCCD completely; Payroll retains masked CCCD
+  const w1: Worker = {
+    id: 'W1', fullName: 'Nguyễn Thị Hồng Nhung', birthYear: 1988, cccd: '001088001234',
+    siteId: 'SITE1', notes: 'Ghi chú IL99', isActive: true, createdAt: '', updatedAt: '', revision: 1
+  };
+  const w2: Worker = {
+    id: 'W2', fullName: 'Lê Văn An', birthYear: null, cccd: '001092005678',
+    siteId: 'SITE1', notes: '', isActive: true, createdAt: '', updatedAt: '', revision: 1
+  };
+  assert.equal(workerDisplayName(w1), 'Nguyễn Thị Hồng Nhung · 1988');
+  assert.equal(workerDisplayIdentifier(w1), '1988');
+  assert.equal(workerDisplayName(w2), 'Lê Văn An');
+  assert.equal(workerDisplayIdentifier(w2), null);
+  assert.equal(workerPayrollDisplayName(w1), 'Nguyễn Thị Hồng Nhung · 1988 · CCCD ••••••••1234');
+  assert.equal(workerPayrollDisplayName(w2), 'Lê Văn An · CCCD ••••••••5678');
+
+  // Case D: Contextual Ra ca search modes + placeholders
+  assert.equal(checkOutSearchPlaceholder('name'), 'Tìm tên, năm sinh, CCCD...');
+  assert.equal(checkOutSearchPlaceholder('equipment'), 'Tìm mã máy...');
+
+  const items = [
+    { sessionId: 'S1', worker: w1, label: workerDisplayName(w1), equipmentCode: 'IL128' },
+    { sessionId: 'S2', worker: w2, label: workerDisplayName(w2), equipmentCode: 'IL09' },
+    { sessionId: 'S3', worker: null, label: 'Trần Văn B · 1991', equipmentCode: null }
+  ];
+  assert.deepEqual(filterCheckOutItems(items, 'hong nhung', 'name').map((x) => x.sessionId), ['S1']);
+  assert.deepEqual(filterCheckOutItems(items, '1988', 'name').map((x) => x.sessionId), ['S1']);
+  assert.deepEqual(filterCheckOutItems(items, '001092005678', 'name').map((x) => x.sessionId), ['S2']);
+  assert.deepEqual(filterCheckOutItems(items, 'IL128', 'name'), []);
+  assert.deepEqual(filterCheckOutItems(items, 'IL99', 'name'), []); // notes excluded
+
+  assert.deepEqual(filterCheckOutItems(items, '128', 'equipment').map((x) => x.sessionId), ['S1']);
+  assert.deepEqual(sortCheckOutItems(filterCheckOutItems(items, 'IL', 'equipment'), 'equipment').map((x) => x.sessionId), ['S2', 'S1']);
+  assert.deepEqual(filterCheckOutItems(items, 'Hồng Nhung', 'equipment'), []);
+  assert.deepEqual(filterCheckOutItems(items, '1988', 'equipment'), []);
+  assert.deepEqual(filterCheckOutItems(items, '001088001234', 'equipment'), []);
+  assert.deepEqual(filterCheckOutItems(items, 'IL99', 'equipment'), []);
+
+  // Case E: Strict fullSnapshot collection validation in WebSyncTabController
+  const validDataset: AppDataset = {
+    workers: [w1],
+    equipment: [],
+    equipmentAssignments: [],
+    sites: [],
+    sessions: [],
+    payments: [],
+    payrollRules: [],
+    latestSeq: 3124
+  };
+  const ctrl = new WebSyncTabController({
+    dataset: validDataset,
+    latestSeq: 3124,
+    syncEpoch: 'repair:2691:3106:3119:416'
+  });
+
+  // 1. Purported fullSnapshot missing required `sessions` collection -> MUST reject without mutating state!
+  await assert.rejects(
+    () =>
+      ctrl.pullAndApply(
+        async () =>
+          ({
+            fullSnapshot: true,
+            snapshot: {
+              workers: [w1, w2],
+              equipment: [],
+              equipmentAssignments: [],
+              sites: [],
+              // sessions intentionally omitted!
+              payments: [],
+              payrollRules: []
+            },
+            changes: [],
+            latestSeq: 3130,
+            serverTime: '2027-01-02T10:00:00.000Z',
+            syncEpoch: 'repair:new-epoch'
+          }) as unknown as SyncPullResponse,
+        { full: true }
+      ),
+    /sessions/
+  );
+  assert.equal(ctrl.latestSeq, 3124);
+  assert.equal(ctrl.syncEpoch, 'repair:2691:3106:3119:416');
+  assert.equal(ctrl.dataset?.workers.length, 1);
+
+  // 2. Full sync request receiving `fullSnapshot: false` -> MUST reject without mutating state!
+  await assert.rejects(
+    () =>
+      ctrl.pullAndApply(
+        async () => ({
+          fullSnapshot: false,
+          snapshot: null,
+          changes: [],
+          latestSeq: 3130,
+          serverTime: '2027-01-02T10:00:00.000Z',
+          syncEpoch: 'repair:new-epoch'
+        }),
+        { full: true }
+      ),
+    /bản chụp đầy đủ/
+  );
+  assert.equal(ctrl.latestSeq, 3124);
+  assert.equal(ctrl.syncEpoch, 'repair:2691:3106:3119:416');
+
+  // 3. Subsequent complete valid full snapshot (including legitimate empty arrays) succeeds cleanly!
+  const recovered = await ctrl.pullAndApply(
+    async () => ({
+      fullSnapshot: true,
+      snapshot: {
+        workers: [w1, w2],
+        equipment: [],
+        equipmentAssignments: [],
+        sites: [],
+        sessions: [],
+        payments: [],
+        payrollRules: []
+      },
+      changes: [],
+      latestSeq: 3130,
+      serverTime: '2027-01-02T10:01:00.000Z',
+      syncEpoch: 'repair:new-epoch'
+    }),
+    { full: true }
+  );
+  assert.equal(recovered.applied, true);
+  assert.equal(ctrl.latestSeq, 3130);
+  assert.equal(ctrl.syncEpoch, 'repair:new-epoch');
+  assert.equal(ctrl.dataset?.workers.length, 2);
+
+  // 4. Subsequent incremental sync continues normally
+  const inc = await ctrl.pullAndApply(async (since, ep) => {
+    assert.equal(since, 3130);
+    assert.equal(ep, 'repair:new-epoch');
+    return {
+      fullSnapshot: false,
+      snapshot: null,
+      changes: [],
+      latestSeq: 3131,
+      serverTime: '2027-01-02T10:02:00.000Z',
+      syncEpoch: 'repair:new-epoch'
+    };
+  });
+  assert.equal(inc.applied, true);
+  assert.equal(ctrl.latestSeq, 3131);
 });

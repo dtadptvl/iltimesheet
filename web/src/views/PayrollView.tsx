@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import { downloadPaymentSheet } from '../core/api';
 import type { AppDataset, CommitFn } from '../core/types';
-import { compareWorkers, matchesSearch, workerDisplayName, workerSearchableText } from '../core/vietnamese';
+import { compareWorkers, matchesSearch, workerPayrollDisplayName, workerSearchableText } from '../core/vietnamese';
 import {
   addDaysISO,
   cycleDayCount,
@@ -226,7 +226,7 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
       if (newAmount !== oldAmount) {
         out.push({
           workerId,
-          name: live ? workerDisplayName(live.worker) : workerId,
+          name: live ? workerPayrollDisplayName(live.worker) : workerId,
           oldAmount,
           newAmount
         });
@@ -254,7 +254,7 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
         siteId: selectedSiteId,
         entries: bulkEligibleSelected.map((p) => ({
           workerId: p.worker.id,
-          workerName: workerDisplayName(p.worker),
+          workerName: workerPayrollDisplayName(p.worker),
           expectedOutstandingVND: bulkPresentedAmounts[p.worker.id] ?? p.outstandingVND
         })),
         note: bulkNote
@@ -535,7 +535,7 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
                   {filtered.map((p) => (
                     <tr key={p.worker.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40">
                       <td className="py-2.5 px-4 font-semibold">
-                        <div>{workerDisplayName(p.worker)}</div>
+                        <div>{workerPayrollDisplayName(p.worker)}</div>
                       </td>
                       <td className="py-2.5 px-2 text-center tabular-nums text-xs text-slate-600 dark:text-slate-400">
                         {p.scopedAttendanceDayCount}
@@ -580,7 +580,7 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
               >
                 <div className="flex items-baseline justify-between gap-2">
                   <p className="text-[0.9375rem] font-semibold text-[var(--color-ink-primary)] break-words">
-                    {workerDisplayName(p.worker)}
+                    {workerPayrollDisplayName(p.worker)}
                   </p>
                   <span
                     className={`il-font-rounded text-[0.9375rem] font-bold shrink-0 ${
@@ -611,7 +611,7 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
       <Modal
         open={Boolean(payTarget)}
         title="Bảng lương & Thanh toán kỳ"
-        subtitle={payTarget ? `${workerDisplayName(payTarget.worker)} · ${displayDDMM(cycleStart)}–${displayDDMMYYYY(cycleEnd)}` : ''}
+        subtitle={payTarget ? `${workerPayrollDisplayName(payTarget.worker)} · ${displayDDMM(cycleStart)}–${displayDDMMYYYY(cycleEnd)}` : ''}
         onClose={() => {
           setPayTargetWorkerId(null);
           setPayPresentedOutstanding(null);
@@ -793,7 +793,7 @@ export const PayrollView: React.FC<PayrollViewProps> = ({ dataset, selectedSiteI
                     />
                     <div className="min-w-0">
                       <p className="font-semibold text-slate-900 dark:text-slate-100 truncate">
-                        {workerDisplayName(p.worker)}
+                        {workerPayrollDisplayName(p.worker)}
                       </p>
                       {p.hasIncompleteOrActive && (
                         <p className="text-[11px] text-amber-600">Đang có ca mở hoặc thiếu giờ</p>

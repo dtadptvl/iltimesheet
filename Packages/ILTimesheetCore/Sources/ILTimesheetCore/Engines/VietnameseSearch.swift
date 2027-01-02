@@ -318,6 +318,43 @@ public enum VietnameseSearch {
             }
         }.map(\.payload)
     }
+
+    /// Context-sensitive bulk-checkout (`Ra ca`, v2.12.7) search + sort strictly scoped to `option`:
+    /// - `.name`: matches ONLY worker identity fields (`fullName`, `birthYear`, `cccd`, or fallback `label`);
+    ///   never matches `equipmentCode` or unrelated notes.
+    /// - `.equipmentCode`: matches ONLY the actual checkout session's `equipmentCode`;
+    ///   never matches worker name, birth year, CCCD, or notes.
+    public static func filterAndSortCheckOutRows<Payload>(
+        _ rows: [CheckOutSortableRow<Payload>],
+        query: String,
+        by option: CheckOutSortOption
+    ) -> [Payload] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matching: [CheckOutSortableRow<Payload>]
+        if q.isEmpty {
+            matching = rows
+        } else {
+            switch option {
+            case .name:
+                matching = rows.filter { row in
+                    if let worker = row.worker {
+                        return matches(query: q, target: worker.identitySearchableText)
+                    }
+                    return matches(query: q, target: row.label)
+                }
+            case .equipmentCode:
+                let normalizedQ = Equipment.normalize(q)
+                matching = rows.filter { row in
+                    guard let eq = row.equipmentCode?.trimmingCharacters(in: .whitespacesAndNewlines), !eq.isEmpty else {
+                        return false
+                    }
+                    let normalizedEq = Equipment.normalize(eq)
+                    return normalizedEq.contains(normalizedQ) || matches(query: q, target: eq)
+                }
+            }
+        }
+        return sortCheckOutRows(matching, by: option)
+    }
 }
 
 /// Two owner-approved sorting choices inside bulk checkout (`Ra ca`, v2.11.4).
@@ -331,6 +368,13 @@ public enum CheckOutSortOption: String, CaseIterable, Sendable, Equatable {
         switch self {
         case .name: return "Theo tên"
         case .equipmentCode: return "Theo mã máy"
+        }
+    }
+
+    public var searchPlaceholder: String {
+        switch self {
+        case .name: return "Tìm tên, năm sinh, CCCD..."
+        case .equipmentCode: return "Tìm mã máy..."
         }
     }
 }

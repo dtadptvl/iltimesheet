@@ -8,8 +8,6 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
-  Eye,
-  EyeOff,
   MapPin,
   MoreHorizontal,
   Pencil,
@@ -26,7 +24,6 @@ import {
   compareEquipment,
   compareSites,
   compareWorkers,
-  maskCCCD,
   matchesSearch,
   normalizeEquipmentCode,
   potentialDuplicateWorkers,
@@ -97,7 +94,6 @@ export const WorkersView: React.FC<WorkersViewProps> = ({
   // Worker modal & quick-action state
   const [editingWorker, setEditingWorker] = useState<Worker | 'new' | null>(null);
   const [viewingWorker, setViewingWorker] = useState<Worker | null>(null);
-  const [revealCCCD, setRevealCCCD] = useState(false);
   const [openWorkerMenu, setOpenWorkerMenu] = useState<{ worker: Worker; rect: DOMRect } | null>(null);
   const [openEquipmentMenu, setOpenEquipmentMenu] = useState<{ equipment: AppDataset['equipment'][number]; rect: DOMRect } | null>(null);
 
@@ -538,7 +534,7 @@ export const WorkersView: React.FC<WorkersViewProps> = ({
               <thead>
                 <tr className="border-b border-[var(--color-border)] il-surface-subtle text-[0.8125rem] font-semibold text-[var(--color-ink-secondary)]">
                   <th className="py-2.5 px-4">Họ và tên</th>
-                  <th className="py-2.5 px-3">Năm sinh / CCCD</th>
+                  <th className="py-2.5 px-3">Năm sinh</th>
                   <th className="py-2.5 px-3">Ghi chú</th>
                   <th className="py-2.5 px-3">Trạng thái</th>
                   <th className="py-2.5 px-4 text-right">Thao tác</th>
@@ -552,7 +548,6 @@ export const WorkersView: React.FC<WorkersViewProps> = ({
                         type="button"
                         onClick={() => {
                           setViewingWorker(w);
-                          setRevealCCCD(false);
                         }}
                         className="hover:text-blue-600 dark:hover:text-blue-400 text-left cursor-pointer"
                       >
@@ -644,7 +639,6 @@ export const WorkersView: React.FC<WorkersViewProps> = ({
                               type="button"
                               onClick={() => {
                                 setViewingWorker(w);
-                                setRevealCCCD(false);
                               }}
                               className="text-left min-w-0 flex-1 space-y-1 cursor-pointer"
                             >
@@ -695,7 +689,6 @@ export const WorkersView: React.FC<WorkersViewProps> = ({
                                 type="button"
                                 onClick={() => {
                                   setViewingWorker(w);
-                                  setRevealCCCD(false);
                                 }}
                                 className="text-left min-w-0 flex-1 space-y-0.5 py-0.5 cursor-pointer"
                               >
@@ -1404,26 +1397,6 @@ export const WorkersView: React.FC<WorkersViewProps> = ({
               <div className="flex items-center justify-between">
                 <span className="text-xs text-[var(--color-ink-muted)]">Năm sinh</span>
                 <span className="font-semibold tabular-nums">{viewingWorker.birthYear ?? '—'}</span>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs text-[var(--color-ink-muted)]">Số CCCD</span>
-                {viewingWorker.cccd ? (
-                  <div className="flex items-center gap-2">
-                    <span className="font-semibold tabular-nums">
-                      {revealCCCD ? viewingWorker.cccd : maskCCCD(viewingWorker.cccd)}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setRevealCCCD((v) => !v)}
-                      aria-label={revealCCCD ? 'Ẩn CCCD' : 'Xem CCCD đầy đủ'}
-                      className="p-1.5 rounded-lg hover:bg-[var(--color-surface-muted)] text-[var(--color-primary-text)] cursor-pointer"
-                    >
-                      {revealCCCD ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-                ) : (
-                  <span className="text-[var(--color-ink-muted)]">Chưa có</span>
-                )}
               </div>
               {viewingWorker.notes && (
                 <div className="pt-2 border-t border-[var(--color-border)]">

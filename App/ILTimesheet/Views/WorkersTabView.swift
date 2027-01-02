@@ -512,13 +512,9 @@ struct WorkersTabView: View {
         var result = Text(worker.fullName)
             .font(.system(size: 15, weight: .semibold))
             .foregroundStyle(worker.isActive ? DSColor.inkPrimary : DSColor.inkSecondary)
-        let idParts: [String] = [
-            worker.birthYear.map(String.init),
-            worker.maskedCCCD
-        ].compactMap { $0 }
-        if !idParts.isEmpty {
+        if let year = worker.birthYear {
             result = result
-                + Text(" · \(idParts.joined(separator: " · "))")
+                + Text(" · \(year)")
                     .font(.system(size: 12.5, weight: .medium).monospacedDigit())
                     .foregroundStyle(DSColor.inkMuted)
         }
@@ -883,7 +879,6 @@ struct WorkerDetailView: View {
     @State private var showEdit = false
     @State private var showQuickCheckIn = false
     @State private var showDeleteConfirm = false
-    @State private var revealFullCCCD = false
     @State private var editAttendanceDate: WorkDate? = nil
     @State private var checkoutSession: AttendanceSession? = nil
 
@@ -925,19 +920,6 @@ struct WorkerDetailView: View {
                                     Text(worker.displayNameWithBirthYear)
                                         .font(.title3.bold())
                                         .foregroundStyle(DSColor.inkPrimary)
-                                    if let cccd = worker.cccd {
-                                        HStack(spacing: 8) {
-                                            Text("CCCD: \(revealFullCCCD ? cccd : Worker.maskCCCD(cccd))")
-                                                .font(.caption.monospacedDigit())
-                                                .foregroundStyle(DSColor.inkSecondary)
-                                            Button(revealFullCCCD ? "Ẩn" : "Xem đủ") {
-                                                revealFullCCCD.toggle()
-                                            }
-                                            .font(.caption.weight(.semibold))
-                                            .foregroundStyle(DSColor.primaryText)
-                                            .buttonStyle(.plain)
-                                        }
-                                    }
                                     if !worker.notes.isEmpty {
                                         Text(worker.notes)
                                             .font(.subheadline)

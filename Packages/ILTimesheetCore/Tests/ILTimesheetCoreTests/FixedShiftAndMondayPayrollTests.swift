@@ -1255,4 +1255,48 @@ struct FixedShiftAndMondayPayrollTests {
         #expect(freshDB.sessions.filter { !$0.isDeleted }.count == restartedDB.sessions.filter { !$0.isDeleted }.count)
         print("V2124_ALL_SWIFT_CASES_A_TO_E_PASSED")
     }
+
+    @Test("v2.12.7 Build 61 — Case C (CCCD Display Privacy Outside Payroll) & Case D (Contextual Ra ca Search Modes)")
+    func v2127CccdDisplayPrivacyAndContextualCheckOutSearch() {
+        let wWithBoth = Worker(fullName: "Nguyễn Thị Hồng Nhung", birthYear: 1988, cccd: "001088001234", notes: "Ghi chú IL99")
+        let wCccdOnly = Worker(fullName: "Lê Văn An", birthYear: nil, cccd: "001092005678", notes: "")
+        let wNoId = Worker(fullName: "Trần Văn Bình", birthYear: nil, cccd: nil, notes: "")
+
+        // Case C: Ordinary display hides CCCD completely (even masked); birth year stays visible
+        #expect(wWithBoth.displayNameWithBirthYear == "Nguyễn Thị Hồng Nhung · 1988")
+        #expect(wWithBoth.displayIdentifier == "1988")
+        #expect(wCccdOnly.displayNameWithBirthYear == "Lê Văn An")
+        #expect(wCccdOnly.displayIdentifier == nil)
+        #expect(wNoId.displayNameWithBirthYear == "Trần Văn Bình")
+
+        // Authorized Payroll display retains masked CCCD
+        #expect(wWithBoth.payrollDisplayName == "Nguyễn Thị Hồng Nhung · 1988 · CCCD ••••••••1234")
+        #expect(wCccdOnly.payrollDisplayName == "Lê Văn An · CCCD ••••••••5678")
+
+        // Case D: Contextual Ra ca placeholders & search scope
+        #expect(CheckOutSortOption.name.searchPlaceholder == "Tìm tên, năm sinh, CCCD...")
+        #expect(CheckOutSortOption.equipmentCode.searchPlaceholder == "Tìm mã máy...")
+
+        let rows = [
+            CheckOutSortableRow(sessionId: UUID(), worker: wWithBoth, label: wWithBoth.displayNameWithBirthYear, equipmentCode: "IL128", payload: "R1"),
+            CheckOutSortableRow(sessionId: UUID(), worker: wCccdOnly, label: wCccdOnly.displayNameWithBirthYear, equipmentCode: "IL09", payload: "R2"),
+            CheckOutSortableRow(sessionId: UUID(), worker: wNoId, label: wNoId.displayNameWithBirthYear, equipmentCode: nil, payload: "R3")
+        ]
+
+        // `Theo tên`: matches name, birthYear, CCCD — NEVER equipment code or unrelated notes!
+        #expect(VietnameseSearch.filterAndSortCheckOutRows(rows, query: "hong nhung", by: .name) == ["R1"])
+        #expect(VietnameseSearch.filterAndSortCheckOutRows(rows, query: "1988", by: .name) == ["R1"])
+        #expect(VietnameseSearch.filterAndSortCheckOutRows(rows, query: "001092005678", by: .name) == ["R2"])
+        #expect(VietnameseSearch.filterAndSortCheckOutRows(rows, query: "IL128", by: .name).isEmpty)
+        #expect(VietnameseSearch.filterAndSortCheckOutRows(rows, query: "IL99", by: .name).isEmpty) // notes excluded!
+
+        // `Theo mã máy`: matches session equipment code ONLY — NEVER name, birthYear, CCCD, or notes!
+        #expect(VietnameseSearch.filterAndSortCheckOutRows(rows, query: "128", by: .equipmentCode) == ["R1"])
+        #expect(VietnameseSearch.filterAndSortCheckOutRows(rows, query: "il09", by: .equipmentCode) == ["R2"])
+        #expect(VietnameseSearch.filterAndSortCheckOutRows(rows, query: "IL", by: .equipmentCode) == ["R2", "R1"]) // natural order IL09 < IL128
+        #expect(VietnameseSearch.filterAndSortCheckOutRows(rows, query: "Hồng Nhung", by: .equipmentCode).isEmpty)
+        #expect(VietnameseSearch.filterAndSortCheckOutRows(rows, query: "1988", by: .equipmentCode).isEmpty)
+        #expect(VietnameseSearch.filterAndSortCheckOutRows(rows, query: "001088001234", by: .equipmentCode).isEmpty)
+        #expect(VietnameseSearch.filterAndSortCheckOutRows(rows, query: "IL99", by: .equipmentCode).isEmpty)
+    }
 }

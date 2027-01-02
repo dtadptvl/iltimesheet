@@ -70,9 +70,11 @@ import {
   resolveEquipmentPickerContext
 } from '../core/equipmentSuggestions';
 import {
+  checkOutSearchPlaceholder,
   compareEquipment,
   compareSites,
   compareWorkers,
+  filterCheckOutItems,
   loadCheckOutSortOption,
   matchesSearch,
   normalizeEquipmentCode,
@@ -4647,14 +4649,7 @@ export const BulkCheckoutModal: React.FC<{
 
   const trimmedQuery = searchQuery.trim();
   const filteredDisplayItems = useMemo(() => {
-    const matching = trimmedQuery
-      ? displayItems.filter((item) => {
-          if (item.worker && matchesSearch(trimmedQuery, workerSearchableText(item.worker))) return true;
-          if (matchesSearch(trimmedQuery, item.label)) return true;
-          if (item.equipmentCode && matchesSearch(trimmedQuery, item.equipmentCode)) return true;
-          return false;
-        })
-      : displayItems;
+    const matching = filterCheckOutItems(displayItems, trimmedQuery, sortBy);
     return sortCheckOutItems(matching, sortBy);
   }, [displayItems, trimmedQuery, sortBy]);
 
@@ -5068,7 +5063,7 @@ export const BulkCheckoutModal: React.FC<{
               <input
                 type="text"
                 data-testid="bulk-checkout-search"
-                placeholder="Tìm tên, năm sinh, CCCD, mã máy…"
+                placeholder={checkOutSearchPlaceholder(sortBy)}
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 className="w-full min-h-10 pl-9 pr-8 rounded-[10px] border border-[var(--color-border-strong)] bg-[var(--color-surface-subtle)] text-[0.875rem] text-[var(--color-ink-primary)]"
@@ -5219,8 +5214,11 @@ export const BulkCheckoutModal: React.FC<{
                   data-testid={opt.testId}
                   aria-pressed={active}
                   onClick={() => {
-                    setSortBy(opt.id);
-                    saveCheckOutSortOption(opt.id);
+                    if (sortBy !== opt.id) {
+                      setSortBy(opt.id);
+                      setSearchQuery('');
+                      saveCheckOutSortOption(opt.id);
+                    }
                   }}
                   className={`min-h-9 px-3 rounded-[8px] text-[0.8125rem] il-transition cursor-pointer ${
                     active

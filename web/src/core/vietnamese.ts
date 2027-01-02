@@ -240,6 +240,17 @@ export function maskCCCD(cccd: string | null | undefined): string | null {
 }
 
 export function workerDisplayIdentifier(worker: Pick<Worker, 'birthYear' | 'cccd'>): string | null {
+  // v2.12.7: Ordinary operational interfaces display birth year ONLY — never CCCD (even masked).
+  return worker.birthYear != null ? String(worker.birthYear) : null;
+}
+
+export function workerDisplayName(worker: Pick<Worker, 'fullName' | 'birthYear' | 'cccd'>): string {
+  const id = workerDisplayIdentifier(worker);
+  return id ? `${worker.fullName} · ${id}` : worker.fullName;
+}
+
+/** Authorized payroll-only identifier (`Bảng lương`): may include masked CCCD alongside birth year. */
+export function workerPayrollIdentifier(worker: Pick<Worker, 'birthYear' | 'cccd'>): string | null {
   const masked = maskCCCD(worker.cccd);
   if (worker.birthYear != null && masked) return `${worker.birthYear} · CCCD ${masked}`;
   if (worker.birthYear != null) return String(worker.birthYear);
@@ -247,9 +258,45 @@ export function workerDisplayIdentifier(worker: Pick<Worker, 'birthYear' | 'cccd
   return null;
 }
 
-export function workerDisplayName(worker: Pick<Worker, 'fullName' | 'birthYear' | 'cccd'>): string {
-  const id = workerDisplayIdentifier(worker);
+/** Authorized payroll-only display name (`Bảng lương`). */
+export function workerPayrollDisplayName(worker: Pick<Worker, 'fullName' | 'birthYear' | 'cccd'>): string {
+  const id = workerPayrollIdentifier(worker);
   return id ? `${worker.fullName} · ${id}` : worker.fullName;
+}
+
+/** Identity-only search fields (name, birth year, CCCD) — excludes notes and equipment codes. */
+export function workerIdentitySearchText(worker: Pick<Worker, 'fullName' | 'birthYear' | 'cccd'>): string {
+  return [worker.fullName, worker.birthYear != null ? String(worker.birthYear) : '', worker.cccd || ''].join(' ');
+}
+
+export function checkOutSearchPlaceholder(sortBy: CheckOutSortOption): string {
+  return sortBy === 'equipment' ? 'Tìm mã máy...' : 'Tìm tên, năm sinh, CCCD...';
+}
+
+/**
+ * Context-sensitive bulk-checkout (`Ra ca`, v2.12.7) search strictly scoped to `sortBy`:
+ * - `'name'`: matches ONLY worker name, birth year, or CCCD (never equipment codes or notes).
+ * - `'equipment'`: matches ONLY the checkout session's equipment code (never worker identity or notes).
+ */
+export function filterCheckOutItems<T extends CheckOutSortableItem>(
+  items: T[],
+  query: string,
+  sortBy: CheckOutSortOption
+): T[] {
+  const q = query.trim();
+  if (!q) return items;
+  if (sortBy === 'name') {
+    return items.filter((item) => {
+      if (item.worker) return matchesSearch(q, workerIdentitySearchText(item.worker));
+      return matchesSearch(q, item.label);
+    });
+  }
+  const normalizedQ = normalizeEquipmentCode(q);
+  return items.filter((item) => {
+    const eq = (item.equipmentCode || '').trim();
+    if (!eq) return false;
+    return normalizeEquipmentCode(eq).includes(normalizedQ) || matchesSearch(q, eq);
+  });
 }
 
 export function workerSearchableText(worker: Worker): string {

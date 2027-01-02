@@ -281,7 +281,13 @@ public struct Worker: Identifiable, Codable, Sendable, Equatable {
         return Worker.maskCCCD(cccd)
     }
 
+    /// Ordinary operational identifier (v2.12.7): birth year ONLY — never displays CCCD outside payroll.
     public var displayIdentifier: String? {
+        birthYear.map(String.init)
+    }
+
+    /// Payroll-scoped identifier (authorized for `Bảng lương` only): includes birth year and masked CCCD.
+    public var payrollDisplayIdentifier: String? {
         switch (birthYear, maskedCCCD) {
         case (let year?, let masked?):
             return "\(year) · CCCD \(masked)"
@@ -300,6 +306,16 @@ public struct Worker: Identifiable, Codable, Sendable, Equatable {
         return ""
     }
 
+    /// Identity-only search fields (name, birth year, CCCD) — used by `Ra ca` (`Theo tên`) so
+    /// unrelated notes or equipment codes cannot match identity-only queries.
+    public var identitySearchableText: String {
+        [
+            fullName,
+            birthYear.map(String.init) ?? "",
+            cccd ?? ""
+        ].joined(separator: " ")
+    }
+
     public var searchableText: String {
         [
             fullName,
@@ -309,8 +325,17 @@ public struct Worker: Identifiable, Codable, Sendable, Equatable {
         ].joined(separator: " ")
     }
 
+    /// Ordinary operational display name (v2.12.7): full name + optional birth year ONLY (never CCCD).
     public var displayNameWithBirthYear: String {
-        if let idLabel = displayIdentifier {
+        if let year = birthYear {
+            return "\(fullName) · \(year)"
+        }
+        return fullName
+    }
+
+    /// Payroll-scoped display name (authorized for `Bảng lương` only): may include masked CCCD.
+    public var payrollDisplayName: String {
+        if let idLabel = payrollDisplayIdentifier {
             return "\(fullName) · \(idLabel)"
         }
         return fullName

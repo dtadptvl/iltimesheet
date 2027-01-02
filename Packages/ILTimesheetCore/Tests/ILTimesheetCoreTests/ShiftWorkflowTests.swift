@@ -1597,7 +1597,8 @@ struct ShiftWorkflowTests {
         ).worker
         #expect(wCccd.cccd == "001088012345") // preserves leading zeros
         #expect(wCccd.maskedCCCD == "••••••••2345")
-        #expect(wCccd.displayNameWithBirthYear == "Lê Văn An · CCCD ••••••••2345")
+        #expect(wCccd.displayNameWithBirthYear == "Lê Văn An")
+        #expect(wCccd.payrollDisplayName == "Lê Văn An · CCCD ••••••••2345")
 
         // Search by full CCCD and last 4 digits works
         #expect(VietnameseSearch.searchWorkers(query: "001088012345", in: db.workers).map(\.id) == [wCccd.id])
@@ -1624,7 +1625,8 @@ struct ShiftWorkflowTests {
         #expect(updated.id == wYear.id)
         #expect(updated.birthYear == 1990)
         #expect(updated.cccd == "002090098765")
-        #expect(updated.displayNameWithBirthYear == "Trần Thị Bình · 1990 · CCCD ••••••••8765")
+        #expect(updated.displayNameWithBirthYear == "Trần Thị Bình · 1990")
+        #expect(updated.payrollDisplayName == "Trần Thị Bình · 1990 · CCCD ••••••••8765")
 
         // Explicit JSON encoding includes `"cccd":null` when cleared so server distinguishes Build 18+ from Build <=17
         let cleared = try AttendanceService.updateWorker(
