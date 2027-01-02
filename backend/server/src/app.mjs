@@ -106,7 +106,9 @@ export function buildApp({
   nowProvider = () => new Date(),
   enableScheduledCheckoutTimer = true,
   scheduledCheckoutIntervalMs = 15_000,
-  staticDir = process.env.WEB_DIST_DIR || path.resolve(import.meta.dirname, '../public')
+  staticDir = process.env.WEB_DIST_DIR || path.resolve(import.meta.dirname, '../public'),
+  /** Constructor-only hook for pre-v2.12.0 historical test suites; NEVER set in production or readable from HTTP/env. */
+  allowLegacyFreeformForPreV2120Tests = false
 } = {}) {
   const db = openDatabase(dbPath);
   try {
@@ -256,7 +258,7 @@ export function buildApp({
   app.get('/health/live', async () => ({
     ok: true,
     service: 'il-timesheet',
-    version: '2.12.1'
+    version: '2.12.2'
   }));
 
   app.get('/health/ready', async (_request, reply) => {
@@ -269,7 +271,7 @@ export function buildApp({
         ok: true,
         db: 'ok',
         service: 'il-timesheet',
-        version: '2.12.1',
+        version: '2.12.2',
         schemaVersion: SCHEMA_VERSION
       };
     } catch {
@@ -352,7 +354,8 @@ export function buildApp({
     return applyPushOperations(db, device.deviceId, operations, {
       atomic: false,
       now: nowProvider(),
-      supportsScheduledCheckout: capSet.has('scheduled_checkout')
+      supportsScheduledCheckout: capSet.has('scheduled_checkout'),
+      trustedImport: allowLegacyFreeformForPreV2120Tests === true
     });
   });
 
@@ -507,7 +510,8 @@ export function buildApp({
       }
       return applyPushOperationGroups(db, 'web-operator', body.groups, {
         now,
-        supportsScheduledCheckout: true
+        supportsScheduledCheckout: true,
+        trustedImport: allowLegacyFreeformForPreV2120Tests === true
       });
     }
 
@@ -529,7 +533,8 @@ export function buildApp({
       atomic: true,
       workerDayBaseline: body.workerDayBaseline || null,
       now,
-      supportsScheduledCheckout: true
+      supportsScheduledCheckout: true,
+      trustedImport: allowLegacyFreeformForPreV2120Tests === true
     });
   });
 

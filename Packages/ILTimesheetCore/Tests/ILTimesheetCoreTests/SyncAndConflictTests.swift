@@ -1402,7 +1402,7 @@ struct SyncAndConflictTests {
         const webPush = applyPushOperations(db, 'web-operator', [
           { operationId: crypto.randomUUID().toUpperCase(), entity: 'session', entityId: s1, baseRevision: 0, payload: { session: { id: s1, workerId: w1, workDate: '2026-12-25', startMinute: 450, endMinute: 690, state: 'completed', equipmentId: eq1, siteId: null, notes: 'Chấm trên web', source: 'web_app', createdAt: t0, updatedAt: t0, revision: 1 } } },
           { operationId: crypto.randomUUID().toUpperCase(), entity: 'equipmentAssignment', entityId: a1, baseRevision: 0, payload: { equipmentAssignment: { id: a1, equipmentId: eq1, workerId: w1, workDate: '2026-12-25', sessionId: s1, assignedAt: t0, returnedAt: t0, siteId: null, notes: '', updatedAt: t0, revision: 1 } } }
-        ], { atomic: true, now });
+        ], { atomic: true, now, trustedImport: true });
         if (webPush.rolledBack) throw new Error('webPush unexpectedly rolled back');
 
         // Verify string/boolean/fractional/malformed-date wire payloads are rejected and never corrupt the stream

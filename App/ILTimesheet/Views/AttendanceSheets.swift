@@ -420,6 +420,10 @@ struct BulkShiftCheckInSheet: View {
         return ws != activeShiftWindow.startMinute || we != activeShiftWindow.endMinute
     }
 
+    private var requiresShiftConfigReview: Bool {
+        hasShiftConfigChangedSinceDraft && unresolvedSubmissions.isEmpty
+    }
+
     private var isToday: Bool { selectedDate == .today() }
     private var isActiveEntry: Bool {
         guard isToday else { return false }
@@ -585,6 +589,9 @@ struct BulkShiftCheckInSheet: View {
     private var timeValidationError: String? {
         if selectedDate > .today() {
             return "Không thể chấm công cho ngày trong tương lai."
+        }
+        if requiresShiftConfigReview {
+            return "Khung giờ \(selectedShift.displayNameVietnamese) đã đổi sang \(activeShiftWindow.formattedRangeVietnamese). Vui lòng xác nhận khung giờ mới ở thông báo phía trên trước khi lưu."
         }
         if !isToday {
             let hasAnyActive = selectedIds.isEmpty
@@ -1582,16 +1589,59 @@ struct BulkShiftCheckInSheet: View {
     @ViewBuilder
     private var bulkBannersSection: some View {
         if hasShiftConfigChangedSinceDraft, let ws = draftShiftWindowStart, let we = draftShiftWindowEnd {
-            DSBanner(
-                icon: "clock.arrow.2.circlepath",
-                title: "Khung giờ \(selectedShift.displayNameVietnamese) đã thay đổi",
-                message: "Bản nháp cũ dùng \(MinuteFormatter.formatWallClockVietnamese(ws))–\(MinuteFormatter.formatWallClockVietnamese(we)), khung hiện tại là \(activeShiftWindow.formattedRangeVietnamese). Các giờ bạn đã nhập vẫn được giữ nguyên.",
-                tone: .warning,
-                actionTitle: "Theo khung mới",
-                action: {
-                    applyDefaults(forceReset: true)
-                    persistDraftNow()
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "clock.arrow.2.circlepath")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(DSColor.warning)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Khung giờ \(selectedShift.displayNameVietnamese) đã thay đổi")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(DSColor.inkPrimary)
+                        Text("Bản nháp cũ dùng \(MinuteFormatter.formatWallClockVietnamese(ws))–\(MinuteFormatter.formatWallClockVietnamese(we)), khung hiện tại là \(activeShiftWindow.formattedRangeVietnamese). Nhân công, máy và giờ đã nhập vẫn được giữ nguyên.")
+                            .font(.caption)
+                            .foregroundStyle(DSColor.inkSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
+                HStack(spacing: 8) {
+                    Button {
+                        DSHaptics.selection()
+                        draftShiftWindowStart = activeShiftWindow.startMinute
+                        draftShiftWindowEnd = activeShiftWindow.endMinute
+                        localErrorMessage = nil
+                        persistDraftNow()
+                    } label: {
+                        Text("Giữ giờ & xác nhận")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(DSColor.primaryInk)
+                            .padding(.horizontal, 10)
+                            .frame(minHeight: 32)
+                            .background(DSColor.primary, in: RoundedRectangle(cornerRadius: DSRadius.xs, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        DSHaptics.selection()
+                        applyDefaults(forceReset: true)
+                        localErrorMessage = nil
+                        persistDraftNow()
+                    } label: {
+                        Text("Đặt lại giờ mặc định")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(DSColor.primaryText)
+                            .padding(.horizontal, 10)
+                            .frame(minHeight: 32)
+                            .background(DSColor.primarySoft, in: RoundedRectangle(cornerRadius: DSRadius.xs, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(12)
+            .background(DSColor.warningBg, in: RoundedRectangle(cornerRadius: DSRadius.md, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: DSRadius.md, style: .continuous)
+                    .strokeBorder(DSColor.warning.opacity(0.45), lineWidth: 1)
             )
         }
         if let storageErr = draftStorageError {

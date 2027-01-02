@@ -77,6 +77,68 @@ export function resolveSiteShiftConfig(db, siteId) {
   };
 }
 
+/**
+ * Verifies whether `(startMin, endMin)` was a genuinely configured historical shift window for `siteId`
+ * based strictly on authoritative server-side `work_sites` / `change_log` history (or the built-in default
+ * when the Site predated its first custom shiftConfig edit). Untrusted client-invented windows return false.
+ */
+function wasHistoricalSiteShiftWindow(db, siteId, shiftKey, startMin, endMin) {
+  if (!VALID_WORK_SHIFTS.has(shiftKey) || !Number.isInteger(startMin) || !Number.isInteger(endMin)) {
+    return false;
+  }
+  const matchesDefault =
+    DEFAULT_SITE_SHIFT_CONFIG[shiftKey].startMinute === startMin &&
+    DEFAULT_SITE_SHIFT_CONFIG[shiftKey].endMinute === endMin;
+
+  if (!siteId) return matchesDefault;
+
+  const historyRows = db
+    .prepare("SELECT payload_json FROM change_log WHERE entity = 'workSite' AND entity_id = ? ORDER BY seq ASC")
+    .all(siteId);
+
+  let sawAnyExplicitConfig = false;
+  for (const row of historyRows) {
+    try {
+      const wrapped = JSON.parse(row.payload_json);
+      const sitePayload = wrapped?.workSite ?? wrapped;
+      if (sitePayload?.shiftConfig) {
+        sawAnyExplicitConfig = true;
+        const check = validateAndNormalizeShiftConfig(sitePayload.shiftConfig);
+        if (check.ok) {
+          const r = check.value[shiftKey];
+          if (r.startMinute === startMin && r.endMinute === endMin) return true;
+        }
+      } else if (matchesDefault) {
+        // Site existed in change_log prior to custom shiftConfig -> default shiftConfig was active!
+        return true;
+      }
+    } catch {
+      // ignore malformed log entry
+    }
+  }
+
+  // If the Site row was seeded directly (e.g., default Trịnh Xá) before any explicit shiftConfig was saved in change_log,
+  // or if no custom shiftConfig ever appeared in change_log, DEFAULT_SITE_SHIFT_CONFIG was legitimately active initially.
+  if (matchesDefault && (!sawAnyExplicitConfig || historyRows.length === 0)) {
+    return true;
+  }
+
+  // Also check current site row (covers case where Site was mutated directly in tests/admin without change_log)
+  const current = resolveSiteShiftConfig(db, siteId)[shiftKey];
+  if (current.startMinute === startMin && current.endMinute === endMin) return true;
+
+  // If Site existed before its first shiftConfig change_log entry (e.g., site created at rev 1 with default config,
+  // then edited at rev 2 to custom shiftConfig where only rev 2 is in change_log): check work_sites.revision > historyRows.length
+  if (matchesDefault) {
+    const siteRow = db.prepare('SELECT revision FROM work_sites WHERE id = ?').get(siteId);
+    if (siteRow && Number(siteRow.revision || 1) > historyRows.length) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 const SUPPORTED_RECORD_SOURCES = new Set(['ios_app', 'server', 'xlsx_import', 'google_sheets']);
 
 export function normalizeSessionSource(raw) {
@@ -1079,7 +1141,7 @@ export function applyPushOperations(
   db,
   deviceId,
   operations,
-  { atomic = false, workerDayBaseline = null, now = new Date(), supportsScheduledCheckout = false } = {}
+  { atomic = false, workerDayBaseline = null, now = new Date(), supportsScheduledCheckout = false, trustedImport = false } = {}
 ) {
   // Always execute due scheduled checkouts + reconcile stale previous-day active sessions BEFORE validating incoming ops
   reconcileStalePreviousDayActiveSessions(db, { now });
@@ -2023,16 +2085,20 @@ export function applyPushOperations(
           : (existingSessionSiteId !== null ? existingSessionSiteId : rawExplicitSite);
         effectiveRecord.siteId = persistedSessionSiteId;
 
-        // Authoritative fixed-shift boundary validation (v2.12.0 / v2.12.1):
-        // - Brand-new ordinary sessions (`!existingPayload || existingPayload.deletedAt`) MUST belong to one of
-        //   the three fixed shifts (`morning`, `afternoon`, `evening`) and carry a concrete end within the Site's
-        //   authoritative shiftConfig[shift], except genuine xlsx_import or pre-Build-57 offline records created
-        //   before deployment (`createdAt < 2027-01-02T03:45:00.000Z`).
-        // - Existing shift-bound sessions (`existingHasBounds`) cannot strip `shift`, cannot strip shift-window
-        //   snapshots, and cannot cancel `scheduledEndMinute` while remaining `active`.
-        // - Existing legacy unclassified (`shift == null`) and legacy classified-without-bounds sessions (such as
-        //   the owner-authorized Jan 2 morning cohort) remain editable without retroactively imposing new bounds,
-        //   and omitting `shift` on an update preserves `existingPayload.shift` rather than reverting it to `null`.
+        // Authoritative fixed-shift boundary validation (v2.12.0 / v2.12.1 / v2.12.2):
+        // - Brand-new ordinary sessions (`!existingPayload || existingPayload.deletedAt`) in ANY non-deleted state
+        //   (`active`, `completed`, OR `incomplete`) MUST belong to one of the three fixed shifts (`morning`,
+        //   `afternoon`, `evening`). Client-supplied `source: 'xlsx_import'`, historical `createdAt`, or `incomplete`
+        //   state NEVER independently grant an exemption; only explicit server-internal `trustedImport: true` does.
+        // - Existing classified sessions (`existingShiftValid !== null`, including BOTH shift-bound sessions AND
+        //   the 37 authorized Jan 2 morning sessions without restrictive bounds) can NEVER strip `shift` to `null`.
+        // - Existing shift-bound sessions (`existingHasBounds`) preserve immutable `shiftWindowStartMinute..EndMinute`
+        //   and cannot cancel `scheduledEndMinute` while remaining `active`.
+        // - Brand-new offline sessions carrying an explicit prior shift-window snapshot (`clientStaleWindow`):
+        //   NEVER silently replace the client's original snapshot with the new Site config! If the prior window is
+        //   verified in server Site history AND the submitted interval fits both the prior window and current config
+        //   (e.g. expanded window), accept while preserving the original immutable snapshot; if it conflicts with a
+        //   narrowed window or uses an unverified window, reject with an explicit reconciliation conflict.
         const isBrandNewSession = !existingPayload || Boolean(existingPayload.deletedAt);
         const existingShiftValid =
           existingPayload && !existingPayload.deletedAt && VALID_WORK_SHIFTS.has(existingPayload.shift)
@@ -2043,8 +2109,8 @@ export function applyPushOperations(
           typeof existingPayload.shiftWindowStartMinute === 'number' &&
           typeof existingPayload.shiftWindowEndMinute === 'number';
 
-        if (!isBrandNewSession && existingHasBounds && record.shift === null && !record.deletedAt) {
-          return rejectSession('Không thể bỏ ca làm việc của phiên ca cố định');
+        if (!isBrandNewSession && existingShiftValid !== null && record.shift === null && !record.deletedAt) {
+          return rejectSession('Không thể bỏ ca làm việc của phiên đã phân ca');
         }
 
         const effectiveShift = rawShift !== null
@@ -2052,20 +2118,16 @@ export function applyPushOperations(
           : (existingShiftValid && record.shift === undefined ? existingShiftValid : null);
         effectiveRecord.shift = effectiveShift;
 
-        const isPreFixedShiftLegacyImportOrPending =
-          record.source === 'xlsx_import' ||
-          (typeof record.createdAt === 'string' &&
+        if (isBrandNewSession && !record.deletedAt && effectiveShift === null && !trustedImport) {
+          const looksLikePreUpgradeOffline =
+            typeof record.createdAt === 'string' &&
             record.createdAt < '2027-01-02T03:45:00.000Z' &&
-            workDate < '2027-01-02');
-
-        if (
-          isBrandNewSession &&
-          !record.deletedAt &&
-          (record.state === 'active' || record.state === 'completed') &&
-          effectiveShift === null &&
-          !isPreFixedShiftLegacyImportOrPending
-        ) {
-          return rejectSession('Chấm công mới phải thuộc một trong ba ca cố định (Ca sáng, Ca chiều, Ca tối)');
+            workDate <= '2027-01-02';
+          return rejectSession(
+            looksLikePreUpgradeOffline
+              ? 'Phiên chưa phân ca (ngoại tuyến từ trước bản cập nhật ca cố định) cần được chọn ca (Ca sáng, Ca chiều hoặc Ca tối) để đối chiếu trước khi đồng bộ'
+              : 'Chấm công mới phải thuộc một trong ba ca cố định (Ca sáng, Ca chiều, Ca tối)'
+          );
         }
 
         if (effectiveShift !== null) {
@@ -2075,20 +2137,72 @@ export function applyPushOperations(
           const enforceBounds = isNewShiftBound || existingHasBounds;
 
           if (enforceBounds) {
-            const boundStart = existingHasBounds && !isNewShiftBound
-              ? existingPayload.shiftWindowStartMinute
-              : currentRange.startMinute;
-            const boundEnd = existingHasBounds && !isNewShiftBound
-              ? existingPayload.shiftWindowEndMinute
-              : currentRange.endMinute;
             const shiftLabel = SHIFT_DISPLAY_VN[effectiveShift];
-            const rangeText = `${formatClockColon(boundStart)}–${formatClockColon(boundEnd)}`;
+            const currentRangeText = `${formatClockColon(currentRange.startMinute)}–${formatClockColon(currentRange.endMinute)}`;
+            const clientHasExplicitWindow =
+              shiftWinStartParsed.value !== null && shiftWinEndParsed.value !== null;
             const clientStaleWindow =
               isNewShiftBound &&
-              shiftWinStartParsed.value !== null &&
-              shiftWinEndParsed.value !== null &&
-              (shiftWinStartParsed.value !== boundStart || shiftWinEndParsed.value !== boundEnd);
+              clientHasExplicitWindow &&
+              (shiftWinStartParsed.value !== currentRange.startMinute ||
+                shiftWinEndParsed.value !== currentRange.endMinute);
 
+            let boundStart;
+            let boundEnd;
+            if (existingHasBounds && !isNewShiftBound) {
+              boundStart = existingPayload.shiftWindowStartMinute;
+              boundEnd = existingPayload.shiftWindowEndMinute;
+            } else if (clientStaleWindow) {
+              const clientStart = shiftWinStartParsed.value;
+              const clientEnd = shiftWinEndParsed.value;
+              const clientRangeText = `${formatClockColon(clientStart)}–${formatClockColon(clientEnd)}`;
+              if (clientEnd <= clientStart) {
+                return rejectSession('Khung giờ ca đính kèm phiên chấm công không hợp lệ');
+              }
+              const trustedPriorWindow = wasHistoricalSiteShiftWindow(
+                db,
+                effectiveSessionSiteId,
+                effectiveShift,
+                clientStart,
+                clientEnd
+              );
+              if (!trustedPriorWindow) {
+                return rejectSession(
+                  `Khung giờ ${shiftLabel} đính kèm (${clientRangeText}) không khớp với cấu hình máy chủ (hiện tại ${currentRangeText}). Vui lòng kiểm tra và đối chiếu lại.`
+                );
+              }
+              // Validate against the client's original historical window first
+              if (!record.deletedAt && (record.state === 'active' || record.state === 'completed')) {
+                const plannedEnd = record.state === 'completed' ? endMin : incomingScheduledEnd;
+                if (record.state === 'active' && plannedEnd === null) {
+                  return rejectSession(`Phiên ${shiftLabel} đang làm phải có giờ kết thúc dự kiến trong khung ${clientRangeText}`);
+                }
+                if (startMin === null || startMin < clientStart || startMin >= clientEnd) {
+                  return rejectSession(`Giờ vào ${shiftLabel} phải nằm trong khung ${clientRangeText}`);
+                }
+                if (plannedEnd !== null && (plannedEnd > clientEnd || plannedEnd <= startMin)) {
+                  return rejectSession(`Giờ ra ${shiftLabel} phải nằm trong khung ${clientRangeText} và lớn hơn giờ vào`);
+                }
+                // If the Site config narrowed so this offline interval no longer fits currentRange, require reconciliation!
+                if (
+                  startMin < currentRange.startMinute ||
+                  startMin >= currentRange.endMinute ||
+                  (plannedEnd !== null && plannedEnd > currentRange.endMinute)
+                ) {
+                  return rejectSession(
+                    `Khung giờ ${shiftLabel} trên máy chủ đã đổi sang ${currentRangeText} (bản ghi ngoại tuyến dùng khung cũ ${clientRangeText}). Vui lòng kiểm tra và đối chiếu lại.`
+                  );
+                }
+              }
+              // Trusted prior window AND fits inside current (expanded) config -> preserve ORIGINAL immutable snapshot!
+              boundStart = clientStart;
+              boundEnd = clientEnd;
+            } else {
+              boundStart = currentRange.startMinute;
+              boundEnd = currentRange.endMinute;
+            }
+
+            const rangeText = `${formatClockColon(boundStart)}–${formatClockColon(boundEnd)}`;
             const timingOrShiftChanged =
               isNewShiftBound ||
               existingPayload.startMinute !== startMin ||
@@ -2103,18 +2217,10 @@ export function applyPushOperations(
               }
               if (timingOrShiftChanged) {
                 if (startMin === null || startMin < boundStart || startMin >= boundEnd) {
-                  return rejectSession(
-                    clientStaleWindow
-                      ? `Khung giờ ${shiftLabel} trên máy chủ đã đổi sang ${rangeText}. Vui lòng kiểm tra lại giờ vào.`
-                      : `Giờ vào ${shiftLabel} phải nằm trong khung ${rangeText}`
-                  );
+                  return rejectSession(`Giờ vào ${shiftLabel} phải nằm trong khung ${rangeText}`);
                 }
                 if (plannedEnd !== null && (plannedEnd > boundEnd || plannedEnd <= startMin)) {
-                  return rejectSession(
-                    clientStaleWindow
-                      ? `Khung giờ ${shiftLabel} trên máy chủ đã đổi sang ${rangeText}. Vui lòng kiểm tra lại giờ ra.`
-                      : `Giờ ra ${shiftLabel} phải nằm trong khung ${rangeText} và lớn hơn giờ vào`
-                  );
+                  return rejectSession(`Giờ ra ${shiftLabel} phải nằm trong khung ${rangeText} và lớn hơn giờ vào`);
                 }
               }
             }
@@ -3277,7 +3383,7 @@ export function applyPushOperationGroups(
   db,
   deviceId,
   groups,
-  { now = new Date(), supportsScheduledCheckout = false } = {}
+  { now = new Date(), supportsScheduledCheckout = false, trustedImport = false } = {}
 ) {
   reconcileStalePreviousDayActiveSessions(db, { now });
   const allResults = [];
@@ -3289,7 +3395,8 @@ export function applyPushOperationGroups(
       atomic: true,
       workerDayBaseline: grp?.workerDayBaseline || null,
       now,
-      supportsScheduledCheckout
+      supportsScheduledCheckout,
+      trustedImport
     });
     const conflicts = res.results.filter((r) => r.status === 'conflict');
     allResults.push(...res.results);

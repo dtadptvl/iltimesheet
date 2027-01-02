@@ -632,4 +632,321 @@ struct FixedShiftAndMondayPayrollTests {
         #expect(syncedSession.shiftWindowStartMinute == win.startMinute)
         #expect(syncedSession.shiftWindowEndMinute == win.endMinute)
     }
+
+    @Test("v2.12.2 Cases A–E Live: Full fixed-shift offline lifecycle across real Swift SelfHostedSyncEngine and isolated Fastify/SQLite")
+    func v2122LiveSwiftToFastifyOfflineCasesAToE() async throws {
+        guard let urlString = ProcessInfo.processInfo.environment["IL_LIVE_V2122_SYNC_URL"],
+              let token = ProcessInfo.processInfo.environment["IL_LIVE_V2122_SYNC_TOKEN"],
+              let baseURL = URL(string: urlString) else {
+            return // Executed explicitly by v2122_verify_live.mjs against isolated Fastify/SQLite server
+        }
+
+        struct StaticBearerToken: BearerTokenProvider {
+            let token: String
+            func currentBearerToken() async throws -> String { token }
+        }
+
+        final class DropFirstPushTransport: HTTPTransport, @unchecked Sendable {
+            private let inner = URLSessionTransport()
+            private let lock = NSLock()
+            private var droppedOnce = false
+            var seenPushOpIds: [[String]] = []
+
+            func send(_ request: URLRequest) async throws -> HTTPResponse {
+                let isPush = request.url?.path.hasSuffix("/sync/push") == true
+                if isPush, let body = request.httpBody,
+                   let obj = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+                   let ops = obj["operations"] as? [[String: Any]] {
+                    let ids = ops.compactMap { $0["operationId"] as? String }
+                    let shouldDrop = lock.withLock { () -> Bool in
+                        seenPushOpIds.append(ids)
+                        if !droppedOnce {
+                            droppedOnce = true
+                            return true
+                        }
+                        return false
+                    }
+
+                    // Forward to REAL Fastify so the server ACTUALLY commits before simulating lost HTTP response!
+                    _ = try await inner.send(request)
+                    if shouldDrop {
+                        throw SyncError.networkFailure("Simulated lost HTTP response after server commit")
+                    }
+                    // Subsequent retry returns actual server response cleanly
+                    return try await inner.send(request)
+                }
+                return try await inner.send(request)
+            }
+        }
+
+        func setServerClock(_ iso: String) async throws {
+            var req = URLRequest(url: baseURL.appendingPathComponent("__test_clock"))
+            req.httpMethod = "POST"
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try JSONSerialization.data(withJSONObject: ["iso": iso])
+            let (_, resp) = try await URLSession.shared.data(for: req)
+            #expect((resp as? HTTPURLResponse)?.statusCode == 200)
+        }
+
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("il-v2122-live-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let client = SelfHostedAPIClient(baseURL: baseURL, tokenProvider: StaticBearerToken(token: token))
+        let engine = SelfHostedSyncEngine(api: client)
+
+        let jan2 = WorkDate(year: 2027, month: 1, day: 2)
+        let t0800 = jan2.toStartOfDayDate().addingTimeInterval(TimeInterval(8 * 60 * 60))   // 2027-01-02 08:00 VN (01:00Z)
+        let t1105 = jan2.toStartOfDayDate().addingTimeInterval(TimeInterval((11 * 60 + 5) * 60)) // 11:05 VN (04:05Z)
+        let t1400 = jan2.toStartOfDayDate().addingTimeInterval(TimeInterval(14 * 60 * 60))  // 14:00 VN (07:00Z)
+        let tJan3_0130 = WorkDate(year: 2027, month: 1, day: 3).toStartOfDayDate().addingTimeInterval(TimeInterval(90 * 60)) // 2027-01-03 01:30 VN
+
+        let isoFmt = ISO8601DateFormatter()
+        try await setServerClock(isoFmt.string(from: t0800))
+
+        // Bootstrap Site + Workers + Equipment at 08:00 VN
+        var adminDB = DatabaseSnapshot()
+        _ = try await engine.synchronize(db: &adminDB, deviceId: "swift-admin", now: t0800)
+        let site = adminDB.sites.first(where: { !$0.isDeleted }) ?? AttendanceService.ensureDefaultSite(in: &adminDB, preferredName: "Trịnh Xá", now: t0800)
+        let wA = try AttendanceService.createWorker(in: &adminDB, fullName: "Nguyễn Văn A", birthYear: 1986, siteId: site.id, now: t0800).worker
+        let wB = try AttendanceService.createWorker(in: &adminDB, fullName: "Trần Thị B", birthYear: 1988, siteId: site.id, now: t0800).worker
+        let wExp = try AttendanceService.createWorker(in: &adminDB, fullName: "Lê Văn Mở Rộng", birthYear: 1989, siteId: site.id, now: t0800).worker
+        let wNar = try AttendanceService.createWorker(in: &adminDB, fullName: "Phạm Thị Thu Hẹp", birthYear: 1990, siteId: site.id, now: t0800).worker
+        let wD = try AttendanceService.createWorker(in: &adminDB, fullName: "Hoàng Văn D", birthYear: 1991, siteId: site.id, now: t0800).worker
+        let wHolder = try AttendanceService.createWorker(in: &adminDB, fullName: "Đỗ Văn Giữ Máy", birthYear: 1987, siteId: site.id, now: t0800).worker
+        let wConflict = try AttendanceService.createWorker(in: &adminDB, fullName: "Vũ Thị Trùng Máy", birthYear: 1992, siteId: site.id, now: t0800).worker
+
+        let eqA = try AttendanceService.findOrCreateEquipment(in: &adminDB, code: "IL01", siteId: site.id, now: t0800)
+        let eqB = try AttendanceService.findOrCreateEquipment(in: &adminDB, code: "IL02", siteId: site.id, now: t0800)
+        let eqExp = try AttendanceService.findOrCreateEquipment(in: &adminDB, code: "IL03", siteId: site.id, now: t0800)
+        let eqNar = try AttendanceService.findOrCreateEquipment(in: &adminDB, code: "IL04", siteId: site.id, now: t0800)
+        let eqD = try AttendanceService.findOrCreateEquipment(in: &adminDB, code: "IL05", siteId: site.id, now: t0800)
+        let eqShared = try AttendanceService.findOrCreateEquipment(in: &adminDB, code: "IL90", siteId: site.id, now: t0800)
+        let seedOut = try await engine.synchronize(db: &adminDB, deviceId: "swift-admin", now: t0800)
+        #expect(seedOut.conflictsDetected == 0)
+
+        // =========================================================================
+        // CASE A — First synchronization AFTER local scheduled completion + reload
+        // =========================================================================
+        let storeA = LocalDatabaseStore(directoryURL: tmpDir, filename: "caseA.json")
+        var dbA = DatabaseSnapshot()
+        _ = try await engine.synchronize(db: &dbA, deviceId: "swift-case-a", now: t0800)
+
+        let createdA = try AttendanceService.upsertStructuredSession(
+            in: &dbA, sessionId: nil, workerId: wA.id, workDate: jan2,
+            startMinute: 420, endMinute: 660, shift: .morning, updateShift: true,
+            equipmentId: eqA.id, siteId: site.id, enforceFixedShiftForNewSessions: true, now: t0800
+        )
+        let sessAId = try #require(createdA.first?.id)
+        #expect(createdA[0].state == .active && createdA[0].scheduledEndMinute == 660)
+
+        // Scheduled checkout executes locally at 11:05 VN BEFORE first sync, persist & reload from disk!
+        _ = AttendanceService.reconcileDueScheduledCheckouts(in: &dbA, now: t1105)
+        try storeA.save(dbA)
+        var reloadedA = try storeA.load()
+        let localCompletedA = try #require(reloadedA.sessions.first(where: { $0.id == sessAId }))
+        #expect(localCompletedA.state == .completed && localCompletedA.endMinute == 660)
+
+        try await setServerClock(isoFmt.string(from: t1105))
+        let outA = try await engine.synchronize(db: &reloadedA, deviceId: "swift-case-a", now: t1105)
+        #expect(outA.conflictsDetected == 0)
+        #expect(reloadedA.pendingMutations.isEmpty)
+
+        var verifyA = DatabaseSnapshot()
+        _ = try await engine.synchronize(db: &verifyA, deviceId: "swift-verify-a", now: t1105)
+        let serverSessionsA = verifyA.sessions.filter { !$0.isDeleted && $0.workerId == wA.id && $0.workDate == jan2 }
+        #expect(serverSessionsA.count == 1)
+        #expect(serverSessionsA[0].id == sessAId)
+        #expect(serverSessionsA[0].shift == .morning)
+        #expect(serverSessionsA[0].shiftWindowStartMinute == 420)
+        #expect(serverSessionsA[0].shiftWindowEndMinute == 660)
+        #expect(serverSessionsA[0].state == .completed)
+        #expect(serverSessionsA[0].durationMinutes == 240)
+        let openCustodyA = verifyA.equipmentAssignments.filter { $0.deletedAt == nil && $0.equipmentId == eqA.id && $0.returnedAt == nil }
+        #expect(openCustodyA.isEmpty)
+
+        // =========================================================================
+        // CASE D — Lost HTTP response after server commit + reload + exact replay
+        // =========================================================================
+        let storeD = LocalDatabaseStore(directoryURL: tmpDir, filename: "caseD.json")
+        var dbD = DatabaseSnapshot()
+        _ = try await engine.synchronize(db: &dbD, deviceId: "swift-case-d", now: t1105)
+        let createdD = try AttendanceService.upsertStructuredSession(
+            in: &dbD, sessionId: nil, workerId: wD.id, workDate: jan2,
+            startMinute: 420, endMinute: 660, shift: .morning, updateShift: true,
+            equipmentId: eqD.id, siteId: site.id, enforceFixedShiftForNewSessions: true, now: t1105
+        )
+        let sessDId = try #require(createdD.first?.id)
+        let originalOpIdsD = dbD.pendingMutations.map(\.operationId.uuidString).sorted()
+        try storeD.save(dbD)
+
+        let dropTransport = DropFirstPushTransport()
+        let dropClient = SelfHostedAPIClient(baseURL: baseURL, transport: dropTransport, tokenProvider: StaticBearerToken(token: token))
+        let dropEngine = SelfHostedSyncEngine(api: dropClient)
+
+        var firstTryCaught = false
+        do {
+            _ = try await dropEngine.synchronize(db: &dbD, deviceId: "swift-case-d", now: t1105)
+        } catch {
+            firstTryCaught = true
+        }
+        #expect(firstTryCaught == true)
+        // Reload from durable storage (simulating restart) and retry with normal engine -> exact same opIds!
+        var reloadedD = try storeD.load()
+        #expect(reloadedD.pendingMutations.map(\.operationId.uuidString).sorted() == originalOpIdsD)
+        let retryOutD = try await dropEngine.synchronize(db: &reloadedD, deviceId: "swift-case-d", now: t1105)
+        #expect(retryOutD.conflictsDetected == 0)
+        #expect(retryOutD.pushedDuplicates >= 1)
+        #expect(reloadedD.pendingMutations.isEmpty)
+        #expect(dropTransport.seenPushOpIds.count == 2)
+        #expect(dropTransport.seenPushOpIds[0].sorted() == dropTransport.seenPushOpIds[1].sorted())
+
+        var verifyD = DatabaseSnapshot()
+        _ = try await engine.synchronize(db: &verifyD, deviceId: "swift-verify-d", now: t1105)
+        let serverSessionsD = verifyD.sessions.filter { !$0.isDeleted && $0.workerId == wD.id && $0.workDate == jan2 }
+        #expect(serverSessionsD.count == 1)
+        #expect(serverSessionsD[0].id == sessDId)
+        #expect(serverSessionsD[0].shift == .morning)
+        #expect(serverSessionsD[0].shiftWindowStartMinute == 420 && serverSessionsD[0].shiftWindowEndMinute == 660)
+
+        // =========================================================================
+        // CASE C — Site shift configuration changes while offline (Expanded & Narrowed)
+        // =========================================================================
+        var dbExp = DatabaseSnapshot()
+        _ = try await engine.synchronize(db: &dbExp, deviceId: "swift-case-c-exp", now: t1105)
+        var dbNar = DatabaseSnapshot()
+        _ = try await engine.synchronize(db: &dbNar, deviceId: "swift-case-c-nar", now: t1105)
+
+        // Both offline devices record Morning 07:00-11:00 under original 420..660 snapshot
+        let sExp = try AttendanceService.upsertStructuredSession(
+            in: &dbExp, sessionId: nil, workerId: wExp.id, workDate: jan2,
+            startMinute: 420, endMinute: 660, shift: .morning, updateShift: true,
+            equipmentId: eqExp.id, siteId: site.id, enforceFixedShiftForNewSessions: true, now: t1105
+        )[0]
+        let sNar = try AttendanceService.upsertStructuredSession(
+            in: &dbNar, sessionId: nil, workerId: wNar.id, workDate: jan2,
+            startMinute: 420, endMinute: 660, shift: .morning, updateShift: true,
+            equipmentId: eqNar.id, siteId: site.id, enforceFixedShiftForNewSessions: true, now: t1105
+        )[0]
+
+        // Admin EXPANDS Morning shift on server to 07:00-12:00 (420..720)
+        _ = try await engine.synchronize(db: &adminDB, deviceId: "swift-admin", now: t1105)
+        _ = try AttendanceService.updateSiteShiftConfig(
+            in: &adminDB, siteId: site.id,
+            config: SiteShiftConfig(
+                morning: ShiftTimeRange(startMinute: 420, endMinute: 720),
+                afternoon: ShiftTimeRange(startMinute: 780, endMinute: 1020),
+                evening: ShiftTimeRange(startMinute: 1080, endMinute: 1320)
+            ),
+            now: t1105
+        )
+        let expSiteOut = try await engine.synchronize(db: &adminDB, deviceId: "swift-admin", now: t1105)
+        #expect(expSiteOut.conflictsDetected == 0)
+
+        // Expanded offline sync MUST succeed AND preserve ORIGINAL 420..660 snapshot (NEVER silently replaced by 420..720!)
+        let syncExpOut = try await engine.synchronize(db: &dbExp, deviceId: "swift-case-c-exp", now: t1105)
+        #expect(syncExpOut.conflictsDetected == 0)
+        var verifyExp = DatabaseSnapshot()
+        _ = try await engine.synchronize(db: &verifyExp, deviceId: "swift-verify-exp", now: t1105)
+        let syncedExp = try #require(verifyExp.sessions.first(where: { $0.id == sExp.id }))
+        #expect(syncedExp.shift == .morning)
+        #expect(syncedExp.shiftWindowStartMinute == 420)
+        #expect(syncedExp.shiftWindowEndMinute == 660)
+
+        // Admin NARROWS Morning shift on server to 08:00-10:00 (480..600)
+        _ = try AttendanceService.updateSiteShiftConfig(
+            in: &adminDB, siteId: site.id,
+            config: SiteShiftConfig(
+                morning: ShiftTimeRange(startMinute: 480, endMinute: 600),
+                afternoon: ShiftTimeRange(startMinute: 780, endMinute: 1020),
+                evening: ShiftTimeRange(startMinute: 1080, endMinute: 1320)
+            ),
+            now: t1105
+        )
+        let narSiteOut = try await engine.synchronize(db: &adminDB, deviceId: "swift-admin", now: t1105)
+        #expect(narSiteOut.conflictsDetected == 0)
+
+        // Narrowed offline sync MUST produce explicit SyncConflict & preserve existing server attendance `sExp`
+        let syncNarOut = try await engine.synchronize(db: &dbNar, deviceId: "swift-case-c-nar", now: t1105)
+        #expect(syncNarOut.conflictsDetected == 1)
+        #expect(dbNar.conflicts.contains(where: { $0.entityId == sNar.id }))
+        #expect(verifyExp.sessions.contains(where: { $0.id == sExp.id && $0.shiftWindowEndMinute == 660 }))
+
+        // Restore Morning to 07:00-11:00 for clean Case E & Case B
+        _ = try AttendanceService.updateSiteShiftConfig(
+            in: &adminDB, siteId: site.id,
+            config: .default,
+            now: t1105
+        )
+        _ = try await engine.synchronize(db: &adminDB, deviceId: "swift-admin", now: t1105)
+
+        // =========================================================================
+        // CASE E — Legitimate custody conflict (intervening server active holder)
+        // =========================================================================
+        try await setServerClock(isoFmt.string(from: t1400))
+        _ = try await engine.synchronize(db: &adminDB, deviceId: "swift-admin", now: t1400)
+        var dbConflict = DatabaseSnapshot()
+        _ = try await engine.synchronize(db: &dbConflict, deviceId: "swift-case-e", now: t1400)
+
+        // Admin checks in wHolder on Afternoon (13:00-17:00) with IL90 and syncs to server
+        let holderSess = try AttendanceService.upsertStructuredSession(
+            in: &adminDB, sessionId: nil, workerId: wHolder.id, workDate: jan2,
+            startMinute: 780, endMinute: 1020, shift: .afternoon, updateShift: true,
+            equipmentId: eqShared.id, siteId: site.id, enforceFixedShiftForNewSessions: true, now: t1400
+        )[0]
+        let holderSync = try await engine.synchronize(db: &adminDB, deviceId: "swift-admin", now: t1400)
+        #expect(holderSync.conflictsDetected == 0)
+
+        // Offline device checks in wConflict on Afternoon with SAME IL90
+        let conflictSess = try AttendanceService.upsertStructuredSession(
+            in: &dbConflict, sessionId: nil, workerId: wConflict.id, workDate: jan2,
+            startMinute: 780, endMinute: 1020, shift: .afternoon, updateShift: true,
+            equipmentId: eqShared.id, siteId: site.id, enforceFixedShiftForNewSessions: true, now: t1400
+        )[0]
+        let conflictOut = try await engine.synchronize(db: &dbConflict, deviceId: "swift-case-e", now: t1400)
+        #expect(conflictOut.conflictsDetected >= 1)
+        #expect(dbConflict.conflicts.contains(where: { $0.entityId == conflictSess.id }))
+
+        // Verify wHolder's active session AND open custody of IL90 on server remain 100% intact!
+        var verifyE = DatabaseSnapshot()
+        _ = try await engine.synchronize(db: &verifyE, deviceId: "swift-verify-e", now: t1400)
+        let intactHolder = try #require(verifyE.sessions.first(where: { $0.id == holderSess.id }))
+        #expect(intactHolder.state == .active && intactHolder.equipmentId == eqShared.id)
+        let intactCustody = verifyE.equipmentAssignments.filter { $0.deletedAt == nil && $0.equipmentId == eqShared.id && $0.returnedAt == nil }
+        #expect(intactCustody.count == 1 && intactCustody[0].workerId == wHolder.id)
+
+        // =========================================================================
+        // CASE B — First synchronization AFTER MIDNIGHT (next day 2027-01-03 01:30 VN)
+        // =========================================================================
+        let storeB = LocalDatabaseStore(directoryURL: tmpDir, filename: "caseB.json")
+        var dbB = DatabaseSnapshot()
+        _ = try await engine.synchronize(db: &dbB, deviceId: "swift-case-b", now: t1400)
+        // Offline morning session created earlier on Jan 2 (07:00-11:00) and auto-completed locally at 11:05
+        let createdB = try AttendanceService.upsertStructuredSession(
+            in: &dbB, sessionId: nil, workerId: wB.id, workDate: jan2,
+            startMinute: 420, endMinute: 660, shift: .morning, updateShift: true,
+            equipmentId: eqB.id, siteId: site.id, enforceFixedShiftForNewSessions: true, now: t0800
+        )
+        let sessBId = try #require(createdB.first?.id)
+        _ = AttendanceService.reconcileDueScheduledCheckouts(in: &dbB, now: t1105)
+        try storeB.save(dbB)
+        var reloadedB = try storeB.load()
+
+        // Advance server clock past midnight to 2027-01-03 01:30 VN before first sync!
+        try await setServerClock(isoFmt.string(from: tJan3_0130))
+        let outB = try await engine.synchronize(db: &reloadedB, deviceId: "swift-case-b", now: tJan3_0130)
+        #expect(outB.conflictsDetected == 0)
+        #expect(reloadedB.pendingMutations.isEmpty)
+
+        var verifyB = DatabaseSnapshot()
+        _ = try await engine.synchronize(db: &verifyB, deviceId: "swift-verify-b", now: tJan3_0130)
+        let serverSessB = try #require(verifyB.sessions.first(where: { $0.id == sessBId && !$0.isDeleted }))
+        #expect(serverSessB.workDate == jan2)
+        #expect(serverSessB.state == .completed)
+        #expect(serverSessB.startMinute == 420 && serverSessB.endMinute == 660)
+        #expect(serverSessB.shift == .morning)
+        #expect(serverSessB.shiftWindowStartMinute == 420 && serverSessB.shiftWindowEndMinute == 660)
+        let openCustodyB = verifyB.equipmentAssignments.filter { $0.deletedAt == nil && $0.equipmentId == eqB.id && $0.returnedAt == nil }
+        #expect(openCustodyB.isEmpty)
+    }
 }

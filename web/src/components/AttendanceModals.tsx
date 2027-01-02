@@ -2259,6 +2259,9 @@ export const BulkCheckInModal: React.FC<{
         const unresolved = unresolvedMap[wid];
         const intentFp = buildCheckInIntentFingerprint({
           workDate,
+          shift: selectedShift,
+          shiftWindowStartMinute: draftShiftWindow.start,
+          shiftWindowEndMinute: draftShiftWindow.end,
           startMinute: wStart,
           endMinute: wEnd,
           equipmentId: selectedMap[wid] || null,
@@ -2289,9 +2292,15 @@ export const BulkCheckInModal: React.FC<{
     draftShiftWindow.start !== currentShiftRange.startMinute ||
     draftShiftWindow.end !== currentShiftRange.endMinute;
 
+  const requiresShiftConfigReview =
+    shiftConfigChangedSinceDraft && Object.keys(unresolvedMap).length === 0;
+
   const hasBulkFutureStartWarning = bulkFutureStartStarts.length > 0;
   const bulkBlockingError = useMemo(() => {
     if (workDate > today) return 'Không thể chấm công cho ngày trong tương lai.';
+    if (requiresShiftConfigReview) {
+      return `Khung giờ ${SHIFT_LABELS_VN[selectedShift]} đã đổi sang ${formatShiftRangeWallClock(currentShiftRange)}. Vui lòng xác nhận khung giờ mới ở thông báo phía trên trước khi lưu.`;
+    }
     if (selectedIds.length === 0) {
       const sharedErr = validateShiftBounds(startMinute, endMinute, selectedShift, currentShiftRange, true);
       if (sharedErr) return sharedErr;
@@ -2306,7 +2315,7 @@ export const BulkCheckInModal: React.FC<{
       }
     }
     return null;
-  }, [workDate, today, endMinute, startMinute, selectedShift, currentShiftRange, selectedIds, customStartMap, customEndMap, workersById]);
+  }, [workDate, today, requiresShiftConfigReview, endMinute, startMinute, selectedShift, currentShiftRange, selectedIds, customStartMap, customEndMap, workersById]);
 
   const canSubmit = selectedIds.length > 0 && missingEquipmentCount === 0 && !bulkBlockingError && !saving;
 
@@ -2319,7 +2328,7 @@ export const BulkCheckInModal: React.FC<{
         const eqId = selectedMap[wid] || 'none';
         return `${wid}:${wStart}:${wEnd === null ? 'active' : wEnd}:${eqId}`;
       });
-    return `${workDate}|${effectiveSiteId || 'none'}|${parts.join(';')}`;
+    return `${workDate}|${effectiveSiteId || 'none'}|${selectedShift}|${draftShiftWindow.start}-${draftShiftWindow.end}|${parts.join(';')}`;
   };
 
   const handleConfirmTap = () => {
@@ -2373,6 +2382,9 @@ export const BulkCheckInModal: React.FC<{
           const unresolved = unresolvedRef.current[wid];
           const intentFp = buildCheckInIntentFingerprint({
             workDate,
+            shift: selectedShift,
+            shiftWindowStartMinute: draftShiftWindow.start,
+            shiftWindowEndMinute: draftShiftWindow.end,
             startMinute: wStart,
             endMinute: wEnd,
             equipmentId: selectedMap[wid] || null,
@@ -2927,8 +2939,8 @@ export const BulkCheckInModal: React.FC<{
           equipmentId: eqId,
           siteId: effectiveSiteId,
           shift: selectedShift,
-          shiftWindowStartMinute: currentShiftRange.startMinute,
-          shiftWindowEndMinute: currentShiftRange.endMinute
+          shiftWindowStartMinute: draftShiftWindow.start,
+          shiftWindowEndMinute: draftShiftWindow.end
         });
         if (unresolved.intentFingerprint !== intentFp) {
           needsAuthRefresh = true;
@@ -2968,8 +2980,8 @@ export const BulkCheckInModal: React.FC<{
           equipmentId: eqId,
           siteId: effectiveSiteId,
           shift: selectedShift,
-          shiftWindowStartMinute: currentShiftRange.startMinute,
-          shiftWindowEndMinute: currentShiftRange.endMinute
+          shiftWindowStartMinute: draftShiftWindow.start,
+          shiftWindowEndMinute: draftShiftWindow.end
         });
         const plan = planBulkCheckInGroupRetry({
           workerId: wid,
@@ -3586,19 +3598,34 @@ export const BulkCheckInModal: React.FC<{
             Khung giờ {SHIFT_LABELS_VN[selectedShift]} đã thay đổi từ {formatWallClockVietnamese(draftShiftWindow.start)}–{formatWallClockVietnamese(draftShiftWindow.end)} sang {formatShiftRangeWallClock(currentShiftRange)}
           </p>
           <p className="text-[var(--color-ink-secondary)]">
-            Bản nháp cũ chưa tự đổi giờ. Hãy kiểm tra hoặc áp dụng khung giờ mới trước khi gửi.
+            Các nhân công, mã máy và giờ đã nhập vẫn được giữ nguyên. Vui lòng xác nhận khung giờ mới trước khi gửi.
           </p>
-          <button
-            type="button"
-            onClick={() => {
-              setDraftShiftWindow({ start: currentShiftRange.startMinute, end: currentShiftRange.endMinute });
-              setStartMinute(currentShiftRange.startMinute);
-              setEndMinute(currentShiftRange.endMinute);
-            }}
-            className="h-8 px-3 rounded-[7px] il-btn-soft-primary text-[0.75rem] font-semibold cursor-pointer"
-          >
-            Áp dụng khung giờ mới ({formatShiftRangeWallClock(currentShiftRange)})
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              data-testid="shift-config-keep-hours-btn"
+              onClick={() => {
+                setDraftShiftWindow({ start: currentShiftRange.startMinute, end: currentShiftRange.endMinute });
+                setError(null);
+              }}
+              className="h-8 px-3 rounded-[7px] il-btn-primary text-[0.75rem] font-semibold cursor-pointer"
+            >
+              Giữ giờ đã nhập &amp; xác nhận
+            </button>
+            <button
+              type="button"
+              data-testid="shift-config-apply-default-btn"
+              onClick={() => {
+                setDraftShiftWindow({ start: currentShiftRange.startMinute, end: currentShiftRange.endMinute });
+                setStartMinute(currentShiftRange.startMinute);
+                setEndMinute(currentShiftRange.endMinute);
+                setError(null);
+              }}
+              className="h-8 px-3 rounded-[7px] il-btn-soft-primary text-[0.75rem] font-semibold cursor-pointer"
+            >
+              Đặt lại giờ mặc định ({formatShiftRangeWallClock(currentShiftRange)})
+            </button>
+          </div>
         </div>
       )}
 
@@ -5220,7 +5247,10 @@ export const BulkCheckoutModal: React.FC<{
         </div>
       )}
 
-      <div className="max-h-64 overflow-y-auto rounded-[10px] border border-[var(--color-border)] bg-[var(--color-surface)] divide-y divide-[var(--color-hairline)]">
+      <div
+        data-testid="bulk-checkout-session-list"
+        className="rounded-[10px] border border-[var(--color-border)] bg-[var(--color-surface)] divide-y divide-[var(--color-hairline)]"
+      >
         {displayItems.length === 0 ? (
           <p className="text-xs text-[var(--color-ink-muted)] p-4 text-center">Không có nhân công nào đang làm trong ngày này.</p>
         ) : filteredDisplayItems.length === 0 ? (

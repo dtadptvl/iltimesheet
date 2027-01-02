@@ -118,16 +118,8 @@ export const SmartEquipmentPickerModal: React.FC<SmartEquipmentPickerModalProps>
     }
   };
 
-  return (
-    <Modal
-      open={open}
-      title={`Chọn máy · ${workerName}`}
-      onClose={onClose}
-      maxWidthClass="max-w-md"
-      mobileFullScreen
-      compactHeader
-    >
-      {/* Search input */}
+  const stickySearchBar = (
+    <div className="px-3.5 sm:px-4 py-2 border-b border-[var(--color-border)] bg-[var(--color-surface-elevated)]">
       <div className="relative">
         <Search className="w-4 h-4 text-[var(--color-ink-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
         <input
@@ -142,7 +134,7 @@ export const SmartEquipmentPickerModal: React.FC<SmartEquipmentPickerModalProps>
             setActionError(null);
             emitInput(val, customCodeInput, isCustomExpanded);
           }}
-          className="w-full min-h-10 pl-9 pr-8 rounded-[10px] border border-[var(--color-border-strong)] bg-[var(--color-surface-subtle)] text-[0.875rem] text-[var(--color-ink-primary)]"
+          className="w-full min-h-10 pl-9 pr-8 rounded-[10px] border border-[var(--color-border-strong)] bg-[var(--color-surface-subtle)] text-[16px] sm:text-[0.875rem] text-[var(--color-ink-primary)]"
         />
         {searchText && (
           <button
@@ -159,6 +151,19 @@ export const SmartEquipmentPickerModal: React.FC<SmartEquipmentPickerModalProps>
           </button>
         )}
       </div>
+    </div>
+  );
+
+  return (
+    <Modal
+      open={open}
+      title={`Chọn máy · ${workerName}`}
+      onClose={onClose}
+      maxWidthClass="max-w-md"
+      mobileFullScreen
+      compactHeader
+      stickySubheader={stickySearchBar}
+    >
 
       {actionError && (
         <div
@@ -280,7 +285,10 @@ export const SmartEquipmentPickerModal: React.FC<SmartEquipmentPickerModalProps>
               : 'Không còn mã máy trống.'}
           </p>
         ) : (
-          <div className="max-h-56 overflow-y-auto rounded-[10px] border border-[var(--color-border)] divide-y divide-[var(--color-border)] bg-[var(--color-surface)]">
+          <div
+            data-testid="smart-equipment-available-list"
+            className="rounded-[10px] border border-[var(--color-border)] divide-y divide-[var(--color-border)] bg-[var(--color-surface)]"
+          >
             {availableMatches.map((item) => {
               const isChosen = item.state.kind === 'selected_for_current';
               return (
@@ -319,7 +327,10 @@ export const SmartEquipmentPickerModal: React.FC<SmartEquipmentPickerModalProps>
           <p className="text-[0.75rem] font-semibold text-[var(--color-ink-secondary)]">
             Đang sử dụng / đã chọn / đã xóa ({unavailableMatches.length})
           </p>
-          <div className="max-h-48 overflow-y-auto rounded-[10px] border border-[var(--color-border)] divide-y divide-[var(--color-border)] bg-[var(--color-surface)]">
+          <div
+            data-testid="smart-equipment-unavailable-list"
+            className="rounded-[10px] border border-[var(--color-border)] divide-y divide-[var(--color-border)] bg-[var(--color-surface)]"
+          >
             {unavailableMatches.map((item) => {
               if (item.state.kind === 'selected_in_draft_other') {
                 return (
