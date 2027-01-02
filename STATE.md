@@ -3,68 +3,54 @@
 Last updated: 2027-01-02 (Asia/Ho_Chi_Minh)
 
 ## 1. Current Implementation Status
-- **Phase**: M66 — IL Timesheet **v2.12.1 — Build 58: Fixed-Shift Integrity & Transition Hotfix** (`D073`) — **COMPLETED, VERIFIED ACROSS BACKEND (`32/32`), WEB CORE (`34/34` + CLEAN `tsc --noEmit && vite build`), SWIFT CORE (`104/104` + LIVE SWIFT `SelfHostedSyncEngine` → ISOLATED FASTIFY/SQLITE CASE D), DEBUG iOS SIMULATOR BUILD (`iPhone 17 Pro Max`), LIVE CHROMIUM MOBILE WEB E2E (CASE C & F SCREENSHOTS INSPECTED) + REAL iOS 26.3 SIMULATOR MOBILE SAFARI DIAGNOSTICS, DEPLOYED LIVE AT `https://il.esma.eu.org` (`v2.12.1`, `schemaVersion: 4`) WITH AUTHORIZED JAN 2 MORNING CLASSIFICATION (`37/37` SESSIONS, IDEMPOTENT RE-RUN `0`, ZERO VND DELTA), SQLITE INTEGRITY & TWO INDEPENDENTLY VERIFIED PRE/POST ENCRYPTED R2 BACKUPS, AND DELIVERED AS UNSIGNED ARM64 IPA VIA TELEGRAM (`#167`)**.
-- **Completed & Verified in M66 (v2.12.1 — Build 58)**:
-  - **P1 — Universal Fixed-Shift Attendance Integrity (Backend, Web, Swift Core & Native iOS)**:
-    - Enforced fixed-shift assignment (`morning` / `afternoon` / `evening`) and concrete shift-bounded end times across all new ordinary attendance entry paths (`Vào ca`, `QuickAdd`, `DayDetail` Add, Quick Text enclosing-shift inference, fixed-shift equipment transfers, and `/api/v1/sync/push` / `/api/web/sync/push`), while preserving genuine `xlsx_import` and pre-Build-57 (`< 2027-01-02T03:45:00Z`) records.
-    - Blocked stripping `shift`, stripping snapshotted shift bounds, or cancelling `scheduledEndMinute` while remaining `.active` on existing shift-bound sessions (`Hủy lịch` hidden in UI and rejected in domain/server layers).
-    - Preserved editability without retroactive clamping for legacy unclassified (`shift == nil`) and legacy classified-without-bounds sessions (including the authorized Jan 2 morning cohort).
-  - **P1 — Owner-Authorized One-Time Jan 2, 2027 Morning Attendance Classification (`classifyJan2Morning.mjs`)**:
-    - Dry-run audit verified `37/37` eligible pre-Build-57 morning sessions on `2027-01-02` at Site `Hưng Yên` (`E0CD4645-529A-401D-BFDF-9CCDD06A0CF3`), `0` already classified, `0` ambiguous.
-    - Atomic execution updated `37` sessions to `shift: 'morning'` ONLY (omitting restrictive `shiftWindowStartMinute`/`EndMinute`, preserving exact `07:00–11:30` / `07:30–11:30` times, UUIDs, custody, and notes) and emitted `37` wrapped `{ session: ... }` `change_log` entries (`seq 2566 → 2603`).
-    - Idempotent second execution updated `0` rows; exact `0 VND` delta confirmed across both `Dec 20–26` and `Dec 27–Jan 3` payroll cycles.
-  - **P1 — Shift-Scoped Attendance Lists, Statuses & Actions (Native iOS & Web)**:
-    - Hero Daily Summary (`Lương ngày tạm tính · cả ngày` / `Tổng lương ngày · cả ngày`) derives strictly from whole-day unfiltered sessions (unchanged by shift tab switches AND search queries).
-    - Selected-shift worker rows, status filter badges (`Tất cả`/`Đang làm`/`Đã xong`/`Thiếu giờ`), timers, and Stop buttons derive strictly from the selected shift's sessions only.
-    - Legacy unclassified sessions (`shift == nil`) are cleanly accessible via a dedicated `Xem (N)` toggle + `Ra ca (M)` bar without mixing into `Sáng` / `Chiều` / `Tối`.
-  - **P1 — Immutable Shift Context in Drafts, Fingerprints, Transfers & Offline Sync**:
-    - Added `shift`, `shiftWindowStartMinute`, and `shiftWindowEndMinute` to check-in intent fingerprints, future-start confirmation fingerprints, `UnresolvedCheckInSubmission` / `UnresolvedCheckInGroup`, and fixed-shift equipment transfers (`transferActiveEquipment` / `transferEquipmentInDraft`).
-    - Verified real Swift `SelfHostedSyncEngine` wire payloads against an isolated Fastify/SQLite server (`v2121LiveSwiftToFastifyOfflineSync` PASS in `0.059s`).
-  - **Payroll Compatibility Safeguard**:
-    - Legacy payment records lacking explicit `cycleEnd` fall back strictly to `weekStart + 6 days` (`DomainModels.swift`, `web/src/core/payroll.ts`, `backend/server/src/payroll.mjs`, `backend/server/src/sync.mjs`), preserving original 7-day semantics while new Dec 27 transitional payments store `cycleEnd = '2027-01-03'`.
-  - **Mobile Safari Bottom Navigation Polish (`web/src/App.tsx`)**:
-    - Replaced semi-transparent `bg/95 backdrop-blur` with 100% opaque `bg-[var(--color-surface)]`, tightened nav height to `48px` (`pt-[5px] pb-[4px]`), tightened `<main>` mobile bottom padding, and dynamically synced `<meta name="theme-color">` (`#FFFFFF` Light / `#121C20` Dark). Real iOS 26.3 Simulator Safari confirmed `env(safe-area-inset-bottom) = 0px` when Safari's toolbar is expanded (`innerHeight = vvHeight = 796`); remaining ~14–16pt gap below `innerHeight` is Safari 26/27 Liquid Glass browser-owned chrome.
+- **Phase**: M67 — IL Timesheet **v2.12.2 — Build 59: Equipment Picker & Fixed-Shift Integrity Hotfix** (`D074`) — **COMPLETED, VERIFIED ACROSS BACKEND (`33/33`), WEB CORE (`34/34` + CLEAN `tsc --noEmit && vite build`), SWIFT CORE (`105/105`), REAL SWIFT `SelfHostedSyncEngine` → ISOLATED FASTIFY/SQLITE LIVE CASES A–E (`0.307s`), 46-MACHINE MOBILE WEB EQUIPMENT PICKER E2E (`390×844` DARK/LIGHT, `390×480` KEYBOARD, `1280×800` DESKTOP — ALL SCREENSHOTS INSPECTED), DEPLOYED LIVE AT `https://il.esma.eu.org` (`v2.12.2`, `schemaVersion: 4`) WITH UNTOUCHED JAN 2 MORNING CLASSIFICATIONS (`37/37`), ZERO FINANCIAL DELTA & TWO INDEPENDENTLY VERIFIED PRE/POST ENCRYPTED R2 BACKUPS, AND DELIVERED AS UNSIGNED ARM64 IPA VIA TELEGRAM (`#168`)**.
+- **Completed & Verified in M67 (v2.12.2 — Build 59)**:
+  - **Mobile Web Full-Height Equipment Picker & Checkout List (`SmartEquipmentPickerModal.tsx`, `AttendanceModals.tsx`)**:
+    - Removed obsolete nested `max-h-56 overflow-y-auto` (`224px`) and `max-h-48 overflow-y-auto` (`192px`) caps from `SmartEquipmentPickerModal.tsx` and moved search into `Modal.stickySubheader` (`65px` pinned top), expanding immediately visible available rows on `390×844` from `6` to `16` across `730px` of unified single-scroll height (zero nested scroll traps, zero horizontal overflow, final 46th machine `IL47` + draft-reserved `IL01` + occupied `IL99` reachable and selectable, centered `sm:max-h-[92dvh]` desktop modal intact).
+    - Removed the equivalent obsolete `max-h-64 overflow-y-auto` (`256px`) nested scroll cap from full-screen Mobile Web `BulkCheckoutModal` (`AttendanceModals.tsx`).
+  - **P1 — Authoritative Fixed-Shift Validation Bypass Closure (`backend/server/src/sync.mjs`, `app.mjs`)**:
+    - Closed all 4 Build 58 bypass paths: client-supplied `source: 'xlsx_import'`, client-supplied historical `createdAt < '2027-01-02T03:45:00Z'`, brand-new unclassified `incomplete` session creation, and `shift: null` stripping on classified-without-bounds sessions (protecting the 37 authorized Jan 2 morning sessions).
+    - Preserved server-internal `trustedImport: true` for legitimate administrative imports; unverified pre-upgrade offline operations without shift return explicit Vietnamese reconciliation conflicts rather than being silently accepted or deleted.
+  - **P1 — Immutable Shift Context When Site Config Changes (`sync.mjs`, `AttendanceModals.tsx`, `AttendanceSheets.swift`)**:
+    - Added server-side `wasHistoricalSiteShiftWindow(db, siteId, shiftKey, startMin, endMin)` verifying client shift-window snapshots against authoritative `work_sites` / `change_log` history.
+    - Under expanded shift windows (`07:00–11:00 → 07:00–12:00`), valid offline sessions recorded under a verified prior window are accepted while preserving their exact original `420..660` snapshot (never silently replaced with `420..720`). Under narrowed shift windows (`07:00–11:00 → 08:00–10:00`) or forged/unverified windows, the server rejects with an explicit Vietnamese reconciliation conflict while keeping existing committed sessions untouched.
+    - Enforced required non-destructive operator review on unsubmitted check-in drafts when Site shift config changes on both Web and Native iOS (`Giữ giờ đã nhập & xác nhận` preserves manually entered hours; `Đặt lại giờ mặc định` resets to new defaults), and unified all `buildCheckInIntentFingerprint` / `bulkSubmissionIntentFingerprint` calls to include `selectedShift` and `draftShiftWindow`.
+  - **Live Swift-to-Fastify Offline Lifecycle Cases A–E (`FixedShiftAndMondayPayrollTests.swift`)**:
+    - Executed and passed `v2122LiveSwiftToFastifyOfflineCasesAToE` (`0.307s`) covering Case A (first sync after local scheduled completion + disk reload), Case B (first sync after midnight next day), Case C (expanded snapshot preservation & narrowed conflict rejection), Case D (lost HTTP response after server commit + disk reload + exact `operationId` replay), and Case E (intervening server custody conflict preserving active holder).
 
 ## 2. Repositories, Commits & Release Provenance
 - **Application & Backend Repo (`dtadptvl/iltimesheet`, `main`)**:
-  - Implementation commit (`v2.12.1 — Build 58`): `a547944c8aa7cebe2c3f01c2b91b1cb9f365aa1c`.
-  - Delivered unsigned ARM64 IPA (`Telegram #167`):
-    - File: `ILTimesheet-unsigned.ipa` (`CFBundleShortVersionString = 2.12.1`, `CFBundleVersion = 58`, `CFBundleIdentifier = com.dtadptvl.iltimesheet`, `ILServerBaseURL = https://il.esma.eu.org`, `MinimumOSVersion = 17.0`).
-    - Size: `3,956,768` bytes (`3.8M`).
-    - SHA-256: `730b34a6ba2528fe428e77d094fdcdaadbd2b409359936e4c2ddbf9d336fcfa9`.
+  - Delivered unsigned ARM64 IPA (`Telegram #168`):
+    - File: `ILTimesheet-unsigned.ipa` (`CFBundleShortVersionString = 2.12.2`, `CFBundleVersion = 59`, `CFBundleIdentifier = com.dtadptvl.iltimesheet`, `ILServerBaseURL = https://il.esma.eu.org`, `MinimumOSVersion = 17.0`).
+    - Size: `3,965,457` bytes (`3.8M`).
+    - SHA-256: `3a86ddc7f39c00f63e292746fb593de6b8944066093c39204d1488a1018f9af2`.
     - Binary verification: non-fat `Mach-O 64-bit executable arm64`, `code object is not signed at all`.
-- **Production Audit, Deployment, Jan 2 Classification, Independent Pre/Post R2 Backups & Rollback (`minipc-il-timesheet`, `https://il.esma.eu.org`)**:
-  - Live URL verified: `GET https://il.esma.eu.org/health/ready` → `{"ok":true,"db":"ok","service":"il-timesheet","version":"2.12.1","schemaVersion":4}` (`minipc-il-timesheet` healthy).
-  - Live Web bundle verified: `assets/index-D-utv0sY.js` (`assets/index-DHogsPmr.css`); unauthenticated `/api/v1/sync/pull` returns `HTTP 401`; `/api/web/auth/session` returns `{"authenticated":false}`.
-  - Production SQLite post-classification audit (`integrity_check = ok`, `foreign_key_check = 0`, `orphanOpen = 0`, `latestSeq = 2603`):
-    - Jan 2, 2027 sessions: `37` classified `morning`, `0` with restrictive `shiftWindowStartMinute`/`EndMinute`, `0` unclassified remaining.
-    - Payments: `22` total, `0` legacy-without-`cycleEnd` or Dec 27 payments.
-  - Exact financial parity verified before & after Jan 2 classification (ZERO VND delta):
+- **Production Audit, Deployment, Independent Pre/Post R2 Backups & Rollback (`minipc-il-timesheet`, `https://il.esma.eu.org`)**:
+  - Live URL verified: `GET https://il.esma.eu.org/health/ready` → `{"ok":true,"db":"ok","service":"il-timesheet","version":"2.12.2","schemaVersion":4}` (`minipc-il-timesheet` healthy).
+  - Live Web bundle verified: `assets/index-Dh7I-nK7.js` (`assets/index-7b9w1Y6L.css`); unauthenticated `/api/v1/sync/pull` returns `HTTP 401`; `/api/web/auth/session` returns `{"authenticated":false}`.
+  - Production SQLite post-deploy audit (`integrity_check = ok`, `foreign_key_check = 0`, `orphanOpen = 0`, `activeCount = 0`, `openCustody = 0`, `latestSeq = 2612`):
+    - Jan 2, 2027 morning sessions: **`37` `morning` `completed` (`withBounds = 0`)** — NOT rerun, NOT altered.
+  - Exact financial parity verified pre- & post-deploy (`0 VND` delta):
     - **Dec 20–26 (7 days)**: Gross `13,919,000 VND`, Paid `12,915,000 VND`, Remaining `1,004,000 VND`.
     - **Dec 27–Jan 3 (8-day transitional, payday `2027-01-04`)**: Gross `41,645,000 VND`, Paid `0 VND`, Remaining `41,645,000 VND`.
   - **Pre-deploy encrypted R2 backup #1 (independently verified)**:
-    - `runId`: `20270102T051720Z`
-    - `r2ObjectKey`: `hourly/il-timesheet-20270102T051720Z.tar.gz.enc`
-    - `encryptedSha256`: `4d0320af312c69cdbf034d4bf4a7041ba31f064ca8aeb700dda7788a4c03ac45`
-    - `encryptedSizeBytes`: `575,456`
-  - **Post-deploy & post-classification encrypted R2 backup #2 (independently verified)**:
-    - `runId`: `20270102T051809Z`
-    - `r2ObjectKey`: `hourly/il-timesheet-20270102T051809Z.tar.gz.enc`
-    - `encryptedSha256`: `be52a674a18ac04498c8d52c8eae8be0420086797119cb12d27eefd629b540c4`
-    - `encryptedSizeBytes`: `578,896`
-  - Rollback snapshot preserved on MiniPC at `/home/home/il-timesheet-rollback-v2.12.0/src`.
+    - `runId`: `20270102T062641Z`
+    - `r2ObjectKey`: `hourly/il-timesheet-20270102T062641Z.tar.gz.enc`
+    - `encryptedSha256`: `d68bf139d420b15bbf252eb162a233460f6caee9fb48d54a8846b0d0615fba90`
+    - `encryptedSizeBytes`: `580,736`
+  - **Post-deploy encrypted R2 backup #2 (independently verified)**:
+    - `runId`: `20270102T062724Z`
+    - `r2ObjectKey`: `hourly/il-timesheet-20270102T062724Z.tar.gz.enc`
+    - `encryptedSha256`: `bb52ad6fc6892c46b36aa52a7e9974c151dfe77951dd76ac74632c9bc88783c5`
+    - `encryptedSizeBytes`: `580,720`
+  - Rollback snapshot preserved on MiniPC at `/home/home/il-timesheet-rollback-v2.12.1/src`.
 
 ## 3. Actual Verification Results
-- **Backend (`cd backend/server && npm test`)**: **32/32 PASS (`4.12s`)** — including Test #32 (`v2.12.1 Build 58`: universal fixed-shift sync enforcement, cancel-schedule/shift-strip rejection, legacy classified-without-bounds editability, Jan 2 morning classification idempotency & financial parity, and legacy Dec 27 7-day payment `cycleEnd` fallback).
-- **Web Core & Build (`cd web && npm test && npm run build`)**: **34/34 PASS (`327ms`)** + clean `tsc --noEmit && vite build` (`assets/index-D-utv0sY.js`, `assets/index-DHogsPmr.css`).
-- **Swift Core (`cd Packages/ILTimesheetCore && swift test`)**: **104/104 PASS (`6.83s`)** across 10 suites + **live Swift `SelfHostedSyncEngine` → isolated Fastify/SQLite server test (`v2121LiveSwiftToFastifyOfflineSync`) PASS (`0.059s`)**.
-- **Native iOS Simulator Build**: `xcodebuild -scheme ILTimesheet -configuration Debug -destination 'id=31B25133-6242-45AE-944B-602E006E7A70'` — **`** BUILD SUCCEEDED **`**.
-- **Live Browser Mobile Web E2E (`agent-browser`, Headless Chromium via CDP — NOT real iOS WebKit / NOT physical Mobile Safari; `390×844`)**: Verified Case C (multi-shift worker `Lê Văn Hai Ca` shown as Completed under `Sáng` with no Afternoon Stop and Active under `Chiều` with Stop targeting Afternoon; Hero Summary `175.000 đ` 100% stable across all shifts; legacy unclassified worker `Phạm Văn Cũ` cleanly isolated behind `Xem (1)` toggle) and Case F (`#121C20` dark `theme-color`, opaque `48px` bottom nav); all 3 mobile screenshots visually inspected.
-- **Real iOS 26.3 Simulator Mobile Safari (`iPhone 17 Pro Max`)**: Probed live DOM viewport geometry (`innerHeight = vvHeight = 796`, `env(safe-area-inset-bottom) = 0px`) and captured real Simulator Mobile Safari Light & Dark screenshots (`sim_safari_probe_before.png`, `sim_safari_v2121_light.png`, `sim_safari_v2121_dark.png`). Physical iPhone 16 Pro Max (iOS 27.0) acceptance for both native IPA and real Mobile Safari remains owner-only.
+- **Backend (`cd backend/server && npm test`)**: **33/33 PASS (`4.29s`)** — including Test #33 (`v2.12.2 Build 59`: all 4 validation bypass rejections, trustedImport administrative support, Jan 2 shift-strip protection, expanded immutable snapshot preservation, forged window rejection, narrowed conflict rejection).
+- **Web Core & Build (`cd web && npm test && npm run build`)**: **34/34 PASS (`395ms`)** + clean `tsc --noEmit && vite build` (`assets/index-Dh7I-nK7.js`, `assets/index-7b9w1Y6L.css`).
+- **Swift Core (`cd Packages/ILTimesheetCore && swift test`)**: **105/105 PASS (`6.51s`)** across 10 suites + **REAL Swift `SelfHostedSyncEngine` → isolated Fastify/SQLite live Cases A–E PASS (`0.307s`)**.
+- **Live Browser 46-Machine Equipment Picker E2E (`agent-browser`, Headless Chromium via CDP — NOT real iOS WebKit / NOT physical Mobile Safari; `390×844` Dark & Light, `390×480` simulated keyboard, `1280×800` Desktop)**: **`ALL_V2122_PICKER_E2E_PASSED`** — verified `6` visible rows before (`224px` cap) vs `16` visible rows after (`730px` unified scroll container, `listMaxHeight: none`), sticky search pinned at `65px`, scrolling to bottom exposing final 46th available machine `IL47` + draft-reserved `IL01` + occupied `IL99`, selecting `IL47` back into `Vào ca`, Light Mode & `390×480` search filtering, and centered `1280×800` desktop modal. Note: `ffmpeg` is not installed on this host, so sequential before/after and step-by-step scroll screenshots (`scroll_01_top.png` → `scroll_04_selected_il47.png`) were captured and visually inspected instead of an `.mp4`/`.webm` video recording. Physical iPhone 16 Pro Max (iOS 27.0) acceptance for both native IPA and real Mobile Safari remains owner-only.
 
 ## 4. Remaining Owner-Only Actions
-1. Sign and sideload `ILTimesheet-unsigned.ipa` (**`v2.12.1 — Build 58`**, Telegram `#167`) onto iPhone 16 Pro Max (iOS 27.0) and verify:
-   - Jan 2, 2027 morning sessions now appear cleanly under `Ca sáng` with `0` unclassified sessions left and unchanged daily/transitional payroll totals.
-   - Switching between `Sáng`, `Chiều`, `Tối` keeps the whole-day Hero Summary unchanged while strictly scoping the worker list, filter counts, and Stop buttons to the selected shift.
-   - Quick Add (`+`), Day Detail Add/Edit, and Quick Text enforce fixed-shift selection and shift bounds.
-2. Hard-refresh `https://il.esma.eu.org` (`assets/index-D-utv0sY.js`) on physical iPhone Mobile Safari to verify the opaque `48px` bottom nav + Light/Dark `theme-color` matching alongside Safari's floating Liquid Glass toolbar chrome.
+1. Sign and sideload `ILTimesheet-unsigned.ipa` (**`v2.12.2 — Build 59`**, Telegram `#168`) onto iPhone 16 Pro Max (iOS 27.0) and confirm normal pairing, sync, and fixed-shift workflows.
+2. Hard-refresh `https://il.esma.eu.org` (`assets/index-Dh7I-nK7.js`) on physical iPhone Mobile Safari, open `Vào ca` → `Chọn máy`, and verify full-height scrolling through all 46+ available machines with pinned search and selecting a machine near the bottom.
