@@ -880,6 +880,49 @@ struct BulkShiftCheckInSheet: View {
                 .navigationTitle("Vào ca")
                 .navigationBarTitleDisplayMode(.inline)
                 .interactiveDismissDisabled(hasMeaningfulChanges)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Hủy") { requestCancel() }
+                            .accessibilityIdentifier("bulk-checkin-cancel-btn")
+                    }
+                    ToolbarItem(placement: .principal) {
+                        Button {
+                            DSHaptics.selection()
+                            searchFocused = false
+                            nestedNewWorkerDraft.isOpen = true
+                            persistDraftNow()
+                            activeSheet = .addWorker(UUID())
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "person.badge.plus")
+                                    .font(.system(size: 13, weight: .semibold))
+                                Text("Thêm người mới")
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.82)
+                            }
+                            .foregroundStyle(DSColor.primaryText)
+                            .padding(.horizontal, 10)
+                            .frame(minHeight: 32)
+                            .background(DSColor.primarySoft, in: Capsule())
+                            .overlay(
+                                Capsule()
+                                    .strokeBorder(DSColor.primaryBorder, lineWidth: 0.75)
+                            )
+                            .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Thêm người mới")
+                        .accessibilityHint("Mở khung đăng ký nhân công mới vào ca")
+                        .accessibilityIdentifier("bulk-checkin-add-worker-btn")
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(confirmButtonTitle) { handleConfirmTap() }
+                            .fontWeight(.semibold)
+                            .disabled(!canSubmit)
+                            .accessibilityIdentifier("bulk-checkin-submit-btn")
+                    }
+                }
                 .sheet(item: $activeSheet, onDismiss: {
                     if nestedNewWorkerDraft.isOpen {
                         nestedNewWorkerDraft.isOpen = false
@@ -991,9 +1034,6 @@ struct BulkShiftCheckInSheet: View {
                 if missingEquipmentCount > 0 {
                     stickyMissingEquipmentJumpBar(render: render)
                 }
-            }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                bulkBottomActionFooter
             }
             .onChange(of: scrollToRecentToken) { _, _ in
                 withAnimation(.easeOut(duration: 0.2)) {
@@ -1119,94 +1159,6 @@ struct BulkShiftCheckInSheet: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Còn \(missingEquipmentCount) người chưa chọn mã máy. Chạm để nhảy đến người chưa gán máy.")
-    }
-
-    private var bulkBottomActionFooter: some View {
-        HStack(spacing: 8) {
-            Button {
-                DSHaptics.selection()
-                searchFocused = false
-                nestedNewWorkerDraft.isOpen = true
-                persistDraftNow()
-                activeSheet = .addWorker(UUID())
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "person.badge.plus")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(DSColor.primaryText)
-                    Text("Thêm người mới")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(DSColor.inkPrimary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                }
-                .padding(.horizontal, 11)
-                .frame(minHeight: 40)
-                .background(DSColor.surface, in: RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous)
-                        .strokeBorder(DSColor.borderStrong, lineWidth: 1)
-                )
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .fixedSize(horizontal: true, vertical: false)
-            .accessibilityLabel("Thêm người mới")
-            .accessibilityIdentifier("bulk-checkin-add-worker-btn")
-
-            Spacer(minLength: 4)
-
-            Button {
-                DSHaptics.selection()
-                requestCancel()
-            } label: {
-                Text("Hủy")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(DSColor.inkPrimary)
-                    .lineLimit(1)
-                    .padding(.horizontal, 13)
-                    .frame(minHeight: 40)
-                    .background(DSColor.surface, in: RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous)
-                            .strokeBorder(DSColor.borderStrong, lineWidth: 1)
-                    )
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .fixedSize(horizontal: true, vertical: false)
-            .accessibilityIdentifier("bulk-checkin-cancel-btn")
-
-            Button {
-                DSHaptics.selection()
-                handleConfirmTap()
-            } label: {
-                Text(confirmButtonTitle)
-                    .font(.system(size: 14, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(canSubmit ? DSColor.primaryInk : DSColor.inkMuted)
-                    .lineLimit(1)
-                    .padding(.horizontal, 15)
-                    .frame(minHeight: 40)
-                    .background(
-                        canSubmit ? DSColor.primary : DSColor.surfaceMuted,
-                        in: RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous)
-                    )
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(!canSubmit)
-            .fixedSize(horizontal: true, vertical: false)
-            .accessibilityIdentifier("bulk-checkin-submit-btn")
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .frame(maxWidth: .infinity)
-        .background(DSColor.surface)
-        .overlay(alignment: .top) {
-            Rectangle()
-                .fill(DSColor.border)
-                .frame(height: 1)
-        }
     }
 
     private func handleOnAppear() {
@@ -1612,21 +1564,45 @@ struct BulkShiftCheckInSheet: View {
         )
 
         if render.recentlyCreatedWorkers.isEmpty && render.regularEligibleWorkers.isEmpty && render.searchedActiveWorkers.isEmpty {
-            let trimmed = query.trimmingCharacters(in: .whitespaces)
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
             DSCard(padding: DSSpacing.md) {
-                VStack(spacing: 4) {
+                VStack(spacing: 10) {
                     Text(trimmed.isEmpty
                          ? "Chưa có nhân công sẵn sàng tại Site này."
-                         : "Không tìm thấy \"\(trimmed)\" tại Site này.")
+                         : "Không tìm thấy \"\(trimmed)\"")
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(DSColor.inkSecondary)
+                        .multilineTextAlignment(.center)
                     if !trimmed.isEmpty {
-                        Text("Chạm Thêm người mới ở góc dưới bên trái để đăng ký nhanh.")
-                            .font(.caption)
-                            .foregroundStyle(DSColor.inkMuted)
+                        Button {
+                            DSHaptics.selection()
+                            searchFocused = false
+                            nestedNewWorkerDraft.isOpen = true
+                            // Preserve any meaningful unfinished registration draft instead of overwriting
+                            if nestedNewWorkerDraft.fullName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                nestedNewWorkerDraft.fullName = trimmed
+                            }
+                            persistDraftNow()
+                            activeSheet = .addWorker(UUID())
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "person.badge.plus")
+                                    .font(.footnote.weight(.semibold))
+                                Text("Thêm \(trimmed)")
+                                    .font(.footnote.weight(.semibold))
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.center)
+                            }
+                            .foregroundStyle(DSColor.primaryInk)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 9)
+                            .frame(minHeight: 40)
+                            .background(DSColor.primary, in: RoundedRectangle(cornerRadius: DSRadius.sm, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("bulk-checkin-contextual-add-btn")
                     }
                 }
-                .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity)
             }
         } else {
@@ -1634,13 +1610,24 @@ struct BulkShiftCheckInSheet: View {
                 bulkWorkerRow(worker, render: render, isRecentlyCreated: false)
             }
             ForEach(render.searchedActiveWorkers, id: \.worker.id) { item in
+                let startLabel = MinuteFormatter.formatClockVietnamese(item.session.startMinute ?? 0)
+                let isFutureStart = (item.session.startMinute ?? 0) > nowMinute
+                let statusLine: String = {
+                    if let sched = item.session.scheduledEndMinute {
+                        let schedLabel = MinuteFormatter.formatClockVietnamese(sched)
+                        return isFutureStart
+                            ? "Sắp vào \(startLabel) · hẹn ra \(schedLabel)"
+                            : "Đang làm từ \(startLabel) · hẹn ra \(schedLabel)"
+                    }
+                    return isFutureStart ? "Sắp vào \(startLabel)" : "Đang làm từ \(startLabel)"
+                }()
                 DSCard(padding: 10, borderColor: DSColor.border) {
                     HStack(spacing: 8) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(item.worker.displayNameWithBirthYear)
                                 .font(.subheadline.weight(.medium))
                                 .foregroundStyle(DSColor.inkMuted)
-                            Text("Đang làm từ \(MinuteFormatter.formatClockVietnamese(item.session.startMinute ?? 0))")
+                            Text(statusLine)
                                 .font(.caption)
                                 .foregroundStyle(DSColor.success)
                         }

@@ -122,9 +122,10 @@ export const SmartEquipmentPickerModal: React.FC<SmartEquipmentPickerModalProps>
     <Modal
       open={open}
       title={`Chọn máy · ${workerName}`}
-      subtitle="Tìm mã máy sẵn sàng, xem người đang giữ hoặc tạo mới và gán ngay"
       onClose={onClose}
       maxWidthClass="max-w-md"
+      mobileFullScreen
+      compactHeader
     >
       {/* Search input */}
       <div className="relative">

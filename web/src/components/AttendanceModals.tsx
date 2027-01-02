@@ -1086,6 +1086,8 @@ export const DayDetailModal: React.FC<{
       subtitle={`${workerDisplayName(worker)} · ${weekdayVietnamese(workDate)}, ${displayDDMMYYYY(workDate)}`}
       onClose={onClose}
       maxWidthClass="max-w-xl"
+      mobileFullScreen
+      compactHeader
     >
       {/* Daily Totals */}
       <div className="grid grid-cols-2 gap-2.5">
@@ -2064,7 +2066,7 @@ export const BulkCheckInModal: React.FC<{
     });
   };
 
-  const { recentlyCreatedWorkers, regularWorkers, matchedActiveWorkersCount } = useMemo(() => {
+  const { recentlyCreatedWorkers, regularWorkers, matchedActiveWorkers } = useMemo(() => {
     const siteWorkers = dataset.workers.filter(
       (w) => !w.deletedAt && w.isActive && (!effectiveSiteId || w.siteId === effectiveSiteId)
     );
@@ -2078,9 +2080,13 @@ export const BulkCheckInModal: React.FC<{
       )
       .sort(compareWorkers);
 
-    const matchedActiveCount = query.trim()
-      ? searchMatched.filter((w) => !(w.id in selectedMap) && isSharedLiveEntry && activeTodayWorkerIds.has(w.id)).length
-      : 0;
+    const matchedActive = query.trim()
+      ? searchMatched
+          .filter((w) => !(w.id in selectedMap) && isSharedLiveEntry && activeTodayWorkerIds.has(w.id))
+          .sort(compareWorkers)
+          .map((w) => ({ worker: w, session: activeSessionByWorkerId.get(w.id)! }))
+          .filter((x) => Boolean(x.session))
+      : [];
 
     const byId = new Map(filtered.map((w) => [w.id, w]));
     const recent: Worker[] = [];
@@ -2101,8 +2107,8 @@ export const BulkCheckInModal: React.FC<{
         regular.unshift(item);
       }
     }
-    return { recentlyCreatedWorkers: recent, regularWorkers: regular, matchedActiveWorkersCount: matchedActiveCount };
-  }, [dataset.workers, isSharedLiveEntry, query, effectiveSiteId, preselectedWorkerId, selectedMap, activeTodayWorkerIds, recentlyCreatedIds]);
+    return { recentlyCreatedWorkers: recent, regularWorkers: regular, matchedActiveWorkers: matchedActive };
+  }, [dataset.workers, isSharedLiveEntry, query, effectiveSiteId, preselectedWorkerId, selectedMap, activeTodayWorkerIds, activeSessionByWorkerId, recentlyCreatedIds]);
 
   const selectedIds = Object.keys(selectedMap);
   const missingEquipmentCount = selectedIds.filter((id) => {
@@ -2368,7 +2374,7 @@ export const BulkCheckInModal: React.FC<{
       trimmed.length > 0 &&
       recentlyCreatedWorkers.length === 0 &&
       regularWorkers.length === 0 &&
-      matchedActiveWorkersCount === 0;
+      matchedActiveWorkers.length === 0;
     setNestedNewWorker((prev) => ({
       ...prev,
       isOpen: true,
@@ -3199,9 +3205,10 @@ export const BulkCheckInModal: React.FC<{
     <Modal
       open={open}
       title="Vào ca"
-      subtitle={`${selectedIds.length} nhân công đã chọn`}
       onClose={requestClose}
       maxWidthClass="max-w-xl"
+      mobileFullScreen
+      compactHeader
       stickySubheader={
         missingEquipmentCount > 0 ? (
           <button
@@ -3750,19 +3757,23 @@ export const BulkCheckInModal: React.FC<{
           ref={workerListRef}
           className="rounded-[10px] border border-[var(--color-border)] bg-[var(--color-surface)] divide-y divide-[var(--color-border)]"
         >
-          {recentlyCreatedWorkers.length === 0 && regularWorkers.length === 0 ? (
-            <div className="p-4 text-center space-y-1">
-              <p className="text-[0.8125rem] font-medium text-[var(--color-ink-secondary)]">
+          {recentlyCreatedWorkers.length === 0 && regularWorkers.length === 0 && matchedActiveWorkers.length === 0 ? (
+            <div className="p-4 text-center space-y-2.5">
+              <p className="text-[0.8125rem] font-medium text-[var(--color-ink-secondary)] break-words">
                 {query.trim()
-                  ? matchedActiveWorkersCount > 0
-                    ? `"${query.trim()}" hiện đã đang làm hôm nay tại Site này.`
-                    : `Không tìm thấy "${query.trim()}" tại Site này.`
+                  ? `Không tìm thấy "${query.trim()}"`
                   : 'Không có nhân công khả dụng tại Site này.'}
               </p>
-              {query.trim() && matchedActiveWorkersCount === 0 && (
-                <p className="text-[0.75rem] text-[var(--color-ink-muted)]">
-                  Bấm Thêm người mới ở góc dưới bên trái để đăng ký nhanh.
-                </p>
+              {query.trim() && (
+                <button
+                  type="button"
+                  data-testid="empty-search-add-worker-btn"
+                  onClick={() => openIntegratedAddWorker(true)}
+                  className="min-h-10 max-w-full px-3.5 py-2 rounded-[10px] il-btn-primary text-[0.8125rem] font-semibold inline-flex items-center justify-center gap-1.5 text-center break-words cursor-pointer il-transition"
+                >
+                  <UserPlus className="w-3.5 h-3.5 shrink-0" />
+                  <span className="break-words">{`Thêm ${query.trim()}`}</span>
+                </button>
               )}
             </div>
           ) : (
@@ -3784,6 +3795,41 @@ export const BulkCheckInModal: React.FC<{
               )}
 
               {regularWorkers.map((w) => renderWorkerRow(w, false))}
+
+              {matchedActiveWorkers.length > 0 && (
+                <div data-testid="matched-active-workers-section" className="divide-y divide-[var(--color-border)]">
+                  {matchedActiveWorkers.map(({ worker: aw, session: asess }) => {
+                    const st = asess.startMinute ?? 0;
+                    const isFutureSt = st > nowMin;
+                    const stLabel = formatWallClockVietnamese(st);
+                    const eqCode = asess.equipmentId ? equipmentById.get(asess.equipmentId)?.code : null;
+                    const statusText =
+                      asess.scheduledEndMinute != null
+                        ? `${isFutureSt ? 'Sắp vào' : 'Đang làm từ'} ${stLabel} · hẹn ra ${formatWallClockVietnamese(asess.scheduledEndMinute)}`
+                        : `${isFutureSt ? 'Sắp vào' : 'Đang làm từ'} ${stLabel}`;
+                    return (
+                      <div
+                        key={aw.id}
+                        data-testid={`matched-active-worker-${aw.id}`}
+                        className="px-3 py-2.5 flex items-center justify-between gap-2 bg-[var(--color-surface-subtle)]/60"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-[0.875rem] font-semibold text-[var(--color-ink-muted)] break-words">
+                            {workerDisplayName(aw)}
+                          </p>
+                          <p className="text-[0.75rem] font-medium text-[var(--color-active)]">
+                            {statusText}
+                            {eqCode ? ` · ${eqCode}` : ''}
+                          </p>
+                        </div>
+                        <span className="text-[0.75rem] font-semibold px-2 py-0.5 rounded-[6px] il-badge-ok shrink-0">
+                          Đang có ca
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </>
           )}
         </div>
@@ -4652,9 +4698,10 @@ export const BulkCheckoutModal: React.FC<{
     <Modal
       open={open}
       title="Ra ca"
-      subtitle={`${selectedIds.length}/${displayItems.length} phiên đang làm`}
       onClose={requestClose}
       maxWidthClass="max-w-lg"
+      mobileFullScreen
+      compactHeader
       hideCloseIcon
       headerLeft={
         <button
